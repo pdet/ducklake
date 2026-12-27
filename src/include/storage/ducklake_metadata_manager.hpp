@@ -40,6 +40,7 @@ class DuckLakeTableEntry;
 class DuckLakeTransaction;
 struct DuckLakeRetryConfig;
 struct DuckLakeMetadataProfile;
+struct DuckLakeReadHead;
 struct TransactionChangeInformation;
 class BoundAtClause;
 class SQLStatement;
@@ -544,16 +545,18 @@ public:
 	//! Pure SQL templates (use `{METADATA_CATALOG}` placeholder) — caller substitutes + executes.
 	//! Both used by the regular metadata-manager methods and by server-side commit, which runs the
 	//! SQL on a fresh Connection without going through the metadata-manager wrapper.
-	static string LatestSnapshotQuery();
+	static string LatestSnapshotQuery(const string &extra_columns = string());
 	//! With table ids only those tables' stats are read
 	static string GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids = {});
 	//! The filter that selects the head of the snapshots the predicate matches
 	static string HeadSnapshotFilter(const string &head_predicate);
 	//! The head of the snapshots the predicate selects with the catalog version and its branch
-	static string HeadSnapshotQuery(const string &head_predicate);
-	//! Pure parsers for the results of the above queries.
+	static string HeadSnapshotQuery(const string &head_predicate, const string &extra_columns = string());
+	//! Pure parsers for the results of the above queries. With commit times each row holds the one of its snapshot, and
+	//! a row without a schema version nothing else.
 	static unique_ptr<DuckLakeSnapshot> ParseSnapshot(QueryResult &result,
-	                                                  optional_ptr<string> catalog_version = nullptr);
+	                                                  optional_ptr<string> catalog_version = nullptr,
+	                                                  optional_ptr<map<idx_t, Value>> commit_times = nullptr);
 	static vector<DuckLakeGlobalStatsInfo> ParseGlobalTableStats(QueryResult &result);
 	//! Take the table sizes that stats rows lack from the live data files of the source
 	static void FillMissingTableSizes(vector<DuckLakeGlobalStatsInfo> &stats,
@@ -653,8 +656,10 @@ public:
 	//! The inserts of the given rows into the given table, in batches
 	static string InsertValuesIntoSql(const string &qualified_table_name, const vector<string> &values);
 	virtual identifier_set_t GetInlinedTableNames(TableIndex table_id);
+	//! The registered inlined data tables of a table in the chain of an attached branch
+	vector<DuckLakeInlinedTableInfo> GetRegisteredInlinedTables(TableIndex table_id);
 	//! The inlined data tables of a table at a snapshot: the tables that the catalog entry of the table holds, without
-	//! the tables that another attach dropped
+	//! the tables that another attach dropped. An attach of a branch gets the registered tables.
 	virtual vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(const DuckLakeTableEntry &table,
 	                                                              DuckLakeSnapshot snapshot);
 	//! The files scheduled before an ISO 8601 timestamp (all of them if it is empty) that nothing else refers to
@@ -891,6 +896,10 @@ public:
 	static SnapshotChangeInfo ParseSnapshotAndStatsAndChanges(QueryResult &result, SnapshotAndStats &current_snapshot,
 	                                                          const DuckLakeBranchChain &chain);
 	virtual unique_ptr<DuckLakeSnapshot> GetSnapshot();
+	//! The generation of the catalog that the last head read saw
+	idx_t HeadGeneration() const {
+		return head_generation;
+	}
 	//! Whether the metadata statements run on DuckDB itself, rather than through the scanner of another database
 	static bool IsDuckDBMetadataType(const string &metadata_type);
 	//! Throws when the newest expired snapshot a time travel by timestamp could see is its resolved snapshot or newer
@@ -1390,8 +1399,10 @@ protected:
 	enum class FileListType : uint8_t { SCAN, EXTENDED };
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
-	//! The query for the newest snapshot a chain reads
-	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const;
+	//! The query for the newest snapshot a chain reads. With the head known before it also reads the commit times of
+	//! the newest snapshot and of the ones around the known head.
+	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain,
+	                                      optional_ptr<const DuckLakeReadHead> known_head = nullptr) const;
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
 	//! The same for the snapshots of the attached branch
@@ -1581,6 +1592,7 @@ private:
 
 protected:
 	DuckLakeTransaction &transaction;
+	idx_t head_generation;
 	mutex paths_lock;
 	map<TableIndex, string> table_paths;
 	bool pending_cache_clear = false;

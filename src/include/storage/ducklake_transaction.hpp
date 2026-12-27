@@ -247,6 +247,8 @@ public:
 	//! Execute a statement on the metadata connection, logged with its query text like ExecuteRaw.
 	unique_ptr<QueryResult> ExecuteStatement(unique_ptr<SQLStatement> statement);
 	Connection &GetConnection();
+	//! When the metadata transaction read the state that it sees, its first query ends that read
+	DuckLakeReadTime StateReadTime();
 	//! Releases the metadata transaction until the next metadata access
 	void ReleaseMetadataTransaction();
 
@@ -257,6 +259,10 @@ public:
 	shared_ptr<DuckLakeSchemaCacheEntry> GetQuerySchemaCacheEntry(idx_t schema_version);
 
 	DuckLakeSnapshot GetSnapshot();
+	//! The generation of the kept catalog whose entries the transaction shares, else a number of its own
+	idx_t CatalogGeneration() const {
+		return catalog_generation;
+	}
 	//! Pins the snapshot that the transaction operates on
 	void SetSnapshot(DuckLakeSnapshot new_snapshot);
 	//! The snapshot written by the commit of this transaction, invalid if it did not write one
@@ -312,6 +318,8 @@ public:
 	set<DataFileIndex> GetCompactedFiles(TableIndex table_id) const;
 
 	MappingIndex AddNameMap(unique_ptr<DuckLakeNameMap> name_map);
+	//! Keeps committed name maps for the reads of this transaction alone
+	void AddReadNameMaps(vector<DuckLakeColumnMappingInfo> column_mappings);
 	shared_ptr<const DuckLakeNameMap> GetMappingById(MappingIndex mapping_id);
 	//! Queue a name map cache invalidation that should only be applied after this transaction commits.
 	void DeferNameMapCacheInvalidation(MappingIndex mapping_id);
@@ -645,6 +653,7 @@ private:
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;
 	mutex connection_lock;
 	bool metadata_transaction_released = false;
+	DuckLakeReadTime state_read_time;
 	unique_ptr<Connection> connection;
 	//! Reads at the head of the catalog, it holds no transaction between two statements
 	unique_ptr<Connection> head_connection;
@@ -679,6 +688,9 @@ private:
 	//! catalog is opened at a fixed snapshot
 	mutex snapshot_lock;
 	unique_ptr<DuckLakeSnapshot> snapshot;
+	atomic<idx_t> catalog_generation;
+	//! Whether the commit runs again, with a head of its own for each attempt
+	bool retries_commit = false;
 	//! The snapshot written by the commit of this transaction
 	DuckLakeSnapshot committed_snapshot;
 	idx_t local_catalog_id;
@@ -703,6 +715,8 @@ private:
 	mutable mutex name_map_lock;
 	//! New set of transaction-local name maps
 	DuckLakeNameMapSet new_name_maps;
+	//! Committed name maps that the DuckLake does not keep
+	DuckLakeNameMapSet read_name_maps;
 	//! Name maps deleted by direct metadata operations, applied to the catalog cache on commit
 	vector<MappingIndex> pending_name_map_cache_invalidations;
 	//! Previous values of config options set by this transaction, for rollback

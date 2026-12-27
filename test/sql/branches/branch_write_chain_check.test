@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_chain_check.test
-# description: a commit through a branch attach fails when the branch rows no longer give the attach its chain
+# description: a write through a branch attach fails when the branch rows no longer give the attach its chain
 # group: [branches]
 
 require ducklake
@@ -51,7 +51,7 @@ The branch "dev" that DuckLake "dev" is attached at was dropped
 statement error
 INSERT INTO feature.t VALUES (30)
 ----
-<REGEX>:.*transaction\.\nCorrupt DuckLake - branch 1 in the chain of branch 2 does not exist.*
+Corrupt DuckLake - branch 1 in the chain of branch 2 does not exist
 
 include test/template/branch_lake_state.test_template
 
@@ -90,13 +90,13 @@ include test/template/branch_lake_state.test_template
 statement error
 INSERT INTO dev.t VALUES (10)
 ----
-<REGEX>:.*transaction\.\nBranch "dev" was dropped or changed since it was attached: detach and attach it again.*
+Branch "dev" was dropped or changed since it was attached: detach and attach it again
 
 # the chain of feature caps main at another snapshot, its own row is what it was
 statement error
 INSERT INTO feature.t VALUES (30)
 ----
-<REGEX>:.*transaction\.\nBranch "feature" was dropped or changed since it was attached: detach and attach it again.*
+Branch "feature" was dropped or changed since it was attached: detach and attach it again
 
 include test/template/branch_lake_state.test_template
 
@@ -117,13 +117,13 @@ include test/template/branch_lake_state.test_template
 statement error
 INSERT INTO dev.t VALUES (10)
 ----
-<REGEX>:.*transaction\.\nBranch "dev" was dropped or changed since it was attached: detach and attach it again.*
+Branch "dev" was dropped or changed since it was attached: detach and attach it again
 
 # the chain of feature runs through another branch, its own row is what it was
 statement error
 INSERT INTO feature.t VALUES (30)
 ----
-<REGEX>:.*transaction\.\nBranch "feature" was dropped or changed since it was attached: detach and attach it again.*
+Branch "feature" was dropped or changed since it was attached: detach and attach it again
 
 include test/template/branch_lake_state.test_template
 
@@ -165,33 +165,6 @@ statement error
 INSERT INTO ahead.t VALUES (40)
 ----
 <REGEX>:.*\.\nCorrupt DuckLake - branch 4 forks at snapshot 9, which the branch it continues from does not hold.*
-
-include test/template/branch_lake_state.test_template
-
-query I
-SELECT count(DISTINCT (meta, files)) FROM (FROM lake_state ORDER BY rowid DESC LIMIT 2)
-----
-1
-
-# keyed is named like a key of a metadata table, which a catalog reports in the conflicts a commit retries
-statement ok
-INSERT INTO meta.ducklake_branch VALUES (7, 'ducklake_dev_pkey', 0, 3)
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS keyed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'ducklake_dev_pkey', DATA_INLINING_ROW_LIMIT 0)
-
-# its row changes, the text of the chain check names the branch
-statement ok
-UPDATE meta.ducklake_branch SET parent_branch_snapshot = 2 WHERE branch_id = 7
-
-include test/template/branch_lake_state.test_template
-
-# the commit fails for good at its first attempt, without the advice to raise the retry count
-statement error
-INSERT INTO keyed.t VALUES (70)
-----
-<REGEX>:.*\.\nBranch "ducklake_dev_pkey" was dropped or changed since it was attached: detach and attach it again.*
 
 include test/template/branch_lake_state.test_template
 
@@ -282,11 +255,20 @@ statement ok
 ALTER TABLE ruled_meta.renamed_branch RENAME TO ducklake_branch
 
 # what the check finds in the rows is final, no rule applies to the text that names the branch
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO nightly.t VALUES (1)
+
+statement ok
+INSERT INTO ruled_meta.ducklake_snapshot_changes (snapshot_id, branch_id) VALUES (2, 1)
+
 statement ok
 UPDATE ruled_meta.ducklake_branch SET parent_branch_snapshot = 0 WHERE branch_id = 1
 
-statement error
-INSERT INTO nightly.t VALUES (1)
+statement error con1
+COMMIT
 ----
 <REGEX>:.*transaction\.\nBranch "nightly" was dropped or changed since it was attached: detach and attach it again.*
 
@@ -297,6 +279,9 @@ SELECT (SELECT count(*) FROM ruled_meta.ducklake_snapshot WHERE branch_id = 1),
 0	0
 
 # the row is as it was, a transaction opens on the attach and then the row goes as a drop removes it
+statement ok
+DELETE FROM ruled_meta.ducklake_snapshot_changes WHERE branch_id = 1
+
 statement ok
 UPDATE ruled_meta.ducklake_branch SET parent_branch_snapshot = 1 WHERE branch_id = 1
 

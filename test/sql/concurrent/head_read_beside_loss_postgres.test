@@ -1,0 +1,195 @@
+# name: test/sql/concurrent/head_read_beside_loss_postgres.test
+# description: A head read of an older state that ends behind the loss of its commits does not keep what it loads for others
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+# with 1 newer commit both connections miss the head that dl read last, with 0 the older state still holds it, and both
+# states hold it where another DuckLake made and read the lost commit
+foreach newer,writer 1,dl 0,dl 0,other
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS head_beside_loss_{writer}_{newer} CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{writer}_{newer}',
+    METADATA_SCHEMA 'head_beside_loss_{writer}_{newer}')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE dl.scratch (i INTEGER)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_SCHEMA 'head_beside_loss_{writer}_{newer}', METADATA_CATALOG 'meta_other')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE head_beside_loss_{writer}_{newer}.reader_open')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE head_beside_loss_{writer}_{newer}.read_armed')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE head_beside_loss_{writer}_{newer}.read_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE head_beside_loss_{writer}_{newer}.read_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE PROCEDURE head_beside_loss_{writer}_{newer}.wait_for(name TEXT)
+LANGUAGE plpgsql AS $w$
+DECLARE
+    called BOOLEAN;
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        EXECUTE format(''SELECT is_called FROM head_beside_loss_{writer}_{newer}.%I'', name) INTO called;
+        IF called THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''% was never reached'', name;
+END $w$')
+
+# the first read of the snapshots behind read_armed waits in the server until it is released
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION head_beside_loss_{writer}_{newer}.hold_armed_read() RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+    IF (SELECT is_called FROM head_beside_loss_{writer}_{newer}.read_armed)
+       AND nextval(''head_beside_loss_{writer}_{newer}.read_began'') = 1 THEN
+        CALL head_beside_loss_{writer}_{newer}.wait_for(''read_released'');
+    END IF;
+    RETURN true;
+END $f$')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE head_beside_loss_{writer}_{newer}.ducklake_snapshot RENAME TO snapshot_rows')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW head_beside_loss_{writer}_{newer}.ducklake_snapshot AS
+    SELECT * FROM head_beside_loss_{writer}_{newer}.snapshot_rows WHERE head_beside_loss_{writer}_{newer}.hold_armed_read()')
+
+statement ok
+CALL postgres_execute('pg', 'DO $b$
+DECLARE
+    name TEXT;
+BEGIN
+    DROP SCHEMA IF EXISTS head_beside_loss_{writer}_{newer}_backup CASCADE;
+    CREATE SCHEMA head_beside_loss_{writer}_{newer}_backup;
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_beside_loss_{writer}_{newer}'' LOOP
+        EXECUTE format(''CREATE TABLE head_beside_loss_{writer}_{newer}_backup.%I AS TABLE head_beside_loss_{writer}_{newer}.%I'', name, name);
+    END LOOP;
+END $b$')
+
+# the catalog loses this commit and the newer one
+statement ok
+ALTER TABLE {writer}.t ADD COLUMN lost INTEGER
+
+concurrentloop threadid 0 2
+
+# the transaction reads the catalog as it stands here, without the head
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+FROM ducklake_branches('dl')
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('pg', 'SELECT nextval(''head_beside_loss_{writer}_{newer}.reader_open'')')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'CALL head_beside_loss_{writer}_{newer}.wait_for(''reader_open'')')
+
+onlyif threadid=1
+statement ok
+INSERT INTO {writer}.scratch FROM range({newer})
+
+onlyif threadid=1
+statement ok
+FROM ducklake_current_snapshot('{writer}')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $p$
+DECLARE
+    name TEXT;
+BEGIN
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_beside_loss_{writer}_{newer}_backup'' LOOP
+        EXECUTE format(''DELETE FROM head_beside_loss_{writer}_{newer}.%I'', name);
+        EXECUTE format(''INSERT INTO head_beside_loss_{writer}_{newer}.%I TABLE head_beside_loss_{writer}_{newer}_backup.%I'', name, name);
+    END LOOP;
+END $p$')
+
+# other commits take the ids of the lost ones
+onlyif threadid=1
+statement ok
+ALTER TABLE other.t ADD COLUMN k INTEGER
+
+onlyif threadid=1
+statement ok
+INSERT INTO other.scratch VALUES (1)
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT nextval(''head_beside_loss_{writer}_{newer}.read_armed'')')
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('pg', 'CALL head_beside_loss_{writer}_{newer}.wait_for(''read_armed'')')
+
+# this head read waits in the server while the other connection finds the head lost
+onlyif threadid=0
+query I
+SELECT string_agg(column_name, ' ') FROM duckdb_columns() WHERE database_name = 'dl' AND table_name = 't'
+----
+i lost
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'CALL head_beside_loss_{writer}_{newer}.wait_for(''read_began'')')
+
+onlyif threadid=1
+statement ok
+FROM ducklake_current_snapshot('dl')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT nextval(''head_beside_loss_{writer}_{newer}.read_released'')')
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+endloop
+
+query I
+SELECT string_agg(column_name, ' ') FROM duckdb_columns() WHERE database_name = 'dl' AND table_name = 't'
+----
+i k
+
+statement ok
+DETACH dl
+
+statement ok
+DETACH other
+
+endloop

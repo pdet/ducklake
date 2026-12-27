@@ -1,0 +1,115 @@
+# name: test/sql/branches/branch_attach_lost_branch.test
+# description: An attach at a branch that the catalog lost does not read the branch that took its name and its id
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+ATTACH ':memory:' AS backup
+
+foreach table ducklake_branch ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter
+
+statement ok
+CREATE TABLE backup.{table} AS FROM meta.{table}
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+FROM dev.t
+----
+1
+
+foreach table ducklake_branch ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter
+
+statement ok
+DELETE FROM meta.{table}
+
+statement ok
+INSERT INTO meta.{table} FROM backup.{table}
+
+endloop
+
+# the next dev continues from a later snapshot
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query III
+SELECT branch_id, branch_name, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev'
+----
+1	dev	2
+
+statement error
+FROM dev.t
+----
+Branch "dev" was dropped or changed since it was attached: detach and attach it again
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I
+FROM dev.t ORDER BY i
+----
+1
+2
+
+foreach table ducklake_branch ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter
+
+statement ok
+DELETE FROM meta.{table}
+
+statement ok
+INSERT INTO meta.{table} FROM backup.{table}
+
+endloop
+
+# this one continues from an earlier snapshot, main and the branch both have a snapshot 2 now
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS next (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO next.t VALUES (3)
+
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot WHERE snapshot_id = 2 ORDER BY branch_id
+----
+0	2
+1	2
+
+statement error
+FROM dev.t
+----
+Branch "dev" was dropped or changed since it was attached: detach and attach it again
+
+query I
+FROM next.t ORDER BY i
+----
+1
+3

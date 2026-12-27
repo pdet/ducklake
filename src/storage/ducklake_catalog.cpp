@@ -561,8 +561,10 @@ optional_ptr<CatalogEntry> DuckLakeCatalog::GetEntryById(DuckLakeTransaction &tr
 	return schema.GetEntryById(schema_id);
 }
 
-string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableIndex table_id) {
-	auto cached = GetObjectCacheInstance().Get<DuckLakeSchemaCacheEntry>(SchemaCacheKey(snapshot.schema_version));
+string DuckLakeCatalog::GetLoadedTableDataPath(const DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+                                               TableIndex table_id) {
+	auto cached = GetObjectCacheInstance().Get<DuckLakeSchemaCacheEntry>(
+	    SchemaCacheKey(transaction.CatalogGeneration(), snapshot.schema_version));
 	auto entry = cached ? cached->catalog_set.GetEntryById(table_id) : nullptr;
 	if (!entry || entry->type != CatalogType::TABLE_ENTRY) {
 		return string();
@@ -600,9 +602,14 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 		return query_entry;
 	}
 	auto &cache = GetObjectCacheInstance();
-	auto key = SchemaCacheKey(snapshot.schema_version);
+	auto key = SchemaCacheKey(transaction.CatalogGeneration(), snapshot.schema_version);
 	auto cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
 	if (!cached) {
+		if (!transaction.HasLatestSnapshot()) {
+			// the head decides who shares what is loaded from its state, a retried commit has not read it yet
+			transaction.GetNewestVisibleSnapshotId();
+			key = SchemaCacheKey(transaction.CatalogGeneration(), snapshot.schema_version);
+		}
 		// a caller that misses the version while it loads waits for that load, then looks again before it loads
 		SharedLoadGuard shared_load(*this, key);
 		cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
@@ -1110,15 +1117,7 @@ set<idx_t> DuckLakeCatalog::GetLoadedNameMapIds() {
 
 void DuckLakeCatalog::AddNameMaps(vector<DuckLakeColumnMappingInfo> column_mappings) {
 	lock_guard<mutex> guard(name_maps_lock);
-	AddNameMapsInternal(std::move(column_mappings));
-}
-
-void DuckLakeCatalog::AddNameMapsInternal(vector<DuckLakeColumnMappingInfo> column_mappings) {
-	for (auto &column_mapping : column_mappings) {
-		if (name_maps.name_maps.find(column_mapping.mapping_id) == name_maps.name_maps.end()) {
-			name_maps.Add(DuckLakeNameMap::FromColumnMapping(std::move(column_mapping)));
-		}
-	}
+	name_maps.AddMissing(std::move(column_mappings));
 }
 
 void DuckLakeCatalog::LoadNameMaps(DuckLakeTransaction &transaction) {
@@ -1135,9 +1134,17 @@ void DuckLakeCatalog::LoadNameMaps(DuckLakeTransaction &transaction) {
 	// The query runs without name_maps_lock: on a remote catalog it reads its blocks through the async pool, whose
 	// threads open files and wait for the lock in TryGetMappingById, so a query under the lock could never finish.
 	auto new_name_maps = transaction.GetMetadataManager().GetColumnMappings(start_from);
+	// a load also reads the maps of later commits, which the catalog can lose while it keeps this snapshot
+	new_name_maps.erase(std::remove_if(new_name_maps.begin(), new_name_maps.end(),
+	                                   [&](const DuckLakeColumnMappingInfo &column_mapping) {
+		                                   return column_mapping.mapping_id.index >= snapshot.next_file_id;
+	                                   }),
+	                    new_name_maps.end());
 	lock_guard<mutex> guard(name_maps_lock);
-	// a load also reads maps at or above the next file id of its snapshot, the next load fetches them again
-	AddNameMapsInternal(std::move(new_name_maps));
+	if (!ReadsKeptCatalog(transaction)) {
+		return;
+	}
+	name_maps.AddMissing(std::move(new_name_maps));
 	if (!loaded_name_map_index.IsValid() || snapshot.next_file_id > loaded_name_map_index.GetIndex()) {
 		loaded_name_map_index = snapshot.next_file_id;
 	}
@@ -1145,29 +1152,31 @@ void DuckLakeCatalog::LoadNameMaps(DuckLakeTransaction &transaction) {
 
 shared_ptr<const DuckLakeNameMap> DuckLakeCatalog::TryGetMappingById(DuckLakeTransaction &transaction,
                                                                      MappingIndex mapping_id) {
-	{
+	auto find_kept = [&]() -> shared_ptr<const DuckLakeNameMap> {
 		lock_guard<mutex> guard(name_maps_lock);
 		auto entry = name_maps.name_maps.find(mapping_id);
-		if (entry != name_maps.name_maps.end()) {
-			return entry->second;
-		}
+		return entry == name_maps.name_maps.end() || !ReadsKeptCatalog(transaction) ? nullptr : entry->second;
+	};
+	auto name_map = find_kept();
+	if (name_map) {
+		return name_map;
 	}
 	LoadNameMaps(transaction);
 	// try to fetch the name map again
-	lock_guard<mutex> guard(name_maps_lock);
-	auto entry = name_maps.name_maps.find(mapping_id);
-	if (entry != name_maps.name_maps.end()) {
-		return entry->second;
-	}
-	// still no success - return nullptr
-	return nullptr;
+	return find_kept();
 }
 
 MappingIndex DuckLakeCatalog::TryGetCompatibleNameMap(DuckLakeTransaction &transaction,
                                                       const DuckLakeNameMap &name_map) {
 	LoadNameMaps(transaction);
+	auto next_file_id = transaction.GetSnapshot().next_file_id;
 	lock_guard<mutex> guard(name_maps_lock);
-	return name_maps.TryGetCompatibleNameMap(name_map);
+	if (!ReadsKeptCatalog(transaction)) {
+		return MappingIndex();
+	}
+	auto mapping_id = name_maps.TryGetCompatibleNameMap(name_map);
+	// the map of a later commit can be lost before this transaction commits
+	return mapping_id.IsValid() && mapping_id.index < next_file_id ? mapping_id : MappingIndex();
 }
 
 unique_ptr<DuckLakeStats> DuckLakeCatalog::ConstructStatsMap(vector<DuckLakeGlobalStatsInfo> &global_stats,
@@ -1200,7 +1209,7 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
                                                               DuckLakeSnapshot snapshot, TableIndex table_id,
                                                               optional_ptr<const vector<TableIndex>> load_tables) {
 	auto &cache = GetObjectCacheInstance();
-	auto key = StatsCacheKey(snapshot.next_file_id, table_id);
+	auto key = StatsCacheKey(transaction.CatalogGeneration(), snapshot.next_file_id, table_id);
 	auto cached = cache.Get<DuckLakeTableStatsCacheEntry>(key);
 	if (cached && cached->schema_version == snapshot.schema_version) {
 		if (!cached->has_stats) {
@@ -1222,7 +1231,7 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 		requested_entry = LoadTableStats(transaction, snapshot, table_id, schema_entry->catalog_set, load_tables);
 	} else {
 		// a caller that misses the stats of the snapshot while they load waits for that load, then looks again
-		SharedLoadGuard shared_load(*this, StatsLoadKey(snapshot));
+		SharedLoadGuard shared_load(*this, StatsLoadKey(transaction.CatalogGeneration(), snapshot));
 		requested_entry = cache.Get<DuckLakeTableStatsCacheEntry>(key);
 		if (!requested_entry || requested_entry->schema_version != snapshot.schema_version) {
 			requested_entry = LoadTableStats(transaction, snapshot, table_id, schema_entry->catalog_set, nullptr);
@@ -1277,13 +1286,13 @@ DuckLakeCatalog::LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapsh
 		}
 		cache_entries_to_put.emplace_back(current_id, std::move(entry));
 	}
-	PutStatsCacheEntries(snapshot.next_file_id, std::move(cache_entries_to_put));
+	PutStatsCacheEntries(transaction.CatalogGeneration(), snapshot.next_file_id, std::move(cache_entries_to_put));
 	return requested_entry;
 }
 
 optional_idx DuckLakeCatalog::GetTableNetRowCount(DuckLakeTransaction &transaction, DuckLakeTableEntry &table) {
 	auto snapshot = transaction.GetSnapshot();
-	auto key = NetRowCountCacheKey(table.GetTableId());
+	auto key = NetRowCountCacheKey(transaction.CatalogGeneration(), table.GetTableId());
 	auto cached = GetObjectCacheInstance().Get<DuckLakeTableNetRowCountCacheEntry>(key);
 	if (cached && cached->snapshot_id == snapshot.snapshot_id) {
 		return cached->row_count;
@@ -1300,7 +1309,7 @@ optional_idx DuckLakeCatalog::GetTableNetRowCount(DuckLakeTransaction &transacti
 idx_t DuckLakeCatalog::GetTableRecordCount(DuckLakeTransaction &transaction, TableIndex table_id) {
 	auto snapshot = transaction.GetSnapshot();
 	auto &cache = GetObjectCacheInstance();
-	auto key = RecordCountCacheKey(snapshot.snapshot_id);
+	auto key = RecordCountCacheKey(transaction.CatalogGeneration(), snapshot.snapshot_id);
 	auto cached = cache.Get<DuckLakeTableRecordCountCacheEntry>(key);
 	if (!cached) {
 		auto record_counts = transaction.GetMetadataManager().GetTableRecordCounts(snapshot);
@@ -1677,7 +1686,8 @@ InlinedDeletionCacheResult DuckLakeCatalog::CheckInlinedDeletionTableCache(Table
 }
 
 shared_ptr<const unordered_set<string>>
-DuckLakeCatalog::GetInlinedDeletionTables(idx_t snapshot_id, const std::function<unordered_set<string>()> &list) {
+DuckLakeCatalog::GetInlinedDeletionTables(const DuckLakeTransaction &transaction, idx_t snapshot_id,
+                                          const std::function<unordered_set<string>()> &list) {
 	auto cached_listing = [&]() -> shared_ptr<const unordered_set<string>> {
 		lock_guard<mutex> guard(inlined_deletion_cache_lock);
 		auto entry = inlined_deletion_tables.find(snapshot_id);
@@ -1695,6 +1705,9 @@ DuckLakeCatalog::GetInlinedDeletionTables(idx_t snapshot_id, const std::function
 	}
 	tables = make_shared_ptr<const unordered_set<string>>(list());
 	lock_guard<mutex> guard(inlined_deletion_cache_lock);
+	if (!ReadsKeptCatalog(transaction)) {
+		return tables;
+	}
 	inlined_deletion_tables[snapshot_id] = tables;
 	// transactions at a few recent snapshots can read side by side, older listings are dropped
 	static constexpr idx_t MAX_LISTED_SNAPSHOTS = 8;
@@ -1704,8 +1717,12 @@ DuckLakeCatalog::GetInlinedDeletionTables(idx_t snapshot_id, const std::function
 	return tables;
 }
 
-void DuckLakeCatalog::CacheInlinedDeletionTableResult(TableIndex table_id, DuckLakeSnapshot snapshot, bool exists) {
+void DuckLakeCatalog::CacheInlinedDeletionTableResult(const DuckLakeTransaction &transaction, TableIndex table_id,
+                                                      DuckLakeSnapshot snapshot, bool exists) {
 	lock_guard<mutex> guard(inlined_deletion_cache_lock);
+	if (!ReadsKeptCatalog(transaction)) {
+		return;
+	}
 	if (exists) {
 		inlined_deletion_exists.insert(table_id.index);
 		inlined_deletion_not_exists.erase(table_id.index);
@@ -1726,7 +1743,9 @@ DuckLakeTableSchemaVersions DuckLakeCatalog::GetTableSchemaVersions(DuckLakeTran
 	}
 	auto schema_versions = transaction.GetMetadataManager().GetTableSchemaVersions(table_id, snapshot);
 	lock_guard<mutex> guard(schema_version_snapshot_lock);
-	table_schema_versions[table_id.index] = make_pair(snapshot.schema_version, schema_versions);
+	if (ReadsKeptCatalog(transaction)) {
+		table_schema_versions[table_id.index] = make_pair(snapshot.schema_version, schema_versions);
+	}
 	return schema_versions;
 }
 
@@ -1741,11 +1760,13 @@ bool DuckLakeCatalog::TryGetSchemaVersionRowSnapshot(TableIndex table_id, idx_t 
 	return true;
 }
 
-void DuckLakeCatalog::CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version,
-                                                    DuckLakeSnapshot snapshot) {
+void DuckLakeCatalog::CacheSchemaVersionRowSnapshot(const DuckLakeTransaction &transaction, TableIndex table_id,
+                                                    idx_t schema_version, DuckLakeSnapshot snapshot) {
 	lock_guard<mutex> guard(schema_version_snapshot_lock);
-	schema_version_row_snapshots[make_pair(table_id.index, schema_version)] =
-	    make_pair(snapshot.snapshot_id, snapshot.schema_version);
+	if (ReadsKeptCatalog(transaction)) {
+		schema_version_row_snapshots[make_pair(table_id.index, schema_version)] =
+		    make_pair(snapshot.snapshot_id, snapshot.schema_version);
+	}
 }
 
 bool DuckLakeCatalog::ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id) {
@@ -1809,32 +1830,33 @@ void DuckLakeCatalog::ForgetColumnsWithValues(const set<TableIndex> &table_ids) 
 	EraseColumnsOfTables(columns_with_values, table_ids);
 }
 
-string DuckLakeCatalog::StatsCacheKey(idx_t next_file_id, TableIndex table_id) const {
+string DuckLakeCatalog::StatsCacheKey(idx_t generation, idx_t next_file_id, TableIndex table_id) const {
 	// the instance id alone keeps the keys apart, and the stats do not depend on the name of the DuckLake
-	return StringUtil::Format("ducklake:%s:stats:%llu:table:%llu", instance_id, next_file_id, table_id.index);
+	return StringUtil::Format("ducklake:%s:%llu:stats:%llu:table:%llu", instance_id, generation, next_file_id,
+	                          table_id.index);
 }
 
-string DuckLakeCatalog::StatsLoadKey(const DuckLakeSnapshot &snapshot) const {
+string DuckLakeCatalog::StatsLoadKey(idx_t generation, const DuckLakeSnapshot &snapshot) const {
 	// only the readers of one snapshot share a load, a commit can change the stats and keep the next file id
-	return StringUtil::Format("ducklake:%s:stats:%llu:load:%llu:%llu:%llu", instance_id, snapshot.next_file_id,
-	                          snapshot.schema_version, snapshot.branch_id, snapshot.snapshot_id);
+	return StringUtil::Format("ducklake:%s:%llu:stats:%llu:load:%llu:%llu:%llu", instance_id, generation,
+	                          snapshot.next_file_id, snapshot.schema_version, snapshot.branch_id, snapshot.snapshot_id);
 }
 
-string DuckLakeCatalog::RecordCountCacheKey(idx_t snapshot_id) const {
-	return StringUtil::Format("ducklake:%s:record_counts:%llu", instance_id, snapshot_id);
+string DuckLakeCatalog::RecordCountCacheKey(idx_t generation, idx_t snapshot_id) const {
+	return StringUtil::Format("ducklake:%s:%llu:record_counts:%llu", instance_id, generation, snapshot_id);
 }
 
-string DuckLakeCatalog::NetRowCountCacheKey(TableIndex table_id) const {
-	return StringUtil::Format("ducklake:%s:net_row_count:table:%llu", instance_id, table_id.index);
+string DuckLakeCatalog::NetRowCountCacheKey(idx_t generation, TableIndex table_id) const {
+	return StringUtil::Format("ducklake:%s:%llu:net_row_count:table:%llu", instance_id, generation, table_id.index);
 }
 
-string DuckLakeCatalog::SchemaCacheKey(idx_t schema_version) const {
+string DuckLakeCatalog::SchemaCacheKey(idx_t generation, idx_t schema_version) const {
 	// a loaded schema holds the name of the DuckLake, its macros for one, so a new name loads it again
-	return StringUtil::Format("ducklake:%s:%s:schema:%llu", instance_id, GetName(), schema_version);
+	return StringUtil::Format("ducklake:%s:%llu:%s:schema:%llu", instance_id, generation, GetName(), schema_version);
 }
 
 void DuckLakeCatalog::InvalidateTableStatsCache(idx_t next_file_id, TableIndex table_id) {
-	GetObjectCacheInstance().Delete(StatsCacheKey(next_file_id, table_id));
+	GetObjectCacheInstance().Delete(StatsCacheKey(catalog_generation, next_file_id, table_id));
 }
 
 void DuckLakeCatalog::InvalidateTableStatsCaches(const unordered_set<idx_t> &next_file_ids) {
@@ -1846,7 +1868,7 @@ void DuckLakeCatalog::InvalidateTableStatsCaches(const unordered_set<idx_t> &nex
 			return false;
 		}
 		if (!entry.entry.expired()) {
-			cache.Delete(StatsCacheKey(entry.next_file_id, entry.table_id));
+			cache.Delete(StatsCacheKey(entry.generation, entry.next_file_id, entry.table_id));
 		}
 		return true;
 	};
@@ -1855,7 +1877,7 @@ void DuckLakeCatalog::InvalidateTableStatsCaches(const unordered_set<idx_t> &nex
 }
 
 void DuckLakeCatalog::InvalidateSchemaCache(idx_t schema_version) {
-	GetObjectCacheInstance().Delete(SchemaCacheKey(schema_version));
+	GetObjectCacheInstance().Delete(SchemaCacheKey(catalog_generation, schema_version));
 }
 
 void DuckLakeCatalog::InvalidateNameMapCache(MappingIndex mapping_id) {
@@ -1924,13 +1946,13 @@ void DuckLakeCatalog::TrackCacheEntry(const string &key, const shared_ptr<Object
 	cache_entries_prune_size = MaxValue<idx_t>(cache_entries_prune_size, cache_entries.size() * 2);
 }
 
-void DuckLakeCatalog::PutStatsCacheEntries(idx_t next_file_id,
+void DuckLakeCatalog::PutStatsCacheEntries(idx_t generation, idx_t next_file_id,
                                            vector<pair<TableIndex, shared_ptr<ObjectCacheEntry>>> entries) {
 	auto &cache = GetObjectCacheInstance();
 	lock_guard<mutex> guard(cache_entries_lock);
 	for (auto &entry : entries) {
-		stats_cache_entries.push_back(TrackedStatsEntry {next_file_id, entry.first, entry.second});
-		cache.Put(StatsCacheKey(next_file_id, entry.first), std::move(entry.second));
+		stats_cache_entries.push_back(TrackedStatsEntry {generation, next_file_id, entry.first, entry.second});
+		cache.Put(StatsCacheKey(generation, next_file_id, entry.first), std::move(entry.second));
 	}
 	if (stats_cache_entries.size() < stats_cache_entries_prune_size) {
 		return;
@@ -1944,6 +1966,68 @@ void DuckLakeCatalog::PutStatsCacheEntries(idx_t next_file_id,
 	stats_cache_entries_prune_size = MaxValue<idx_t>(stats_cache_entries_prune_size, stats_cache_entries.size() * 2);
 }
 
+DuckLakeReadHead DuckLakeCatalog::LastReadHead() const {
+	lock_guard<mutex> guard(last_read_head_lock);
+	return last_read_head;
+}
+
+bool DuckLakeReadHead::SharesCommit(const DuckLakeReadHead &other, idx_t shared_snapshot) const {
+	auto entry = commit_times.find(shared_snapshot);
+	auto other_entry = other.commit_times.find(shared_snapshot);
+	return entry != commit_times.end() && other_entry != other.commit_times.end() && !entry->second.IsNull() &&
+	       Value::NotDistinctFrom(entry->second, other_entry->second);
+}
+
+idx_t DuckLakeCatalog::SetLastReadHead(DuckLakeReadHead head) {
+	lock_guard<mutex> guard(last_read_head_lock);
+	auto &last_head = last_read_head;
+	if (head.read_time.end <= last_head.read_time.begin) {
+		// the last head is of a later state, what is read from this one is kept if that state knows its head
+		auto known_later = last_head.SharesCommit(head, head.snapshot_id.GetIndex());
+		return known_later ? catalog_generation.load() : head.read_time.end;
+	}
+	auto below_last = last_head.snapshot_id.IsValid() && head.snapshot_id.GetIndex() < last_head.snapshot_id.GetIndex();
+	// a state that was not read behind the last one can have an older head in the same catalog
+	auto overtaken = below_last && head.read_time.begin < last_head.read_time.end;
+	auto shared_snapshot = overtaken ? head.snapshot_id : last_head.snapshot_id;
+	if (!shared_snapshot.IsValid() || !last_head.SharesCommit(head, shared_snapshot.GetIndex())) {
+		// a catalog that was put back to a backup gives the ids of its lost snapshots to other commits
+		ForgetLoadedCatalog(head.read_time.end);
+	} else if (below_last) {
+		return catalog_generation;
+	}
+	last_head = std::move(head);
+	return catalog_generation;
+}
+
+bool DuckLakeCatalog::ReadsKeptCatalog(const DuckLakeTransaction &transaction) const {
+	return transaction.CatalogGeneration() == catalog_generation;
+}
+
+void DuckLakeCatalog::ForgetLoadedCatalog(idx_t new_generation) {
+	catalog_generation = new_generation;
+	EvictCacheEntries();
+	{
+		lock_guard<mutex> guard(name_maps_lock);
+		name_maps = DuckLakeNameMapSet();
+		loaded_name_map_index = optional_idx();
+	}
+	{
+		lock_guard<mutex> guard(inlined_deletion_cache_lock);
+		inlined_deletion_exists.clear();
+		inlined_deletion_not_exists.clear();
+		inlined_deletion_tables.clear();
+	}
+	{
+		lock_guard<mutex> guard(schema_version_snapshot_lock);
+		schema_version_row_snapshots.clear();
+		table_schema_versions.clear();
+	}
+	lock_guard<mutex> guard(columns_with_values_lock);
+	columns_with_values_snapshot = optional_idx();
+	columns_with_values.clear();
+}
+
 void DuckLakeCatalog::EvictCacheEntries() {
 	auto &cache = GetObjectCacheInstance();
 	lock_guard<mutex> guard(cache_entries_lock);
@@ -1954,7 +2038,7 @@ void DuckLakeCatalog::EvictCacheEntries() {
 	}
 	for (auto &entry : stats_cache_entries) {
 		if (!entry.entry.expired()) {
-			cache.Delete(StatsCacheKey(entry.next_file_id, entry.table_id));
+			cache.Delete(StatsCacheKey(entry.generation, entry.next_file_id, entry.table_id));
 		}
 	}
 	cache_entries.clear();

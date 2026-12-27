@@ -1,0 +1,134 @@
+# name: test/sql/metadata/attach_after_lost_snapshot_older_state.test
+# description: A transaction that still reads the lost catalog keeps nothing for those that read the one put back
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j INTEGER)
+
+statement ok
+COPY (SELECT 1 AS i, 10 AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet'
+
+statement ok
+COPY (SELECT 2 AS i, 20 AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_2.parquet'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'meta')
+
+statement ok
+ATTACH ':memory:' AS backup
+
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats ducklake_column_mapping ducklake_name_mapping
+
+statement ok
+CREATE TABLE backup.{table} AS FROM meta.{table}
+
+endloop
+
+# the attach knows the head that the catalog keeps
+statement ok
+FROM ducklake_current_snapshot('dl')
+
+# the commit that the catalog loses, con1 reads the metadata with it to its end
+statement ok
+CALL ducklake_add_data_files('other', 't', '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_branches('dl')
+
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats ducklake_column_mapping ducklake_name_mapping
+
+statement ok
+DELETE FROM meta.{table}
+
+statement ok
+INSERT INTO meta.{table} FROM backup.{table}
+
+endloop
+
+statement ok con2
+BEGIN
+
+statement ok con2
+FROM ducklake_current_snapshot('dl')
+
+query II con1
+FROM dl.t
+----
+1	10
+
+# the file takes no name map that only the lost catalog holds
+statement ok con2
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_2.parquet')
+
+statement ok con2
+COMMIT
+
+foreach name dl other
+
+query II
+FROM {name}.t
+----
+2	20
+
+endloop
+
+query II con1
+FROM dl.t
+----
+1	10
+
+statement ok con1
+COMMIT
+
+# an older state of the same catalog is served by what the attach keeps, and leaves it there
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_branches('dl')
+
+statement ok
+INSERT INTO other.t VALUES (3, 30)
+
+query II
+FROM dl.t ORDER BY i
+----
+2	20
+3	30
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II con1
+FROM dl.t
+----
+2	20
+
+query II
+FROM dl.t ORDER BY i
+----
+2	20
+3	30
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE query LIKE '%ducklake_column_visibility%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_chain_check_conflict_words.test
-# description: the chain check of a commit names its branch where the name of the branch is the conflict text of the id counter
+# description: the chain check of a commit names its branch where the name of the branch is a text that commits retry
 # group: [branches]
 
 require ducklake
@@ -32,20 +32,44 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS named (DATA_PATH '{DATA_PATH}/{BASE_T
     METADATA_CATALOG 'meta', BRANCH 'Transaction conflict - another commit moved the id counter',
     DATA_INLINING_ROW_LIMIT 0)
 
+# this one is named like a key of a metadata table, which a catalog reports in the conflicts a commit retries
 statement ok
-INSERT INTO named.t VALUES (70)
+CALL ducklake_create_branch('dl', 'ducklake_dev_pkey')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS keyed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'ducklake_dev_pkey', DATA_INLINING_ROW_LIMIT 0)
+
+foreach branch,id named,1 keyed,2
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO {branch}.t VALUES (71)
+
+# another commit takes the next snapshot of the branch, so the open one lists the branches in its second attempt
+statement ok
+INSERT INTO {branch}.t VALUES (70)
 
 query I
-SELECT list(i ORDER BY i) FROM named.t
+SELECT list(i ORDER BY i) FROM {branch}.t
 ----
 [1, 2, 70]
 
 # its row changes, the text of the chain check names the branch
 statement ok
-UPDATE meta.ducklake_branch SET parent_branch_snapshot = 2 WHERE branch_id = 1
+UPDATE meta.ducklake_branch SET parent_branch_snapshot = 2 WHERE branch_id = {id}
 
-# the commit fails for good at its first attempt with the text of the chain check
-statement error
-INSERT INTO named.t VALUES (71)
+# the commit fails for good with the text of the chain check, without the advice to raise the retry count
+statement error con1
+COMMIT
 ----
-<REGEX>:.*\.\nBranch "Transaction conflict - another commit moved the id counter" was dropped or changed since it was attached: detach and attach it again.*
+<REGEX>:.*transaction\.\nBranch "(Transaction conflict - another commit moved the id counter|ducklake_dev_pkey)" was dropped or changed since it was attached: detach and attach it again.*
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = {id}
+----
+1
+
+endloop

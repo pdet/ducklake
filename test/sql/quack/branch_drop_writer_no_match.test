@@ -415,30 +415,44 @@ SELECT (SELECT branch_listings FROM sent('late')), (SELECT branch_listings FROM 
 ----
 6	0
 
-# by hand the row of late forks one snapshot earlier, a head read finds its id and the chain is another
+statement ok con_early
+BEGIN
+
+query I con_early
+DELETE FROM late.t WHERE i = 99
+----
+0
+
+# by hand the row of late forks one snapshot earlier, a listing finds its id and the chain is another
 statement ok
 UPDATE meta.ducklake_branch SET parent_branch_snapshot = parent_branch_snapshot - 1 WHERE branch_name = 'late'
 
-# a read commits, a write statement in autocommit that stages nothing fails at its commit with the other text
-query I
+# a write that staged nothing fails at its commit with the other text
+statement error con_early
+COMMIT
+----
+<REGEX>:.*Failed to commit: Branch "late" was dropped or changed since it was attached: detach and attach it again\s*
+
+# a read and a write statement end with it at their head read
+statement error
 SELECT list(i ORDER BY i) FROM late.t
 ----
-[1, 2, 20]
+Branch "late" was dropped or changed since it was attached: detach and attach it again
 
 statement error
 DELETE FROM late.t WHERE i = 99
 ----
-<REGEX>:.*Failed to commit: Branch "late" was dropped or changed since it was attached: detach and attach it again\s*
+Branch "late" was dropped or changed since it was attached: detach and attach it again
 
 statement error
 INSERT INTO late.t SELECT i FROM late.t WHERE i = 99
 ----
-<REGEX>:.*Failed to commit: Branch "late" was dropped or changed since it was attached: detach and attach it again\s*
+Branch "late" was dropped or changed since it was attached: detach and attach it again
 
 statement error
 CREATE TABLE IF NOT EXISTS late.t (i INTEGER)
 ----
-<REGEX>:.*Failed to commit: Branch "late" was dropped or changed since it was attached: detach and attach it again\s*
+Branch "late" was dropped or changed since it was attached: detach and attach it again
 
 # with its row back the delete commits
 statement ok

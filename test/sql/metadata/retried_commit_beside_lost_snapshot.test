@@ -1,0 +1,84 @@
+# name: test/sql/metadata/retried_commit_beside_lost_snapshot.test
+# description: A commit that runs again on a catalog without the snapshot it began at keeps nothing for others
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.altered AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE dl.written AS SELECT unnest([1, 4]) AS i
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH ':memory:' AS backup
+
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_column_id_counter ducklake_table ducklake_table_visibility ducklake_column ducklake_column_visibility ducklake_schema_versions ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats
+
+statement ok
+CREATE TABLE backup.{table} AS FROM meta.{table}
+
+endloop
+
+# the catalog loses this commit, con1 writes behind it
+statement ok
+ALTER TABLE dl.altered ADD COLUMN lost INTEGER
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.written WHERE i = 4
+
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_column_id_counter ducklake_table ducklake_table_visibility ducklake_column ducklake_column_visibility ducklake_schema_versions ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats
+
+statement ok
+DELETE FROM meta.{table}
+
+statement ok
+INSERT INTO meta.{table} FROM backup.{table}
+
+endloop
+
+# the first of these commits takes the snapshot that con1 read, the second one the snapshot that con1 writes
+statement ok
+INSERT INTO other.altered VALUES (2)
+
+statement ok
+INSERT INTO other.altered VALUES (3)
+
+# the attach forgets what it keeps
+statement ok
+FROM ducklake_current_snapshot('dl')
+
+statement ok con1
+COMMIT
+
+# the schema version that con1 read comes again
+statement ok
+ALTER TABLE other.altered ADD COLUMN kept INTEGER DEFAULT 5
+
+query II
+SELECT i, kept FROM dl.altered ORDER BY i
+----
+1	5
+2	5
+3	5
+
+query I
+FROM dl.written
+----
+1

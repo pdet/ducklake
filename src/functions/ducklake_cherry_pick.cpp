@@ -483,7 +483,7 @@ static unique_ptr<LogicalOperator> ScanPickedChanges(ClientContext &context, Bin
 			mapping_ids.insert(file.mapping_id.index);
 		}
 	}
-	transaction.GetCatalog().AddNameMaps(transaction.GetMetadataManager().GetColumnMappings(mapping_ids));
+	transaction.AddReadNameMaps(transaction.GetMetadataManager().GetColumnMappings(mapping_ids));
 	bind_data->Cast<MultiFileBindData>().file_list = std::move(file_list);
 	vector<column_t> virtual_columns;
 	if (row_ids) {

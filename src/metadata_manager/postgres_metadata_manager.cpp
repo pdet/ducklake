@@ -652,9 +652,10 @@ SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE 
 	return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
 }
 
-string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const {
+string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain,
+                                                       optional_ptr<const DuckLakeReadHead> known_head) const {
 	// one statement of the server reads the head of the chain from one state at any isolation level
-	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery(chain);
+	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery(chain, known_head);
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	return PostgresQuery(remote_query);

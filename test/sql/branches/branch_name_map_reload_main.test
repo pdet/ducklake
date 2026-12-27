@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_name_map_reload_main.test
-# description: two loads of main fetch a name map of a branch at the file counter main recorded, the second skips it
+# description: two loads of main fetch a name map of a branch at the file counter main recorded, the second keeps it
 # group: [branches]
 
 require ducklake
@@ -95,10 +95,14 @@ INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, c
 statement ok
 COMMIT
 
+# the type of the name map of dev is made unreadable by hand, a load that converted its row would fail
+statement ok
+UPDATE meta.ducklake_column_mapping SET type = 'unreadable' WHERE mapping_id = 2
+
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# main adds its second file, its head still records 2 and its load fetches its own name map and the one of dev
+# main adds its second file, its head still records 2, so its load keeps its own name map and passes over the one of dev
 statement ok
 CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_main_2.parquet')
 
@@ -108,16 +112,12 @@ SELECT next_file_id FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot
 ----
 5
 
-# the type of the loaded name map of dev is made unreadable by hand, a load that converted its row again would fail
-statement ok
-UPDATE meta.ducklake_column_mapping SET type = 'unreadable' WHERE mapping_id = 2
-
-# main adds its third file, its load fetches the name map of dev again and skips it, the file names that name map
-statement ok
-CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_main_3.parquet', allow_missing => true)
-
 statement ok
 UPDATE meta.ducklake_column_mapping SET type = 'map_by_name' WHERE mapping_id = 2
+
+# main adds its third file, its load fetches the name map of dev again and keeps it, the file names that name map
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_main_3.parquet', allow_missing => true)
 
 statement ok
 CALL disable_logging()

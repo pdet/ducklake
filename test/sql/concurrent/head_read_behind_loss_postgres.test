@@ -1,0 +1,163 @@
+# name: test/sql/concurrent/head_read_behind_loss_postgres.test
+# description: A transaction behind the loss of commits is served nothing that another one loads of them meanwhile
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS head_behind_loss CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'head_behind_loss', METADATA_CATALOG 'meta_other', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE other.t AS SELECT 1 AS i
+
+statement ok
+ALTER TABLE other.t ADD COLUMN j INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO other.t VALUES (2, 20)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'head_behind_loss', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+FROM ducklake_current_snapshot('dl')
+
+foreach name reader_open read_armed read_began read_released
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE head_behind_loss.{name}')
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'CREATE PROCEDURE head_behind_loss.wait_for(name TEXT)
+LANGUAGE plpgsql AS $w$
+DECLARE
+    called BOOLEAN;
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        EXECUTE format(''SELECT is_called FROM head_behind_loss.%I'', name) INTO called;
+        IF called THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''% was never reached'', name;
+END $w$')
+
+# the first read of the snapshots behind read_armed waits in the server until it is released
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION head_behind_loss.hold_armed_read() RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+    IF (SELECT is_called FROM head_behind_loss.read_armed)
+       AND nextval(''head_behind_loss.read_began'') = 1 THEN
+        CALL head_behind_loss.wait_for(''read_released'');
+    END IF;
+    RETURN true;
+END $f$')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE head_behind_loss.ducklake_snapshot RENAME TO snapshot_rows')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW head_behind_loss.ducklake_snapshot AS
+    SELECT * FROM head_behind_loss.snapshot_rows WHERE head_behind_loss.hold_armed_read()')
+
+statement ok
+CALL postgres_execute('pg', 'DO $b$
+DECLARE
+    name TEXT;
+BEGIN
+    DROP SCHEMA IF EXISTS head_behind_loss_backup CASCADE;
+    CREATE SCHEMA head_behind_loss_backup;
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_behind_loss'' LOOP
+        EXECUTE format(''CREATE TABLE head_behind_loss_backup.%I AS TABLE head_behind_loss.%I'', name, name);
+    END LOOP;
+END $b$')
+
+# the catalog loses this flush, which drops the first inlined data table of t
+statement ok
+CALL ducklake_flush_inlined_data('other')
+
+concurrentloop threadid 0 2
+
+# the transaction reads the catalog with the flush, without the head
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+FROM ducklake_branches('dl')
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('pg', 'SELECT nextval(''head_behind_loss.reader_open'')')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'CALL head_behind_loss.wait_for(''reader_open'')')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $p$
+DECLARE
+    name TEXT;
+BEGIN
+    CREATE TABLE head_behind_loss.ducklake_inlined_data_1_1 (LIKE head_behind_loss_backup.ducklake_inlined_data_1_1);
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_behind_loss_backup'' LOOP
+        EXECUTE format(''DELETE FROM head_behind_loss.%I'', name);
+        EXECUTE format(''INSERT INTO head_behind_loss.%I TABLE head_behind_loss_backup.%I'', name, name);
+    END LOOP;
+END $p$')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT nextval(''head_behind_loss.read_armed'')')
+
+# the head read of this query waits in the server while the other connection reads the lost head and loads the table
+onlyif threadid=1
+query II
+FROM dl.t ORDER BY i
+----
+1	7
+2	20
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('pg', 'CALL head_behind_loss.wait_for(''read_began'')')
+
+onlyif threadid=0
+query II
+FROM dl.t ORDER BY i
+----
+1	7
+2	20
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('pg', 'SELECT nextval(''head_behind_loss.read_released'')')
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+endloop

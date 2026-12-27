@@ -121,7 +121,7 @@ ducklake_metadata
 ducklake_branch
 ducklake_branch
 ducklake_branch
-ducklake_metadata
+ducklake_snapshot
 ducklake_branch
 
 statement ok rest_db:rest_server_con

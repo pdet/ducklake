@@ -73,6 +73,8 @@ struct DuckLakeNameMapSet {
 	//! Try to find a compatible name map that already exists in the set
 	MappingIndex TryGetCompatibleNameMap(const DuckLakeNameMap &name_map);
 	void Add(unique_ptr<DuckLakeNameMap> name_map);
+	//! Adds the name maps whose ids the set does not hold
+	void AddMissing(vector<DuckLakeColumnMappingInfo> column_mappings);
 	void Remove(MappingIndex mapping_id);
 };
 

@@ -1,0 +1,241 @@
+# name: test/sql/metadata/attach_after_lost_snapshot_caches.test
+# description: An attach forgets the name maps, inlined deletion tables, schema versions and values of lost snapshots
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE dl.swapped (j INTEGER, i INTEGER)
+
+statement ok
+CREATE TABLE dl.files AS SELECT range AS i FROM range(20)
+
+statement ok
+CREATE TABLE dl.small AS SELECT range AS i FROM range(2)
+
+statement ok
+COPY (SELECT 1 AS i, 10 AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}.parquet'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the backup of the catalog, snapshot 4
+statement ok
+ATTACH ':memory:' AS backup
+
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_column_id_counter ducklake_table ducklake_table_visibility ducklake_column ducklake_column_visibility ducklake_schema_versions ducklake_inlined_data_tables ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats ducklake_column_mapping ducklake_name_mapping ducklake_inlined_data_4_4
+
+statement ok
+CREATE TABLE backup.{table} AS FROM meta.{table}
+
+endloop
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}.parquet')
+
+query II
+SELECT i, j FROM dl.t
+----
+1	10
+
+include test/template/catalog_put_back.test_template
+
+# the same file needs its lost name map again, no other commit came in between
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}.parquet')
+
+query II
+SELECT i, j FROM other.t
+----
+1	10
+
+query II
+SELECT i, j FROM dl.t
+----
+1	10
+
+include test/template/catalog_put_back.test_template
+
+# the id of a lost name map goes to a map of another table
+statement ok
+CALL ducklake_add_data_files('other', 'swapped', '{TEST_DIR}/{BASE_TEST_NAME}.parquet')
+
+query II
+SELECT i, j FROM dl.swapped
+----
+1	10
+
+include test/template/catalog_put_back.test_template
+
+# the inlined deletion table of a table is lost
+statement ok
+DELETE FROM dl.files WHERE i = 3
+
+query I
+SELECT count(*) FROM dl.files WHERE i < 5
+----
+4
+
+include test/template/catalog_put_back.test_template
+
+statement ok
+DROP TABLE meta.ducklake_inlined_delete_3
+
+query I
+SELECT count(*) FROM dl.files WHERE i < 5
+----
+5
+
+statement ok
+DELETE FROM dl.files WHERE i = 4
+
+query I
+SELECT count(*) FROM dl.files WHERE i < 5
+----
+4
+
+include test/template/catalog_put_back.test_template
+
+statement ok
+DROP TABLE meta.ducklake_inlined_delete_3
+
+# another commit makes it under the snapshot at which the attach found none
+statement ok
+INSERT INTO dl.small VALUES (5)
+
+query I
+SELECT count(*) FROM dl.files WHERE i < 5
+----
+5
+
+include test/template/catalog_put_back.test_template
+
+statement ok
+DELETE FROM other.files WHERE i = 3
+
+query I
+SELECT count(*) FROM dl.files WHERE i < 5
+----
+4
+
+include test/template/catalog_put_back.test_template
+
+statement ok
+DROP TABLE meta.ducklake_inlined_delete_3
+
+# the lost schema version left the table alone, the new one changed it
+statement ok
+CREATE TABLE dl.lost (i INTEGER)
+
+query I
+FROM dl.small ORDER BY i
+----
+0
+1
+
+include test/template/catalog_put_back.test_template
+
+statement ok
+ALTER TABLE other.small ADD COLUMN j INTEGER DEFAULT 5
+
+query II
+FROM dl.small ORDER BY i
+----
+0	5
+1	5
+
+include test/template/catalog_put_back.test_template
+
+# both schema versions changed the table, the new one at a later snapshot
+statement ok
+ALTER TABLE dl.small ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dl.small VALUES (2, 20)
+
+statement ok
+ALTER TABLE dl.small ADD COLUMN k INTEGER
+
+query III
+FROM dl.small ORDER BY i
+----
+0	NULL	NULL
+1	NULL	NULL
+2	20	NULL
+
+include test/template/catalog_put_back.test_template
+
+statement ok
+DROP TABLE meta.ducklake_inlined_data_4_5
+
+statement ok
+INSERT INTO other.small VALUES (2)
+
+statement ok
+ALTER TABLE other.small ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO other.small VALUES (3, 30)
+
+statement ok
+ALTER TABLE other.small ADD COLUMN k INTEGER
+
+query III
+FROM dl.small ORDER BY i
+----
+0	NULL	NULL
+1	NULL	NULL
+2	NULL	NULL
+3	30	NULL
+
+include test/template/catalog_put_back.test_template
+
+statement ok
+DROP TABLE meta.ducklake_inlined_data_4_5
+
+# the column of the lost table held values, that of the new one holds none
+statement ok
+CREATE TABLE dl.bounds AS SELECT unnest([100, NULL]) AS i
+
+statement ok
+UPDATE meta.ducklake_table_column_stats SET min_value = NULL, max_value = NULL WHERE table_id = 5
+
+statement ok
+INSERT INTO dl.bounds VALUES (50)
+
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 5
+----
+NULL	NULL
+
+include test/template/catalog_put_back.test_template
+
+statement ok
+DROP TABLE meta.ducklake_inlined_data_5_5
+
+statement ok
+CREATE TABLE other.bounds (i INTEGER)
+
+statement ok
+INSERT INTO other.bounds VALUES (NULL)
+
+statement ok
+INSERT INTO dl.bounds VALUES (7)
+
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 5
+----
+7	7

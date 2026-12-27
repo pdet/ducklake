@@ -1,0 +1,93 @@
+# name: test/sql/concurrent/head_read_read_committed_postgres.test
+# description: At READ COMMITTED a transaction that is open over the loss of commits is served nothing of them
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS head_read_committed CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'head_read_committed', METADATA_CATALOG 'meta_other', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE other.t AS SELECT 1 AS i
+
+statement ok
+ALTER TABLE other.t ADD COLUMN j INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO other.t VALUES (2, 20)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'head_read_committed',
+    META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL postgres_execute('pg', 'DO $b$
+DECLARE
+    name TEXT;
+BEGIN
+    DROP SCHEMA IF EXISTS head_read_committed_backup CASCADE;
+    CREATE SCHEMA head_read_committed_backup;
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_read_committed'' LOOP
+        EXECUTE format(''CREATE TABLE head_read_committed_backup.%I AS TABLE head_read_committed.%I'', name, name);
+    END LOOP;
+END $b$')
+
+# the attach knows the head that the catalog keeps, and has loaded no table yet
+statement ok
+FROM ducklake_current_snapshot('dl')
+
+# the transaction reads the metadata, but not the head
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_branches('dl')
+
+# the catalog loses this flush, the attach loads the table without the inlined data table that it drops
+statement ok
+CALL ducklake_flush_inlined_data('other')
+
+query II
+FROM dl.t ORDER BY i
+----
+1	7
+2	20
+
+statement ok
+CALL postgres_execute('pg', 'DO $p$
+DECLARE
+    name TEXT;
+BEGIN
+    CREATE TABLE head_read_committed.ducklake_inlined_data_1_1
+        (LIKE head_read_committed_backup.ducklake_inlined_data_1_1);
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_read_committed_backup'' LOOP
+        EXECUTE format(''DELETE FROM head_read_committed.%I'', name);
+        EXECUTE format(''INSERT INTO head_read_committed.%I TABLE head_read_committed_backup.%I'', name, name);
+    END LOOP;
+END $p$')
+
+query II con1
+FROM dl.t ORDER BY i
+----
+1	7
+2	20
+
+statement ok con1
+COMMIT

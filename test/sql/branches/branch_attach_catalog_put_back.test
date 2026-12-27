@@ -1,0 +1,83 @@
+# name: test/sql/branches/branch_attach_catalog_put_back.test
+# description: An attach at a branch forgets what it keeps once the catalog lost the snapshot of the branch it read last
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE dl.swapped (j INTEGER, i INTEGER)
+
+statement ok
+COPY (SELECT 1 AS i, 10 AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}.parquet'
+
+# dev continues from snapshot 2, main writes its own snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+foreach name dev other
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+endloop
+
+statement ok
+ATTACH ':memory:' AS backup
+
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats ducklake_column_mapping ducklake_name_mapping
+
+statement ok
+CREATE TABLE backup.{table} AS FROM meta.{table}
+
+endloop
+
+# the first snapshot of dev is 3 too
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{TEST_DIR}/{BASE_TEST_NAME}.parquet')
+
+query II
+SELECT i, j FROM dev.t
+----
+1	10
+
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats ducklake_column_mapping ducklake_name_mapping
+
+statement ok
+DELETE FROM meta.{table}
+
+statement ok
+INSERT INTO meta.{table} FROM backup.{table}
+
+endloop
+
+# another commit of dev takes the ids of the snapshot, the file and its name map
+statement ok
+CALL ducklake_add_data_files('other', 'swapped', '{TEST_DIR}/{BASE_TEST_NAME}.parquet')
+
+query II
+SELECT snapshot_id, branch_id FROM meta.ducklake_snapshot WHERE snapshot_id >= 3 ORDER BY ALL
+----
+3	0
+3	1
+
+query II
+SELECT i, j FROM dev.swapped
+----
+1	10
+
+query I
+SELECT count(*) FROM dev.t
+----
+0

@@ -1,0 +1,15 @@
+# name: test/template/lost_flush_put_back.test_template
+# description: Puts the metadata database meta back to its copy in backup, with the inlined data table that a flush dropped
+
+statement ok
+CREATE TABLE meta.ducklake_inlined_data_1_1 AS FROM backup.ducklake_inlined_data_1_1 LIMIT 0
+
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats ducklake_inlined_data_tables ducklake_inlined_data_1_1 ducklake_inlined_data_1_2
+
+statement ok
+DELETE FROM meta.{table}
+
+statement ok
+INSERT INTO meta.{table} FROM backup.{table}
+
+endloop

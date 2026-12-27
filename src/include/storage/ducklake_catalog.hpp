@@ -52,7 +52,7 @@ struct BoundCreateTableInfo;
 class ColumnList;
 class LogicalGet;
 
-//! Per-table stats cache entry, keyed by <next_file_id, table_id>.
+//! Per-table stats cache entry, keyed by <generation, next_file_id, table_id>.
 struct DuckLakeTableStatsCacheEntry : public ObjectCacheEntry {
 	static constexpr idx_t ESTIMATED_BYTES_PER_COLUMN_STATS = 256;
 
@@ -174,6 +174,21 @@ private:
 	transaction_t entries_query = MAXIMUM_QUERY_ID;
 	//! One entry per schema version, so that the catalog entries and the catalog version of a query are of one set
 	unordered_map<idx_t, shared_ptr<DuckLakeSchemaCacheEntry>> query_entries;
+};
+
+//! The head of the catalog that a transaction read
+struct DuckLakeReadHead {
+	//! A read of the head also reads the commit times of the snapshots that are this near to the head known before
+	static constexpr idx_t COMMIT_DISTANCE = 16;
+
+	optional_idx snapshot_id;
+	//! When the state that holds the head was read
+	DuckLakeReadTime read_time;
+	//! The commit times of the head and of the snapshots around the one known before
+	map<idx_t, Value> commit_times;
+
+	//! Whether the snapshot is the same commit in both catalogs, false where a commit time is not known
+	bool SharesCommit(const DuckLakeReadHead &other, idx_t shared_snapshot) const;
 };
 
 enum class InlinedDeletionCacheResult { EXISTS, DOES_NOT_EXIST, UNKNOWN };
@@ -341,7 +356,8 @@ public:
 		return GetSchemaForSnapshot(transaction, snapshot).GetEntryById(id);
 	}
 	//! The data path of a table at the snapshot if its schema is loaded, empty otherwise
-	string GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableIndex table_id);
+	string GetLoadedTableDataPath(const DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+	                              TableIndex table_id);
 	string GeneratePathFromName(const string &uuid, const string &name);
 
 	bool InMemory() override;
@@ -396,6 +412,23 @@ public:
 	}
 	bool SupportsSnapshotTags() const {
 		return ducklake_version >= DuckLakeVersion::V2_0_DEV1;
+	}
+	//! The newest head that a transaction read
+	DuckLakeReadHead LastReadHead() const;
+	//! Keeps the head unless a newer one is known, and forgets what was loaded when it is the head of another catalog.
+	//! Returns the generation of its catalog.
+	idx_t SetLastReadHead(DuckLakeReadHead head);
+	//! The end of the read that found the catalog whose contents this DuckLake keeps
+	idx_t CatalogGeneration() const {
+		return catalog_generation;
+	}
+	//! The time at which a read of a state of the catalog begins
+	idx_t BeginStateRead() const {
+		return state_clock;
+	}
+	//! The time at which such a read ends
+	idx_t EndStateRead() {
+		return ++state_clock;
 	}
 	//! Whether the snapshot tables are keyed by branch and snapshot, the layout of 2.0
 	bool SupportsBranching() const {
@@ -525,18 +558,21 @@ public:
 	//! Check if an inlined deletion table is known to exist or not exist for the given table and snapshot
 	InlinedDeletionCacheResult CheckInlinedDeletionTableCache(TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! Cache the result of an inlined deletion table existence check
-	void CacheInlinedDeletionTableResult(TableIndex table_id, DuckLakeSnapshot snapshot, bool exists);
-	//! The inlined deletion tables at the snapshot, list runs once per snapshot even for concurrent callers
+	void CacheInlinedDeletionTableResult(const DuckLakeTransaction &transaction, TableIndex table_id,
+	                                     DuckLakeSnapshot snapshot, bool exists);
+	//! The inlined deletion tables at the snapshot, list runs once per kept snapshot even for concurrent callers
 	shared_ptr<const unordered_set<string>>
-	GetInlinedDeletionTables(idx_t snapshot_id, const std::function<unordered_set<string>()> &list);
+	GetInlinedDeletionTables(const DuckLakeTransaction &transaction, idx_t snapshot_id,
+	                         const std::function<unordered_set<string>()> &list);
 
 	//! The schema versions of the table at the snapshot of the transaction
 	DuckLakeTableSchemaVersions GetTableSchemaVersions(DuckLakeTransaction &transaction, TableIndex table_id);
 	//! Look up the cached version row snapshot of a (table, schema version) pair, if it has been resolved before
 	bool TryGetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot &result);
 	//! Cache the version row snapshot of a committed (table, schema version) pair. Version rows are written once
-	//! with a new schema version and never updated, so the latest row at or below a committed version is permanent.
-	void CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot snapshot);
+	//! with a new schema version and never updated, so only ForgetLoadedCatalog drops an entry.
+	void CacheSchemaVersionRowSnapshot(const DuckLakeTransaction &transaction, TableIndex table_id,
+	                                   idx_t schema_version, DuckLakeSnapshot snapshot);
 	//! Whether a commit found values of the column at the snapshot, which then keeps its unknown table bounds
 	bool ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
 	void SetColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
@@ -571,14 +607,16 @@ private:
 	                                                        TableIndex table_id, DuckLakeCatalogSet &catalog_set,
 	                                                        optional_ptr<const vector<TableIndex>> load_tables);
 	void LoadNameMaps(DuckLakeTransaction &transaction);
-	//! Requires name_maps_lock
-	void AddNameMapsInternal(vector<DuckLakeColumnMappingInfo> column_mappings);
-	string StatsCacheKey(idx_t next_file_id, TableIndex table_id) const;
+	//! Drops what this DuckLake loaded from its catalog, the entries it loads again keep their oids
+	void ForgetLoadedCatalog(idx_t new_generation);
+	//! Whether the transaction reads the catalog that this DuckLake keeps, and not one that it forgot since
+	bool ReadsKeptCatalog(const DuckLakeTransaction &transaction) const;
+	string StatsCacheKey(idx_t generation, idx_t next_file_id, TableIndex table_id) const;
 	//! The key that a load of the stats of a whole snapshot runs under
-	string StatsLoadKey(const DuckLakeSnapshot &snapshot) const;
-	string RecordCountCacheKey(idx_t snapshot_id) const;
-	string NetRowCountCacheKey(TableIndex table_id) const;
-	string SchemaCacheKey(idx_t schema_version) const;
+	string StatsLoadKey(idx_t generation, const DuckLakeSnapshot &snapshot) const;
+	string RecordCountCacheKey(idx_t generation, idx_t snapshot_id) const;
+	string NetRowCountCacheKey(idx_t generation, TableIndex table_id) const;
+	string SchemaCacheKey(idx_t generation, idx_t schema_version) const;
 	ObjectCache &GetObjectCacheInstance();
 	//! A load in progress, which the callers that miss what it loads wait for
 	struct SharedLoad {
@@ -601,13 +639,15 @@ private:
 	};
 	//! A table stats entry this DuckLake put in the object cache, kept without its key as there is one per table
 	struct TrackedStatsEntry {
+		idx_t generation;
 		idx_t next_file_id;
 		TableIndex table_id;
 		weak_ptr<ObjectCacheEntry> entry;
 	};
 	//! Puts entries in the object cache and remembers them, under one lock so the entry kept is the one remembered
 	void PutCacheEntry(string key, shared_ptr<ObjectCacheEntry> entry);
-	void PutStatsCacheEntries(idx_t next_file_id, vector<pair<TableIndex, shared_ptr<ObjectCacheEntry>>> entries);
+	void PutStatsCacheEntries(idx_t generation, idx_t next_file_id,
+	                          vector<pair<TableIndex, shared_ptr<ObjectCacheEntry>>> entries);
 	//! Requires cache_entries_lock
 	void TrackCacheEntry(const string &key, const shared_ptr<ObjectCacheEntry> &entry);
 	//! Removes the entries of this DuckLake from the object cache, as their keys belong to this instance only
@@ -666,7 +706,7 @@ private:
 	atomic<bool> scoped_cache_clear {true};
 	//! Cache for inlined deletion table existence checks
 	mutex inlined_deletion_cache_lock;
-	//! Table IDs where the inlined deletion table is known to exist (permanent - never invalidated)
+	//! Table IDs where the inlined deletion table is known to exist, only ForgetLoadedCatalog drops them
 	unordered_set<idx_t> inlined_deletion_exists;
 	//! Table IDs where the inlined deletion table is known to NOT exist, with the snapshot_id at which we checked
 	//! Valid as long as current snapshot.snapshot_id <= cached snapshot_id
@@ -676,9 +716,15 @@ private:
 	//! Held while the inlined deletion tables are listed
 	mutex inlined_deletion_listing_lock;
 	//! Cache of (table_id, schema_version) -> (begin_snapshot, schema_version) of the latest version row at or below
-	//! it. Version rows are never updated, so entries are permanent (only committed rows are cached)
+	//! it. Version rows are never updated, so only ForgetLoadedCatalog drops one (only committed rows are cached)
 	mutex schema_version_snapshot_lock;
 	map<pair<idx_t, idx_t>, pair<idx_t, idx_t>> schema_version_row_snapshots;
+	//! The clock that orders the reads of the states of the catalog, each of them moves it on at its end
+	atomic<idx_t> state_clock {0};
+	mutable mutex last_read_head_lock;
+	DuckLakeReadHead last_read_head;
+	//! Set ahead of what is forgotten, so a load compares it under the lock of the member that it fills
+	atomic<idx_t> catalog_generation {0};
 	mutex columns_with_values_lock;
 	optional_idx columns_with_values_snapshot;
 	set<pair<idx_t, idx_t>> columns_with_values;

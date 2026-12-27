@@ -1,0 +1,199 @@
+# name: test/sql/metadata/attach_after_lost_snapshot_open_transaction.test
+# description: What an open transaction still loads of a catalog that its attach forgot is not kept for the next one
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.counted AS SELECT range AS i FROM range(11)
+
+statement ok
+CREATE TABLE dl.mapped (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE dl.swapped (j INTEGER, i INTEGER)
+
+statement ok
+CREATE TABLE dl.widened AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE dl.altered AS SELECT 1 AS i
+
+statement ok
+COPY (SELECT 1 AS i, 10 AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}.parquet'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE MACRO counted_size() AS TABLE
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'dl' AND table_name = 'counted'
+
+statement ok
+ATTACH ':memory:' AS backup
+
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_column_id_counter ducklake_table ducklake_table_visibility ducklake_column ducklake_column_visibility ducklake_schema_versions ducklake_inlined_data_tables ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats ducklake_column_mapping ducklake_name_mapping ducklake_inlined_data_4_4
+
+statement ok
+CREATE TABLE backup.{table} AS FROM meta.{table}
+
+endloop
+
+# the commits that the catalog loses
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dl', 'mapped', '{TEST_DIR}/{BASE_TEST_NAME}.parquet')
+
+statement ok
+ALTER TABLE dl.widened ADD COLUMN j INTEGER
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dl.widened VALUES (2, 20)
+
+statement ok
+INSERT INTO dl.counted SELECT range + 11 FROM range(11)
+
+statement ok
+ALTER TABLE dl.widened ADD COLUMN k INTEGER
+
+# con1 and con3 read the lost commits, the transaction of con2 begins here too and reads later
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_current_snapshot('dl')
+
+statement ok con3
+BEGIN
+
+statement ok con3
+FROM ducklake_current_snapshot('dl')
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_set_commit_message('dl', 'author', 'message')
+
+include test/template/catalog_put_back.test_template
+
+statement ok
+DROP TABLE meta.ducklake_inlined_data_4_6
+
+# the snapshot and the schema version of the lost head come again, the versions of the tables in between are others
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO other.counted SELECT range + 100 FROM range(33)
+
+statement ok
+DELETE FROM other.counted WHERE i = 3
+
+statement ok
+CALL ducklake_add_data_files('other', 'swapped', '{TEST_DIR}/{BASE_TEST_NAME}.parquet')
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE other.widened ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO other.widened VALUES (3, 30)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE other.widened ADD COLUMN k INTEGER
+
+statement ok
+ALTER TABLE other.altered ADD COLUMN k INTEGER DEFAULT 5
+
+statement ok
+COMMIT
+
+# the attach forgets what it keeps
+statement ok
+FROM ducklake_current_snapshot('dl')
+
+query I con1
+SELECT count(*) FROM dl.counted
+----
+22
+
+query I con1
+SELECT count(*) FROM dl.counted WHERE i > 50
+----
+0
+
+query I con1
+FROM counted_size()
+----
+22
+
+query I con1
+FROM dl.altered
+----
+1
+
+statement ok con1
+FROM dl.widened
+
+query II con1
+SELECT i, j FROM dl.mapped
+----
+1	10
+
+query I con2
+SELECT count(*) FROM dl.counted
+----
+43
+
+query I con2
+SELECT count(*) FROM dl.counted WHERE i > 50
+----
+33
+
+query I con2
+FROM counted_size()
+----
+44
+
+query II con2
+FROM dl.altered
+----
+1	5
+
+query III con2
+FROM dl.widened ORDER BY i
+----
+1	NULL	NULL
+3	30	NULL
+
+query II con2
+SELECT i, j FROM dl.swapped
+----
+1	10
+
+# the name maps kept now are those of the other commit
+query II con3
+SELECT i, j FROM dl.mapped
+----
+1	10

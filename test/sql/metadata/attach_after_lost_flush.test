@@ -1,0 +1,135 @@
+# name: test/sql/metadata/attach_after_lost_flush.test
+# description: An attach reads the inlined rows again that a lost flush had moved to files
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE other.t AS SELECT 1 AS i
+
+statement ok
+ALTER TABLE other.t ADD COLUMN j INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO other.t VALUES (2, 20)
+
+statement ok
+CREATE TABLE other.written (i INTEGER)
+
+statement ok
+ATTACH ':memory:' AS backup
+
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats ducklake_inlined_data_tables ducklake_inlined_data_1_1 ducklake_inlined_data_1_2
+
+statement ok
+CREATE TABLE backup.{table} AS FROM meta.{table}
+
+endloop
+
+# the second function fails, the transaction goes on behind the error
+statement ok con1
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+foreach first_read ducklake_branches('dl') ducklake_metadata_table('dl','no_table')
+
+# the attach knows the head that the catalog keeps, and has loaded no table yet
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+FROM ducklake_current_snapshot('dl')
+
+# the flush drops the first inlined data table of t, con1 reads the metadata with it to its end
+statement ok
+CALL ducklake_flush_inlined_data('other')
+
+statement ok con1
+BEGIN
+
+statement maybe con1
+FROM {first_read}
+----
+is not a table of the DuckLake metadata catalog
+
+include test/template/lost_flush_put_back.test_template
+
+statement ok con2
+BEGIN
+
+statement ok con2
+FROM ducklake_current_snapshot('dl')
+
+query II con1
+FROM dl.t ORDER BY i
+----
+1	7
+2	20
+
+query II con2
+FROM dl.t ORDER BY i
+----
+1	7
+2	20
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+statement ok
+DETACH dl
+
+endloop
+
+# an attach that loads the table behind the flush
+statement ok
+CALL ducklake_flush_inlined_data('other')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+FROM dl.t ORDER BY i
+----
+1	7
+2	20
+
+include test/template/lost_flush_put_back.test_template
+
+query II
+FROM dl.t ORDER BY i
+----
+1	7
+2	20
+
+# the flush overtakes the commit of con1, which runs again and loads the table behind it
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.written FROM range(11)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok con1
+COMMIT
+
+include test/template/lost_flush_put_back.test_template
+
+query II
+FROM dl.t ORDER BY i
+----
+1	7
+2	20

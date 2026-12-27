@@ -15,6 +15,13 @@ namespace duckdb {
 class Serializer;
 class Deserializer;
 
+//! The interval in which a state of the catalog was read, on the clock of the DuckLakeCatalog
+struct DuckLakeReadTime {
+	idx_t begin = 0;
+	//! No two reads end at the same time
+	idx_t end = 0;
+};
+
 struct DuckLakeSnapshot {
 	DuckLakeSnapshot(idx_t snapshot_id, idx_t schema_version, idx_t next_catalog_id, idx_t next_file_id)
 	    : snapshot_id(snapshot_id), schema_version(schema_version), next_catalog_id(next_catalog_id),

@@ -1,0 +1,150 @@
+# name: test/sql/concurrent/head_read_overtaken_postgres.test
+# description: A head read that another connection overtook does not hide a snapshot the catalog lost later
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS head_read_overtaken CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'head_read_overtaken')
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(11)
+
+statement ok
+CREATE TABLE dl.scratch (i INTEGER)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_SCHEMA 'head_read_overtaken', METADATA_CATALOG 'meta_other')
+
+query I
+SELECT count(*) FROM dl.t
+----
+11
+
+# the first read of the snapshots waits in the server until it is released
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE head_read_overtaken.read_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE head_read_overtaken.read_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION head_read_overtaken.hold_first_read() RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+    IF nextval(''head_read_overtaken.read_began'') = 1 THEN
+        FOR tick IN 1..1200 LOOP
+            IF (SELECT is_called FROM head_read_overtaken.read_released) THEN
+                RETURN true;
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END LOOP;
+        RAISE EXCEPTION ''the read was never released'';
+    END IF;
+    RETURN true;
+END $f$')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE head_read_overtaken.ducklake_snapshot RENAME TO snapshot_rows')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW head_read_overtaken.ducklake_snapshot AS
+    SELECT * FROM head_read_overtaken.snapshot_rows WHERE head_read_overtaken.hold_first_read()')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+concurrentloop threadid 0 2
+
+# this head read finds snapshot 2 and ends behind the last one of the other thread, which finds snapshot 4
+onlyif threadid=0
+query I
+SELECT count(*) FROM dl.scratch
+----
+0
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..600 LOOP
+        IF (SELECT is_called FROM head_read_overtaken.read_began) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''no read waited'';
+END $w$')
+
+onlyif threadid=1
+statement ok
+INSERT INTO dl.scratch VALUES (1)
+
+onlyif threadid=1
+query I
+SELECT count(*) FROM dl.t
+----
+11
+
+onlyif threadid=1
+statement ok
+INSERT INTO dl.scratch VALUES (2)
+
+onlyif threadid=1
+query I
+SELECT count(*) FROM dl.t
+----
+11
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $r$
+BEGIN
+    PERFORM nextval(''head_read_overtaken.read_released'');
+END $r$')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# both threads read one catalog, so the kept schema serves the late one too
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_column_visibility%'
+----
+0
+
+# the catalog loses snapshots 3 and 4, other commits take their ids
+statement ok
+CALL postgres_execute('pg', 'DELETE FROM head_read_overtaken.snapshot_rows WHERE snapshot_id > 2')
+
+statement ok
+CALL postgres_execute('pg', 'DELETE FROM head_read_overtaken.ducklake_snapshot_changes WHERE snapshot_id > 2')
+
+statement ok
+INSERT INTO other.t SELECT range + 600 FROM range(11)
+
+statement ok
+INSERT INTO other.scratch VALUES (3)
+
+query I
+SELECT count(*) FROM dl.t
+----
+22

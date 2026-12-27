@@ -69,7 +69,8 @@ public:
 	}
 
 protected:
-	string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const override;
+	string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain,
+	                              optional_ptr<const DuckLakeReadHead> known_head = nullptr) const override;
 	string SnapshotTimeSql() const override {
 		// the server's clock, as NOW() is the start of the metadata transaction
 		return "clock_timestamp()";

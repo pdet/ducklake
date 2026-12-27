@@ -1,0 +1,158 @@
+# name: test/sql/branches/branch_attach_lost_main_commit.test
+# description: An attach of a branch serves nothing of a commit of main that the catalog lost, nor the other way round
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE dl.renamed (i INTEGER, k INTEGER)
+
+statement ok
+CREATE TABLE dl.small AS FROM (VALUES (1), (2)) v(i)
+
+statement ok
+ALTER TABLE dl.small ADD COLUMN x INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO dl.small VALUES (3, 3)
+
+statement ok
+CREATE TABLE dl.swapped (j INTEGER, i INTEGER)
+
+statement ok
+COPY (SELECT 5 AS i, 6 AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_renamed.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 'renamed', '{TEST_DIR}/{BASE_TEST_NAME}_renamed.parquet')
+
+statement ok
+COPY (SELECT 1 AS i, 10 AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}.parquet'
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+foreach name dev dev_reader
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_reader (METADATA_CATALOG 'meta')
+
+statement ok
+ATTACH ':memory:' AS backup
+
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats ducklake_column_mapping ducklake_name_mapping ducklake_schema_versions ducklake_inlined_data_tables ducklake_inlined_data_4_4 ducklake_inlined_data_4_5
+
+statement ok
+CREATE TABLE backup.{table} AS FROM meta.{table}
+
+endloop
+
+# the flush moves the inlined rows to a file, which the branch reads too, and drops the first of their two tables
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query II
+FROM dev.small ORDER BY i
+----
+1	7
+2	7
+3	3
+
+statement ok
+CREATE TABLE meta.ducklake_inlined_data_4_4 AS FROM backup.ducklake_inlined_data_4_4 LIMIT 0
+
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats ducklake_column_mapping ducklake_name_mapping ducklake_schema_versions ducklake_inlined_data_tables ducklake_inlined_data_4_4 ducklake_inlined_data_4_5
+
+statement ok
+DELETE FROM meta.{table}
+
+statement ok
+INSERT INTO meta.{table} FROM backup.{table}
+
+endloop
+
+query II
+FROM dev.small ORDER BY i
+----
+1	7
+2	7
+3	3
+
+# the kept attach loses no commit, but it loads the name map of the lost one together with its own
+foreach lost,kept,table dl,dev_reader,t dev,dl_reader,u
+
+foreach copied ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats ducklake_column_mapping ducklake_name_mapping
+
+statement ok
+CREATE OR REPLACE TABLE backup.{copied} AS FROM meta.{copied}
+
+endloop
+
+statement ok
+CALL ducklake_add_data_files('{lost}', '{table}', '{TEST_DIR}/{BASE_TEST_NAME}.parquet')
+
+query II
+FROM {kept}.renamed
+----
+5	6
+
+foreach copied ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats ducklake_column_mapping ducklake_name_mapping
+
+statement ok
+DELETE FROM meta.{copied}
+
+statement ok
+INSERT INTO meta.{copied} FROM backup.{copied}
+
+endloop
+
+# the id of the lost name map goes to a map of another table
+statement ok
+CALL ducklake_add_data_files('{kept}', 'swapped', '{TEST_DIR}/{BASE_TEST_NAME}.parquet')
+
+query II
+SELECT i, j FROM {kept}.swapped
+----
+1	10
+
+# the next file does not take the name map that the catalog lost
+statement ok
+CALL ducklake_add_data_files('{kept}', '{table}', '{TEST_DIR}/{BASE_TEST_NAME}.parquet')
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS new_dl (METADATA_CATALOG 'meta')
+
+query II
+FROM new_dl.u
+----
+1	10
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS new_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+FROM new_dev.t
+----
+1	10

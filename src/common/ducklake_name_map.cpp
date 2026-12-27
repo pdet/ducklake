@@ -82,6 +82,14 @@ void DuckLakeNameMapSet::Add(unique_ptr<DuckLakeNameMap> mapping) {
 	name_map_compatibility_set.insert(ref);
 }
 
+void DuckLakeNameMapSet::AddMissing(vector<DuckLakeColumnMappingInfo> column_mappings) {
+	for (auto &column_mapping : column_mappings) {
+		if (name_maps.find(column_mapping.mapping_id) == name_maps.end()) {
+			Add(DuckLakeNameMap::FromColumnMapping(std::move(column_mapping)));
+		}
+	}
+}
+
 void DuckLakeNameMapSet::Remove(MappingIndex mapping_id) {
 	auto entry = name_maps.find(mapping_id);
 	if (entry == name_maps.end()) {

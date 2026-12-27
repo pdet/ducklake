@@ -1,0 +1,119 @@
+# name: test/sql/metadata/open_transaction_beside_expired_head.test
+# description: A transaction goes on while its attach forgets what it loaded, as another client expired the head it read last
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+foreach n 1 2 3
+
+statement ok
+COPY (SELECT {n} AS i, {n}0 AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_{n}.parquet'
+
+endloop
+
+statement ok
+CREATE TABLE dl.mapped (i INTEGER, j INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'mapped', '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet')
+
+statement ok
+CREATE TABLE dl.added (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE dl.counted AS SELECT range AS i FROM range(20)
+
+statement ok
+DELETE FROM dl.counted WHERE i = 3
+
+statement ok
+CREATE TABLE dl.altered AS SELECT 1 AS i
+
+statement ok
+ALTER TABLE dl.altered ADD COLUMN k INTEGER DEFAULT 5
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.altered
+----
+1
+
+# this commit brings a name map that the open transaction does not see
+statement ok
+CALL ducklake_add_data_files('dl', 'added', '{TEST_DIR}/{BASE_TEST_NAME}_2.parquet')
+
+query II
+FROM dl.added
+----
+2	20
+
+statement ok
+SET VARIABLE head = (SELECT id FROM dl.current_snapshot())
+
+statement ok
+INSERT INTO other.altered VALUES (2, 6)
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('other', versions => [getvariable('head')])
+----
+1
+
+# the head that this attach read last is gone, so it loads all again
+query II
+FROM dl.added
+----
+2	20
+
+# the open transaction reads its snapshot, and the file it adds gets a name map of its own
+statement ok con1
+CALL ducklake_add_data_files('dl', 'added', '{TEST_DIR}/{BASE_TEST_NAME}_3.parquet')
+
+query II con1
+FROM dl.added
+----
+3	30
+
+query II con1
+FROM dl.mapped
+----
+1	10
+
+query II con1
+FROM dl.altered
+----
+1	5
+
+query II con1
+SELECT count(*), sum(i)::BIGINT FROM dl.counted
+----
+19	187
+
+statement ok con1
+COMMIT
+
+query II
+FROM dl.added ORDER BY i
+----
+2	20
+3	30
+
+query II
+FROM dl.altered ORDER BY i
+----
+1	5
+2	6

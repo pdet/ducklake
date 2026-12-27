@@ -844,6 +844,7 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
                                          Context &context, MetaTransaction &meta_transaction)
     : Transaction(manager, context), ducklake_catalog(ducklake_catalog), db(context.GetDatabase()),
       name_at_start(ducklake_catalog.GetName()), extension_settings(DuckLakeUtil::GetExtensionSettings(context)),
+      catalog_generation(ducklake_catalog.CatalogGeneration()),
       local_catalog_id(DuckLakeConstants::TRANSACTION_LOCAL_ID_START), catalog_version(0) {
 	metadata_manager = DuckLakeMetadataManager::Create(*this);
 	schema_pins = make_uniq<DuckLakeSchemaPinState>();
@@ -1066,6 +1067,15 @@ void DuckLakeTransaction::BeginMetadataTransaction() {
 	connection->context->transaction.SetInvalidationPolicy(
 	    TransactionInvalidationPolicy::SYNTACTIC_ERRORS_DO_NOT_INVALIDATE);
 	metadata_transaction_released = false;
+	state_read_time = DuckLakeReadTime {ducklake_catalog.BeginStateRead(), 0};
+}
+
+DuckLakeReadTime DuckLakeTransaction::StateReadTime() {
+	lock_guard<mutex> lock(connection_lock);
+	if (state_read_time.end == 0) {
+		state_read_time.end = ducklake_catalog.EndStateRead();
+	}
+	return state_read_time;
 }
 
 void DuckLakeTransaction::ReleaseMetadataTransaction() {
@@ -1761,7 +1771,7 @@ void DuckLakeTransaction::DropEmptySupersededInlinedTablesClientSide() {
 
 void DuckLakeTransaction::RunPostCommitCleanup(const std::function<void()> &cleanup) {
 	try {
-		connection->BeginTransaction();
+		BeginMetadataTransaction();
 		// the catalog must still have the attached version
 		metadata_manager->GetSnapshot();
 		cleanup();
@@ -1990,8 +2000,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		option_lock_failed = false;
 		inlined_inserts.clear();
 		metadata_manager->ClearInlinedTableCaches();
-		connection->BeginTransaction();
+		BeginMetadataTransaction();
 		snapshot.reset();
+		retries_commit = true;
 	};
 	context.verify_retry = [&]() {
 		if (ExpiredSnapshotsInMetadataTransaction() && !ExpiresSnapshotsOnCommit()) {
@@ -2042,7 +2053,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	context.get_table_path = [&](TableIndex table_id) {
 		// a table keeps the path it was created with, the commit does not load the catalog for it
-		return ducklake_catalog.GetLoadedTableDataPath(transaction_snapshot, table_id);
+		return ducklake_catalog.GetLoadedTableDataPath(*this, transaction_snapshot, table_id);
 	};
 	context.column_holds_values = [&](TableIndex table_id, FieldIndex column_id, idx_t snapshot_id) {
 		auto cached_snapshot = ducklake_catalog.OlderColumnsWithValuesSnapshot(table_id, column_id, snapshot_id);
@@ -3298,6 +3309,8 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
 	auto &connection = GetConnection();
 	auto start = std::chrono::steady_clock::now();
 	auto result = connection.Query(query);
+	// the first query decides which state the metadata transaction reads
+	StateReadTime();
 	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
 	return std::move(result);
 }
@@ -3320,6 +3333,7 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteStatement(unique_ptr<SQLStat
 	auto query = statement->query;
 	auto start = std::chrono::steady_clock::now();
 	auto result = connection.Query(std::move(statement));
+	StateReadTime();
 	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
 	return std::move(result);
 }
@@ -3369,6 +3383,12 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 	if (!snapshot) {
 		// no snapshot loaded yet for this transaction - load it
 		snapshot = metadata_manager->GetSnapshot();
+		auto generation = metadata_manager->HeadGeneration();
+		if (retries_commit && generation != catalog_generation) {
+			// what the changes were made on can be forgotten by now, so nobody shares what the commit loads
+			generation = ducklake_catalog.EndStateRead();
+		}
+		catalog_generation = generation;
 	} else if (branch_checked_query != GetActiveQuery()) {
 		// a later statement checks the row of the attached branch once
 		VerifyAttachedBranchRow();
@@ -4168,17 +4188,32 @@ MappingIndex DuckLakeTransaction::AddNameMap(unique_ptr<DuckLakeNameMap> name_ma
 	return new_index;
 }
 
+void DuckLakeTransaction::AddReadNameMaps(vector<DuckLakeColumnMappingInfo> column_mappings) {
+	lock_guard<mutex> guard(name_map_lock);
+	read_name_maps.AddMissing(std::move(column_mappings));
+}
+
 shared_ptr<const DuckLakeNameMap> DuckLakeTransaction::GetMappingById(MappingIndex mapping_id) {
-	{
-		// search the transaction-local name maps
+	auto find_local = [&]() -> shared_ptr<const DuckLakeNameMap> {
 		lock_guard<mutex> guard(name_map_lock);
-		auto entry = new_name_maps.name_maps.find(mapping_id);
-		if (entry != new_name_maps.name_maps.end()) {
-			return entry->second;
+		for (auto maps : {&new_name_maps, &read_name_maps}) {
+			auto entry = maps->name_maps.find(mapping_id);
+			if (entry != maps->name_maps.end()) {
+				return entry->second;
+			}
 		}
+		return nullptr;
+	};
+	// search the transaction-local name maps
+	auto name_map = find_local();
+	if (!name_map) {
+		// search the catalog name maps
+		name_map = ducklake_catalog.TryGetMappingById(*this, mapping_id);
 	}
-	// search the catalog name maps
-	auto name_map = ducklake_catalog.TryGetMappingById(*this, mapping_id);
+	if (!name_map && !ducklake_catalog.IsREST()) {
+		AddReadNameMaps(metadata_manager->GetColumnMappings(set<idx_t> {mapping_id.index}));
+		name_map = find_local();
+	}
 	if (name_map) {
 		return name_map;
 	}
