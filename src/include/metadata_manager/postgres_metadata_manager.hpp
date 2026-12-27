@@ -63,6 +63,9 @@ public:
 	unique_ptr<QueryResult> AttachMetadata(const string &attach_query) override;
 
 	void ClearCache() override;
+	bool CachesMetadataTables() const override {
+		return true;
+	}
 	//! postgres_scanner looks up a table it has not cached
 	bool NewTablesRequireCacheClear() const override {
 		return false;

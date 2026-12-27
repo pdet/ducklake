@@ -1999,6 +1999,10 @@ idx_t DuckLakeCatalog::SetLastReadHead(DuckLakeMetadataManager &metadata_manager
 		ForgetLoadedCatalog(head.read_time.end);
 	} else if (below_last) {
 		return catalog_generation;
+	} else if (head.schema_version != last_head.schema_version && metadata_manager.CachesMetadataTables() &&
+	           SharesMetadataCatalog()) {
+		// the scanner keeps the tables that another attach of the metadata catalog read, also those that were lost
+		metadata_manager.ClearCache();
 	}
 	last_head = std::move(head);
 	return catalog_generation;

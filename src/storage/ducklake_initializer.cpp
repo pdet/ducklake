@@ -162,6 +162,10 @@ void DuckLakeInitializer::Initialize() {
 		// if the user specified a snapshot try to load it to trigger an error if it does not exist
 		transaction.GetSnapshot();
 	}
+	if (current_metadata_manager.CachesMetadataTables()) {
+		// later head reads compare with the head that the scanner loaded its definitions at
+		current_metadata_manager.TryGetSnapshot();
+	}
 }
 
 void DuckLakeInitializer::ResolveAttachedChain(DuckLakeMetadataManager &metadata_manager) {

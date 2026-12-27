@@ -183,6 +183,7 @@ struct DuckLakeReadHead {
 	static constexpr idx_t COMMIT_DISTANCE = 16;
 
 	optional_idx snapshot_id;
+	idx_t schema_version = 0;
 	//! When the state that holds the head was read
 	DuckLakeReadTime read_time;
 	//! The commit times of the head and of the snapshots around the one known before

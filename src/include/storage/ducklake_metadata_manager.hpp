@@ -352,6 +352,10 @@ public:
 
 	virtual void ClearCache() {
 	}
+	//! Whether the definitions of the metadata tables are kept from one transaction to the next
+	virtual bool CachesMetadataTables() const {
+		return false;
+	}
 	//! Whether a table that a commit creates is only found once the cache is cleared
 	virtual bool NewTablesRequireCacheClear() const {
 		return true;
@@ -896,6 +900,8 @@ public:
 	static SnapshotChangeInfo ParseSnapshotAndStatsAndChanges(QueryResult &result, SnapshotAndStats &current_snapshot,
 	                                                          const DuckLakeBranchChain &chain);
 	virtual unique_ptr<DuckLakeSnapshot> GetSnapshot();
+	//! Reads the head as well, no snapshot where the attached branch has none
+	unique_ptr<DuckLakeSnapshot> TryGetSnapshot();
 	//! The generation of the catalog that the last head read saw
 	idx_t HeadGeneration() const {
 		return head_generation;

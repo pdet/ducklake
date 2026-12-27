@@ -9598,17 +9598,25 @@ map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableI
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
+	auto snapshot = TryGetSnapshot();
+	if (!snapshot) {
+		throw InvalidInputException("No snapshot found in DuckLake");
+	}
+	return snapshot;
+}
+
+unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::TryGetSnapshot() {
 	auto &catalog = transaction.GetCatalog();
 	auto known_head = catalog.LastReadHead();
 	DuckLakeReadHead head;
 	head.read_time.begin = catalog.BeginStateRead();
 	auto result = Query(GetLatestSnapshotQuery(catalog.AttachedChain(), known_head));
 	head.read_time.end = catalog.EndStateRead();
+	result->ThrowIfError("Failed to query most recent snapshot for DuckLake: ");
 	if (!CommitsEachStatement() && !MetadataCatalogIsReadCommitted()) {
 		// every query of the metadata transaction reads the state of its first one
 		head.read_time = transaction.StateReadTime();
 	}
-	result->ThrowIfError("Failed to query most recent snapshot for DuckLake: ");
 	if (catalog.OnBranch()) {
 		// the branches are listed behind the head read, a row found now was there when the head was read
 		catalog.VerifyAttachedChain(LoadBranches());
@@ -9616,9 +9624,10 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	string catalog_version;
 	auto snapshot = ParseSnapshot(*result, &catalog_version, &head.commit_times);
 	if (!snapshot) {
-		throw InvalidInputException("No snapshot found in DuckLake");
+		return nullptr;
 	}
 	head.snapshot_id = snapshot->snapshot_id;
+	head.schema_version = snapshot->schema_version;
 	head_generation = catalog.SetLastReadHead(*this, std::move(head));
 	auto attached_version = DuckLakeVersionToString(transaction.GetCatalog().GetDuckLakeVersion());
 	if (!catalog_version.empty() && catalog_version != attached_version) {

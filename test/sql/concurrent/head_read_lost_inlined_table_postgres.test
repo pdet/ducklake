@@ -34,6 +34,19 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'head_read_types', METADATA_CATALOG 'meta',
     DATA_INLINING_ROW_LIMIT 10)
 
+# the scanner keeps the columns that one of these attaches reads for the other one too
+foreach attach shared shared_reader
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {attach} (METADATA_SCHEMA 'head_read_types', METADATA_CATALOG 'meta_shared')
+
+endloop
+
+query I
+FROM shared.t
+----
+1
+
 statement ok
 CALL postgres_execute('pg', 'DO $b$
 DECLARE
@@ -46,18 +59,26 @@ BEGIN
     END LOOP;
 END $b$')
 
-# the catalog loses this commit, both attaches read the inlined data table that it made
+# the catalog loses this commit, two attaches read the inlined data table that it made
 statement ok
 ALTER TABLE other.t ADD COLUMN j BIGINT
 
 statement ok
 INSERT INTO other.t VALUES (2, 20)
 
+foreach attach dl shared_reader
+
 query II
-FROM dl.t ORDER BY i
+FROM {attach}.t ORDER BY i
 ----
 1	NULL
 2	20
+
+endloop
+
+# this attach loads the columns of the tables and reads nothing before the catalog is put back
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS idle (METADATA_SCHEMA 'head_read_types', METADATA_CATALOG 'meta_idle')
 
 statement ok
 CALL postgres_execute('pg', 'DO $p$
@@ -82,11 +103,15 @@ ALTER TABLE other.t ADD COLUMN j DOUBLE
 statement ok
 INSERT INTO other.t VALUES (2, 2.5)
 
+foreach attach idle shared shared_reader dl
+
 query II
-FROM dl.t ORDER BY i
+FROM {attach}.t ORDER BY i
 ----
 1	NULL
 2	2.5
+
+endloop
 
 statement ok
 UPDATE dl.t SET j = j + 1
