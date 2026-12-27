@@ -388,13 +388,6 @@ unique_ptr<QueryResult> PostgresMetadataManager::LockSnapshots(bool short_wait) 
 	return Execute(DuckLakeSnapshot(), lock);
 }
 
-bool PostgresMetadataManager::IsLockTimeout(const ErrorData &error) const {
-	// the server can translate the text of an error, and an older postgres_scanner does not report the code
-	auto code = error.ExtraInfo().find("sqlstate");
-	return (code != error.ExtraInfo().end() && code->second == "55P03") ||
-	       StringUtil::Contains(error.RawMessage(), "canceling statement due to lock timeout");
-}
-
 void PostgresMetadataManager::GuardCommitBatch(string &begin_batch, string &verify_newest_snapshot) const {
 	DuckLakeMetadataManager::GuardCommitBatch(begin_batch, verify_newest_snapshot);
 	auto &attach_options = transaction.GetMetadataCatalog().GetAttached().GetAttachOptions();
@@ -416,6 +409,13 @@ void PostgresMetadataManager::LockForMigration() {
 	              "LOCK TABLE {METADATA_CATALOG}.ducklake_snapshot IN ACCESS EXCLUSIVE MODE;";
 	Execute(DuckLakeSnapshot(), lock)->ThrowIfError("Failed to lock the DuckLake for its migration: ");
 	fences_commits = true;
+}
+
+bool PostgresMetadataManager::IsLockTimeout(const ErrorData &error) const {
+	// the server can translate the text of an error, and an older postgres_scanner does not report the code
+	auto code = error.ExtraInfo().find("sqlstate");
+	return (code != error.ExtraInfo().end() && code->second == "55P03") ||
+	       StringUtil::Contains(error.RawMessage(), "canceling statement due to lock timeout");
 }
 
 unordered_set<string> PostgresMetadataManager::ListInlinedDeletionTables() {
