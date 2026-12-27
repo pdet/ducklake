@@ -49,8 +49,8 @@ static unique_ptr<FunctionData> SwitchBranchBind(ClientContext &context, TableFu
 		                      catalog.GetName(), catalog.MetadataDatabaseName());
 	}
 	if (catalog.IsREST()) {
-		throw BinderException("Cannot switch the branch of DuckLake %s, a REST server serves a branch under a prefix "
-		                      "of its own: attach it again with ATTACH OR REPLACE, the URL of that prefix and a BRANCH",
+		throw BinderException("Cannot switch the branch of DuckLake %s, it is attached to a REST server: attach it "
+		                      "again with ATTACH OR REPLACE, the URL of main and a BRANCH",
 		                      catalog.GetName());
 	}
 	if (catalog.CatalogSnapshot()) {

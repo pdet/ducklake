@@ -25,11 +25,11 @@ ATTACH OR REPLACE 'ducklake:rest:{rest_server}' AS c (BRANCH 'missing')
 ----
 No branch with the name "missing" exists
 
-# the call names no prefix, a client is refused before it asks its server
+# a client is refused before it asks its server
 statement error
 CALL ducklake_switch_branch('c', 'dev')
 ----
-Cannot switch the branch of DuckLake "c", a REST server serves a branch under a prefix of its own: attach it again with ATTACH OR REPLACE, the URL of that prefix and a BRANCH
+Cannot switch the branch of DuckLake "c", it is attached to a REST server: attach it again with ATTACH OR REPLACE, the URL of main and a BRANCH
 
 query II
 SELECT database_oid = getvariable('oid'), (SELECT list(i ORDER BY i) FROM c.t)
