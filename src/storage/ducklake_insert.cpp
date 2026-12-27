@@ -531,8 +531,8 @@ static void GeneratePartitionExpressions(ClientContext &context, DuckLakeCopyInp
 	}
 }
 
-unique_ptr<CopyInfo> DuckLakeInsert::GetParquetCopyInfo(const string &file_path, Value field_ids,
-                                                        const string &encryption_key) {
+unique_ptr<CopyInfo> DuckLakeInsert::GetParquetCopyInfo(const DuckLakeCatalog &catalog, const string &file_path,
+                                                        Value field_ids, const string &encryption_key) {
 	auto info = make_uniq<CopyInfo>();
 	info->file_path = file_path;
 	info->format = "parquet";
@@ -540,6 +540,8 @@ unique_ptr<CopyInfo> DuckLakeInsert::GetParquetCopyInfo(const string &file_path,
 	info->options["field_ids"].push_back(std::move(field_ids));
 	if (!encryption_key.empty()) {
 		info->options["encryption_config"].push_back(ParquetFileScanner::EncryptionConfig(encryption_key));
+		// DuckDB releases that read catalogs below version 2.0 cannot read encrypted Bloom filters
+		info->options["write_bloom_filter"].push_back(Value::BOOLEAN(catalog.SupportsBranching()));
 	}
 	return info;
 }
@@ -686,7 +688,8 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto file_name = DuckLakeUtil::JoinPath(fs, StringUtil::GetFilePath(data_file.path),
 	                                        "ducklake-" + transaction.GenerateUUID() + ".parquet");
-	auto info = GetParquetCopyInfo(file_name, Value::STRUCT(std::move(field_ids)), data_file.encryption_key);
+	auto info = GetParquetCopyInfo(transaction.GetCatalog(), file_name, Value::STRUCT(std::move(field_ids)),
+	                               data_file.encryption_key);
 	DuckLakeOptionScope scope(data_file.schema_id, data_file.table_id);
 	AddParquetOptions(transaction.GetCatalog(), scope, *info);
 
@@ -815,9 +818,9 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 DuckLakeCopyOptions DuckLakeInsert::GetCopyOptions(ClientContext &context, DuckLakeCopyInput &copy_input) {
 	auto &catalog = copy_input.catalog;
 	// generate the field ids to be written by the parquet writer
-	auto info =
-	    GetParquetCopyInfo(copy_input.data_path, WrittenFieldIds(*copy_input.field_data, copy_input.virtual_columns),
-	                       copy_input.encryption_key);
+	auto info = GetParquetCopyInfo(catalog, copy_input.data_path,
+	                               WrittenFieldIds(*copy_input.field_data, copy_input.virtual_columns),
+	                               copy_input.encryption_key);
 	DuckLakeOptionScope scope(copy_input.schema_id, copy_input.table_id, &copy_input.table_options);
 	AddParquetOptions(catalog, scope, *info);
 	string per_thread_output_str;

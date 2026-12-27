@@ -69,8 +69,8 @@ static DuckLakeDeleteFile WriteParquetDeleteFile(InputType &input) {
 		values.emplace_back(DuckLakeInsert::SNAPSHOT_ID_COLUMN,
 		                    Value::INTEGER(MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID));
 	}
-	auto info =
-	    DuckLakeInsert::GetParquetCopyInfo(delete_file_path, Value::STRUCT(std::move(values)), input.encryption_key);
+	auto info = DuckLakeInsert::GetParquetCopyInfo(input.transaction.GetCatalog(), delete_file_path,
+	                                               Value::STRUCT(std::move(values)), input.encryption_key);
 
 	// get the actual copy function and bind it
 	auto &copy_fun = DuckLakeFunctions::GetCopyFunction(context, "parquet");

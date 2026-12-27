@@ -130,8 +130,8 @@ public:
 	}
 
 	static DuckLakeColumnStats ParseColumnStats(const LogicalType &type, const vector<Value> &stats);
-	static unique_ptr<CopyInfo> GetParquetCopyInfo(const string &file_path, Value field_ids,
-	                                               const string &encryption_key);
+	static unique_ptr<CopyInfo> GetParquetCopyInfo(const DuckLakeCatalog &catalog, const string &file_path,
+	                                               Value field_ids, const string &encryption_key);
 	//! The options of the parquet writer that a catalog, a schema or a table sets
 	static void AddParquetOptions(const DuckLakeCatalog &catalog, const DuckLakeOptionScope &scope, CopyInfo &info);
 	//! The rows and the bytes of a row group that a catalog, a schema or a table sets

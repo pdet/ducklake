@@ -1,0 +1,58 @@
+# name: test/sql/encryption/encrypted_bloom_filters.test
+# description: Encrypted files hold Bloom filters only from catalog version 2.0 on
+# group: [encryption]
+
+require ducklake
+
+require parquet
+
+statement ok
+SET force_mbedtls_unsafe = 'true'
+
+foreach version 1.0 1.1 2.0-dev1
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS lake
+(ENCRYPTED, DUCKLAKE_VERSION '{version}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT i % 5 * 2 AS i FROM range(100) r(i)
+
+statement ok
+DELETE FROM lake.t WHERE i = 0
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+DELETE FROM lake.t WHERE i = 2
+
+# 3 lies between the values of the column, only a Bloom filter rules the row group out
+foreach file,column data_file,i delete_file,_ducklake_internal_snapshot_id
+
+statement ok
+SET VARIABLE file = (SELECT {file} FROM ducklake_list_files('lake', 't'))
+
+statement ok
+SET VARIABLE key = (SELECT {file}_encryption_key FROM ducklake_list_files('lake', 't'))
+
+skipif version=2.0-dev1
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM read_parquet(getvariable('file'),
+    encryption_config = {footer_key_value: getvariable('key')}) WHERE {column} = 3
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 1 / 1.*
+
+onlyif version=2.0-dev1
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM read_parquet(getvariable('file'),
+    encryption_config = {footer_key_value: getvariable('key')}) WHERE {column} = 3
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 1.*
+
+endloop
+
+statement ok
+DETACH lake
+
+endloop
