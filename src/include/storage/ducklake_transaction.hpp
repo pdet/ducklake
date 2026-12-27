@@ -661,6 +661,9 @@ private:
 	mutex commit_info_lock;
 	//! The ducklake_add_data_files calls of one statement read the next column id of a table in parallel
 	mutex next_column_id_lock;
+	//! How many changes of a table each connection planned
+	mutable mutex planned_changes_lock;
+	map<pair<connection_t, TableIndex>, idx_t> planned_changes;
 	//! The expiry criteria of this transaction, applied by its commit
 	vector<DuckLakeSnapshotFilter> expiry_filters;
 	//! The snapshots the statements of this transaction expired, and the latest snapshot the first expiry saw
@@ -692,9 +695,6 @@ private:
 	unique_ptr<DuckLakeSchemaPinState> schema_pins;
 	//! The query that checked the attached branch last, a later one checks it again
 	transaction_t branch_checked_query = MAXIMUM_QUERY_ID;
-	//! How many changes of a table each connection planned
-	mutable mutex planned_changes_lock;
-	map<pair<connection_t, TableIndex>, idx_t> planned_changes;
 	//! Per-transaction mutable change state (new/dropped/renamed entries, local file changes, flushed
 	//! inlined tables) and the Commit loop. Owns the data formerly held directly on the transaction.
 	unique_ptr<DuckLakeTransactionState> state;

@@ -76,10 +76,8 @@ protected:
 	OpenFileInfo GetFile(idx_t i) const override;
 
 private:
-	//! The list of the same scan with other filters
 	unique_ptr<DuckLakeMultiFileList> CopyWithFilters(unique_ptr<FilterPushdownInfo> filters) const;
 	void ApplyLocalChanges(DuckLakeTransaction &transaction) const;
-	//! Adds the changes, files and rows of the transaction to the committed files
 	void AddLocalEntries(DuckLakeTransaction &transaction) const;
 	void GetFilesForTable() const;
 	//! Read the committed files, and the committed inlined rows before them when each metadata query commits

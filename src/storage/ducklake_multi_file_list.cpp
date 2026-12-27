@@ -720,7 +720,7 @@ shared_ptr<DuckLakeInlinedData> DuckLakeMultiFileList::RefreshLocalData(ClientCo
 			            files.end());
 			AddLocalEntries(*transaction);
 		}
-		// a recursion starts its scan again for each iteration
+		// each iteration of a recursion starts the scan again and keeps these rows
 		reads_planned_change = false;
 	}
 	return transaction_local_data;
