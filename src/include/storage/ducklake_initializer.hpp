@@ -30,8 +30,9 @@ private:
 	//! Loads an existing DuckLake, retrying when another attach migrates it at the same time
 	void LoadExistingDuckLakeWithRetries(DuckLakeTransaction &transaction);
 	void AttachMetadata(DuckLakeTransaction &transaction);
-	//! Fails when the database that has the name of the metadata catalog cannot be the metadata database
-	void CheckMetadataCatalogName(DuckLakeTransaction &transaction);
+	//! Returns the oid of the database that has the name of the metadata catalog, fails when it cannot be the metadata
+	//! database
+	optional_idx CheckMetadataCatalogName(DuckLakeTransaction &transaction);
 	//! Whether this database, which has the name of the metadata catalog, can be the metadata database
 	bool IsMetadataDatabase(DuckLakeTransaction &transaction, AttachedDatabase &database);
 	void RestartMetadataTransaction(DuckLakeTransaction &transaction);
@@ -51,8 +52,6 @@ private:
 	bool migrating = false;
 	//! Whether creation or migration requires clearing the metadata cache.
 	bool metadata_cache_stale = false;
-	//! Whether the metadata database was attached before this attach
-	bool metadata_attached_before = false;
 };
 
 } // namespace duckdb

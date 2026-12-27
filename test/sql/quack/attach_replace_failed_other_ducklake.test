@@ -1,0 +1,46 @@
+# name: test/sql/quack/attach_replace_failed_other_ducklake.test
+# description: a DuckLake does not read or write the one of a Quack server that failed to replace it
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_server')
+
+statement ok
+CREATE TABLE other.t AS SELECT 'server' AS lake
+
+statement ok
+DETACH other
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_file',
+    METADATA_CATALOG 'dl_meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 'file' AS lake
+
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'dl_meta', SNAPSHOT_VERSION 1000)
+----
+No snapshot found at version 1000
+
+statement maybe
+DELETE FROM dl.t
+----
+does not exist
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other
+
+query I
+FROM other.t
+----
+server

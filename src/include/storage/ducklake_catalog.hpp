@@ -141,6 +141,8 @@ struct DuckLakeAttachedCatalogs : public ObjectCacheEntry {
 	vector<reference<DuckLakeCatalog>> catalogs;
 	//! The metadata databases that DuckLakes attached, for as long as one of them uses it
 	identifier_map_t<weak_ptr<AttachedDatabase>> metadata_databases;
+	//! Held by the name of a metadata database while a DuckLake attaches or detaches it
+	identifier_map_t<unique_ptr<std::recursive_mutex>> metadata_attach_locks;
 
 	static string ObjectType() {
 		return "ducklake_attached_catalogs";
@@ -247,8 +249,10 @@ public:
 	}
 	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
 	bool SharesMetadataCatalog();
-	//! Whether the metadata database is not attached yet or a DuckLake has attached it
-	bool AttachesMetadataDatabase();
+	//! Keeps the other DuckLakes with the metadata catalog from attaching or detaching the metadata database
+	unique_lock<std::recursive_mutex> LockMetadataAttach();
+	//! Whether a DuckLake attached the database, which has the name of the metadata database
+	bool AttachedByDuckLake(const AttachedDatabase &metadata_database);
 	//! Called with the metadata database that was attached for this DuckLake, which an undone attach detaches
 	void SetAttachedMetadata(AttachedDatabase &metadata_database);
 	bool IsInitialized() const {

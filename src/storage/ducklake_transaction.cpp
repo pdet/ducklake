@@ -3346,10 +3346,7 @@ void DuckLakeTransaction::ReportMetadataQuery(const string &query, std::chrono::
 }
 
 Catalog &DuckLakeTransaction::GetMetadataCatalog() {
-	auto &metadata_context = *GetConnection().context;
-	auto &db_manager = DatabaseManager::Get(metadata_context);
-	auto metadb = db_manager.GetDatabase(metadata_context, ducklake_catalog.MetadataDatabaseName());
-	return metadb->GetCatalog();
+	return Catalog::GetCatalog(*GetConnection().context, ducklake_catalog.MetadataDatabaseName());
 }
 
 Identifier DuckLakeTransaction::GetDefaultSchemaName() {

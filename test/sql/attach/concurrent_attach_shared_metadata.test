@@ -1,0 +1,55 @@
+# name: test/sql/attach/concurrent_attach_shared_metadata.test
+# description: connections attach, read and detach DuckLakes with one metadata catalog at the same time
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/concurrent_attach_shared_metadata',
+    METADATA_CATALOG 'dl_meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+DETACH dl
+
+concurrentloop threadid 0 4
+
+loop round 0 10
+
+# one of the connections fails to attach its DuckLake
+onlyif threadid=0
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl{threadid} (METADATA_CATALOG 'dl_meta', SNAPSHOT_VERSION 1000)
+----
+No snapshot found at version 1000
+
+skipif threadid=0
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl{threadid} (METADATA_CATALOG 'dl_meta')
+
+skipif threadid=0
+query I
+FROM dl{threadid}.t
+----
+42
+
+skipif threadid=0
+statement ok
+DETACH dl{threadid}
+
+endloop
+
+endloop
+
+statement error
+DETACH dl_meta
+----
+database not found

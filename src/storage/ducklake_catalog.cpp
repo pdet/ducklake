@@ -1417,6 +1417,7 @@ optional_ptr<BoundAtClause> DuckLakeCatalog::CatalogSnapshot() const {
 
 void DuckLakeCatalog::OnDetach(ClientContext &context) {
 	EvictCacheEntries();
+	auto attach_lock = LockMetadataAttach();
 	// the metadata database stays attached while another DuckLake uses it
 	if (!UnregisterCatalog(false) || !OwnsMetadataDatabase()) {
 		return;
@@ -2044,14 +2045,27 @@ bool DuckLakeCatalog::SharesMetadataCatalog() {
 	return false;
 }
 
-bool DuckLakeCatalog::AttachesMetadataDatabase() {
-	auto metadata_database = DatabaseManager::Get(GetDatabase()).GetDatabase(MetadataDatabaseName());
-	if (!metadata_database) {
-		return true;
+unique_lock<std::recursive_mutex> DuckLakeCatalog::LockMetadataAttach() {
+	if (!attached_catalogs) {
+		return unique_lock<std::recursive_mutex>();
 	}
+	optional_ptr<std::recursive_mutex> attach_lock;
+	{
+		lock_guard<mutex> guard(attached_catalogs->lock);
+		auto &entry = attached_catalogs->metadata_attach_locks[MetadataDatabaseName()];
+		if (!entry) {
+			entry = make_uniq<std::recursive_mutex>();
+		}
+		attach_lock = entry.get();
+	}
+	// waits without the registry lock, an attach can take as long as its server needs
+	return unique_lock<std::recursive_mutex>(*attach_lock);
+}
+
+bool DuckLakeCatalog::AttachedByDuckLake(const AttachedDatabase &metadata_database) {
 	lock_guard<mutex> guard(attached_catalogs->lock);
 	auto entry = attached_catalogs->metadata_databases.find(MetadataDatabaseName());
-	return entry != attached_catalogs->metadata_databases.end() && entry->second.lock() == metadata_database;
+	return entry != attached_catalogs->metadata_databases.end() && entry->second.lock().get() == &metadata_database;
 }
 
 void DuckLakeCatalog::SetAttachedMetadata(AttachedDatabase &metadata_database) {
@@ -2063,26 +2077,30 @@ bool DuckLakeCatalog::UnregisterCatalog(bool undo_attach) {
 	if (!attached_catalogs) {
 		return true;
 	}
+	auto attach_lock = LockMetadataAttach();
 	// released after the registry lock, the last reference closes the database
 	shared_ptr<AttachedDatabase> metadata_database;
 	lock_guard<mutex> guard(attached_catalogs->lock);
 	auto &catalogs = attached_catalogs->catalogs;
+	bool registered = false;
 	bool metadata_catalog_unused = true;
 	for (idx_t i = catalogs.size(); i > 0; i--) {
 		auto &other = catalogs[i - 1].get();
 		if (&other == this) {
 			catalogs.erase_at(i - 1);
+			registered = true;
 		} else if (other.OwnsMetadataDatabase() && other.MetadataDatabaseName() == MetadataDatabaseName()) {
-			metadata_catalog_unused = false;
+			// a DuckLake that this one could not replace does not use the metadata database of this one
+			bool same_database = other.MetadataType() == MetadataType() && other.MetadataPath() == MetadataPath();
+			metadata_catalog_unused = metadata_catalog_unused && undo_attach && !same_database;
 		}
 	}
 	auto &metadata_databases = attached_catalogs->metadata_databases;
 	auto entry = metadata_databases.find(MetadataDatabaseName());
-	if (!metadata_catalog_unused || entry == metadata_databases.end()) {
+	if (!registered || !metadata_catalog_unused || entry == metadata_databases.end()) {
 		return metadata_catalog_unused;
 	}
 	if (undo_attach) {
-		// a rollback of the metadata transaction has detached it already, unless the attach was committed there
 		metadata_database = AttachedDatabase::TryGetReference(entry->second);
 		auto &db_manager = DatabaseManager::Get(GetDatabase());
 		if (metadata_database && db_manager.DetachInternal(MetadataDatabaseName(), metadata_database.get())) {
