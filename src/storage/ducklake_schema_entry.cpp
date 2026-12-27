@@ -76,7 +76,7 @@ unique_ptr<CreateInfo> DuckLakeSchemaEntry::GetInfo() const {
 }
 
 bool DuckLakeSchemaEntry::HandleCreateConflict(CatalogTransaction transaction, CatalogType catalog_type,
-                                               const Identifier &entry_name, CreateInfo &info) {
+                                               const Identifier &entry_name, CreateInfo &info, bool drop_replaced) {
 	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
 	if (duck_transaction.IsDeleted(*this) ||
 	    (schema_id.IsTransactionLocal() && !duck_transaction.GetLocalEntryById(schema_id))) {
@@ -102,6 +102,9 @@ bool DuckLakeSchemaEntry::HandleCreateConflict(CatalogTransaction transaction, C
 			throw CatalogException("Existing object %s is of type %s, trying to replace with type %s", entry_name,
 			                       CatalogTypeToString(existing_entry->type), CatalogTypeToString(catalog_type));
 		}
+		if (!drop_replaced) {
+			break;
+		}
 		// try to drop the entry prior to creating
 		DropInfo info;
 		info.type = catalog_type;
@@ -122,21 +125,8 @@ DuckLakeSchemaEntry::CreateTableExtended(CatalogTransaction transaction, BoundCr
                                          map<string, string> prebuilt_table_options, vector<Value> initial_defaults) {
 	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
 	auto &base_info = info.Base();
-	case_insensitive_map_t<unique_ptr<ParsedExpression>> option_values;
-	if (transaction.GetContext().transaction.IsInSharedTransaction() && prebuilt_table_options.empty() &&
-	    !base_info.options.empty()) {
-		// an option can bind a view whose query flushes another DuckLake, so it is evaluated ahead of the locks
-		if (base_info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT &&
-		    !HandleCreateConflict(transaction, CatalogType::TABLE_ENTRY, base_info.GetTableName(), base_info)) {
-			return nullptr;
-		}
-		option_values = DuckLakeTableEntry::EvaluateTableOptions(transaction.GetContext(), base_info.options);
-	}
-	auto change_guard = duck_transaction.LockChanges(transaction.GetContext());
-	// a lookup finds the replaced or the new entry
-	auto entries_guard = duck_transaction.LockEntries();
 	// check if we have an existing entry with this name
-	if (!HandleCreateConflict(transaction, CatalogType::TABLE_ENTRY, base_info.GetTableName(), base_info)) {
+	if (!HandleCreateConflict(transaction, CatalogType::TABLE_ENTRY, base_info.GetTableName(), base_info, false)) {
 		return nullptr;
 	}
 	//! get a local table-id
@@ -166,13 +156,19 @@ DuckLakeSchemaEntry::CreateTableExtended(CatalogTransaction transaction, BoundCr
 	if (!prebuilt_table_options.empty()) {
 		table_entry->SetTableOptions(std::move(prebuilt_table_options));
 	} else if (!base_info.options.empty()) {
-		auto &options = option_values.empty() ? base_info.options : option_values;
 		table_entry->SetTableOptions(DuckLakeTableEntry::ParseTableOptions(
-		    transaction.GetContext(), catalog.Cast<DuckLakeCatalog>(), options, table_entry->GetColumns(),
+		    transaction.GetContext(), catalog.Cast<DuckLakeCatalog>(), base_info.options, table_entry->GetColumns(),
 		    table_entry->GetFieldData(), table_entry->GetPartitionData().get(), base_info.GetTableName()));
 	}
 	DuckLakeUtil::ValidateNoInlinedSystemColumns(catalog.Cast<DuckLakeCatalog>(), transaction.GetContext(), schema_id,
 	                                             table_entry->GetColumns(), &table_entry->GetTableOptions());
+	// taken behind the table options, which can bind a view whose query flushes another DuckLake
+	auto change_guard = duck_transaction.LockChanges(transaction.GetContext());
+	// a lookup finds the replaced or the new entry
+	auto entries_guard = duck_transaction.LockEntries();
+	if (!HandleCreateConflict(transaction, CatalogType::TABLE_ENTRY, base_info.GetTableName(), base_info)) {
+		return nullptr;
+	}
 	duck_transaction.GetMetadataManager().OnCreateTable(*this, base_info, *table_entry);
 	auto result = table_entry.get();
 	duck_transaction.CreateEntry(std::move(table_entry));
@@ -399,21 +395,17 @@ namespace {
 constexpr const char *NOT_A_TABLE_MESSAGE = "Cannot use ALTER TABLE on entry %s - it is not a table";
 constexpr const char *NOT_A_VIEW_MESSAGE = "Cannot use ALTER VIEW on entry %s - it is not a view";
 
-//! Whether the alter comments on a column of a view that is not bound
-bool NeedsBinding(optional_ptr<CatalogEntry> entry, const AlterInfo &info) {
-	return info.type == AlterType::SET_COLUMN_COMMENT && entry && entry->type == CatalogType::VIEW_ENTRY &&
-	       !entry->Cast<DuckLakeViewEntry>().GetColumnInfo();
+bool SetsTableOptions(const AlterInfo &info) {
+	return info.type == AlterType::ALTER_TABLE &&
+	       info.Cast<AlterTableInfo>().alter_table_type == AlterTableType::SET_TABLE_OPTIONS;
 }
 
-//! In a shared transaction the alter with the values of its table options, whose expressions can bind a view
-unique_ptr<AlterInfo> EvaluateTableOptions(ClientContext &context, const AlterInfo &info) {
-	if (!context.transaction.IsInSharedTransaction() || info.type != AlterType::ALTER_TABLE ||
-	    info.Cast<AlterTableInfo>().alter_table_type != AlterTableType::SET_TABLE_OPTIONS) {
-		return nullptr;
+//! Whether the alter binds a view, to comment on its column or in the expression of a table option
+bool CanBindView(const CatalogEntry &entry, const AlterInfo &info) {
+	if (entry.type == CatalogType::VIEW_ENTRY) {
+		return info.type == AlterType::SET_COLUMN_COMMENT && !entry.Cast<DuckLakeViewEntry>().GetColumnInfo();
 	}
-	auto &options = info.Cast<SetTableOptionsInfo>().table_options;
-	return make_uniq<SetTableOptionsInfo>(info.GetAlterEntryData(),
-	                                      DuckLakeTableEntry::EvaluateTableOptions(context, options));
+	return SetsTableOptions(info);
 }
 
 //! Applies an alter to the table or view (T) that it names, returns false if there is none
@@ -421,14 +413,21 @@ template <class T>
 bool TryAlterAs(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transaction, AlterInfo &info) {
 	auto &context = catalog_transaction.GetContext();
 	auto &transaction = DuckLakeTransaction::Get(context, schema.catalog);
-	auto evaluated_info = EvaluateTableOptions(context, info);
 	auto change_guard = transaction.LockChanges(context);
 	auto &old_name = info.GetQualifiedName().Name();
 	optional_ptr<CatalogEntry> entry = schema.GetEntry(catalog_transaction, T::Type, old_name);
-	while (NeedsBinding(entry, info)) {
+	optional_ptr<CatalogEntry> bound_entry;
+	map<string, string> table_options;
+	while (entry && entry != bound_entry && CanBindView(*entry, info)) {
 		// a flush in the query of the view takes the change lock of its DuckLake, no other one is held then
 		change_guard.unlock();
-		entry->Cast<DuckLakeViewEntry>().BindView(context);
+		bound_entry = entry;
+		if (entry->type == CatalogType::VIEW_ENTRY) {
+			entry->Cast<DuckLakeViewEntry>().BindView(context);
+		} else {
+			table_options =
+			    entry->Cast<DuckLakeTableEntry>().ParseTableOptions(context, info.Cast<SetTableOptionsInfo>());
+		}
 		change_guard.lock();
 		entry = schema.GetEntry(catalog_transaction, T::Type, old_name);
 	}
@@ -444,7 +443,9 @@ bool TryAlterAs(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transact
 	}
 	// recorded before the alter is applied, applying it can move expressions out of the info
 	transaction.GetMetadataManager().OnAlterEntry(context, *entry, info);
-	auto new_entry = entry->Cast<T>().Alter(context, transaction, evaluated_info ? *evaluated_info : info);
+	auto new_entry = SetsTableOptions(info)
+	                     ? entry->Cast<DuckLakeTableEntry>().AlterTableOptions(transaction, table_options)
+	                     : entry->Cast<T>().Alter(context, transaction, info);
 	if (new_entry && old_name != new_entry->name && schema.GetEntry(catalog_transaction, T::Type, new_entry->name)) {
 		throw CatalogException("Could not rename %s%s to %s: another entry with this name already exists!",
 		                       T::Type == CatalogType::VIEW_ENTRY ? "view " : "", old_name, new_entry->name);

@@ -83,7 +83,7 @@ public:
 private:
 	DuckLakeCatalogSet &GetCatalogSet(CatalogType type);
 	bool HandleCreateConflict(CatalogTransaction transaction, CatalogType type, const Identifier &name,
-	                          CreateInfo &info);
+	                          CreateInfo &info, bool drop_replaced = true);
 
 	optional_ptr<CatalogEntry> TryLoadBuiltInFunction(const Identifier &entry_name);
 	optional_ptr<CatalogEntry> LoadBuiltInFunction(DefaultTableMacro macro);

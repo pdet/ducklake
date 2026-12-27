@@ -201,15 +201,15 @@ public:
 	static string ResolveSkippedStatsColumns(const ColumnList &columns, const DuckLakeFieldData &field_data,
 	                                         optional_ptr<const DuckLakePartition> partition_data,
 	                                         const Identifier &table_name, const Value &val);
-	//! Evaluates the expressions of table options, which can bind a view
-	static case_insensitive_map_t<unique_ptr<ParsedExpression>>
-	EvaluateTableOptions(ClientContext &context, const case_insensitive_map_t<unique_ptr<ParsedExpression>> &options);
 	//! Validates table options and normalizes their values
 	static map<string, string> ParseTableOptions(ClientContext &context, DuckLakeCatalog &catalog,
 	                                             const case_insensitive_map_t<unique_ptr<ParsedExpression>> &options,
 	                                             const ColumnList &columns, const DuckLakeFieldData &field_data,
 	                                             optional_ptr<const DuckLakePartition> partition_data,
 	                                             const Identifier &table_name);
+	map<string, string> ParseTableOptions(ClientContext &context, const SetTableOptionsInfo &info);
+	//! Sets parsed table options, a table of the transaction returns the altered entry
+	unique_ptr<CatalogEntry> AlterTableOptions(DuckLakeTransaction &transaction, const map<string, string> &options);
 
 	//! Build a DuckLakePartition from raw partition expressions (allocates a transaction-local id).
 	static unique_ptr<DuckLakePartition> BuildPartitionData(ClientContext &context, DuckLakeTransaction &transaction,
@@ -248,8 +248,6 @@ private:
 	                                    RenameFieldInfo &info);
 	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction, SetDefaultInfo &info);
 	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, SetSortedByInfo &info);
-	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
-	                                    SetTableOptionsInfo &info);
 	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
 	                                    ResetTableOptionsInfo &info);
 	//! The entry with the new root field of a column, which starts a new partition spec when bucket hashes change

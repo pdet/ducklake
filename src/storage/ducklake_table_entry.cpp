@@ -1458,23 +1458,6 @@ void DuckLakeTableEntry::SetTableOptions(map<string, string> options) {
 	table_options = std::move(options);
 }
 
-static Value EvaluateTableOption(ClientContext &context, const ParsedExpression &option) {
-	auto binder = Binder::CreateBinder(context);
-	ConstantBinder constant_binder(*binder, context, "table option");
-	return ExpressionExecutor::EvaluateScalar(context, *constant_binder.Bind(option), true);
-}
-
-case_insensitive_map_t<unique_ptr<ParsedExpression>>
-DuckLakeTableEntry::EvaluateTableOptions(ClientContext &context,
-                                         const case_insensitive_map_t<unique_ptr<ParsedExpression>> &options) {
-	case_insensitive_map_t<unique_ptr<ParsedExpression>> result;
-	for (auto &entry : options) {
-		auto value = entry.second ? EvaluateTableOption(context, *entry.second) : Value();
-		result[entry.first] = ConstantExpression::FromValue(value);
-	}
-	return result;
-}
-
 map<string, string>
 DuckLakeTableEntry::ParseTableOptions(ClientContext &context, DuckLakeCatalog &catalog,
                                       const case_insensitive_map_t<unique_ptr<ParsedExpression>> &options,
@@ -1486,7 +1469,9 @@ DuckLakeTableEntry::ParseTableOptions(ClientContext &context, DuckLakeCatalog &c
 		auto option = StringUtil::Lower(entry.first);
 		Value value;
 		if (entry.second) {
-			value = EvaluateTableOption(context, *entry.second);
+			auto binder = Binder::CreateBinder(context);
+			ConstantBinder constant_binder(*binder, context, "table option");
+			value = ExpressionExecutor::EvaluateScalar(context, *constant_binder.Bind(*entry.second), true);
 		}
 		if (value.IsNull()) {
 			throw BinderException("Table option \"%s\" requires a value", entry.first);
@@ -1503,11 +1488,14 @@ DuckLakeTableEntry::ParseTableOptions(ClientContext &context, DuckLakeCatalog &c
 	return result;
 }
 
-unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
-                                                        SetTableOptionsInfo &info) {
+map<string, string> DuckLakeTableEntry::ParseTableOptions(ClientContext &context, const SetTableOptionsInfo &info) {
 	auto &ducklake_catalog = ParentCatalog().Cast<DuckLakeCatalog>();
-	auto options = ParseTableOptions(context, ducklake_catalog, info.table_options, GetColumns(), GetFieldData(),
-	                                 GetPartitionData().get(), name);
+	return ParseTableOptions(context, ducklake_catalog, info.table_options, GetColumns(), GetFieldData(),
+	                         GetPartitionData().get(), name);
+}
+
+unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTableOptions(DuckLakeTransaction &transaction,
+                                                               const map<string, string> &options) {
 	if (duckdb::IsTransactionLocal(GetTableId())) {
 		auto create_info = GetInfo();
 		auto &table_info = create_info->Cast<CreateTableInfo>();
@@ -1592,7 +1580,6 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterEntry(ClientContext &context, 
 		    info.alter_table_type != AlterTableType::SET_NOT_NULL &&
 		    info.alter_table_type != AlterTableType::DROP_NOT_NULL &&
 		    info.alter_table_type != AlterTableType::SET_DEFAULT &&
-		    info.alter_table_type != AlterTableType::SET_TABLE_OPTIONS &&
 		    info.alter_table_type != AlterTableType::RESET_TABLE_OPTIONS) {
 			throw NotImplementedException("ALTER on a table with transaction-local inlined data is not supported %s",
 			                              EnumUtil::ToString(info.alter_table_type));
@@ -1625,8 +1612,6 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterEntry(ClientContext &context, 
 		return AlterTable(context, transaction, info.Cast<SetDefaultInfo>());
 	case AlterTableType::SET_SORTED_BY:
 		return AlterTable(transaction, info.Cast<SetSortedByInfo>());
-	case AlterTableType::SET_TABLE_OPTIONS:
-		return AlterTable(context, transaction, info.Cast<SetTableOptionsInfo>());
 	case AlterTableType::RESET_TABLE_OPTIONS:
 		return AlterTable(context, transaction, info.Cast<ResetTableOptionsInfo>());
 	default:
