@@ -5392,7 +5392,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			// We perform one initial attempt plus up to max_retry_count retries.
 			bool finished_retrying = retries >= retry_config.max_retry_count;
 			// an attempt can fail on what another commit dropped, with an error that does not name the conflict
-			bool may_hide_conflict = can_retry && !merge_refused && !retryable && !publication_unknown &&
+			bool may_hide_conflict = can_retry && !merge_refused && !retryable && !commit_sent &&
 			                         (error.Type() == ExceptionType::INTERNAL || !IsSevereError(error));
 			if (((retry_on_error && finished_retrying) || may_hide_conflict) &&
 			    FindConflictWithOtherCommits(transaction_changes, context, error)) {
