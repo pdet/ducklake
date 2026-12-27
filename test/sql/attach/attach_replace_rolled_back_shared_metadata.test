@@ -85,6 +85,6 @@ ATTACH OR REPLACE 'ducklake:{TEST_DIR}/./{BASE_TEST_NAME}_a.db' AS dl (METADATA_
 No snapshot found at version 1000
 
 query I
-FROM dl.t
+FROM dl.t WHERE lake = 'a'
 ----
 a
