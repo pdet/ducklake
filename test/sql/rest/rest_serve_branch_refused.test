@@ -367,6 +367,18 @@ FROM dev_state()
 ----
 9	rewrite_delete:1	3	0	3
 
+# a request that carries a snapshot fails when the branch continues from another snapshot than it did at the attach
+statement ok rest_db:rest_server_con
+UPDATE meta.ducklake_branch SET parent_branch_snapshot = parent_branch_snapshot - 1 WHERE branch_name = 'dev'
+
+query II
+FROM held_scan()
+----
+400	Branch "dev" was dropped or changed since it was attached: detach and attach it again
+
+statement ok rest_db:rest_server_con
+UPDATE meta.ducklake_branch SET parent_branch_snapshot = parent_branch_snapshot + 1 WHERE branch_name = 'dev'
+
 # a dropped branch fails the requests that read its head and those that carry a snapshot
 statement ok rest_db:rest_server_con
 CALL ducklake_drop_branch('dl', 'dev')
