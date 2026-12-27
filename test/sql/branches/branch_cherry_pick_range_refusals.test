@@ -566,6 +566,12 @@ CALL ducklake_cherry_pick('tgt', 'main', 11, end_snapshot => 12)
 ----
 Cannot cherry pick snapshot 11 of branch "main": it holds the change altered_table:2, only inserts
 
+# a dropped table ends a range of a pick as well, a revert alone reads on
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 12, end_snapshot => 13)
+----
+Cannot cherry pick snapshot 12 of branch "main": it holds the change dropped_table:3, only inserts
+
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 14, end_snapshot => 16)
 ----

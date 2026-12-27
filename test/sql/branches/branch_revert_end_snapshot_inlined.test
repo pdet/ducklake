@@ -55,6 +55,27 @@ endloop
 statement ok
 COMMIT
 
+# a range of rows alone loads no state of the catalog, so it does not ask for the snapshot ahead of it
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_revert('lake', 2, end_snapshot => 3)
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'snapshot_id = 1 AND')
+----
+0
+
 # 4 updates a row of each of the two and 5 writes six rows to a file
 statement ok
 BEGIN

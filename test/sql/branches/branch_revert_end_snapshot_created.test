@@ -109,7 +109,19 @@ statement ok
 DROP SCHEMA lake.a CASCADE
 
 statement ok
+BEGIN
+
+statement ok
 CREATE SCHEMA lake.s
+
+statement ok
+CREATE VIEW lake.s.x AS SELECT 1 AS p
+
+statement ok
+CREATE MACRO lake.s.y() AS 1
+
+statement ok
+COMMIT
 
 statement ok
 CREATE TABLE lake.s.n AS SELECT 1 AS i
@@ -170,6 +182,8 @@ main	t	0	0	1
 main	v	0	0	0
 s	NULL	0	0	0
 s	n	0	0	2
+s	x	0	0	0
+s	y	0	0	0
 
 query TTIIIII
 SELECT (SELECT list(table_name ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'lake'),
