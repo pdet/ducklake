@@ -343,6 +343,10 @@ CREATE VIEW dl."v,expired_snapshot:10" AS SELECT 1 AS i
 statement ok
 CALL ducklake_expire_snapshots('dl', versions => [9])
 
+# the changes of a branch that was reset end with a key that is no snapshot, here it has the id of one that main keeps
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 8)
+
 # an older client that stopped behind its copy of the snapshots gave those of the branch to main
 foreach copied ducklake_snapshot ducklake_snapshot_old
 
@@ -374,7 +378,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 query II
 SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot GROUP BY ALL ORDER BY ALL
 ----
-0	[0, 1, 2, 3, 4, 5, 7, 10, 11]
+0	[0, 1, 2, 3, 4, 5, 7, 10, 11, 12]
 1	[6, 8, 9]
 
 query I

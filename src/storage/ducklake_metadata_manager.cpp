@@ -3032,11 +3032,13 @@ WHERE branch_id IN (SELECT branch_id FROM {METADATA_CATALOG}.ducklake_branch)
 		return;
 	}
 	// an expiry keeps the changes of a snapshot and lists its id on that branch, a quoted name is skipped as a whole
+	// the newest changes of a branch without a name are the key that its reset took and no snapshot
 	string owners = R"((
 SELECT snapshot_id, MIN(branch_id) AS branch_id
 FROM (
     SELECT snapshot_id, branch_id FROM {METADATA_CATALOG}.ducklake_snapshot_changes_old
-    WHERE branch_id IN (SELECT branch_id FROM {METADATA_CATALOG}.ducklake_branch)
+    JOIN {METADATA_CATALOG}.ducklake_branch USING (branch_id)
+    QUALIFY branch_name IS NOT NULL OR snapshot_id < MAX(snapshot_id) OVER (PARTITION BY branch_id)
     EXCEPT
     SELECT CAST(UNNEST(regexp_extract_all(changes_made, '"[^"]*"|expired_snapshot:([0-9]+)', 1)) AS BIGINT), branch_id
     FROM {METADATA_CATALOG}.ducklake_snapshot_changes_old)
