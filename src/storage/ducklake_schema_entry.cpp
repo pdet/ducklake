@@ -160,10 +160,10 @@ DuckLakeSchemaEntry::CreateTableExtended(CatalogTransaction transaction, BoundCr
 		    transaction.GetContext(), catalog.Cast<DuckLakeCatalog>(), base_info.options, table_entry->GetColumns(),
 		    table_entry->GetFieldData(), table_entry->GetPartitionData().get(), base_info.GetTableName()));
 	}
-	DuckLakeUtil::ValidateNoInlinedSystemColumns(catalog.Cast<DuckLakeCatalog>(), transaction.GetContext(), schema_id,
-	                                             table_entry->GetColumns(), &table_entry->GetTableOptions());
 	// taken behind the table options, which can bind a view whose query flushes another DuckLake
 	auto change_guard = duck_transaction.LockChanges(transaction.GetContext());
+	DuckLakeUtil::ValidateNoInlinedSystemColumns(catalog.Cast<DuckLakeCatalog>(), transaction.GetContext(), schema_id,
+	                                             table_entry->GetColumns(), &table_entry->GetTableOptions());
 	// a lookup finds the replaced or the new entry
 	auto entries_guard = duck_transaction.LockEntries();
 	if (!HandleCreateConflict(transaction, CatalogType::TABLE_ENTRY, base_info.GetTableName(), base_info)) {
@@ -400,7 +400,7 @@ bool SetsTableOptions(const AlterInfo &info) {
 	       info.Cast<AlterTableInfo>().alter_table_type == AlterTableType::SET_TABLE_OPTIONS;
 }
 
-//! Whether the alter binds a view, to comment on its column or in the expression of a table option
+//! Whether the alter can bind a view, to comment on its column or in the expression of a table option
 bool CanBindView(const CatalogEntry &entry, const AlterInfo &info) {
 	if (entry.type == CatalogType::VIEW_ENTRY) {
 		return info.type == AlterType::SET_COLUMN_COMMENT && !entry.Cast<DuckLakeViewEntry>().GetColumnInfo();
