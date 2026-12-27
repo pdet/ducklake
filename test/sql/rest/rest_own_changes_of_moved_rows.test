@@ -9,4 +9,37 @@ ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
 
 include test/template/own_changes_of_moved_rows.test_template
 
+# a flush of the served catalog that began before the last insert leaves the row of that insert inlined
+statement ok
+INSERT INTO dl.inlined VALUES (6)
+
+statement ok rest_db:flush_con
+BEGIN
+
+statement ok rest_db:flush_con
+SELECT * FROM rest_lake.inlined
+
+statement ok
+INSERT INTO dl.inlined VALUES (7)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.inlined WHERE i = 6
+
+statement ok rest_db:flush_con
+CALL ducklake_flush_inlined_data('rest_lake', table_name => 'inlined')
+
+statement ok rest_db:flush_con
+COMMIT
+
+statement error con1
+SELECT count(*) FROM dl.inlined
+----
+another transaction has flushed the inlined data
+
+statement ok con1
+ROLLBACK
+
 include test/template/rest_teardown.test_template
