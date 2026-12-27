@@ -61,13 +61,13 @@ EXPLAIN SELECT * FROM (SELECT count(*) FROM (SELECT k, b, c % 2 AS x FROM t) JOI
 physical_plan	<REGEX>:.*__common_subplan.*
 
 statement ok
-CREATE VIEW w AS SELECT b, c, count(*) AS n, sum(count(*)) OVER (PARTITION BY b) AS s FROM t WHERE b = 0 OR c = 11 GROUP BY b, c
+CREATE VIEW w AS SELECT b, c, count(*) AS n, sum(count(*)) OVER (PARTITION BY b) AS s FROM t WHERE (b = 0 OR c = 11) AND b > 0 GROUP BY b, c
 
-# a scan and its copy share the files that the filter across columns leaves
+# a scan and its copy share the one file that both filters leave
 query II
 EXPLAIN ANALYZE FROM w
 ----
-analyzed_plan	<REGEX>:.*__common_subplan.*Total Files Read: 2.*
+analyzed_plan	<REGEX>:.*__common_subplan.*Total Files Read: 1.*
 
 # the join adds a filter on b to both
 query I
