@@ -430,7 +430,8 @@ public:
 	//! Identifies the DuckLake and the branch it is attached at to the clients of a REST server, empty for main
 	string GetCatalogToken(DuckLakeTransaction &transaction);
 	//! The token of the DuckLake at one of its branches
-	string GetBranchToken(DuckLakeTransaction &transaction, idx_t branch_id, const string &branch_name);
+	string GetBranchToken(DuckLakeTransaction &transaction, const DuckLakeBranchChain &chain,
+	                      const string &branch_name);
 	//! A catalog at a branch that reads the metadata database of this one
 	unique_ptr<DuckLakeCatalog> CopyAtBranch(AttachedDatabase &branch_db, const string &branch_name,
 	                                         idx_t metadata_oid);

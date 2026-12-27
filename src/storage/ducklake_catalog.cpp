@@ -1650,16 +1650,26 @@ void DuckLakeCatalog::VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &bra
 string DuckLakeCatalog::GetCatalogToken(DuckLakeTransaction &transaction) {
 	lock_guard<mutex> guard(catalog_token_lock);
 	if (OnBranch() && catalog_token.empty()) {
-		catalog_token = GetBranchToken(transaction, AttachedBranchId(), AttachedBranchName());
+		catalog_token = GetBranchToken(transaction, AttachedChain(), AttachedBranchName());
 	}
 	return catalog_token;
 }
 
-string DuckLakeCatalog::GetBranchToken(DuckLakeTransaction &transaction, idx_t branch_id, const string &branch_name) {
+string DuckLakeCatalog::GetBranchToken(DuckLakeTransaction &transaction, const DuckLakeBranchChain &chain,
+                                       const string &branch_name) {
 	// a copy of the metadata has the same uuid, with another data path or another branch at the id
 	auto data_path = FileSystem::GetFileSystem(GetDatabase()).CanonicalizePath(DataPath());
-	return StringUtil::Format("%llu %s %s %s", branch_id, StringUtil::Lower(branch_name),
-	                          transaction.GetMetadataManager().GetFirstSchemaUUID(), data_path);
+	auto &metadata_manager = transaction.GetMetadataManager();
+	string fork;
+	auto fork_snapshot = chain.ForkSnapshot();
+	if (fork_snapshot.IsValid()) {
+		// a restored backup can give the id to a branch from another commit, the commits of a merge share a time
+		auto owner_id = chain.OwnerOf(fork_snapshot.GetIndex());
+		auto fork_time = metadata_manager.GetSnapshotTime(owner_id, fork_snapshot.GetIndex());
+		fork = StringUtil::Format("%llu %llu %lld", owner_id, fork_snapshot.GetIndex(), fork_time.value);
+	}
+	return StringUtil::Format("%llu %s %s %s %s", chain.BranchId(), fork, StringUtil::Lower(branch_name),
+	                          metadata_manager.GetFirstSchemaUUID(), data_path);
 }
 
 unique_ptr<DuckLakeCatalog> DuckLakeCatalog::CopyAtBranch(AttachedDatabase &branch_db, const string &branch_name,

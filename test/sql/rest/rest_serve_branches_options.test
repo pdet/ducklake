@@ -164,8 +164,8 @@ query TI
 SELECT catalog, list(regexp_extract(query, '\.(ducklake_[a-z_]+)', 1) ORDER BY timestamp)
 FROM duckdb_logs_parsed('DuckLakeMetadata') GROUP BY ALL ORDER BY ALL
 ----
-lake	[ducklake_branch, ducklake_schema, ducklake_branch, ducklake_branch, ducklake_schema, ducklake_branch]
-lake@dev	[ducklake_metadata, ducklake_branch, ducklake_schema, ducklake_metadata, ducklake_branch, ducklake_metadata, ducklake_branch]
+lake	[ducklake_branch, ducklake_snapshot, ducklake_schema, ducklake_branch, ducklake_branch, ducklake_snapshot, ducklake_schema, ducklake_branch]
+lake@dev	[ducklake_metadata, ducklake_branch, ducklake_snapshot, ducklake_schema, ducklake_metadata, ducklake_branch, ducklake_metadata, ducklake_branch]
 lake@late	[ducklake_metadata, ducklake_metadata]
 
 # an option that an open transaction sets at main is none of a branch that is attached meanwhile
