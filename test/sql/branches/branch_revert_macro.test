@@ -110,7 +110,7 @@ SELECT lake.taxed(5), lake.taxed(5, 'y')
 ----
 10	5ya "b"
 
-# snapshot 9 creates a macro that a default calls since, it goes once that default is taken back
+# snapshot 9 creates a macro that a default calls since, it goes when that default is taken back and does not go twice
 statement ok
 CREATE MACRO lake.later() AS 'x'
 
@@ -130,18 +130,23 @@ CALL ducklake_revert('lake', 9)
 ----
 main	later	0	0	0
 
-# snapshot 14 makes the macro of snapshot 13 anew with the same definition, snapshots 15 to 18 replace it by others that
-# differ in a default, in its type, in the name or in the type of a parameter alone
+statement error
+CALL ducklake_revert('lake', 9)
+----
+<REGEX>:.*macro function "later" was altered, replaced or dropped since\n.*
+
+# snapshot 14 makes the macro of snapshot 13 anew with the same definition, snapshots 15 to 19 replace it by others that
+# differ in a default, in its type, in the name or type of a parameter or in the case of the name of the macro alone
 statement ok
 CREATE MACRO lake.codes(a, b) AS TABLE (SELECT a), (x := 1) AS TABLE VALUES (2), (3)
 
 statement ok
 CREATE OR REPLACE MACRO lake.codes(a, b) AS TABLE (SELECT a), (x := 1) AS TABLE VALUES (2), (3)
 
-foreach parameter x:=2 x:=1::TINYINT y:=1 "x"INTEGER:=1
+foreach name,parameter codes,x:=2 codes,x:=1::TINYINT codes,y:=1 codes,"x"INTEGER:=1 Codes,x:=1
 
 statement ok
-CREATE OR REPLACE MACRO lake.codes(a, b) AS TABLE (SELECT a), ({parameter}) AS TABLE VALUES (2), (3)
+CREATE OR REPLACE MACRO lake.{name}(a, b) AS TABLE (SELECT a), ({parameter}) AS TABLE VALUES (2), (3)
 
 statement error
 CALL ducklake_revert('lake', 14)
@@ -151,7 +156,7 @@ table macro function "codes" was altered, replaced or dropped since, another ent
 endloop
 
 # a macro that comes back has its query read and printed once more, it counts as the one that the older commit left
-foreach snapshot 18 17 16 15 14
+foreach snapshot 19 18 17 16 15 14
 
 query TTIII
 CALL ducklake_revert('lake', {snapshot})
@@ -174,19 +179,37 @@ CALL ducklake_revert('lake', 13)
 ----
 main	codes	0	0	0
 
-# a dropped macro stays away while its name is taken
+# a dropped macro stays away while its name is taken and comes back as it stood, also without the table that it reads
 statement ok
-DROP MACRO lake.taxed
+DROP MACRO TABLE lake.recent
 
 statement ok
-CREATE MACRO lake.taxed(x) AS x
+DROP TABLE lake.orders
+
+statement ok
+BEGIN
+
+statement ok
+CREATE MACRO lake.recent(n) AS TABLE SELECT n AS id
 
 statement error
-CALL ducklake_revert('lake', 26)
+CALL ducklake_revert('lake', 28)
 ----
-Catalog Error: Macro Function with name "taxed" already exists!
+Catalog Error: Table Macro Function with name "recent" already exists!
 
-# snapshot 29 puts an implementation of another dialect beside the one of snapshot 28
+statement ok
+ROLLBACK
+
+query TTIII
+CALL ducklake_revert('lake', 28)
+----
+main	recent	0	0	0
+
+query TTTTT
+FROM before EXCEPT FROM macros()
+----
+
+# snapshot 32 puts an implementation of another dialect beside the one of snapshot 31, its revert replaces both
 statement ok
 CREATE MACRO lake.mixed(x) AS x
 
@@ -197,23 +220,23 @@ statement ok
 UPDATE meta.ducklake_macro_impl SET dialect = 'spark' WHERE sql = 'y'
 
 statement error
-CALL ducklake_revert('lake', 28)
+CALL ducklake_revert('lake', 31)
 ----
 macro function "mixed" was altered, replaced or dropped since, another entry has its name
 
-statement ok
-DROP MACRO lake.mixed
-
-statement error
-CALL ducklake_revert('lake', 30)
+query TTIII
+CALL ducklake_revert('lake', 32)
 ----
-Cannot revert snapshot 30 of branch "main": macro "mixed" had an implementation before it that DuckDB cannot call
+main	mixed	0	0	0
 
-statement ok
-CREATE MACRO lake.mixed(x) AS x
+# that implementation does not come back, and the macro of now is not the one that snapshot 32 left
+statement error
+CALL ducklake_revert('lake', 33)
+----
+Cannot revert snapshot 33 of branch "main": macro "mixed" had an implementation before it that DuckDB cannot call
 
 statement error
-CALL ducklake_revert('lake', 29)
+CALL ducklake_revert('lake', 32)
 ----
 macro function "mixed" was altered, replaced or dropped since, another entry has its name
 
