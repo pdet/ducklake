@@ -838,6 +838,7 @@
         "test/sql/metadata/postgres_text_protocol.test",
         "test/sql/migration/postgres_concurrent_migration.test",
         "test/sql/migration/postgres_dev1_migration_skips_present_ddl.test",
+        "test/sql/migration/postgres_migration_attached_metadata.test",
         "test/sql/migration/postgres_row_companions_index_names.test",
         "test/sql/migration/postgres_dev_migration_failure.test",
         "test/sql/migration/postgres_id_counter_retried_attach.test",

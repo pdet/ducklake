@@ -49,8 +49,10 @@ private:
 	DuckLakeCatalog &catalog;
 	DuckLakeOptions &options;
 	bool migrating = false;
-	//! Whether creation, migration, or catalog reuse requires clearing the metadata cache.
+	//! Whether creation or migration requires clearing the metadata cache.
 	bool metadata_cache_stale = false;
+	//! Whether the metadata database was attached before this attach
+	bool metadata_attached_before = false;
 };
 
 } // namespace duckdb

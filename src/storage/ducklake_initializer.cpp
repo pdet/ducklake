@@ -268,6 +268,7 @@ bool DuckLakeInitializer::IsMetadataDatabase(DuckLakeTransaction &transaction, A
 
 void DuckLakeInitializer::CheckMetadataCatalogName(DuckLakeTransaction &transaction) {
 	auto occupant = DatabaseManager::Get(context).GetDatabase(catalog.MetadataDatabaseName());
+	metadata_attached_before = occupant != nullptr;
 	if (!occupant) {
 		return;
 	}
@@ -276,8 +277,6 @@ void DuckLakeInitializer::CheckMetadataCatalogName(DuckLakeTransaction &transact
 		throw BinderException("Failed to attach database: metadata catalog %s is the name of another attached database",
 		                      catalog.MetadataDatabaseName());
 	}
-	// ATTACH OR REPLACE may reuse an attached catalog and its cached table definitions.
-	metadata_cache_stale = true;
 }
 
 void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
@@ -363,8 +362,12 @@ void DuckLakeInitializer::InitializeNewDuckLake(DuckLakeTransaction &transaction
 
 void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction) {
 	migrating = false;
-	// load the data path from the existing duck lake
 	auto &metadata_manager = transaction.GetMetadataManager();
+	if (metadata_attached_before) {
+		// ATTACH OR REPLACE may reuse an attached catalog, whose table definitions can be older or rolled back
+		metadata_manager.ClearCache();
+	}
+	// load the data path from the existing duck lake
 	auto metadata = metadata_manager.LoadDuckLake();
 	// check the attach options against the stored tags before a migration commits anything
 	DuckLakeVersion resolved_version = DuckLakeVersion::UNSET;
