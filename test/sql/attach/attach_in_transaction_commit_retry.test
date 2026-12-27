@@ -1,0 +1,94 @@
+# name: test/sql/attach/attach_in_transaction_commit_retry.test
+# description: a transaction that attached the DuckLake retries its commit after another connection committed
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/attach_in_transaction_commit_retry/')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE lake.u AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE lake.w AS SELECT 1 AS i
+
+statement ok
+DETACH lake
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement ok con1
+INSERT INTO lake.t VALUES (5)
+
+# another transaction is open on the lake that con1 attached
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO lake.w VALUES (8)
+
+# this commit takes the next snapshot, so the commit of con1 has to retry
+statement ok
+INSERT INTO lake.u VALUES (7)
+
+statement ok con1
+COMMIT
+
+query I con2
+SELECT i FROM lake.w ORDER BY i
+----
+1
+8
+
+statement ok con2
+COMMIT
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT list(i ORDER BY i) FROM lake.u),
+       (SELECT list(i ORDER BY i) FROM lake.w)
+----
+[1, 5]	[1, 7]	[1, 8]
+
+statement ok
+DETACH lake
+
+# a change that conflicts still fails the commit, which undoes the attach
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement ok con1
+INSERT INTO lake.t VALUES (6)
+
+statement ok con2
+ALTER TABLE lake.t ADD COLUMN j INTEGER
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*conflict.*
+
+statement ok con1
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query II con1
+SELECT i, j FROM lake.t ORDER BY i
+----
+1	NULL
+5	NULL

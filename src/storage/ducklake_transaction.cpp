@@ -1994,6 +1994,11 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		snapshot.reset();
 	};
 	context.verify_retry = [&]() {
+		if (CreatedCatalog() || MigratedCatalog()) {
+			// the rollback of the failed attempt undid the creation or migration of the catalog
+			throw TransactionException("Transaction conflict - a concurrent commit preceded the commit of a "
+			                           "transaction that created or migrated the DuckLake, run the transaction again");
+		}
 		if (ExpiredSnapshotsInMetadataTransaction() && !ExpiresSnapshotsOnCommit()) {
 			// the rollback of the failed attempt undid the expiry, which only a catalog with snapshot tags repeats
 			throw TransactionException("Transaction conflict - a concurrent commit preceded the commit of a "

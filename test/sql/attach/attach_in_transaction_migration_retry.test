@@ -1,0 +1,76 @@
+# name: test/sql/attach/attach_in_transaction_migration_retry.test
+# description: no commit retry in the transaction that migrated the DuckLake, its end detaches the metadata database
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_in_transaction_migration.db' AS lake
+(DATA_PATH '{TEST_DIR}/attach_in_transaction_migration/', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0',
+ DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+DETACH lake
+
+# a rollback detaches the metadata database with the lake
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/attach_in_transaction_migration.db' AS lake (METADATA_CATALOG 'meta')
+
+statement ok con1
+INSERT INTO lake.t VALUES (2)
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name IN ('lake', 'meta')
+----
+2
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name IN ('lake', 'meta')
+----
+0
+
+# the migration is part of the transaction, the rollback of a commit attempt undoes it
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/attach_in_transaction_migration.db' AS lake
+(METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION TRUE)
+
+statement ok con1
+INSERT INTO lake.t VALUES (5)
+
+# takes the snapshot that the commit of con1 is about to write
+statement ok
+INSERT INTO meta.ducklake_snapshot
+SELECT snapshot_id + 1, now(), schema_version, next_catalog_id, next_file_id
+FROM meta.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*created or migrated the DuckLake.*
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name IN ('lake', 'meta')
+----
+0
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_in_transaction_migration.db' AS lake (METADATA_CATALOG 'meta')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT value FROM lake.options() WHERE option_name = 'version')
+----
+[1]	1.0

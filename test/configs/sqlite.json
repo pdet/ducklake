@@ -381,6 +381,7 @@
         "test/sql/branches/branch_rebase_expiry.test",
         "test/sql/branches/branch_rebase_inlined_rows_concurrent.test",
         "test/sql/branches/branch_rebase_open_attach.test",
+        "test/sql/attach/attach_in_transaction_commit_retry.test",
         "test/sql/branches/branch_rebase_orphan_cleanup.test",
         "test/sql/branches/branch_rebase_refusal_retry_words.test",
         "test/sql/branches/branch_rebase_reset_concurrent.test",
