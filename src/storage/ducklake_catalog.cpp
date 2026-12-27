@@ -2052,9 +2052,14 @@ bool DuckLakeCatalog::AttachesMetadataDatabase() {
 	if (!metadata_database) {
 		return true;
 	}
+	// released after the registry lock, the last reference closes the database
+	shared_ptr<AttachedDatabase> attached_by_ducklake;
 	lock_guard<mutex> guard(attached_catalogs->lock);
 	auto entry = attached_catalogs->metadata_databases.find(MetadataDatabaseName());
-	return entry != attached_catalogs->metadata_databases.end() && entry->second.lock() == metadata_database;
+	if (entry != attached_catalogs->metadata_databases.end()) {
+		attached_by_ducklake = entry->second.lock();
+	}
+	return attached_by_ducklake == metadata_database;
 }
 
 unique_lock<std::recursive_mutex> DuckLakeCatalog::LockMetadataAttach() {

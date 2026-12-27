@@ -251,7 +251,7 @@ public:
 	bool SharesMetadataCatalog();
 	//! Whether the metadata database is not attached yet or a DuckLake has attached it
 	bool AttachesMetadataDatabase();
-	//! Keeps the other DuckLakes with the metadata catalog from attaching or detaching the metadata database
+	//! Keeps other DuckLakes from attaching or detaching the metadata database, empty for a metadata database itself
 	unique_lock<std::recursive_mutex> LockMetadataAttach();
 	//! Called with the metadata database once it is attached, an undone attach detaches one that DuckLakes attached
 	void SetMetadataDatabase(AttachedDatabase &metadata_database, bool attached_by_ducklake);
