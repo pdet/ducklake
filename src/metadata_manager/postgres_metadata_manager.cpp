@@ -391,8 +391,8 @@ unique_ptr<QueryResult> PostgresMetadataManager::LockSnapshots(bool short_wait) 
 void PostgresMetadataManager::GuardCommitBatch(string &begin_batch, string &verify_newest_snapshot,
                                                string &verify_at_head) const {
 	DuckLakeMetadataManager::GuardCommitBatch(begin_batch, verify_newest_snapshot, verify_at_head);
-	if (transaction.CreatedCatalog()) {
-		// nobody else sees the catalog before this commit
+	if (transaction.CreatedCatalog() || transaction.MigratedCatalog()) {
+		// another connection sees the catalog or its version only behind this commit
 		return;
 	}
 	auto &attach_options = transaction.GetMetadataCatalog().GetAttached().GetAttachOptions();

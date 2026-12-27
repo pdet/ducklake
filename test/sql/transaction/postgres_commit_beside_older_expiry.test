@@ -127,7 +127,7 @@ include test/template/postgres_wait_for.test_template
 statement ok
 DETACH dl
 
-# nobody else sees a catalog before the transaction that creates it commits
+# another connection sees a catalog that a transaction creates or migrates only behind its commit
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA older_expiry_rc CASCADE')
 
@@ -143,6 +143,31 @@ CREATE TABLE dl.other (i INTEGER)
 
 statement ok
 COMMIT
+
+statement ok
+DETACH dl
+
+# only the version differs between 0.4 and 1.0
+statement ok
+CALL postgres_execute('pg', 'UPDATE older_expiry_rc.ducklake_metadata SET value = ''0.4'' WHERE key = ''version''')
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'older_expiry_rc', DUCKLAKE_VERSION '1.0',
+    AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+INSERT INTO dl.other VALUES (1)
+
+statement ok
+COMMIT
+
+query I
+FROM dl.other
+----
+1
 
 statement ok
 DETACH dl

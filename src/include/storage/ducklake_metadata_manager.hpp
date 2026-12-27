@@ -331,7 +331,7 @@ public:
 	}
 	//! Whether DuckLake 1.0 can write the catalog too, it deletes the changes of the snapshots that it expires
 	bool SharedWithV1_0() const;
-	//! Fails the batch of a commit unless its snapshot is the newest one of a catalog that nobody migrated
+	//! Writes the checks that the snapshot of a commit is the newest one and that nobody migrated the catalog
 	virtual void GuardCommitBatch(string &begin_batch, string &verify_newest_snapshot, string &verify_at_head) const;
 	//! Keeps others from committing beside a migration from version 1.0
 	virtual void LockForMigration() {

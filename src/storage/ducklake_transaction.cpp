@@ -1885,7 +1885,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		if (!query.empty()) {
 			result = metadata_manager->Execute(snapshot, query);
 			if (!result->HasError() && !verify_at_head.empty()) {
-				// the batch holds the next id, so nobody else commits behind this check
+				// the batch holds the next id, so no other snapshot is committed behind this check
 				result = metadata_manager->ExecuteAtHead(snapshot, verify_at_head);
 			}
 		}
