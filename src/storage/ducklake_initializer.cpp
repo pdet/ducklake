@@ -269,14 +269,14 @@ bool DuckLakeInitializer::IsMetadataDatabase(DuckLakeTransaction &transaction, A
 
 void DuckLakeInitializer::CheckMetadataCatalogName(DuckLakeTransaction &transaction) {
 	auto occupant = DatabaseManager::Get(context).GetDatabase(catalog.MetadataDatabaseName());
-	if (!occupant) {
+	// the metadata database of a DuckLake that is attached again can be a DuckLake too
+	if (!occupant || catalog.AttachesMetadataDatabase()) {
 		return;
 	}
-	// a DuckLake under the name is not replaced, its detach would wait for the lock of another metadata catalog
+	// another DuckLake under the name is not replaced, its detach would wait for the lock of another metadata catalog
 	const bool is_ducklake = occupant->GetCatalog().GetCatalogType() == "ducklake";
 	// the registration has checked an attached DuckLake that this one replaces or shares its metadata catalog with
-	if (is_ducklake || (!catalog.SharesMetadataCatalog() && !catalog.AttachesMetadataDatabase() &&
-	                    !IsMetadataDatabase(transaction, *occupant))) {
+	if (is_ducklake || (!catalog.SharesMetadataCatalog() && !IsMetadataDatabase(transaction, *occupant))) {
 		throw BinderException("Failed to attach database: metadata catalog %s is the name of another attached database",
 		                      catalog.MetadataDatabaseName());
 	}

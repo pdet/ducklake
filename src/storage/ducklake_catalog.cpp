@@ -1972,6 +1972,8 @@ void DuckLakeCatalog::EvictCacheEntries() {
 }
 
 void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
+	auto &states = context.GetContext().GetRegisteredState();
+	is_metadata_database = states.Get<DuckLakeInternalConnectionState>(DuckLakeInternalConnectionState::KEY) != nullptr;
 	// these checks run before the metadata database is attached, which replaces any database of the same name
 	auto &name = GetAttached().GetName();
 	bool replace = options.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT;
@@ -2056,7 +2058,8 @@ bool DuckLakeCatalog::AttachesMetadataDatabase() {
 }
 
 unique_lock<std::recursive_mutex> DuckLakeCatalog::LockMetadataAttach() {
-	if (!attached_catalogs) {
+	// the DuckLake that attaches this one holds the lock of its own metadata database, which can have the same name
+	if (!attached_catalogs || is_metadata_database) {
 		return unique_lock<std::recursive_mutex>();
 	}
 	optional_ptr<std::recursive_mutex> attach_lock;

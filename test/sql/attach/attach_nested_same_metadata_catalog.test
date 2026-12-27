@@ -1,0 +1,33 @@
+# name: test/sql/attach/attach_nested_same_metadata_catalog.test
+# description: a DuckLake whose metadata database is a DuckLake with the same metadata catalog name fails to attach
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+# the inner DuckLake is attached by the metadata connection of the outer one, which is still attaching
+statement error
+ATTACH 'ducklake:ducklake:{TEST_DIR}/nested_same_metadata_catalog.db' AS outer_lake (
+	METADATA_CATALOG 'm', META_METADATA_CATALOG 'm', DATA_PATH '{TEST_DIR}/nested_same_metadata_catalog_outer/',
+	META_DATA_PATH '{TEST_DIR}/nested_same_metadata_catalog_inner/')
+----
+is already used by database
+
+# the innermost of three is attached for the outermost one too
+statement error
+ATTACH 'ducklake:ducklake:ducklake:{TEST_DIR}/nested_three.db' AS outer_lake (
+	METADATA_CATALOG 'm', META_METADATA_CATALOG 'n', META_META_METADATA_CATALOG 'm',
+	DATA_PATH '{TEST_DIR}/nested_three_outer/', META_DATA_PATH '{TEST_DIR}/nested_three_middle/',
+	META_META_DATA_PATH '{TEST_DIR}/nested_three_inner/')
+----
+is already used by database
+
+# the innermost DuckLake has the name of the outermost one and does not wait for it, the middle one fails later
+statement error
+ATTACH 'ducklake:ducklake:ducklake:{TEST_DIR}/nested_cycle.db' AS g (
+	METADATA_CATALOG 'mg', META_METADATA_CATALOG 'g', META_META_METADATA_CATALOG 'mg',
+	DATA_PATH '{TEST_DIR}/nested_cycle_outer/', META_DATA_PATH '{TEST_DIR}/nested_cycle_middle/',
+	META_META_DATA_PATH '{TEST_DIR}/nested_cycle_inner/')
+----
+constraints are not supported in DuckLake

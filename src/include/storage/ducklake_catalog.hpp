@@ -707,6 +707,8 @@ private:
 	shared_ptr<DuckLakeAttachedCatalogs> attached_catalogs;
 	//! The oid of the metadata database, guarded by the lock of the attached DuckLakes
 	optional_idx metadata_database_oid;
+	//! Whether another DuckLake attaches this one as its metadata database
+	bool is_metadata_database = false;
 };
 
 } // namespace duckdb
