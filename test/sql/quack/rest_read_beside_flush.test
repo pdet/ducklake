@@ -82,7 +82,8 @@ set variable rest_uri <variable:rest_uri>
 
 statement ok
 SET VARIABLE dev_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl_dev',
-    port := regexp_extract('{rest_uri}', ':([0-9]+)/', 1)::UBIGINT))
+    port := regexp_extract('{rest_uri}', ':([0-9]+)/', 1)::UBIGINT,
+    inlined_data_path := '{DATA_PATH}/{BASE_TEST_NAME}_files'))
 
 statement ok
 ATTACH 'ducklake:rest:{rest_uri}' AS lake
@@ -218,7 +219,7 @@ statement ok
 INSERT INTO answers SELECT 'branch lists', count(*)
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, '.ducklake_branch')
 
-# dev is dropped while a request that read its head has not read the files yet
+# dev is dropped while a request that read its head has not read the files yet, its inlined rows are not published
 statement ok
 FROM on_server(arm_read(1))
 
@@ -228,7 +229,7 @@ onlyif threadid=0
 statement ok
 INSERT INTO answers SELECT 'dropped', COALESCE(response->>'$.error.message',
     json_array_length(response->'$.files')::VARCHAR)
-FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl_dev/tables/7/scan', '{}')
+FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl_dev/tables/7/scan', '{"publish_inlined_data": true}')
 
 onlyif threadid=1
 statement ok
@@ -247,6 +248,9 @@ statement ok
 {release}
 
 endloop
+
+statement ok
+INSERT INTO answers SELECT 'published files', count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/*.arrows')
 
 statement ok
 FROM on_server(hold_reads('ducklake_data_file'))
@@ -286,6 +290,7 @@ file reads	2
 inlined reads	1
 inserted	[1, 2, 3, 4]
 published	[1, 1, 0]
+published files	0
 scanned	[1, 2, 3, 4]
 trimmed	[1, 2, 3, 4]
 

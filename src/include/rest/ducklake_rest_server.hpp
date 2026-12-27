@@ -113,7 +113,7 @@ public:
 	DuckLakeSnapshot GetSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
 	DuckLakeSnapshot GetSnapshot(const RESTSnapshotReference &reference);
 	DuckLakeSnapshot GetSnapshotById(idx_t snapshot_id);
-	//! Checks the branch of the catalog once, unless the transaction read its head
+	//! Checks the branch of the catalog once, unless the check of the head read holds for the whole request
 	void VerifyAttachedBranch();
 
 	Connection connection;

@@ -175,11 +175,16 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &r
 }
 
 void DuckLakeRESTRequest::VerifyAttachedBranch() {
-	if (!verified_branch && connection.HasActiveTransaction() && catalog->OnBranch() &&
-	    !transaction->HasLatestSnapshot()) {
-		catalog->VerifyAttachedBranch(GetMetadataManager().LoadBranches());
-		verified_branch = true;
+	if (verified_branch || read_head_alone || !connection.HasActiveTransaction() || !catalog->OnBranch()) {
+		return;
 	}
+	if (transaction->HasLatestSnapshot()) {
+		// once the branch is gone the reads behind the head show its parent at the fork
+		transaction->VerifyAttachedBranchRow();
+	} else {
+		catalog->VerifyAttachedBranch(GetMetadataManager().LoadBranches());
+	}
+	verified_branch = true;
 }
 
 //===--------------------------------------------------------------------===//
@@ -404,12 +409,7 @@ void DuckLakeRESTServer::RunRequest(const ServedCatalog &served, const DuckLakeR
 	DuckLakeRESTRequest request(*served.db, served.catalog_name, context);
 	try {
 		response = endpoint(request);
-		if (request.connection.HasActiveTransaction() && request.transaction->HasLatestSnapshot() &&
-		    !request.read_head_alone) {
-			// once the branch is gone the reads behind the head show its parent at the fork
-			request.transaction->VerifyAttachedBranchRow();
-		}
-		// a request at a branch that read no head checks its branch as the head read does
+		// a request at a branch checks its branch behind its last read, as the head read does
 		request.VerifyAttachedBranch();
 		content_type = request.content_type;
 		// the endpoint of a commit commits the transaction of the request itself
