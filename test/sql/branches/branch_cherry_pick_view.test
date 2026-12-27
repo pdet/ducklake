@@ -249,3 +249,21 @@ SELECT view_name, comment, tags FROM duckdb_views() WHERE database_name = 'lake'
 u	first	{owner=alice}
 v	NULL	{}
 w	NULL	{}
+
+# a view that takes too long to bind ends the call as interrupted, it is not told that it does not bind
+statement ok
+CREATE MACRO dev.d(x) AS x
+
+statement ok
+CREATE VIEW dev.z AS SELECT d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(1)))))))))))))))))))))))) AS i
+
+statement ok
+CREATE MACRO lake.d(x) AS x + x
+
+statement ok con1
+SET max_execution_time = 200
+
+statement error con1
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+INTERRUPT Error: Query exceeded maximum execution time
