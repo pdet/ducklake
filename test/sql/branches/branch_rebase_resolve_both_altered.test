@@ -132,16 +132,6 @@ SELECT i, s, m FROM dl.across ORDER BY i
 2	fork	7
 3	main	30
 
-# the merge takes the rows that the branch wrote under its own columns from data files
-foreach name ahead behind across
-
-query TI
-SELECT table_name = '{name}', rows_flushed FROM ducklake_flush_inlined_data('dev', table_name => '{name}')
-----
-true	1
-
-endloop
-
 # both sides change noted again, its older inlined data table has the columns of the first fork
 statement ok
 COMMENT ON TABLE dev.noted IS 'again'
@@ -168,7 +158,7 @@ query III
 SELECT count(*), count(conflict), max(cardinality(resolved))
 FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {4: 'both'})
 ----
-26	0	1
+23	0	1
 
 query ITI
 SELECT i, t, m FROM dl.ahead ORDER BY i

@@ -1780,15 +1780,19 @@ vector<string> DuckLakeMetadataManager::BranchInlinedRowsQueries(const vector<Id
 	return queries;
 }
 
-string DuckLakeMetadataManager::MergedInlinedTableProbe(const Identifier &table_name, idx_t branch_id, idx_t fork) {
+string DuckLakeMetadataManager::MergedInlinedTableProbe(const DuckLakeBranchMerge &merge,
+                                                        const DuckLakeMergedInlinedTable &table) {
 	DuckLakeInlinedColNames col_names(true);
-	return StringUtil::Format("SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s), EXISTS (SELECT 1 FROM "
-	                          "{METADATA_CATALOG}.%s WHERE %s IS NULL OR %s <> %llu OR %s IS NULL OR %s <= %llu), "
-	                          "(SELECT MAX(begin_snapshot) FROM {METADATA_CATALOG}.ducklake_inlined_data_tables "
-	                          "WHERE branch_id = %llu AND table_name = %s);",
-	                          table_name, table_name, col_names.branch_id, col_names.branch_id, branch_id,
-	                          col_names.begin_snapshot, col_names.begin_snapshot, fork, branch_id,
-	                          SQLString(table_name.GetIdentifierName()));
+	return StringUtil::Format(
+	    "SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s), EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s WHERE %s IS "
+	    "NULL OR %s <> %llu OR %s IS NULL OR %s <= %llu), "
+	    "(SELECT MAX(begin_snapshot) FROM {METADATA_CATALOG}.ducklake_inlined_data_tables "
+	    "WHERE branch_id = %llu AND table_name = %s), EXISTS (SELECT 1 FROM "
+	    "{METADATA_CATALOG}.ducklake_schema_versions WHERE table_id = %llu AND schema_version <= %llu AND %s);",
+	    table.table_name, table.table_name, col_names.branch_id, col_names.branch_id, merge.branch.branch_id,
+	    col_names.begin_snapshot, col_names.begin_snapshot, merge.branch.parent_branch_snapshot.GetIndex(),
+	    merge.branch.branch_id, SQLString(table.table_name.GetIdentifierName()), table.table_id.index,
+	    table.schema_version, ChainConjunct(merge.source, "", "begin_snapshot"));
 }
 
 string DuckLakeMetadataManager::InlinedNullProbe(const Identifier &table_name, const Identifier &column_name) {
@@ -7815,6 +7819,22 @@ string DuckLakeMetadataManager::InlinedTableRegistrationTuple(idx_t table_id, co
 	                          row_visibility ? StringUtil::Format(", {SNAPSHOT_ID}, %d", branch_id) : "");
 }
 
+//! The version a table that moves whole is registered at
+static idx_t MovedSchemaVersion(const DuckLakeBranchMerge &merge, const DuckLakeMergedInlinedTable &table) {
+	if (merge.HasOlderColumns(table)) {
+		// below an ALTER of main it takes the version that has its columns
+		return merge.ColumnsSnapshot(table).schema_version;
+	}
+	// a version the branch raised moves with its snapshots, one it inherited stays
+	auto offset = table.schema_version > merge.fork_schema_version ? merge.schema_version_offset : 0;
+	return table.schema_version + offset;
+}
+
+Identifier DuckLakeMetadataManager::MovedInlinedTableName(const DuckLakeBranchMerge &merge,
+                                                          const DuckLakeMergedInlinedTable &table) {
+	return InlinedTableNameFor(table.table_id.index, MovedSchemaVersion(merge, table), merge.moved_to);
+}
+
 string
 DuckLakeMetadataManager::MoveInlinedTablesSql(const DuckLakeBranchMerge &merge,
                                               const std::function<string(const string &)> &bounded_lock_wait_sql) {
@@ -7826,18 +7846,7 @@ DuckLakeMetadataManager::MoveInlinedTablesSql(const DuckLakeBranchMerge &merge,
 		if (!merge.MovesInlinedTable(table)) {
 			continue;
 		}
-		auto schema_version = table.schema_version;
-		auto moved_begin = MovedSnapshotColumn("begin_snapshot", merge);
-		if (merge.HasOlderColumns(table)) {
-			// below an ALTER of main the registration takes the snapshot and the version that have its columns
-			auto columns_snapshot = merge.ColumnsSnapshot(table);
-			schema_version = columns_snapshot.schema_version;
-			moved_begin = StringUtil::Format(", begin_snapshot = %llu", columns_snapshot.snapshot_id);
-		} else if (schema_version > merge.fork_schema_version) {
-			// a version the branch raised moves with its snapshots, one it inherited stays
-			schema_version += merge.schema_version_offset;
-		}
-		auto table_name = InlinedTableNameFor(table.table_id.index, schema_version, merge.moved_to);
+		auto table_name = MovedInlinedTableName(merge, table);
 		if (!moved_names.insert(table_name.GetIdentifierName()).second) {
 			// behind a rename by main the branch can have two tables with the columns of the fork, one takes all rows
 			renames += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.%s SELECT * FROM {METADATA_CATALOG}.%s;\n"
@@ -7845,6 +7854,10 @@ DuckLakeMetadataManager::MoveInlinedTablesSql(const DuckLakeBranchMerge &merge,
 			                              table_name, table.table_name, table.table_name);
 			continue;
 		}
+		// below an ALTER of main the registration takes the snapshot that has its columns
+		auto moved_begin = merge.HasOlderColumns(table)
+		                       ? StringUtil::Format(", begin_snapshot = %llu", merge.ColumnsSnapshot(table).snapshot_id)
+		                       : MovedSnapshotColumn("begin_snapshot", merge);
 		renames +=
 		    StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.%s RENAME TO %s;\n", table.table_name, table_name);
 		updates += StringUtil::Format("UPDATE {METADATA_CATALOG}.%s SET %s = %llu%s;\n", table_name,
@@ -7853,7 +7866,7 @@ DuckLakeMetadataManager::MoveInlinedTablesSql(const DuckLakeBranchMerge &merge,
 		updates += StringUtil::Format(
 		    "UPDATE {METADATA_CATALOG}.ducklake_inlined_data_tables SET branch_id = %llu, table_name = %s, "
 		    "schema_version = %llu%s WHERE branch_id = %llu AND table_name = %s;\n",
-		    merge.moved_to, SQLString(table_name.GetIdentifierName()), schema_version, moved_begin,
+		    merge.moved_to, SQLString(table_name.GetIdentifierName()), MovedSchemaVersion(merge, table), moved_begin,
 		    merge.branch.branch_id, SQLString(table.table_name.GetIdentifierName()));
 	}
 	if (renames.empty()) {

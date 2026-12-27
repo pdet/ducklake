@@ -1,0 +1,230 @@
+# name: test/sql/branches/branch_merge_inlined_ddl_behind.test
+# description: main goes on with the inlined data tables it took from a merged branch as with its own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1, dev is branch 1 and continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dev.n (i INTEGER)
+
+statement ok
+INSERT INTO dev.n VALUES (10), (11)
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN k INTEGER
+
+statement ok
+INSERT INTO dev.t VALUES (2, 20)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+0	1	1	ducklake_inlined_data_1_1	1
+0	5	2	ducklake_inlined_data_2_3	3
+0	7	1	ducklake_inlined_data_1_4	4
+
+# main is at snapshot 8, its small inserts go into the tables it took
+statement ok
+INSERT INTO dl.n VALUES (12)
+
+statement ok
+INSERT INTO dl.t VALUES (3, 30)
+
+statement ok
+DELETE FROM dl.n WHERE i = 10
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+0	1	1	ducklake_inlined_data_1_1	1
+0	5	2	ducklake_inlined_data_2_3	3
+0	7	1	ducklake_inlined_data_1_4	4
+
+query III
+SELECT _ducklake_row_id, i, k FROM meta.ducklake_inlined_data_1_4 ORDER BY ALL
+----
+1	2	20
+2	3	30
+
+# a branch from the snapshot that n came with, and one from the head
+statement ok
+CALL ducklake_create_branch('dl', 'early', version => 5)
+
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS early (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'early', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT list(i ORDER BY i) FROM early.n
+----
+[10, 11]
+
+query II
+SELECT * FROM late.t ORDER BY ALL
+----
+1	NULL
+2	20
+3	30
+
+statement ok
+INSERT INTO early.n VALUES (13)
+
+statement ok
+INSERT INTO late.t VALUES (4, 40)
+
+query I
+SELECT list(i ORDER BY i) FROM early.n
+----
+[10, 11, 13]
+
+query II
+SELECT * FROM late.t ORDER BY ALL
+----
+1	NULL
+2	20
+3	30
+4	40
+
+statement ok
+DETACH early
+
+statement ok
+DETACH late
+
+statement ok
+CALL ducklake_drop_branch('dl', 'early')
+
+# the row of late goes into the table main took from dev
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'late')
+----
+13	15
+
+query III
+SELECT _ducklake_row_id, i, k FROM meta.ducklake_inlined_data_1_4 ORDER BY ALL
+----
+1	2	20
+2	3	30
+3	4	40
+
+# main changes the columns, flushes and expires as ever
+statement ok
+ALTER TABLE dl.n ADD COLUMN s VARCHAR
+
+statement ok
+INSERT INTO dl.n VALUES (14, 's')
+
+query IT
+SELECT * FROM dl.n ORDER BY ALL
+----
+11	NULL
+12	NULL
+14	s
+
+query TI
+SELECT table_name, sum(rows_flushed)::BIGINT FROM ducklake_flush_inlined_data('dl') GROUP BY ALL ORDER BY ALL
+----
+n	4
+t	4
+
+query IT
+SELECT * FROM dl.n ORDER BY ALL
+----
+11	NULL
+12	NULL
+14	s
+
+query II
+SELECT * FROM dl.t ORDER BY ALL
+----
+1	NULL
+2	20
+3	30
+4	40
+
+query III
+SELECT rowid, i, k FROM dl.t ORDER BY ALL
+----
+0	1	NULL
+1	2	20
+2	3	30
+3	4	40
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query IT
+SELECT * FROM dl.n ORDER BY ALL
+----
+11	NULL
+12	NULL
+14	s
+
+query II
+SELECT * FROM dl.t ORDER BY ALL
+----
+1	NULL
+2	20
+3	30
+4	40
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+0	7	1	ducklake_inlined_data_1_4	4
+0	17	2	ducklake_inlined_data_2_7	7
+
+# with both tables expired none of their inlined data tables is left
+statement ok
+DROP TABLE dl.n
+
+statement ok
+DROP TABLE dl.t
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables
+----
+0

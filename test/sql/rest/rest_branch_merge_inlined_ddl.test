@@ -1,0 +1,131 @@
+# name: test/sql/rest/rest_branch_merge_inlined_ddl.test
+# description: a client of a REST server reads the inlined rows of tables that a merged branch created or altered
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the lake stores the limit, so a client of the server inlines up to ten rows as well
+statement ok rest_db:rest_server_con
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+# t is table 1, dev continues from snapshot 2
+statement ok rest_db:rest_server_con
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t VALUES (1)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dev.t VALUES (2)
+
+statement ok rest_db:rest_server_con
+ALTER TABLE dev.t ADD COLUMN k INTEGER DEFAULT 7
+
+statement ok rest_db:rest_server_con
+INSERT INTO dev.t VALUES (3, 30)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE dev.n (i INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dev.n VALUES (10)
+
+statement ok rest_db:rest_server_con
+DETACH dev
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+query II
+SELECT rowid, * FROM client.t
+----
+0	1
+
+query II rest_db:rest_server_con
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+3	4
+4	5
+5	6
+6	7
+7	8
+
+# the client was attached ahead of the merge
+query III
+SELECT rowid, * FROM client.t ORDER BY ALL
+----
+0	1	7
+1	2	7
+2	3	30
+
+query II
+SELECT rowid, * FROM client.n
+----
+0	10
+
+query II
+SELECT rowid, * FROM client.t AT (VERSION => 4) ORDER BY ALL
+----
+0	1
+1	2
+
+query IIIII
+FROM client.table_changes('t', 4, 6) ORDER BY ALL
+----
+4	1	insert	2	7
+6	2	insert	3	30
+
+# it writes into the tables main took from dev and flushes them
+statement ok
+INSERT INTO client.t VALUES (4, 40)
+
+statement ok
+DELETE FROM client.n WHERE i = 10
+
+statement ok
+INSERT INTO client.n VALUES (11)
+
+query IIITI rest_db:rest_server_con
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+0	1	1	ducklake_inlined_data_1_1	1
+0	6	1	ducklake_inlined_data_1_3	3
+0	8	2	ducklake_inlined_data_2_6	6
+
+query TI
+SELECT table_name, sum(rows_flushed)::BIGINT FROM ducklake_flush_inlined_data('client') GROUP BY ALL ORDER BY ALL
+----
+n	2
+t	4
+
+query III
+SELECT rowid, * FROM client.t ORDER BY ALL
+----
+0	1	7
+1	2	7
+2	3	30
+3	4	40
+
+query II
+SELECT rowid, * FROM client.n
+----
+1	11

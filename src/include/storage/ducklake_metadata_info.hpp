@@ -679,8 +679,8 @@ struct DuckLakeMergedInlinedTable {
 	bool holds_rows = false;
 	//! The begin of its registration, a snapshot of the target when a rebase kept the columns the target had there
 	idx_t begin_snapshot = DConstants::INVALID_INDEX;
-	//! The top level columns of the table, read by the check of its columns
-	vector<Identifier> columns;
+	//! Whether the branch wrote a schema of the data table at or below the version the table is registered at
+	bool own_schema = false;
 };
 
 //! What a merge or a rebase with answers keeps from its call for the attempts of its commit
@@ -887,15 +887,19 @@ struct DuckLakeBranchMerge {
 		return both_altered_tables.find(table_id) != both_altered_tables.end();
 	}
 
-	//! Whether a rebase moves an inlined data table: not of a table that takes main, and not an empty one of a table
-	//! both sides altered, whose columns can be those of no snapshot any more
-	bool MovesInlinedTable(const DuckLakeMergedInlinedTable &table) const {
-		return !LeavesOut(table.table_id) && (table.holds_rows || !BothAltered(table.table_id));
-	}
-
 	//! Whether the target altered the table since the branch wrote its inlined rows, also before an earlier rebase
 	bool HasOlderColumns(const DuckLakeMergedInlinedTable &table) const {
 		return TargetAltered(table.table_id) || table.begin_snapshot <= branch.parent_branch_snapshot.GetIndex();
+	}
+
+	//! Whether the target takes an inlined data table of the branch itself and not a copy of its rows
+	bool MovesInlinedTable(const DuckLakeMergedInlinedTable &table) const {
+		if (!rebase) {
+			// rows written under a schema of the target go to a table the target has or makes for that schema
+			return table.own_schema && !HasOlderColumns(table) && MovesInlinedRows(table);
+		}
+		// an empty table of a data table both sides altered can have the columns of no snapshot any more
+		return !LeavesOut(table.table_id) && (table.holds_rows || !BothAltered(table.table_id));
 	}
 
 	//! The snapshot of the target that has the columns of an inlined data table of the branch

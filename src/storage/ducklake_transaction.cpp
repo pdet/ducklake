@@ -2945,17 +2945,6 @@ DuckLakeTransaction::ReplayCommittedBranch(ClientContext &context, const vector<
 		    return table ? DuckLakeSchemaEntry::DescribeMacroCall(table->Cast<DuckLakeTableEntry>(), macro_names)
 		                 : string();
 	    });
-	bool conflicts = false;
-	for (const auto &snapshot : merge.snapshots) {
-		conflicts = conflicts || !snapshot.conflict.empty();
-	}
-	if (!conflicts && !rebase) {
-		// behind the conflicts of the plan, which show a change of the columns by main as a conflict
-		DuckLakeTransactionState::CheckMergedInlinedColumns(
-		    merge, DuckLakeBranchChain::Resolve(branches, committed.branch_id), target_head,
-		    ducklake_catalog.SupportsRowVisibility(),
-		    [&](DuckLakeSnapshot snapshot, string query) { return GetMetadataManager().Query(snapshot, query); });
-	}
 	if (!queue) {
 		return merge;
 	}

@@ -201,15 +201,7 @@ SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = 'dl' O
 main	x
 s	other
 
-# nothing is left to answer when the branch merges, the inlined rows of a table it created have to be flushed for that
-query TTI
-SELECT schema_name, table_name, rows_flushed FROM ducklake_flush_inlined_data('dev') ORDER BY ALL
-----
-main	x	1
-s	other	1
-s	t	3
-s.child	t	1
-
+# nothing is left to answer when dev merges, and main takes the inlined rows of the tables dev created too
 query I
 SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
 ----
@@ -221,7 +213,7 @@ DETACH dev
 query II
 SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'dev')
 ----
-17	0
+16	0
 
 query TTTTT
 SELECT (SELECT list(i ORDER BY i) FROM dl.s.t), (SELECT count(*) FROM dl.s.f),
@@ -240,6 +232,8 @@ query II
 SELECT table_id, branch_id FROM meta.ducklake_inlined_data_tables ORDER BY ALL
 ----
 1	0
+5	0
+10	0
 14	0
 
 include test/template/branch_write_invariants.test_template

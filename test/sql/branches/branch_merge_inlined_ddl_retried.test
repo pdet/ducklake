@@ -1,0 +1,15 @@
+# name: test/sql/branches/branch_merge_inlined_ddl_retried.test
+# description: main takes the inlined data tables of a merged branch under the names of the attempt that landed
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_merge_inlined_ddl_retried.test_template
+
+include test/template/branch_write_invariants.test_template

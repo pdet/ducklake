@@ -1,0 +1,103 @@
+# name: test/sql/branches/branch_merge_inlined_ddl_stats.test
+# description: the statistics of main count the inlined rows of tables that a merged branch created or altered
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t is table 1, dev is branch 1 and continues from snapshot 2
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dev.n (i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dev.n SELECT range, NULL FROM range(100, 120)
+
+statement ok
+INSERT INTO dev.n VALUES (5, 'k'), (500, 'm')
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN i TYPE BIGINT
+
+statement ok
+INSERT INTO dev.t VALUES (30000000000, 'z')
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# n is table 2 with a file and two inlined rows, the bounds of t held for its old type
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY ALL
+----
+1	2	2
+2	22	22
+
+query IITTT
+SELECT table_id, column_id, contains_null::BOOLEAN, min_value, max_value FROM meta.ducklake_table_column_stats
+ORDER BY ALL
+----
+2	1	false	5	500
+2	2	true	k	m
+
+query III
+SELECT count(*), min(i), max(i) FROM dl.n
+----
+22	5	500
+
+query III
+SELECT count(*), min(i), max(i) FROM dl.t
+----
+2	1	30000000000
+
+query IT
+SELECT * FROM dl.n WHERE i > 400
+----
+500	m
+
+query IT
+SELECT * FROM dl.t WHERE i > 20000000000
+----
+30000000000	z
+
+# an insert of main takes the counts on
+statement ok
+INSERT INTO dl.n VALUES (600, 'p')
+
+statement ok
+INSERT INTO dl.t VALUES (2, 'b')
+
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY ALL
+----
+1	3	3
+2	23	23
+
+query II
+SELECT rowid, i FROM dl.n WHERE i > 400 ORDER BY ALL
+----
+21	500
+22	600

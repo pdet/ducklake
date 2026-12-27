@@ -1,0 +1,173 @@
+# name: test/sql/branches/branch_merge_inlined_ddl_one_transaction.test
+# description: a merge lands inlined rows written in the transaction that changed a table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t, u and v are the tables 1 to 3, dev continues from snapshot 6
+statement ok
+CREATE TABLE dl.t (i INTEGER NOT NULL)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+statement ok
+INSERT INTO dl.v VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# a NULL behind a dropped NOT NULL
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN i DROP NOT NULL
+
+statement ok
+INSERT INTO dev.t VALUES (NULL)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.u ADD COLUMN k INTEGER
+
+statement ok
+INSERT INTO dev.u VALUES (2, 20)
+
+statement ok
+COMMIT
+
+# v does not change in the transaction that creates n
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dev.n (i INTEGER)
+
+statement ok
+INSERT INTO dev.n VALUES (10)
+
+statement ok
+INSERT INTO dev.v VALUES (2)
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+0	1	1	ducklake_inlined_data_1_1	1
+0	2	2	ducklake_inlined_data_2_2	2
+0	3	3	ducklake_inlined_data_3_3	3
+0	8	5	ducklake_inlined_data_5_4	4
+1	7	1	ducklake_inlined_data_1_4_1	4
+1	8	2	ducklake_inlined_data_2_5_1	5
+1	9	3	ducklake_inlined_data_3_3_1	3
+1	9	4	ducklake_inlined_data_4_6_1	6
+
+statement ok
+DETACH dev
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev')
+----
+7	9
+8	10
+9	11
+
+# main takes the tables of t, u and n and copies the row of v
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+0	1	1	ducklake_inlined_data_1_1	1
+0	2	2	ducklake_inlined_data_2_2	2
+0	3	3	ducklake_inlined_data_3_3	3
+0	8	5	ducklake_inlined_data_5_4	4
+0	9	1	ducklake_inlined_data_1_5	5
+0	10	2	ducklake_inlined_data_2_6	6
+0	11	4	ducklake_inlined_data_4_7	7
+
+include test/template/branch_write_invariants.test_template
+
+query II
+SELECT rowid, * FROM dl.t ORDER BY ALL
+----
+0	1
+1	NULL
+
+query III
+SELECT rowid, * FROM dl.u ORDER BY ALL
+----
+0	1	NULL
+1	2	20
+
+query II
+SELECT rowid, * FROM dl.v ORDER BY ALL
+----
+0	1
+1	2
+
+query II
+SELECT rowid, * FROM dl.n ORDER BY ALL
+----
+0	10
+
+# main flushes the NULL under the columns dev wrote it with
+query TI
+SELECT table_name, sum(rows_flushed)::BIGINT FROM ducklake_flush_inlined_data('dl') GROUP BY ALL ORDER BY ALL
+----
+n	1
+t	2
+u	2
+v	2
+
+query II
+SELECT rowid, * FROM dl.t ORDER BY ALL
+----
+0	1
+1	NULL
+
+query III
+SELECT rowid, * FROM dl.u ORDER BY ALL
+----
+0	1	NULL
+1	2	20
+
+query II
+SELECT rowid, * FROM dl.v ORDER BY ALL
+----
+0	1
+1	2
