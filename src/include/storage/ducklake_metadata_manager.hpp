@@ -329,6 +329,13 @@ public:
 	virtual bool IsLockTimeout(const ErrorData &error) const {
 		return false;
 	}
+	//! Whether DuckLake 1.0 can write the catalog too, it deletes the changes of the snapshots that it expires
+	bool SharedWithV1_0() const;
+	//! Fails the batch of a commit unless its snapshot is the newest one of a catalog that nobody migrated
+	virtual void GuardCommitBatch(string &begin_batch, string &verify_newest_snapshot) const;
+	//! Keeps others from committing beside a migration from version 1.0
+	virtual void LockForMigration() {
+	}
 	//! Whether the catalog rejected the commit with the error: it rolled back, so the commit is not in it
 	bool IsCatalogRejection(const string &message) const;
 	//! Whether a commit that was sent and failed is in the catalog, the unique names of its created files identify it
@@ -884,7 +891,8 @@ public:
 	                              bool file_events, const DuckLakeBranchChain &chain);
 	//! The head predicate selects the snapshots of the commit lineage, the commit branch the changes that conflict
 	static string SnapshotAndStatsAndChangesQuery(bool include_exactness, bool branch_aware,
-	                                              const string &head_predicate, idx_t commit_branch_id);
+	                                              const string &head_predicate, idx_t commit_branch_id,
+	                                              bool finds_lost_changes = false);
 	//! The query of the conflict check, which must read the latest snapshot and the table stats consistently
 	virtual string GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot, bool include_exactness) const;
 	//! The head stays unset when the lineage of a branch holds no snapshot
@@ -1590,8 +1598,8 @@ protected:
 	bool probed_metadata_schema = false;
 	//! Whether the pass read the columns of every metadata table at once
 	bool probed_all_columns = false;
-	//! Whether the migration rebuilds the snapshot table, so no other transaction commits beside it
-	bool rebuilds_snapshots = false;
+	//! Whether the migration locks or rebuilds the snapshot table, so no other transaction commits beside it
+	bool fences_commits = false;
 	bool read_file_counts = false;
 	//! The rewrite snapshots of a (table, snapshot range), valid for the transaction as they are committed
 	map<pair<idx_t, pair<idx_t, idx_t>>, set<idx_t>> rewrite_snapshots_memo;

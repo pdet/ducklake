@@ -1,0 +1,64 @@
+# An expiry of DuckLake 1.0 deletes its snapshots with the record of their changes, META qualifies the metadata tables
+# The variable kept lists how many snapshots each expiry keeps, from the one that the open transaction read
+
+foreach kept <variable:kept>
+
+statement ok
+CREATE OR REPLACE TABLE dl.t AS SELECT 1 AS i
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (2)
+
+statement ok con2
+SET VARIABLE start = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok con2
+DROP TABLE dl.t
+
+# the newest snapshot always stays
+statement ok con2
+CREATE OR REPLACE TABLE dl.other (i INTEGER)
+
+foreach table ducklake_snapshot_changes ducklake_snapshot
+
+statement ok con2
+DELETE FROM {META}.{table} WHERE snapshot_id BETWEEN getvariable('start') + {kept} AND getvariable('start') + 1
+
+endloop
+
+statement error con1
+COMMIT
+----
+an older DuckLake expired snapshots since this transaction started
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
+----
+other
+
+endloop
+
+# an expiry that was over when the transaction started leaves its retry alone
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.other VALUES (1)
+
+statement ok con2
+INSERT INTO dl.other VALUES (2)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT i FROM dl.other ORDER BY i
+----
+1
+2
+
+statement ok
+DETACH dl

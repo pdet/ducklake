@@ -455,6 +455,9 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 			if (migrating) {
 				transaction.MarkCatalogMigrated();
 			}
+			if (migrating && catalog_version == DuckLakeVersion::V1_0) {
+				metadata_manager.LockForMigration();
+			}
 			if (catalog_version == DuckLakeVersion::V0_1) {
 				metadata_manager.MigrateV01();
 				catalog_version = DuckLakeVersion::V0_2;

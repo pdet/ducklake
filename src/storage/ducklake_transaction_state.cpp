@@ -5283,7 +5283,9 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				// the changes take the ids of the commit, so they are rendered before the batch names its counters
 				auto changes = CommitChanges(commit_state, attempt_changes, stats, context, attempt_dropped_file_stats);
 				// write the new snapshot
-				batch_queries = DuckLakeMetadataManager::InsertSnapshotSql(context.SupportsBranching());
+				batch_queries = context.begin_batch;
+				batch_queries += DuckLakeMetadataManager::InsertSnapshotSql(context.SupportsBranching());
+				batch_queries += context.verify_newest_snapshot;
 				// the parent snapshots are inserted before the id counter moves, the order of a commit on a branch
 				batch_queries += WriteParentRecordSnapshots();
 				for (const auto &merge : branch_merges) {

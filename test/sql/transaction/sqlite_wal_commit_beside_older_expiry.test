@@ -1,0 +1,46 @@
+# name: test/sql/transaction/sqlite_wal_commit_beside_older_expiry.test
+# description: a commit to a SQLite 1.0 catalog conflicts when DuckLake 1.0 expired commits made since it started
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+# in the WAL journal mode a second client commits while a transaction is open
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0, META_JOURNAL_MODE 'wal')
+
+set variable META meta
+
+statement ok
+SET VARIABLE kept = [0, 1]
+
+include test/template/commit_beside_older_expiry.test_template
+
+# a commit fails unless its snapshot is the newest one, the trigger adds a newer one inside the batch
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SELECT * FROM sqlite_query('meta', 'CREATE TRIGGER newer_snapshot BEFORE INSERT ON ducklake_snapshot BEGIN
+    INSERT INTO ducklake_snapshot VALUES (NEW.snapshot_id + 1, NEW.snapshot_time, NEW.schema_version,
+        NEW.next_catalog_id, NEW.next_file_id); END')
+
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement error
+INSERT INTO dl.other VALUES (3)
+----
+Transaction conflict - another commit moved the id counter
+
+query I
+SELECT count(*) FROM dl.other
+----
+2

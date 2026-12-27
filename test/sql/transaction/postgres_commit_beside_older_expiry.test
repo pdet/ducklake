@@ -1,0 +1,188 @@
+# name: test/sql/transaction/postgres_commit_beside_older_expiry.test
+# description: a commit to a Postgres 1.0 catalog conflicts when DuckLake 1.0 expired commits made since it started
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+foreach schema older_expiry_rc older_expiry
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS {schema} CASCADE')
+
+endloop
+
+statement ok
+SET VARIABLE kept = [0, 1]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_rc_files',
+    METADATA_CATALOG 'meta', METADATA_SCHEMA 'older_expiry_rc', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0,
+    META_ISOLATION_LEVEL 'READ COMMITTED')
+
+set variable META meta.older_expiry_rc
+
+include test/template/commit_beside_older_expiry.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', METADATA_SCHEMA 'older_expiry', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+set variable META meta.older_expiry
+
+include test/template/commit_beside_older_expiry.test_template
+
+# at SERIALIZABLE the server refuses two transactions that missed the rows of each other, also beside an expiry
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'older_expiry', META_ISOLATION_LEVEL 'SERIALIZABLE')
+
+statement ok con3
+SET ducklake_max_retry_count = 0
+
+statement ok con3
+BEGIN
+
+statement ok con3
+INSERT INTO dl.other SELECT max(i) + 1 FROM dl.other
+
+statement ok con2
+INSERT INTO dl.other SELECT max(i) + 1 FROM dl.other
+
+statement ok con2
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement error con3
+COMMIT
+----
+could not serialize access due to read/write dependencies
+
+statement ok
+DETACH dl
+
+# a transaction that wrote an option keeps its view of the catalog, so its commit locks the snapshot that it read
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', METADATA_SCHEMA 'older_expiry',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE OR REPLACE TABLE dl.other (i INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL dl.set_option('parquet_compression', 'zstd')
+
+statement ok con1
+INSERT INTO dl.other VALUES (3)
+
+statement ok con2
+SET VARIABLE start = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok con2
+DROP TABLE dl.other
+
+statement ok con2
+CREATE TABLE dl.other (i INTEGER)
+
+foreach table ducklake_snapshot_changes ducklake_snapshot
+
+statement ok con2
+DELETE FROM meta.older_expiry.{table} WHERE snapshot_id BETWEEN getvariable('start') AND getvariable('start') + 1
+
+endloop
+
+statement error con1
+COMMIT
+----
+an older DuckLake expired snapshots since this transaction started
+
+query I
+SELECT count(*) FROM dl.other
+----
+0
+
+# a migration waits for the open transactions before it reads anything, a commit that waits for it is refused
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION older_expiry.await_lock(held boolean) RETURNS boolean
+LANGUAGE plpgsql AS $f$
+BEGIN
+    FOR tick IN 1..2000 LOOP
+        IF EXISTS (SELECT 1 FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+                WHERE l.granted = held AND c.relnamespace = ''older_expiry''::regnamespace) THEN
+            RETURN true;
+        END IF;
+        PERFORM pg_sleep(0.01);
+    END LOOP;
+    RAISE EXCEPTION ''no lock'';
+END $f$')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CREATE TABLE dl.late (i INTEGER)
+
+onlyif threadid=0
+statement ok
+INSERT INTO dl.late VALUES (1)
+
+onlyif threadid=0
+query I
+FROM postgres_query('pg', 'SELECT older_expiry.await_lock(false)')
+----
+true
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+The catalog was migrated by another connection from version 1.0 to 1.1
+
+onlyif threadid=1
+query I
+FROM postgres_query('pg', 'SELECT older_expiry.await_lock(true)')
+----
+true
+
+onlyif threadid=1
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS migrated (METADATA_SCHEMA 'older_expiry', DUCKLAKE_VERSION '1.1',
+    AUTOMATIC_MIGRATION TRUE)
+
+endloop
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'migrated'
+----
+other
+
+foreach attached dl migrated
+
+statement ok
+DETACH {attached}
+
+endloop
+
+foreach schema older_expiry_rc older_expiry
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA {schema} CASCADE')
+
+endloop

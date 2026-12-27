@@ -50,6 +50,8 @@ public:
 	bool IsRetryableCommitError(const string &message) const override;
 	unique_ptr<QueryResult> LockSnapshots(bool short_wait) override;
 	bool IsLockTimeout(const ErrorData &error) const override;
+	void GuardCommitBatch(string &begin_batch, string &verify_newest_snapshot) const override;
+	void LockForMigration() override;
 	DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
 	                                        const vector<string> &created_files) override;
 	bool ProbeMetadataColumns() override;

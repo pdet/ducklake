@@ -395,6 +395,29 @@ bool PostgresMetadataManager::IsLockTimeout(const ErrorData &error) const {
 	       StringUtil::Contains(error.RawMessage(), "canceling statement due to lock timeout");
 }
 
+void PostgresMetadataManager::GuardCommitBatch(string &begin_batch, string &verify_newest_snapshot) const {
+	DuckLakeMetadataManager::GuardCommitBatch(begin_batch, verify_newest_snapshot);
+	auto &attach_options = transaction.GetMetadataCatalog().GetAttached().GetAttachOptions();
+	auto isolation_level = DuckLakeUtil::FindAttachOption(attach_options, "isolation_level");
+	bool serializable = isolation_level && StringUtil::CIEquals(isolation_level->ToString(), "SERIALIZABLE");
+	if (transaction.WroteMetadata() || serializable) {
+		// a transaction that keeps its view finds an expiry of the snapshot that it read by a lock on it
+		verify_newest_snapshot += "SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot "
+		                          "WHERE snapshot_id = {SNAPSHOT_ID} - 1 FOR KEY SHARE NOWAIT;";
+		return;
+	}
+	// a transaction that begins with the batch sees what others committed until it took the id
+	begin_batch = "COMMIT;BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED;SET LOCAL extra_float_digits = 3;";
+}
+
+void PostgresMetadataManager::LockForMigration() {
+	// a transaction that begins with the lock sees what others committed
+	string lock = "COMMIT;BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ;"
+	              "LOCK TABLE {METADATA_CATALOG}.ducklake_snapshot IN ACCESS EXCLUSIVE MODE;";
+	Execute(DuckLakeSnapshot(), lock)->ThrowIfError("Failed to lock the DuckLake for its migration: ");
+	fences_commits = true;
+}
+
 unordered_set<string> PostgresMetadataManager::ListInlinedDeletionTables() {
 	// the server lists the tables, so a table another connection committed is seen without a catalog refresh
 	auto &catalog = transaction.GetCatalog();
@@ -663,10 +686,7 @@ string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain
 string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot,
                                                                    bool include_exactness) const {
 	// one statement reads the latest snapshot and the table stats from the same state at any isolation level
-	auto &catalog = transaction.GetCatalog();
-	auto remote_query =
-	    SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(),
-	                                    catalog.AttachedChain().Predicate(""), catalog.AttachedBranchId());
+	auto remote_query = DuckLakeMetadataManager::GetSnapshotAndStatsAndChangesQuery(snapshot, include_exactness);
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	SubstituteSnapshotPlaceholders(snapshot, remote_query);

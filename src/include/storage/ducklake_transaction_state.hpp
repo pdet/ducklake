@@ -204,6 +204,10 @@ struct DuckLakeCommitContext {
 	bool write_snapshot = true;
 	//! Whether the commit batch locks the options of the transaction, also when it writes no snapshot.
 	bool locks_config_options = false;
+	//! Begins the batch, so that it finds what others committed.
+	string begin_batch;
+	//! Follows the snapshot in the batch, which fails unless it is the newest one.
+	string verify_newest_snapshot;
 	//! Whether the commit batch publishes the changes itself, as the catalog commits each statement.
 	bool publishes_with_batch = false;
 	//! When true, Commit() skips the post-commit DropEmptySupersededInlinedTables cleanup.

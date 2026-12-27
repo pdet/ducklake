@@ -2406,7 +2406,7 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 		// a writer of the previous layout may have inlined rows before the renames fenced it
 		VerifyV2_0InlinedStep(layout, from_version);
 	}
-	rebuilds_snapshots = !HasMetadataColumn("ducklake_snapshot", "snapshot_id");
+	fences_commits = !HasMetadataColumn("ducklake_snapshot", "snapshot_id");
 	auto migrate_query = V2_0SnapshotAdditionsSql(layout.additions) + V2_0FileEventsSql(layout.ranges) +
 	                     V2_0RowCompanionsSql(layout.rows) + V2_0InlinedCompanionSql(layout.inlined);
 	migrate_query += V2_0SnapshotRemapSql(layout.remap);
@@ -9276,6 +9276,24 @@ string DuckLakeMetadataManager::InsertSnapshotSql(bool write_branch_id) {
 	       "{NEXT_CATALOG_ID}, {NEXT_FILE_ID}, {BRANCH_ID});";
 }
 
+bool DuckLakeMetadataManager::SharedWithV1_0() const {
+	// DuckLake 1.0 attaches no newer catalog and cannot open the DuckDB file of another process
+	auto &catalog = transaction.GetCatalog();
+	return !catalog.SupportsV1_1Metadata() && !IsDuckDBMetadataType(catalog.MetadataType());
+}
+
+void DuckLakeMetadataManager::GuardCommitBatch(string &, string &verify_newest_snapshot) const {
+	auto version = GuardedCounterSql("value = '1.0'", 0,
+	                                 "'The catalog was migrated by another connection from version 1.0 to ' || "
+	                                 "value || ', reattach to pick up the new version'");
+	// an expiry of DuckLake 1.0 frees the id of a snapshot, so taking the next id does not make it the newest
+	auto newest = GuardedCounterSql("(SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot "
+	                                "WHERE snapshot_id >= {SNAPSHOT_ID}) = {SNAPSHOT_ID}",
+	                                0, CounterConflictText(ID_COUNTER_NAME));
+	verify_newest_snapshot =
+	    "SELECT " + version + ", " + newest + " FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'version';";
+}
+
 string DuckLakeMetadataManager::WriteSnapshotChangesSql(const SnapshotChangeInfo &change_info,
                                                         const DuckLakeSnapshotCommit &commit_info,
                                                         bool write_branch_id) {
@@ -9297,13 +9315,21 @@ string DuckLakeMetadataManager::WriteSnapshotChangesSql(const SnapshotChangeInfo
 }
 
 string DuckLakeMetadataManager::SnapshotAndStatsAndChangesQuery(bool include_exactness, bool branch_aware,
-                                                                const string &head_predicate, idx_t commit_branch_id) {
+                                                                const string &head_predicate, idx_t commit_branch_id,
+                                                                bool finds_lost_changes) {
 	// both UNION arms must stay column-aligned - extend them together
 	string snapshot_arm_padding;
 	string stats_arm_columns;
 	if (include_exactness) {
 		snapshot_arm_padding = ",\n    NULL AS min_is_exact,\n    NULL AS max_is_exact";
 		stats_arm_columns = ",\n    min_is_exact,\n    max_is_exact";
+	}
+	if (finds_lost_changes) {
+		// every commit records its changes, an expiry of DuckLake 1.0 deletes the record with the snapshot
+		snapshot_arm_padding += ",\n    snapshot_id - {SNAPSHOT_ID} >= (SELECT COUNT(*) FROM "
+		                        "{METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id >= {SNAPSHOT_ID}) AS "
+		                        "lost_changes";
+		stats_arm_columns += ",\n    NULL";
 	}
 	// from 2.0 on the conflict read selects the head of the commit lineage as the head read does
 	string changes_filter = "c.snapshot_id > {SNAPSHOT_ID}";
@@ -9384,6 +9410,11 @@ SnapshotChangeInfo DuckLakeMetadataManager::ParseSnapshotAndStatsAndChanges(Quer
 			current_snapshot.snapshot.next_catalog_id = row.GetValue<idx_t>(2);
 			current_snapshot.snapshot.next_file_id = row.GetValue<idx_t>(3);
 			change_info.changes_made = row.GetValue<string>(4);
+			if (ResultHasColumn(result, "lost_changes") && row.GetValue<bool>(15)) {
+				throw TransactionException("%s - an older DuckLake expired snapshots since this transaction started "
+				                           "and deleted the record of their changes, run the transaction again",
+				                           TransactionConflictPrefix());
+			}
 		} else {
 			TransformGlobalStatsRow(row, current_snapshot.stats, 5, has_exactness);
 		}
@@ -9395,7 +9426,8 @@ SnapshotChangeInfo DuckLakeMetadataManager::ParseSnapshotAndStatsAndChanges(Quer
 string DuckLakeMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot, bool include_exactness) const {
 	auto &catalog = transaction.GetCatalog();
 	return SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(),
-	                                       catalog.AttachedChain().Predicate(""), catalog.AttachedBranchId());
+	                                       catalog.AttachedChain().Predicate(""), catalog.AttachedBranchId(),
+	                                       SharedWithV1_0());
 }
 
 SnapshotChangeInfo DuckLakeMetadataManager::GetSnapshotAndStatsAndChanges(
@@ -10373,7 +10405,7 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::QueryAtHead(string query) {
 }
 
 void DuckLakeMetadataManager::VerifyNoCommitBesideMigration() {
-	if (rebuilds_snapshots) {
+	if (fences_commits) {
 		return;
 	}
 	// a commit raises the newest snapshot of its own branch alone

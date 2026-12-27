@@ -2149,6 +2149,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	// a catalog that commits each statement publishes the changes when it runs the batch
 	context.publishes_with_batch = metadata_manager->CommitsEachStatement();
 	context.catalog_version = ducklake_catalog.GetDuckLakeVersion();
+	if (metadata_manager->SharedWithV1_0()) {
+		metadata_manager->GuardCommitBatch(context.begin_batch, context.verify_newest_snapshot);
+	}
 	context.commit_chain = ducklake_catalog.AttachedChain();
 	if (ducklake_catalog.OnBranch()) {
 		context.verify_branch_writes = [&]() {
