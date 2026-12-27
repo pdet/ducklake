@@ -139,6 +139,8 @@ private:
 	//! The set of files to read
 	mutable vector<DuckLakeFileListEntry> files;
 	mutable bool read_file_list;
+	//! Whether the optimizer joins the scan with another one by file and row number, so both read the same files
+	mutable bool shares_files = false;
 	//! The set of transaction-local files
 	mutable vector<DuckLakeDataFile> transaction_local_files;
 	//! Inlined transaction-local data
@@ -159,7 +161,7 @@ private:
 	mutable vector<DuckLakeDeleteScanEntry> delete_scans;
 	//! Filter pushdown information
 	unique_ptr<FilterPushdownInfo> filter_info;
-	//! The list that the optimizer read for this scan and the scan it is joined with, unset if it read none
+	//! The list that the optimizer read for this scan and the scan it is joined with, unset for a scan of its own
 	optional_ptr<const DuckLakeMultiFileList> planned_list;
 };
 

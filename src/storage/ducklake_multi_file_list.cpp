@@ -228,7 +228,7 @@ DuckLakeMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynam
 	// the scan starts here, each iteration of a recursion takes its list from this one
 	RefreshLocalData(context);
 	auto result = CopyWithFilters(std::move(pushdown_info));
-	if (read_file_list) {
+	if (read_file_list && shares_files) {
 		result->planned_list = this;
 	}
 	return std::move(result);
@@ -558,6 +558,8 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::Copy() const {
 	}
 
 	auto result = CopyWithFilters(std::move(filter_copy));
+	shares_files = true;
+	result->shares_files = true;
 	result->files = GetFiles();
 	result->has_projection = has_projection;
 	result->projection = projection;
