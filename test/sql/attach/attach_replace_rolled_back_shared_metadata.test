@@ -71,3 +71,20 @@ query I
 FROM dl2.t
 ----
 b
+
+statement ok
+DETACH dl2
+
+# a failed ATTACH OR REPLACE with another spelling of the path leaves the DuckLake its metadata database
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_a.db' AS dl (METADATA_CATALOG 'dl_meta')
+
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/./{BASE_TEST_NAME}_a.db' AS dl (METADATA_CATALOG 'dl_meta', SNAPSHOT_VERSION 1000)
+----
+No snapshot found at version 1000
+
+query I
+FROM dl.t
+----
+a

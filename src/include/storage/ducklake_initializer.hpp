@@ -30,8 +30,7 @@ private:
 	//! Loads an existing DuckLake, retrying when another attach migrates it at the same time
 	void LoadExistingDuckLakeWithRetries(DuckLakeTransaction &transaction);
 	void AttachMetadata(DuckLakeTransaction &transaction);
-	//! Returns the oid of the database that has the name of the metadata catalog, fails when it cannot be the metadata
-	//! database
+	//! Returns the oid of a database with the name of the metadata catalog, fails if it cannot be the metadata database
 	optional_idx CheckMetadataCatalogName(DuckLakeTransaction &transaction);
 	//! Whether this database, which has the name of the metadata catalog, can be the metadata database
 	bool IsMetadataDatabase(DuckLakeTransaction &transaction, AttachedDatabase &database);

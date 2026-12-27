@@ -272,7 +272,7 @@ optional_idx DuckLakeInitializer::CheckMetadataCatalogName(DuckLakeTransaction &
 		return optional_idx();
 	}
 	// the registration has checked an attached DuckLake that this one replaces or shares its metadata catalog with
-	if (!catalog.SharesMetadataCatalog() && !catalog.AttachedByDuckLake(*occupant) &&
+	if (!catalog.SharesMetadataCatalog() && !catalog.AttachesMetadataDatabase() &&
 	    !IsMetadataDatabase(transaction, *occupant)) {
 		throw BinderException("Failed to attach database: metadata catalog %s is the name of another attached database",
 		                      catalog.MetadataDatabaseName());
@@ -285,14 +285,13 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	auto attached_before = CheckMetadataCatalogName(transaction);
 	const string attach_query =
 	    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
+	const bool attaches_metadata = catalog.AttachesMetadataDatabase();
 	auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
 	result->ThrowIfError("Failed to attach DuckLake MetaData \"" + catalog.MetadataDatabaseName() + "\" at path + \"" +
 	                     catalog.MetadataPath() + "\"");
 	auto &metadata_database = transaction.GetMetadataCatalog().GetAttached();
-	const bool reuses_database = attached_before == optional_idx(metadata_database.oid);
-	if (!reuses_database) {
-		catalog.SetAttachedMetadata(metadata_database);
-	}
+	const bool reuses_database = attached_before == metadata_database.oid;
+	catalog.SetMetadataDatabase(metadata_database, attaches_metadata);
 	// a rollback of the attach would take the database from another DuckLake that uses it
 	transaction.ReleaseMetadataTransaction();
 	// the extension of the metadata database registers its profile when the ATTACH loads it

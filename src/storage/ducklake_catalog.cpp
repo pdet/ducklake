@@ -2045,6 +2045,16 @@ bool DuckLakeCatalog::SharesMetadataCatalog() {
 	return false;
 }
 
+bool DuckLakeCatalog::AttachesMetadataDatabase() {
+	auto metadata_database = DatabaseManager::Get(GetDatabase()).GetDatabase(MetadataDatabaseName());
+	if (!metadata_database) {
+		return true;
+	}
+	lock_guard<mutex> guard(attached_catalogs->lock);
+	auto entry = attached_catalogs->metadata_databases.find(MetadataDatabaseName());
+	return entry != attached_catalogs->metadata_databases.end() && entry->second.lock() == metadata_database;
+}
+
 unique_lock<std::recursive_mutex> DuckLakeCatalog::LockMetadataAttach() {
 	if (!attached_catalogs) {
 		return unique_lock<std::recursive_mutex>();
@@ -2062,15 +2072,19 @@ unique_lock<std::recursive_mutex> DuckLakeCatalog::LockMetadataAttach() {
 	return unique_lock<std::recursive_mutex>(*attach_lock);
 }
 
-bool DuckLakeCatalog::AttachedByDuckLake(const AttachedDatabase &metadata_database) {
+void DuckLakeCatalog::SetMetadataDatabase(AttachedDatabase &metadata_database, bool attached_by_ducklake) {
 	lock_guard<mutex> guard(attached_catalogs->lock);
-	auto entry = attached_catalogs->metadata_databases.find(MetadataDatabaseName());
-	return entry != attached_catalogs->metadata_databases.end() && entry->second.lock().get() == &metadata_database;
-}
-
-void DuckLakeCatalog::SetAttachedMetadata(AttachedDatabase &metadata_database) {
-	lock_guard<mutex> guard(attached_catalogs->lock);
-	attached_catalogs->metadata_databases[MetadataDatabaseName()] = metadata_database.shared_from_this();
+	for (auto &entry : attached_catalogs->catalogs) {
+		auto &other = entry.get();
+		if (other.MetadataDatabaseName() == MetadataDatabaseName() && other.MetadataType() == MetadataType() &&
+		    other.MetadataPath() == MetadataPath()) {
+			// a DuckLake finds its metadata database by the name, also one that replaced it
+			other.metadata_database_oid = metadata_database.oid;
+		}
+	}
+	if (attached_by_ducklake) {
+		attached_catalogs->metadata_databases[MetadataDatabaseName()] = metadata_database.shared_from_this();
+	}
 }
 
 bool DuckLakeCatalog::UnregisterCatalog(bool undo_attach) {
@@ -2081,29 +2095,29 @@ bool DuckLakeCatalog::UnregisterCatalog(bool undo_attach) {
 	// released after the registry lock, the last reference closes the database
 	shared_ptr<AttachedDatabase> metadata_database;
 	lock_guard<mutex> guard(attached_catalogs->lock);
+	auto &metadata_databases = attached_catalogs->metadata_databases;
+	auto entry = metadata_databases.find(MetadataDatabaseName());
+	if (undo_attach && entry != metadata_databases.end()) {
+		metadata_database = AttachedDatabase::TryGetReference(entry->second);
+	}
 	auto &catalogs = attached_catalogs->catalogs;
-	bool registered = false;
 	bool metadata_catalog_unused = true;
 	for (idx_t i = catalogs.size(); i > 0; i--) {
 		auto &other = catalogs[i - 1].get();
 		if (&other == this) {
 			catalogs.erase_at(i - 1);
-			registered = true;
 		} else if (other.OwnsMetadataDatabase() && other.MetadataDatabaseName() == MetadataDatabaseName()) {
-			// a DuckLake that this one could not replace does not use the metadata database of this one
-			bool same_database = other.MetadataType() == MetadataType() && other.MetadataPath() == MetadataPath();
-			metadata_catalog_unused = metadata_catalog_unused && undo_attach && !same_database;
+			// a DuckLake that this one failed to replace does not use the metadata database that replaced its own
+			bool other_database = metadata_database && other.metadata_database_oid != metadata_database->oid;
+			metadata_catalog_unused = metadata_catalog_unused && other_database;
 		}
 	}
-	auto &metadata_databases = attached_catalogs->metadata_databases;
-	auto entry = metadata_databases.find(MetadataDatabaseName());
-	if (!registered || !metadata_catalog_unused || entry == metadata_databases.end()) {
+	if (!metadata_catalog_unused || entry == metadata_databases.end()) {
 		return metadata_catalog_unused;
 	}
-	if (undo_attach) {
-		metadata_database = AttachedDatabase::TryGetReference(entry->second);
+	if (metadata_database) {
 		auto &db_manager = DatabaseManager::Get(GetDatabase());
-		if (metadata_database && db_manager.DetachInternal(MetadataDatabaseName(), metadata_database.get())) {
+		if (db_manager.DetachInternal(MetadataDatabaseName(), metadata_database.get())) {
 			metadata_database->MarkDetached(DatabaseCloseAction::SKIP_CHECKPOINT);
 		}
 	}

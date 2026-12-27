@@ -249,12 +249,12 @@ public:
 	}
 	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
 	bool SharesMetadataCatalog();
+	//! Whether the metadata database is not attached yet or a DuckLake has attached it
+	bool AttachesMetadataDatabase();
 	//! Keeps the other DuckLakes with the metadata catalog from attaching or detaching the metadata database
 	unique_lock<std::recursive_mutex> LockMetadataAttach();
-	//! Whether a DuckLake attached the database, which has the name of the metadata database
-	bool AttachedByDuckLake(const AttachedDatabase &metadata_database);
-	//! Called with the metadata database that was attached for this DuckLake, which an undone attach detaches
-	void SetAttachedMetadata(AttachedDatabase &metadata_database);
+	//! Called with the metadata database once it is attached, an undone attach detaches one that DuckLakes attached
+	void SetMetadataDatabase(AttachedDatabase &metadata_database, bool attached_by_ducklake);
 	bool IsInitialized() const {
 		return initialized;
 	}
@@ -624,7 +624,7 @@ private:
 	void EvictCacheEntries();
 	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
 	void RegisterCatalog(ClientContext &context);
-	//! Returns whether no other DuckLake uses the metadata catalog, which an undone attach then detaches
+	//! Returns whether no other DuckLake uses the metadata database, which an undone attach then detaches
 	bool UnregisterCatalog(bool undo_attach);
 	//! Gives an entry loaded from the catalog the oid of its id, so it keeps its oid across snapshots
 	void AssignStableOid(CatalogEntry &entry, idx_t id);
@@ -705,6 +705,8 @@ private:
 	QueryCallback query_callback;
 	//! Set once this DuckLake is registered
 	shared_ptr<DuckLakeAttachedCatalogs> attached_catalogs;
+	//! The oid of the metadata database, guarded by the lock of the attached DuckLakes
+	optional_idx metadata_database_oid;
 };
 
 } // namespace duckdb
