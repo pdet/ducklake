@@ -181,7 +181,12 @@ bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, 
 		    !(alters &&
 		      (StringUtil::StartsWith(entry, "altered_table:") || StringUtil::StartsWith(entry, "created_table:") ||
 		       StringUtil::StartsWith(entry, "created_view:") || StringUtil::StartsWith(entry, "altered_view:") ||
-		       StringUtil::StartsWith(entry, "dropped_view:") || StringUtil::StartsWith(entry, "created_schema:")))) {
+		       StringUtil::StartsWith(entry, "dropped_view:") || StringUtil::StartsWith(entry, "created_schema:") ||
+		       StringUtil::StartsWith(entry, "dropped_schema:") ||
+		       StringUtil::StartsWith(entry, "created_scalar_macro:") ||
+		       StringUtil::StartsWith(entry, "created_table_macro:") ||
+		       StringUtil::StartsWith(entry, "dropped_scalar_macro:") ||
+		       StringUtil::StartsWith(entry, "dropped_table_macro:")))) {
 			return true;
 		}
 		pos++;

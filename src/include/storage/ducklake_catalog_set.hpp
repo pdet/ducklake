@@ -59,6 +59,9 @@ public:
 	const map<TableIndex, reference<CatalogEntry>> &GetTableIdMap() const {
 		return table_entry_map;
 	}
+	const map<MacroIndex, reference<CatalogEntry>> &GetMacroIdMap() const {
+		return macro_entry_map;
+	}
 	idx_t TotalEntryCount() const {
 		return catalog_entries.size() + table_entry_map.size() + macro_entry_map.size();
 	}

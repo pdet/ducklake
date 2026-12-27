@@ -1,0 +1,221 @@
+# name: test/sql/branches/branch_revert_macro.test
+# description: a revert takes back what its commit did to macros, also to those that a default or a sort key calls
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshots 1 to 5
+statement ok
+CREATE TABLE lake.orders (id INTEGER, v VARCHAR)
+
+statement ok
+CREATE MACRO lake.taxed(x, rate := 2) AS x * rate, (x INTEGER, y VARCHAR, z := 'a "b"') AS concat(x, y, z)
+
+statement ok
+CREATE MACRO lake.recent(n) AS TABLE FROM lake.orders LIMIT n
+
+statement ok
+CREATE MACRO lake.fallback() AS 7
+
+statement ok
+ALTER TABLE lake.orders ALTER id SET DEFAULT lake.fallback()
+
+statement ok
+CREATE MACRO macros() AS TABLE SELECT function_name, function_type, parameters, parameter_types, macro_definition
+    FROM duckdb_functions() WHERE database_name = 'lake'
+
+statement ok
+CREATE TEMP TABLE before AS FROM macros()
+
+# snapshot 6 replaces two macros, a scalar one takes the name of a table macro and a table macro that of a scalar one,
+# a sort key and a default call a new one
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE MACRO lake.taxed(x) AS x * 100
+
+statement ok
+CREATE OR REPLACE MACRO lake.fallback() AS 8
+
+statement ok
+DROP MACRO TABLE lake.recent
+
+statement ok
+CREATE MACRO lake.recent(n) AS n
+
+statement ok
+CREATE MACRO lake.taxed(x) AS TABLE SELECT x AS id
+
+statement ok
+CREATE MACRO lake.sorted(x) AS -x
+
+statement ok
+ALTER TABLE lake.orders SET SORTED BY (lake.sorted(id) ASC)
+
+statement ok
+ALTER TABLE lake.orders ALTER v SET DEFAULT lake.sorted(1)
+
+statement ok
+COMMIT
+
+# where the call drops a macro too no statement is named for the table
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON TABLE lake.orders IS 'since'
+
+statement error
+CALL ducklake_revert('lake', 6)
+----
+<REGEX>:.*table "orders" was altered since, undo that first\n.*
+
+statement ok
+ROLLBACK
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 6)
+----
+main	fallback	0	0	0
+main	orders	0	0	0
+main	recent	0	0	0
+main	sorted	0	0	0
+main	taxed	0	0	0
+
+statement ok
+INSERT INTO lake.orders (v) VALUES ('of the default')
+
+query TTTTT
+(FROM before EXCEPT FROM macros()) UNION ALL (FROM macros() EXCEPT FROM before)
+----
+
+query IT
+FROM lake.recent(1)
+----
+7	of the default
+
+query IT
+SELECT lake.taxed(5), lake.taxed(5, 'y')
+----
+10	5ya "b"
+
+# snapshot 9 creates a macro that a default calls since, it goes once that default is taken back
+statement ok
+CREATE MACRO lake.later() AS 'x'
+
+statement ok
+ALTER TABLE lake.orders ALTER v SET DEFAULT lake.later()
+
+statement error
+CALL ducklake_revert('lake', 9)
+----
+Dependency Error: Cannot drop macro "later" because the default of column "v" of table "orders" calls it
+
+statement ok
+CALL ducklake_revert('lake', 10)
+
+query TTIII
+CALL ducklake_revert('lake', 9)
+----
+main	later	0	0	0
+
+# snapshot 14 makes the macro of snapshot 13 anew with the same definition, snapshots 15 to 18 replace it by others that
+# differ in a default, in its type, in the name or in the type of a parameter alone
+statement ok
+CREATE MACRO lake.codes(a, b) AS TABLE (SELECT a), (x := 1) AS TABLE VALUES (2), (3)
+
+statement ok
+CREATE OR REPLACE MACRO lake.codes(a, b) AS TABLE (SELECT a), (x := 1) AS TABLE VALUES (2), (3)
+
+foreach parameter x:=2 x:=1::TINYINT y:=1 "x"INTEGER:=1
+
+statement ok
+CREATE OR REPLACE MACRO lake.codes(a, b) AS TABLE (SELECT a), ({parameter}) AS TABLE VALUES (2), (3)
+
+statement error
+CALL ducklake_revert('lake', 14)
+----
+table macro function "codes" was altered, replaced or dropped since, another entry has its name
+
+endloop
+
+# a macro that comes back has its query read and printed once more, it counts as the one that the older commit left
+foreach snapshot 18 17 16 15 14
+
+query TTIII
+CALL ducklake_revert('lake', {snapshot})
+----
+main	codes	0	0	0
+
+endloop
+
+query I
+SELECT count(*) FROM duckdb_functions() WHERE function_name = 'codes' AND macro_definition LIKE '%SELECT%SELECT%VALUES%'
+----
+1
+
+# so does one made anew by hand
+statement ok
+CREATE OR REPLACE MACRO lake.codes(a, b) AS TABLE (SELECT a), (x := 1) AS TABLE VALUES (2), (3)
+
+query TTIII
+CALL ducklake_revert('lake', 13)
+----
+main	codes	0	0	0
+
+# a dropped macro stays away while its name is taken
+statement ok
+DROP MACRO lake.taxed
+
+statement ok
+CREATE MACRO lake.taxed(x) AS x
+
+statement error
+CALL ducklake_revert('lake', 26)
+----
+Catalog Error: Macro Function with name "taxed" already exists!
+
+# snapshot 29 puts an implementation of another dialect beside the one of snapshot 28
+statement ok
+CREATE MACRO lake.mixed(x) AS x
+
+statement ok
+CREATE OR REPLACE MACRO lake.mixed(x) AS x, (x, y) AS y
+
+statement ok
+UPDATE meta.ducklake_macro_impl SET dialect = 'spark' WHERE sql = 'y'
+
+statement error
+CALL ducklake_revert('lake', 28)
+----
+macro function "mixed" was altered, replaced or dropped since, another entry has its name
+
+statement ok
+DROP MACRO lake.mixed
+
+statement error
+CALL ducklake_revert('lake', 30)
+----
+Cannot revert snapshot 30 of branch "main": macro "mixed" had an implementation before it that DuckDB cannot call
+
+statement ok
+CREATE MACRO lake.mixed(x) AS x
+
+statement error
+CALL ducklake_revert('lake', 29)
+----
+macro function "mixed" was altered, replaced or dropped since, another entry has its name
+
+statement ok
+DETACH lake

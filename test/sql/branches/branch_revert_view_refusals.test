@@ -144,7 +144,7 @@ s	NULL	0	0	0
 statement ok
 ROLLBACK
 
-# snapshots 9 to 11 create a schema, drop it and make it anew
+# snapshots 9 to 11 create a schema, drop it and make it anew under a name in another case
 statement ok
 CREATE SCHEMA lake.r
 
@@ -157,7 +157,7 @@ CALL ducklake_revert('lake', 9)
 snapshot 9 of branch "main": schema "r" was altered, replaced or dropped since
 
 statement ok
-CREATE SCHEMA lake.r
+CREATE SCHEMA lake.R
 
 statement error
 CALL ducklake_revert('lake', 9)
@@ -167,14 +167,23 @@ snapshot 9 of branch "main": schema "r" was altered, replaced or dropped since, 
 query TTIII
 CALL ducklake_revert('lake', 11)
 ----
-r	NULL	0	0	0
+R	NULL	0	0	0
 
 # where the call drops a view or a schema too, no statement is named for a table, the next one to type would be a DROP
 statement ok
 CREATE TABLE lake.t (i INTEGER)
 
 statement ok
+BEGIN
+
+statement ok
 CREATE TABLE lake.u (i INTEGER)
+
+statement ok
+CREATE SCHEMA lake.gone
+
+statement ok
+COMMIT
 
 statement ok
 BEGIN
@@ -205,9 +214,12 @@ CALL ducklake_revert('lake', 16)
 statement ok
 CALL ducklake_revert('lake', 15)
 
-# snapshot 19 exchanges the names of two tables beside a created schema
+# snapshot 19 exchanges the names of two tables, drops a schema and creates another one
 statement ok
 BEGIN
+
+statement ok
+DROP SCHEMA lake.gone
 
 statement ok
 CREATE SCHEMA lake.q
