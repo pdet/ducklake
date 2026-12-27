@@ -38,12 +38,13 @@ CALL dev.set_option('parquet_compression', 'zstd')
 ----
 A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
 
+# a direct attach at a branch creates and drops branches, the client refuses both
 foreach change create drop
 
 statement error
 CALL ducklake_{change}_branch('dev', 'dev')
 ----
-A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+A DuckLake attached at a branch does not support creating or dropping branches through a DuckLake REST server yet: create and drop branches on an attach of main
 
 endloop
 
@@ -192,7 +193,7 @@ FROM (FROM raw_commit('{"create_branch": {"branch_name": "x", "snapshot_id": 2}}
         '"plain.parquet", "record_count": 1, "file_size_bytes": 1}]}}'))
 GROUP BY ALL
 ----
-3	501	A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+3	501	A DuckLake attached at a branch does not support creating or dropping branches through a DuckLake REST server yet: create and drop branches on an attach of main
 
 # a row of a file that is deleted inline is refused by the commit
 query II
