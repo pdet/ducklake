@@ -1,0 +1,90 @@
+# name: test/sql/branches/branch_revert_view.test
+# description: a revert drops the views and the schemas that its commit created
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.orders (id INTEGER, total INTEGER)
+
+statement ok
+INSERT INTO lake.orders VALUES (1, 10), (2, 20)
+
+# snapshot 3 puts a view in the place of the table, snapshot 4 creates two schemas with what they hold
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.orders RENAME TO orders_base
+
+statement ok
+CREATE VIEW lake.orders AS SELECT id, total * 100 AS cents FROM lake.orders_base
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE SCHEMA lake.s.n
+
+statement ok
+CREATE TABLE lake.s.t AS SELECT 1 AS i
+
+statement ok
+CREATE VIEW lake.s.n.v AS FROM lake.s.t
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.orders_base VALUES (3, 30)
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 4)
+----
+s	NULL	0	0	0
+s	t	0	0	1
+s.n	NULL	0	0	0
+s.n	v	0	0	0
+
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	orders	0	0	0
+main	orders_base	0	0	0
+
+query II
+SELECT * FROM lake.orders ORDER BY id
+----
+1	10
+2	20
+3	30
+
+query T
+SELECT schema_name FROM duckdb_schemas() WHERE database_name = 'lake'
+----
+main
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 5 ORDER BY snapshot_id
+----
+dropped_schema:3,dropped_schema:4,dropped_table:5,dropped_view:6,deleted_from_table:5
+dropped_view:2,created_table:"main"."orders"
+
+statement ok
+DETACH lake

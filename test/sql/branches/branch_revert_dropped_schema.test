@@ -1,0 +1,145 @@
+# name: test/sql/branches/branch_revert_dropped_schema.test
+# description: a revert gives back a schema that its commit dropped, with the views and macros in it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main has a macro of the same name, snapshots 3 to 8 create a schema with a view, a macro and a schema in it
+statement ok
+CREATE TABLE lake.orders AS SELECT 1 AS id
+
+statement ok
+CREATE MACRO lake.next_id(i) AS i
+
+statement ok
+CREATE SCHEMA lake.web
+
+statement ok
+CREATE SCHEMA lake.web."v.1"
+
+statement ok
+CREATE VIEW lake.web.ids AS SELECT id FROM lake.main.orders
+
+statement ok
+COMMENT ON VIEW lake.web.ids IS 'of orders'
+
+statement ok
+CREATE VIEW lake.web."v.1".ids AS FROM lake.web.ids
+
+statement ok
+CREATE MACRO lake.web.next_id(i) AS i + 1
+
+statement ok
+DROP SCHEMA lake.web CASCADE
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 9)
+----
+web	NULL	0	0	0
+web	ids	0	0	0
+web	next_id	0	0	0
+web."v.1"	NULL	0	0	0
+web."v.1"	ids	0	0	0
+
+query IIT
+SELECT id, lake.web.next_id(id), (SELECT comment FROM duckdb_views() WHERE database_name = 'lake' AND
+       schema_name = 'web') FROM lake.web."v.1".ids
+----
+1	2	of orders
+
+# snapshot 11 makes the schema anew with another view and macro, the older drop does not land beside it
+statement ok
+BEGIN
+
+statement ok
+DROP SCHEMA lake.web CASCADE
+
+statement ok
+CREATE SCHEMA lake.web
+
+statement ok
+CREATE VIEW lake.web.ids AS SELECT 5 AS id
+
+statement ok
+CREATE MACRO lake.web.next_id(i) AS i + 5
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_revert('lake', 9)
+----
+Catalog Error: Schema with name "web" already exists!
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 11)
+----
+web	NULL	0	0	0
+web	ids	0	0	0
+web	next_id	0	0	0
+web."v.1"	NULL	0	0	0
+web."v.1"	ids	0	0	0
+
+query II
+SELECT id, lake.web.next_id(id) FROM lake.web."v.1".ids
+----
+1	2
+
+# a schema that came back is the one that the commit ahead of it left, so each commit is undone, the newest first
+foreach snapshot 10 9 8 7 6 5 4 3
+
+statement ok
+CALL ducklake_revert('lake', {snapshot})
+
+endloop
+
+query T
+SELECT schema_name FROM duckdb_schemas() WHERE database_name = 'lake'
+----
+main
+
+# a schema counts by its whole name, "Web"."v.1" is not the web."v.1" of snapshot 4
+statement ok
+CREATE SCHEMA lake."Web"
+
+statement ok
+CREATE SCHEMA lake."Web"."v.1"
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+schema "v.1" was altered, replaced or dropped since, another entry has its name
+
+# snapshot 24 drops a schema with a table in it
+statement ok
+CREATE TABLE lake.web.visits AS SELECT 7 AS id
+
+statement ok
+DROP SCHEMA lake.web CASCADE
+
+statement error
+CALL ducklake_revert('lake', 24)
+----
+it holds the change dropped_table:29, CREATE TABLE .. AS FROM .. AT (VERSION => 23) writes its rows again
+
+# the list is set by hand to name the schema alone, as another writer can write it
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'dropped_schema:27' WHERE snapshot_id = 24
+
+statement error
+CALL ducklake_revert('lake', 24)
+----
+it dropped table "visits", CREATE TABLE .. AS FROM .. AT (VERSION => 23) writes its rows again
+
+statement ok
+DETACH lake

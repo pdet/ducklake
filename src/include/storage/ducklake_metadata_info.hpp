@@ -660,7 +660,7 @@ struct DuckLakeFileListEntry {
 	shared_ptr<DuckLakeCommittedInlinedRows> inlined_rows;
 };
 
-//! An earlier delete file of the view, dating the rows an undated chosen file copied from it
+//! An earlier delete file of the view, dating the rows the chosen file copied from it
 struct DuckLakeEarlierDeleteFile {
 	DuckLakeFileData file;
 	//! The begin of the file, the date of its rows when it carries none
@@ -675,7 +675,7 @@ struct DuckLakeDeleteScanEntry {
 	DuckLakeFileData previous_delete_file;
 	//! Whether the files before the delete file date the rows it copied, also where it holds dates of its own
 	bool dated_by_earlier_files = false;
-	//! The earlier files dating the rows an undated chosen file copied, read on a branch when it begins in the range
+	//! The earlier files dating the rows the chosen file copied, read on a branch when it begins in the range
 	vector<DuckLakeEarlierDeleteFile> earlier_delete_files;
 	idx_t row_count;
 	optional_idx row_id_start;
@@ -878,12 +878,26 @@ struct DuckLakePickedCommit {
 	bool snapshot_expired = false;
 	//! The branch that owns the snapshot before it in the chain, unset for the first snapshot of a lineage
 	optional_idx previous_branch_id;
-	//! Whether the call found the snapshot rows of the commit and of the snapshot before it
+	//! Whether the call found the snapshot rows of the commit, of its range and of the snapshot before it
 	bool snapshots_found = false;
+	//! Whether the call runs an ALTER, a DROP or a CREATE
+	bool runs_alters = false;
+	//! Copies of the tables without each NOT NULL that the call takes away, its rows are written into them
+	map<TableIndex, shared_ptr<DuckLakeTableEntry>> open_tables;
 	//! The change list, author, message and extra info of the commit
 	string changes_made;
 	DuckLakeSnapshotCommit commit_info;
+	//! The commits behind it that its call takes with it as one range, oldest first, none for a call of one commit
+	vector<DuckLakePickedCommit> range;
 
+	//! The last commit of the call
+	const DuckLakePickedCommit &Last() const {
+		return range.empty() ? *this : range.back();
+	}
+	//! The commit of the call that holds the snapshot, the first one for a row that a merged file dates before it
+	const DuckLakePickedCommit &At(idx_t snapshot_id) const {
+		return snapshot_id <= snapshot.snapshot_id ? *this : range[snapshot_id - snapshot.snapshot_id - 1];
+	}
 	const char *FunctionName() const {
 		return revert ? "ducklake_revert" : "ducklake_cherry_pick";
 	}

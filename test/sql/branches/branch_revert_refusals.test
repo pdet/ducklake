@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_refusals.test
-# description: a revert refuses a commit that holds more than row changes, a number that names none and an expired one
+# description: a revert refuses a commit with a change it does not undo, a number that names none and an expired one
 # group: [branches]
 
 require ducklake
@@ -31,7 +31,7 @@ CREATE TABLE lake.u AS SELECT 1 AS i
 statement ok
 ALTER TABLE lake.u ADD COLUMN b INTEGER
 
-# snapshot 5 inserts a row and creates a tag, snapshot 6 inserts a row and adds a column
+# snapshot 5 inserts a row and creates a tag, snapshot 6 inserts a row, adds a column and changes a type
 statement ok
 BEGIN
 
@@ -52,6 +52,9 @@ INSERT INTO lake.u VALUES (2, 2)
 
 statement ok
 ALTER TABLE lake.u ADD COLUMN c INTEGER
+
+statement ok
+ALTER TABLE lake.u ALTER b TYPE BIGINT
 
 statement ok
 COMMIT
@@ -91,26 +94,26 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes ORDER BY sn
 
 include test/template/branch_lake_state.test_template
 
-# a commit is refused whole by the first entry of its list that is no insert into a table and no delete from one
+# a commit is refused whole by a change that a revert does not undo or that a later commit holds back
 statement error
 CALL ducklake_revert('lake', 0)
 ----
-<REGEX>:.*revert snapshot 0 of branch "main": it holds the change created_schema:"main", only inserts.*reverted.*
+<REGEX>:.*revert snapshot 0 of branch "main": it created the DuckLake\n.*
 
 statement error
 CALL ducklake_revert('lake', 1)
 ----
-<REGEX>:.*revert snapshot 1 of branch "main": it holds the change created_table:"main"\."t", only inserts.*reverted.*
+<REGEX>:.*revert snapshot 1 of branch "main": it created table "t", which holds a row last written by snapshot 7\n.*
 
 statement error
 CALL ducklake_revert('lake', 3)
 ----
-<REGEX>:.*revert snapshot 3 of branch "main": it holds the change created_table:"main"\."u", only inserts.*reverted.*
+<REGEX>:.*revert snapshot 3 of branch "main": table "u" was altered since, undo that first\n.*
 
 statement error
 CALL ducklake_revert('lake', 4)
 ----
-<REGEX>:.*revert snapshot 4 of branch "main": it holds the change altered_table:2, only inserts.*reverted.*
+<REGEX>:.*revert snapshot 4 of branch "main": table "u" was altered since, undo that first\n.*
 
 # a row change beside another kind is refused by the other kind
 statement error
@@ -121,7 +124,7 @@ CALL ducklake_revert('lake', 5)
 statement error
 CALL ducklake_revert('lake', 6)
 ----
-<REGEX>:.*revert snapshot 6 of branch "main": it holds the change altered_table:2, only inserts.*reverted.*
+<REGEX>:.*snapshot 6 of .*: it changed the type or a field name of column "b" .*, which a revert does not undo\n.*
 
 # a flush that moved an inlined row is refused by its flush kind
 statement error
@@ -214,7 +217,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error
 CALL ducklake_revert('lake', 0)
 ----
-it holds the change created_schema:"main"
+it created the DuckLake
 
 statement ok
 CALL disable_logging()
@@ -223,6 +226,15 @@ query T
 SELECT list(call_read(query) ORDER BY timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 [head of main, commit, snapshot rows 0]
+
+# a list that is set by hand to a created table is refused in the same words
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."t"' WHERE snapshot_id = 0
+
+statement error
+CALL ducklake_revert('lake', 0)
+----
+it created the DuckLake
 
 # a list of a newer build is refused by the kind this build does not know, the list is set by hand and set back
 statement ok
@@ -242,7 +254,7 @@ WHERE snapshot_id = 2
 statement error
 CALL ducklake_revert('lake', 2)
 ----
-Cannot revert snapshot 2 of branch "main": it holds the change , only inserts, updates and deletes of rows are reverted
+it holds the change , only inserts, updates and deletes of rows and schema changes are reverted
 
 # a commit without a list and a list that names no table changed no rows
 statement ok
@@ -423,7 +435,7 @@ SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
 4	2
 
-# snapshot 18 inlines a row and creates a tag, snapshot 19 adds a column and inlines a row
+# snapshot 18 inlines a row and creates a tag, snapshot 19 changes a type and inlines a row
 statement ok
 BEGIN
 
@@ -440,10 +452,10 @@ statement ok
 BEGIN
 
 statement ok
-ALTER TABLE inlining.u ADD COLUMN d INTEGER
+ALTER TABLE inlining.u ALTER i TYPE BIGINT
 
 statement ok
-INSERT INTO inlining.u VALUES (3, 3, 3, 3)
+INSERT INTO inlining.u VALUES (3, 3, 3)
 
 statement ok
 COMMIT
@@ -465,7 +477,7 @@ Cannot revert snapshot 18 of branch "main": it holds the change created_tag:"v2"
 statement error
 CALL ducklake_revert('inlining', 19)
 ----
-Cannot revert snapshot 19 of branch "main": it holds the change altered_table:2, only inserts, updates and deletes of
+Cannot revert snapshot 19 of branch "main": it changed the type or a field name of column "i" of table "u", which a
 
 include test/template/branch_lake_state.test_template
 

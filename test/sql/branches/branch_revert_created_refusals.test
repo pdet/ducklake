@@ -1,0 +1,151 @@
+# name: test/sql/branches/branch_revert_created_refusals.test
+# description: a revert drops no table and no column that holds what another commit or its own transaction wrote
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+# snapshot 4 adds two columns and creates two tables
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN u INTEGER
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN w INTEGER
+
+statement ok
+CREATE TABLE lake.c AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE lake.s.d (i INTEGER)
+
+statement ok
+COMMIT
+
+# snapshot 5 writes values into u, 6 changes another column of such a row, 7 to 9 write into w, c and d
+statement ok
+UPDATE lake.t SET u = 10
+
+statement ok
+UPDATE lake.t SET i = 3 WHERE i = 2
+
+statement ok
+INSERT INTO lake.t VALUES (4, NULL, 40)
+
+statement ok
+INSERT INTO lake.c VALUES (2)
+
+statement ok
+INSERT INTO lake.s.d VALUES (1)
+
+# the text names the last write of the rows, undone newest first these commits let the call go on
+statement error
+CALL ducklake_revert('lake', 4)
+----
+<REGEX>:.*snapshot 4 of .*column "u" of table "t", which holds a value in a row last written by snapshot 6\n.*
+
+statement ok
+CALL ducklake_revert('lake', 6)
+
+statement ok
+CALL ducklake_revert('lake', 5)
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+it added column "w" of table "t", which holds a value in a row last written by snapshot 7
+
+statement ok
+CALL ducklake_revert('lake', 7)
+
+# a row that the transaction of the call wrote has no snapshot yet
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.c VALUES (3)
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+<REGEX>:.*it created table "c", which holds a row last written by this transaction\n.*
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL ducklake_revert('lake', 8)
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+it created table "d", which holds a row last written by snapshot 9
+
+statement ok
+CALL ducklake_revert('lake', 9)
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 4)
+----
+main	c	0	0	1
+main	t	0	0	0
+s	d	0	0	0
+
+# snapshot 16 adds a column with a default, a later row stores it though its insert does not name the column
+statement ok
+ALTER TABLE lake.t ADD COLUMN w INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO lake.t (i) VALUES (4)
+
+statement error
+CALL ducklake_revert('lake', 16)
+----
+it added column "w" of table "t", which holds a value in a row last written by snapshot 17
+
+# the list of snapshot 18 is set by hand to lack its row, which goes with the table until a later commit changes it
+statement ok
+CREATE TABLE lake.c AS SELECT 1 AS i
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."c"' WHERE snapshot_id = 18
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_revert('lake', 18)
+
+statement ok
+ROLLBACK
+
+statement ok
+UPDATE lake.c SET i = 2
+
+statement error
+CALL ducklake_revert('lake', 18)
+----
+it created table "c", which holds a row last written by snapshot 19
+
+statement ok
+DETACH lake

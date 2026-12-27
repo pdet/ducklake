@@ -1,0 +1,107 @@
+# name: test/sql/branches/branch_revert_on_branch_alter.test
+# description: a revert of an ALTER through an attach of a branch is refused as the ALTER itself is there
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (2, 'b')
+
+# snapshot 3 changes a row and renames a column, dev continues from there
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET i = 3
+
+statement ok
+ALTER TABLE lake.t RENAME v TO w
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+CALL ducklake_revert('dev', 3)
+----
+<REGEX>:Not implemented Error: A DuckLake attached at a branch does not support schema changes yet\s*
+
+# a created table is refused as well, ahead of the ALTER since that holds its drop back
+statement error
+CALL ducklake_revert('dev', 1)
+----
+<REGEX>:Not implemented Error: A DuckLake attached at a branch does not support schema changes yet\s*
+
+# the call undid the row ahead of the column, nothing of it stays and dev takes the next revert
+query IT
+SELECT i, w FROM dev.t
+----
+3	b
+
+statement ok
+INSERT INTO dev.t VALUES (4, 'c')
+
+query TTIII
+CALL ducklake_revert('dev', 4)
+----
+main	t	0	0	1
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id > 0
+----
+1	4	inserted_into_table:1
+1	5	deleted_from_table:1
+
+# main undoes the row and the name of the column, dev keeps both
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	t	0	1	0
+
+query IT
+SELECT i, v FROM lake.t
+----
+2	b
+
+query IT
+SELECT i, w FROM dev.t
+----
+3	b
+
+# a created view is refused as well, ahead of the comment that holds its drop back
+statement ok
+CREATE VIEW lake.v AS FROM lake.t
+
+statement ok
+COMMENT ON VIEW lake.v IS 'x'
+
+statement ok
+CALL ducklake_create_branch('lake', 'other')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'other')
+
+statement error
+CALL ducklake_revert('other', 6)
+----
+<REGEX>:Not implemented Error: A DuckLake attached at a branch does not support schema changes yet\s*

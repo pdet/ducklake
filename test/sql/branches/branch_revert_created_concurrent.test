@@ -1,0 +1,156 @@
+# name: test/sql/branches/branch_revert_created_concurrent.test
+# description: a revert drops nothing that another connection writes into or alters before its commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# snapshot 2 adds a column, snapshots 3 and 4 create a table each
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN w INTEGER
+
+statement ok
+CREATE TABLE lake.c (i INTEGER)
+
+statement ok
+CREATE TABLE lake.d (i INTEGER)
+
+# another connection wrote a value behind the call, a DROP COLUMN would land over it
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', 2)
+
+statement ok con2
+INSERT INTO lake.t VALUES (1, 10), (2, 20), (3, 30)
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# another connection altered the table behind the call, a DROP TABLE would land over it
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', 3)
+
+statement ok con2
+COMMENT ON TABLE lake.c IS 'since'
+
+statement error con1
+COMMIT
+----
+attempting to drop table with index "2" - but another transaction has altered it
+
+# or wrote a row into it
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', 4)
+
+statement ok con2
+INSERT INTO lake.d VALUES (1)
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "3" - but another transaction has inserted into it
+
+statement ok
+DELETE FROM lake.d
+
+# an explained call holds back no row of another connection, a typed DROP TABLE beside it no ALTER
+statement ok con1
+BEGIN
+
+statement ok con1
+EXPLAIN CALL ducklake_revert('lake', 4)
+
+statement ok con1
+DROP TABLE lake.c
+
+statement ok con2
+INSERT INTO lake.d VALUES (2)
+
+statement ok con2
+COMMENT ON TABLE lake.c IS 'later'
+
+statement ok con1
+COMMIT
+
+# the last write counts wherever its row is read, data files come ahead of inlined rows and those by row id
+statement ok
+INSERT INTO lake.t SELECT i, i FROM range(20) r(i)
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+holds a value in a row last written by snapshot 12
+
+statement ok
+UPDATE lake.t SET w = 21 WHERE w = 20
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+holds a value in a row last written by snapshot 13
+
+# one of three calls of a transaction drops a table, the rule of its commit holds
+statement ok
+INSERT INTO lake.d SELECT i FROM range(20) r(i)
+
+statement ok
+CREATE TABLE lake.e (i INTEGER)
+
+statement ok con1
+BEGIN
+
+foreach snapshot 14 15 12
+
+statement ok con1
+CALL ducklake_revert('lake', {snapshot})
+
+endloop
+
+statement ok con2
+COMMENT ON TABLE lake.e IS 'since'
+
+statement error con1
+COMMIT
+----
+attempting to drop table with index "4" - but another transaction has altered it
+
+# beside a call that undoes rows alone a typed DROP TABLE lands over the comment, as without the call
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', 14)
+
+statement ok con1
+DROP TABLE lake.e
+
+statement ok con2
+COMMENT ON TABLE lake.e IS 'later'
+
+statement ok con1
+COMMIT
+
+statement ok
+DETACH lake

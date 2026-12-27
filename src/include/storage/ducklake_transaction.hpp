@@ -459,8 +459,8 @@ public:
 	vector<DuckLakeBranchInfo> GetBranches();
 	//! Binds a cherry pick or a revert, resolves the chain its commit is read over and returns the commit unread
 	shared_ptr<DuckLakePickedCommit> BindPickedCommit(const string &branch_name, idx_t snapshot_id, bool revert);
-	//! Reads the bound commit and the snapshot before it over its chain, fails unless it is picked or reverted
-	void ReadPickedCommit(DuckLakePickedCommit &commit);
+	//! Reads the bound commit, with an end its range as well, over its chain, fails unless it is picked or reverted
+	void ReadPickedCommit(DuckLakePickedCommit &commit, optional_idx end_snapshot_id);
 	//! Refuses a revert whose snapshots this transaction expired, fails when the branch or a found snapshot row is gone
 	void CheckPickedSource(const DuckLakePickedCommit &commit);
 	//! Notes that the client plans a call of the function, fails in a shared transaction or while a noted query runs
@@ -596,7 +596,7 @@ private:
 	bool ExpiredInTransaction(idx_t snapshot_id);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
-	//! Fails when the expiry of this transaction removes the snapshot of a reverted commit or the snapshot before it
+	//! Fails when the expiry of this transaction removes the snapshot, one of those a reverted commit rests on
 	void CheckRevertedSnapshotNotExpired(const DuckLakePickedCommit &commit, const pair<idx_t, idx_t> &snapshot);
 	//! Queues a branch that continues from the snapshot of its parent and notes whether that parent holds a name
 	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot,
@@ -614,6 +614,8 @@ private:
 	//! Reads the head and the target of a listed branch over its chain and queues its reset, or refuses it
 	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
 	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
+	//! Reads the commits from the bound one to the end of its range and the snapshot before them in one statement
+	void ReadPickedRange(DuckLakePickedCommit &commit, idx_t end_snapshot_id);
 	//! Plans the merge or the rebase of a listed branch and queues it unless it is a dry run, or refuses it
 	vector<DuckLakeMergedSnapshot> MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                    const DuckLakeBranchInfo &committed,

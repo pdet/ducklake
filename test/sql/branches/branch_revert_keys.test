@@ -1,0 +1,181 @@
+# name: test/sql/branches/branch_revert_keys.test
+# description: a revert gives a table the partition key and the sort key back that it had ahead of the commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, "a ""key" VARCHAR, d TIMESTAMP, s STRUCT(i INTEGER))
+
+# snapshots 2 to 4 set a partition key, another on the same columns and none, snapshots 5 to 7 the same with a sort key
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY ("a ""key", year(d), month(d), day(d), hour(d), bucket(1, i))
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (bucket(2, "a ""key"), epoch_year(d), epoch_month(d), epoch_day(d),
+    epoch_hour(d), bucket(4, i))
+
+statement ok
+ALTER TABLE lake.t RESET PARTITIONED BY
+
+statement ok
+ALTER TABLE lake.t SET SORTED BY (i % 10 DESC NULLS FIRST, lower("a ""key") ASC NULLS LAST)
+
+statement ok
+ALTER TABLE lake.t SET SORTED BY (i % 10 DESC NULLS LAST, lower("a ""key") ASC NULLS FIRST)
+
+statement ok
+ALTER TABLE lake.t RESET SORTED BY
+
+# the table has none of these keys any more
+foreach snapshot 2 3 5 6
+
+statement error
+CALL ducklake_revert('lake', {snapshot})
+----
+table "t" was altered since, undo that first or alter the table by a statement
+
+endloop
+
+foreach snapshot 7 6 5 4 3 2
+
+query TTIII
+CALL ducklake_revert('lake', {snapshot})
+----
+main	t	0	0	0
+
+endloop
+
+# snapshot 16 renames a column of both keys
+statement ok
+CREATE TABLE lake.n (a INTEGER, b INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.n SET PARTITIONED BY (a, b)
+
+statement ok
+ALTER TABLE lake.n SET SORTED BY (a, b)
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE lake.n RENAME COLUMN a TO c
+
+query TTIII
+CALL ducklake_revert('lake', 16)
+----
+main	n	0	0	0
+
+# snapshot 18 hands both names on, the sort key keeps its text, both keys hold an added column, and lake.t is sorted
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.n RENAME COLUMN a TO c
+
+statement ok
+ALTER TABLE lake.n RENAME COLUMN b TO a
+
+statement ok
+ALTER TABLE lake.n ADD COLUMN b INTEGER
+
+statement ok
+ALTER TABLE lake.n SET PARTITIONED BY (a, b)
+
+statement ok
+ALTER TABLE lake.n SET SORTED BY (a, b)
+
+statement ok
+ALTER TABLE lake.t SET SORTED BY (i)
+
+statement ok
+COMMIT
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 18)
+----
+main	n	0	0	0
+main	t	0	0	0
+
+# a key that a call gave back is a new one, the last column is the snapshot that ended it
+query TI
+SELECT string_agg(transform || ' ' || column_id, ', ' ORDER BY partition_key_index), any_value(end_snapshot)
+FROM meta.ducklake_partition_column LEFT JOIN meta.ducklake_partition_visibility USING (partition_id)
+GROUP BY partition_id ORDER BY partition_id
+----
+identity 2, year 3, month 3, day 3, hour 3, bucket(1) 1	3
+bucket(2) 2, epoch_year 3, epoch_month 3, epoch_day 3, epoch_hour 3, bucket(4) 1	4
+bucket(2) 2, epoch_year 3, epoch_month 3, epoch_day 3, epoch_hour 3, bucket(4) 1	12
+identity 2, year 3, month 3, day 3, hour 3, bucket(1) 1	13
+identity 1, identity 2	18
+identity 2, identity 3	19
+identity 1, identity 2	NULL
+
+query TI
+SELECT string_agg(expression || ' ' || sort_direction || ' ' || null_order, ', ' ORDER BY sort_key_index),
+    any_value(end_snapshot)
+FROM meta.ducklake_sort_expression LEFT JOIN meta.ducklake_sort_visibility USING (sort_id)
+GROUP BY sort_id ORDER BY sort_id
+----
+(i % 10) DESC NULLS_FIRST, lower("a ""key") ASC NULLS_LAST	6
+(i % 10) DESC NULLS_LAST, lower("a ""key") ASC NULLS_FIRST	7
+(i % 10) DESC NULLS_LAST, lower("a ""key") ASC NULLS_FIRST	9
+(i % 10) DESC NULLS_FIRST, lower("a ""key") ASC NULLS_LAST	10
+a ASC NULLS_LAST, b ASC NULLS_LAST	16
+c ASC NULLS_LAST, b ASC NULLS_LAST	17
+a ASC NULLS_LAST, b ASC NULLS_LAST	NULL
+i ASC NULLS_LAST	19
+
+# another engine wrote a sort field in its own dialect, one partition key on field s.i and one on a column that is gone
+statement ok
+UPDATE meta.ducklake_sort_expression SET dialect = 'spark', expression = 'a DIV 2' WHERE sort_key_index = 1
+
+statement ok
+UPDATE meta.ducklake_partition_column SET column_id = 5 WHERE transform = 'identity'
+
+statement ok
+UPDATE meta.ducklake_partition_column SET column_id = 9 WHERE transform = 'bucket(4)'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement error
+CALL ducklake_revert('lake', 7)
+----
+it changed the non-DuckDB sort key of table "t", which a revert does not undo
+
+# snapshot 16 renamed a column beside such a key
+statement error
+CALL ducklake_revert('lake', 16)
+----
+it changed the non-DuckDB sort key of table "n", which a revert does not undo
+
+# snapshot 13 took the key on the field away, snapshot 4 the other one
+foreach snapshot 13 4
+
+statement error
+CALL ducklake_revert('lake', {snapshot})
+----
+it changed a partition key that names no column of table "t", which a revert does not undo
+
+endloop
+
+statement ok
+DETACH lake

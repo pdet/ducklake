@@ -48,6 +48,23 @@ UPDATE dev.t SET v = 'E' WHERE i = 5
 statement ok
 DELETE FROM dev.t WHERE i = 6
 
+# a range over the fork undoes the delete of main and the three commits of dev
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('dev', 5, end_snapshot => 8)
+----
+main	t	1	0	1
+
+query T
+SELECT list(i || v ORDER BY i) FROM dev.t
+----
+[1a, 2b, 3C, 4d]
+
+statement ok
+ROLLBACK
+
 # the delete and the update of inlined rows of the branch are undone, the latest first
 query TTIII
 CALL ducklake_revert('dev', 8)
@@ -92,9 +109,31 @@ A DuckLake attached at a branch does not support deleting or updating inlined ro
 
 endloop
 
+statement error
+CALL ducklake_revert('dev', 4, end_snapshot => 11)
+----
+A DuckLake attached at a branch does not support deleting or updating inlined rows it inherits yet
+
 # main moves its inlined rows to files, and the branch deletes a row of a file it inherits
 statement ok
 CALL ducklake_flush_inlined_data('lake')
+
+# the range over the fork reads the rows of main in that file and those of dev where they are
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('dev', 3, end_snapshot => 11)
+----
+main	t	1	1	4
+
+query T
+SELECT list(i || v ORDER BY i) FROM dev.t
+----
+[1a, 2b, 3c]
+
+statement ok
+ROLLBACK
 
 query TTIII
 CALL ducklake_revert('dev', 4)

@@ -1,0 +1,199 @@
+# name: test/sql/branches/branch_revert_view_changed.test
+# description: a revert gives back the views that its commit replaced, dropped, renamed or commented on
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshots 1 to 8 create two tables and four views, one of them with a name of its own for its column
+statement ok
+CREATE TABLE lake.orders AS SELECT i AS id, i * 10 AS total FROM range(1, 4) r(i)
+
+statement ok
+CREATE TABLE lake.stock (i INTEGER)
+
+statement ok
+CREATE VIEW lake.revenue AS SELECT sum(total) AS total FROM lake.orders
+
+statement ok
+COMMENT ON VIEW lake.revenue IS 'in cents'
+
+statement ok
+CREATE VIEW lake.ids(o) AS SELECT id FROM lake.orders
+
+statement ok
+COMMENT ON COLUMN lake.ids.o IS 'the order'
+
+statement ok
+CREATE VIEW lake.large AS FROM lake.orders WHERE total > 10
+
+statement ok
+CREATE VIEW lake.counted AS SELECT count(*) AS n FROM lake.stock
+
+statement ok
+CREATE TEMP TABLE before AS SELECT view_name, comment, sql FROM duckdb_views() WHERE database_name = 'lake'
+
+# snapshot 9 replaces a view by a wrong one, puts a table in the place of another, writes a comment on a column and has
+# a view and a table exchange their names
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE VIEW lake.revenue AS SELECT count(total) AS total FROM lake.orders
+
+statement ok
+DROP VIEW lake.large
+
+statement ok
+CREATE TABLE lake.large AS FROM lake.orders WHERE total > 20
+
+statement ok
+COMMENT ON COLUMN lake.ids.o IS 'the customer'
+
+statement ok
+ALTER VIEW lake.counted RENAME TO between
+
+statement ok
+ALTER TABLE lake.stock RENAME TO counted
+
+statement ok
+ALTER VIEW lake.between RENAME TO stock
+
+statement ok
+INSERT INTO lake.orders VALUES (4, 40)
+
+statement ok
+COMMIT
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 9)
+----
+main	counted	0	0	0
+main	ids	0	0	0
+main	large	0	0	1
+main	orders	0	0	1
+main	revenue	0	0	0
+main	stock	0	0	0
+
+query I
+SELECT total FROM lake.revenue
+----
+60
+
+query TTT
+FROM before EXCEPT SELECT view_name, comment, sql FROM duckdb_views() WHERE database_name = 'lake'
+----
+
+query TT
+SELECT column_name, comment FROM duckdb_columns() WHERE database_name = 'lake' AND table_name = 'ids'
+----
+o	the order
+
+query T
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'lake' ORDER BY table_name
+----
+orders
+stock
+
+# snapshot 11 drops a view and snapshot 12 its table, the view comes back without it as it stood
+statement ok
+DROP VIEW lake.counted
+
+statement ok
+DROP TABLE lake.stock
+
+# a read of the version ahead of the drop binds its view
+query I
+FROM lake.counted AT (VERSION => 10)
+----
+0
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 11)
+----
+main	counted	0	0	0
+
+# the columns that it was bound to are not kept
+query I
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'lake' AND table_name = 'counted'
+----
+0
+
+statement ok
+COMMIT
+
+query TTT
+FROM before EXCEPT SELECT view_name, comment, sql FROM duckdb_views() WHERE database_name = 'lake'
+----
+
+# the revert of that revert drops it, a third one gives it back
+statement ok
+CALL ducklake_revert('lake', 13)
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'lake' AND view_name = 'counted'
+----
+0
+
+statement ok
+CALL ducklake_revert('lake', 14)
+
+query TTT
+FROM before EXCEPT SELECT view_name, comment, sql FROM duckdb_views() WHERE database_name = 'lake'
+----
+
+# snapshot 17 drops a view with a query as DuckLake 1.0 stored it
+statement ok
+CREATE VIEW lake.older AS SELECT id FROM lake.orders
+
+statement ok
+UPDATE meta.ducklake_view SET sql = 'SELECT id FROM {DUCKLAKE_CATALOG}.main.orders' WHERE view_name = 'older'
+
+statement ok
+DROP VIEW lake.older
+
+statement ok
+CALL ducklake_revert('lake', 17)
+
+query T
+SELECT sql FROM meta.ducklake_view WHERE begin_snapshot = 18
+----
+SELECT id FROM {DUCKLAKE_CATALOG}.main.orders
+
+# snapshot 20 creates the view again, its query names the catalog as an attach under another name stored it
+statement ok
+DROP VIEW lake.older
+
+statement ok
+CREATE VIEW lake.older AS SELECT id FROM lake.orders
+
+statement ok
+UPDATE meta.ducklake_view SET sql = 'SELECT id FROM lake.main.orders' WHERE begin_snapshot = 20
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# both queries read alike in this attach, the later view is another one all the same
+statement error
+CALL ducklake_revert('lake', 18)
+----
+view "older" was altered, replaced or dropped since, another entry has its name
+
+statement ok
+DETACH lake

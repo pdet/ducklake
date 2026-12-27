@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_call_reads.test
-# description: a revert call lists the feed of its commit as the feed functions of its attach do and lists no branch
+# description: a revert lists the feed of its commit as the feed functions of its attach do, on main it lists no branch
 # group: [branches]
 
 require ducklake
@@ -181,6 +181,36 @@ SELECT count(*) FILTER (WHERE call_read(query) = 'snapshot rows 3 2'),
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	0
+
+# through a branch a call reads the rewrite markers once for its insertions and for each of its three lists of deletions
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query TTIII
+CALL ducklake_revert('dev', 2)
+----
+main	t	1	1	1
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FILTER (WHERE call_read(query) = 'rewrite markers') FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+4
+
+statement ok
+DETACH dev
 
 statement ok
 DETACH lake

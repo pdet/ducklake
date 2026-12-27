@@ -468,6 +468,12 @@ void DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformat
 		}
 	}
 	CheckChangeConflicts(changes, other_changes, checks);
+	if (std::any_of(picked_commits.begin(), picked_commits.end(),
+	                [](const DuckLakePickedCommit &commit) { return commit.runs_alters; })) {
+		// a revert drops a table or a view as its commit left it
+		ConflictCheck(changes.dropped_tables, "drop table", {{other_changes.altered_tables, "altered it"}});
+		ConflictCheck(changes.dropped_views, "drop view", {{other_changes.altered_views, "altered it"}});
+	}
 }
 
 // the filter of a catalog before 2.0 alone lists the tagged snapshots, and tags need a 2.0 catalog
@@ -483,11 +489,13 @@ string DuckLakeTransactionState::TaggedSnapshotIdList(const case_insensitive_map
 
 set<pair<idx_t, idx_t>>
 DuckLakeTransactionState::ExistingSnapshots(const std::function<unique_ptr<QueryResult>(string)> &executor,
-                                            const vector<pair<idx_t, idx_t>> &targets) {
+                                            const vector<pair<idx_t, idx_t>> &targets,
+                                            const vector<string> &stretches) {
 	vector<string> filters;
 	for (auto &target : targets) {
 		filters.push_back(StringUtil::Format("(branch_id = %llu AND snapshot_id = %llu)", target.first, target.second));
 	}
+	filters.insert(filters.end(), stretches.begin(), stretches.end());
 	auto result =
 	    executor(StringUtil::Format("SELECT snapshot_id, branch_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE %s",
 	                                StringUtil::Join(filters, " OR ")));
@@ -539,16 +547,33 @@ vector<pair<idx_t, idx_t>> DuckLakeTransactionState::PickedSnapshots(const DuckL
 	if (commit.previous_branch_id.IsValid()) {
 		snapshots.emplace_back(commit.previous_branch_id.GetIndex(), commit.snapshot.snapshot_id - 1);
 	}
+	for (auto &later : commit.range) {
+		snapshots.emplace_back(later.snapshot.branch_id, later.snapshot.snapshot_id);
+	}
 	return snapshots;
+}
+
+void DuckLakeTransactionState::AddPickedSnapshots(const DuckLakePickedCommit &commit,
+                                                  vector<pair<idx_t, idx_t>> &targets, vector<string> &stretches) {
+	if (commit.range.empty()) {
+		auto snapshots = PickedSnapshots(commit);
+		targets.insert(targets.end(), snapshots.begin(), snapshots.end());
+		return;
+	}
+	// a range reads from the snapshot before its first commit to its last commit over the chain of its branch
+	stretches.push_back(StringUtil::Format("(snapshot_id >= %llu AND snapshot_id <= %llu AND (%s))",
+	                                       commit.snapshot.snapshot_id - (commit.previous_branch_id.IsValid() ? 1 : 0),
+	                                       commit.Last().snapshot.snapshot_id, commit.chain.Predicate("")));
 }
 
 void DuckLakeTransactionState::CheckPickedSnapshotRows(const DuckLakePickedCommit &commit,
                                                        const set<pair<idx_t, idx_t>> &existing) {
 	// a drop or a merge of its branch removes the row of a commit, behind an expired snapshot its feed is not whole
-	auto snapshots = PickedSnapshots(commit);
-	for (idx_t i = 0; i < snapshots.size(); i++) {
-		if (existing.find(snapshots[i]) == existing.end()) {
-			ThrowPickConflict(commit, i == 0 ? "removed the snapshot" : "removed the snapshot before it");
+	for (auto &snapshot : PickedSnapshots(commit)) {
+		if (existing.find(snapshot) == existing.end()) {
+			bool before = snapshot.second < commit.snapshot.snapshot_id;
+			ThrowPickConflict(commit.At(snapshot.second),
+			                  before ? "removed the snapshot before it" : "removed the snapshot");
 		}
 	}
 }
@@ -558,11 +583,11 @@ void DuckLakeTransactionState::CheckPickedSnapshotsExist(const DuckLakeCommitCon
 		return;
 	}
 	vector<pair<idx_t, idx_t>> targets;
+	vector<string> stretches;
 	for (auto &commit : picked_commits) {
-		auto snapshots = PickedSnapshots(commit);
-		targets.insert(targets.end(), snapshots.begin(), snapshots.end());
+		AddPickedSnapshots(commit, targets, stretches);
 	}
-	auto existing = ExistingSnapshots(context.conflict_query_executor, targets);
+	auto existing = ExistingSnapshots(context.conflict_query_executor, targets, stretches);
 	for (auto &commit : picked_commits) {
 		CheckPickedSnapshotRows(commit, existing);
 	}

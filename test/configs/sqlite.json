@@ -31,7 +31,8 @@
         "test/sql/branches/branch_revert_failed_read.test",
         "test/sql/branches/branch_merge_failed_listing.test",
         "test/sql/branches/branch_merge_inlined_rows_left.test",
-        "test/sql/branches/branch_merge_failed_read.test"
+        "test/sql/branches/branch_merge_failed_read.test",
+        "test/sql/branches/branch_revert_range_failed_read.test"
       ]
     },
     {
@@ -108,6 +109,7 @@
         "test/sql/branches/branch_write_unknown_publication_files.test",
         "test/sql/branches/branch_cherry_pick_unknown_publication.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_unknown_publication.test",
+        "test/sql/branches/branch_cherry_pick_range_statements.test",
         "test/sql/branches/branch_revert_oracle.test",
         "test/sql/branches/branch_revert_unknown_publication.test",
         "test/sql/remove_orphans/orphan_cleanup_head_error.test",
@@ -233,6 +235,7 @@
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_beside_source_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_beside_target_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_refusal_read_committed.test",
+        "test/sql/branches/postgres_branch_cherry_pick_range_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_torn_listing.test",
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_torn_listing.test",
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
@@ -305,6 +308,17 @@
         "test/sql/branches/branch_cherry_pick_onto_branch_beside_source.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_beside_target.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_expiry.test",
+        "test/sql/branches/branch_cherry_pick_range_concurrent.test",
+        "test/sql/branches/branch_cherry_pick_range_beside_source.test",
+        "test/sql/branches/branch_cherry_pick_range_concurrent_net_change.test",
+        "test/sql/branches/branch_cherry_pick_range_onto_branch_beside_source.test",
+        "test/sql/branches/branch_cherry_pick_range_onto_branch_concurrent.test",
+        "test/sql/branches/branch_cherry_pick_range_onto_branch_concurrent_net_change.test",
+        "test/sql/branches/branch_cherry_pick_range_onto_branch_expiry.test",
+        "test/sql/branches/branch_cherry_pick_range_removed_file.test",
+        "test/sql/branches/branch_cherry_pick_range_beside_inlined_target.test",
+        "test/sql/branches/branch_cherry_pick_range_beside_maintenance.test",
+        "test/sql/branches/branch_cherry_pick_range_beside_rebase.test",
         "test/sql/branches/branch_cherry_pick_two_attaches.test",
         "test/sql/branches/branch_reset_commit_concurrent.test",
         "test/sql/branches/branch_reset_drop_concurrent.test",
@@ -326,7 +340,8 @@
         "test/sql/branches/branch_revert_concurrent_maintenance.test",
         "test/sql/branches/branch_revert_beside_merge.test",
         "test/sql/branches/branch_revert_on_branch_beside_target.test",
-        "test/sql/branches/branch_revert_expiry_ahead_of_call.test"
+        "test/sql/branches/branch_revert_expiry_ahead_of_call.test",
+        "test/sql/branches/branch_revert_end_snapshot_concurrent.test"
       ]
     },
     {
@@ -406,7 +421,11 @@
         "test/sql/branches/branch_rebase_orphan_cleanup.test",
         "test/sql/branches/branch_rebase_refusal_retry_words.test",
         "test/sql/branches/branch_rebase_reset_concurrent.test",
+        "test/sql/branches/branch_revert_alter_concurrent.test",
         "test/sql/branches/branch_revert_concurrent_inlined.test",
+        "test/sql/branches/branch_revert_created_concurrent.test",
+        "test/sql/branches/branch_revert_created_concurrent_flush.test",
+        "test/sql/branches/branch_revert_view_concurrent.test",
         "test/sql/branches/branch_write_beside_checkpoint.test",
         "test/sql/branches/branch_write_beside_expiry.test",
         "test/sql/branches/branch_write_beside_flush.test",
