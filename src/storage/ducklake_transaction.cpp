@@ -3400,20 +3400,6 @@ bool DuckLakeTransaction::InlinedFileDeletionsFlushed(TableIndex table_id) {
 	return state->flushed_inlined_file_deletions.count(table_id) > 0;
 }
 
-void DuckLakeTransaction::ForgetDroppedTable(TableIndex table_id) {
-	lock_guard<mutex> guard(flushed_inlined_lock);
-	state->flushed_inlined_file_deletions.erase(table_id);
-	auto &flushed_tables = state->flushed_inlined_tables;
-	auto is_flush_of_table = [&](const FlushedInlinedTableInfo &flushed) {
-		idx_t schema_version;
-		auto flushed_id = DuckLakeMetadataManager::ParseInlinedTableName(
-		    flushed.inlined_table.table_name.GetIdentifierName(), schema_version);
-		return flushed_id.IsValid() && flushed_id.GetIndex() == table_id.index;
-	};
-	flushed_tables.erase(std::remove_if(flushed_tables.begin(), flushed_tables.end(), is_flush_of_table),
-	                     flushed_tables.end());
-}
-
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
 	auto &connection = GetConnection();
 	auto start = std::chrono::steady_clock::now();
@@ -4002,6 +3988,20 @@ void DuckLakeTransaction::VerifyColumns(const DuckLakeTableEntry &table) const {
 	if (was_shared && GetLayoutChanges(table.GetTableId()) != table.GetLayoutChanges()) {
 		throw TransactionException("The table was altered concurrently by a connection sharing the transaction");
 	}
+}
+
+void DuckLakeTransaction::ForgetDroppedTable(TableIndex table_id) {
+	lock_guard<mutex> guard(flushed_inlined_lock);
+	state->flushed_inlined_file_deletions.erase(table_id);
+	auto &flushed_tables = state->flushed_inlined_tables;
+	auto is_flush_of_table = [&](const FlushedInlinedTableInfo &flushed) {
+		idx_t schema_version;
+		auto flushed_id = DuckLakeMetadataManager::ParseInlinedTableName(
+		    flushed.inlined_table.table_name.GetIdentifierName(), schema_version);
+		return flushed_id.IsValid() && flushed_id.GetIndex() == table_id.index;
+	};
+	flushed_tables.erase(std::remove_if(flushed_tables.begin(), flushed_tables.end(), is_flush_of_table),
+	                     flushed_tables.end());
 }
 
 bool DuckLakeTransaction::HasDroppedFiles() const {

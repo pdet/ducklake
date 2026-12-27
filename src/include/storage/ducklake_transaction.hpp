@@ -396,6 +396,8 @@ public:
 	void VerifyReads(ClientContext &context);
 	//! Fails a statement that was planned with other columns of the table, used under LockChanges
 	void VerifyColumns(const DuckLakeTableEntry &table) const;
+	//! Forgets the flushes of a dropped table, whose inlined rows stay for the versions before
+	void ForgetDroppedTable(TableIndex table_id);
 	//! The inlined tables that flushes of a shared transaction read, used under LockChanges
 	identifier_set_t &TablesReadByFlush() {
 		return tables_read_by_flush;
@@ -428,8 +430,6 @@ public:
 	//! Marks the inlined file deletions of the table flushed up to the snapshot, the commit deletes them
 	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id);
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
-	//! Forgets the flushes of a dropped table, whose inlined rows stay for the versions before
-	void ForgetDroppedTable(TableIndex table_id);
 
 	bool ChangesMade() const;
 	//! Whether the transaction holds writes, also the options, expiries, cleanups and flushes that write no snapshot
