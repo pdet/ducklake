@@ -17,3 +17,49 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TE
     METADATA_CATALOG 'meta')
 
 include test/template/topn_beside_merge.test_template
+
+# at a branch the optimizer lists the files of every scan, one that is not joined lists them again when it starts
+statement ok
+CREATE TABLE lake.q (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'dev_meta', BRANCH 'dev')
+
+foreach first,last 0,40 40,80
+
+statement ok
+INSERT INTO dev.q SELECT range FROM range({first}, {last})
+
+endloop
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query II
+WITH waits AS (DELETE FROM dev.gate WHERE (SELECT wait_for('the planned files are gone')))
+SELECT count(*), sum(i) FROM dev.q WHERE i >= 20
+----
+60	2970
+
+onlyif threadid=1
+query I
+SELECT wait_for('waits for the planned files are gone')
+----
+true
+
+onlyif threadid=1
+statement ok
+CALL ducklake_merge_adjacent_files('dev')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_cleanup_old_files('dev', cleanup_all => true)
+
+onlyif threadid=1
+statement ok
+SELECT write_log('the planned files are gone')
+
+endloop
