@@ -283,24 +283,28 @@ void DuckLakeInitializer::CheckMetadataCatalogName(DuckLakeTransaction &transact
 
 void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	CheckMetadataCatalogName(transaction);
-	const string attach_query =
-	    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
-	const bool attaches_metadata = catalog.AttachesMetadataDatabase();
-	auto &metadata_manager = transaction.GetMetadataManager();
-	auto result = metadata_manager.AttachMetadata(attach_query);
-	result->ThrowIfError("Failed to attach DuckLake MetaData \"" + catalog.MetadataDatabaseName() + "\" at path + \"" +
-	                     catalog.MetadataPath() + "\"");
-	auto &metadata_context = *transaction.GetConnection().context;
-	auto &attach_transaction = DuckTransaction::Get(metadata_context, Catalog::GetSystemCatalog(metadata_context));
-	// over Quack each ATTACH brings a new database, also for the one that the client attached
-	const bool always_attaches = metadata_manager.CommitsEachStatement();
-	// an ATTACH that finds its database attached leaves its transaction without a change
-	if (always_attaches ? attaches_metadata : attach_transaction.ChangesMade()) {
-		catalog.SetAttachedMetadata(transaction.GetMetadataCatalog().GetAttached());
+	// another secret or link can lead the same path elsewhere, so a switch keeps what is attached
+	if (!catalog.VerifySwitchBranch(context)) {
+		const string attach_query =
+		    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
+		const bool attaches_metadata = catalog.AttachesMetadataDatabase();
+		auto &metadata_manager = transaction.GetMetadataManager();
+		auto result = metadata_manager.AttachMetadata(attach_query);
+		result->ThrowIfError("Failed to attach DuckLake MetaData \"" + catalog.MetadataDatabaseName() +
+		                     "\" at path + \"" + catalog.MetadataPath() + "\"");
+		auto &metadata_context = *transaction.GetConnection().context;
+		auto &attach_transaction = DuckTransaction::Get(metadata_context, Catalog::GetSystemCatalog(metadata_context));
+		// over Quack each ATTACH brings a new database, also for the one that the client attached
+		const bool always_attaches = metadata_manager.CommitsEachStatement();
+		// an ATTACH that finds its database attached leaves its transaction without a change
+		if (always_attaches ? attaches_metadata : attach_transaction.ChangesMade()) {
+			catalog.SetAttachedMetadata(transaction.GetMetadataCatalog().GetAttached());
+		}
 	}
 	// the extension of the metadata database registers its profile when the ATTACH loads it
 	auto catalog_type = transaction.GetMetadataCatalog().GetCatalogType();
 	catalog.SetMetadataCatalogType(catalog_type);
+	catalog.SetMetadataTarget(transaction);
 	catalog.SetMetadataProfile(DuckLakeMetadataProfiles::Get(*context.db).Find(catalog_type));
 	// the connection was opened before the profile was known
 	DuckLakeUtil::ResetExtensionSettings(*transaction.GetConnection().context,
