@@ -56,8 +56,8 @@ DELETE FROM lake.t WHERE i < 5
 statement ok
 DETACH lake
 
-# the second migration does what the first one did
-foreach migration first second
+# each later migration does what the first one did
+foreach migration first second third
 
 statement ok
 CALL postgres_execute('pg', 'CALL put_tables(''restored_version_backup'', ''restored_version'')')
@@ -76,6 +76,20 @@ cut_short
 onlyif migration=second
 statement ok
 CALL postgres_execute('pg', 'ALTER TABLE restored_version.ducklake_metadata DROP CONSTRAINT cut_short')
+
+# the third one fails as it first writes its version and starts over
+onlyif migration=third
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE restored_version.writes;
+CREATE FUNCTION restored_version.fail_once() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    IF nextval(''restored_version.writes'') = 1 THEN
+        RAISE EXCEPTION ''the version is not written'';
+    END IF;
+    RETURN NEW;
+END $f$;
+CREATE TRIGGER fail_once BEFORE UPDATE ON restored_version.ducklake_metadata
+    FOR EACH ROW EXECUTE FUNCTION restored_version.fail_once()', prepare = false)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'restored_version', AUTOMATIC_MIGRATION TRUE)
@@ -165,6 +179,27 @@ DETACH lake
 
 statement ok
 CALL postgres_execute('pg', 'CALL put_tables(''restored_version_backup'', ''restored_version'')')
+
+# a table that only has the name of one of them stays, and the migration fails until it is gone
+statement ok
+CALL postgres_execute('pg', 'DROP TABLE restored_version.ducklake_branch')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TABLE restored_version.ducklake_branch (note TEXT)')
+
+statement ok
+SET ducklake_max_retry_count = 1
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'restored_version', AUTOMATIC_MIGRATION TRUE)
+----
+"ducklake_branch" already exists
+
+statement ok
+RESET ducklake_max_retry_count
+
+statement ok
+CALL postgres_execute('pg', 'DROP TABLE restored_version.ducklake_branch')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'restored_version', AUTOMATIC_MIGRATION TRUE)

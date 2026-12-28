@@ -645,6 +645,11 @@ ORDER BY lost.relname ASC)",
 }
 
 void PostgresMetadataManager::RemoveLostMigration(DuckLakeVersion catalog_version) {
+	if (catalog_version == DuckLakeVersion::V2_0_DEV1) {
+		return;
+	}
+	// a rollback restores the tables that the attempt before this one dropped
+	ResetProbedColumns();
 	auto layout_version = catalog_version;
 	if (catalog_version == DuckLakeVersion::V0_3_DEV1 &&
 	    HasMetadataColumn("ducklake_file_column_statistics", "data_file_id") &&
@@ -653,37 +658,50 @@ void PostgresMetadataManager::RemoveLostMigration(DuckLakeVersion catalog_versio
 		layout_version = DuckLakeVersion::V0_2;
 	}
 	// tables of later versions come from a lost migration, or from one that has begun on this catalog
-	vector<string> names;
-	auto created_by = [&](DuckLakeVersion version, const vector<string> &tables) {
-		if (layout_version < version) {
-			names.insert(names.end(), tables.begin(), tables.end());
+	map<string, string> later_tables;
+	auto created_by = [&](DuckLakeVersion version, const string &column, const vector<string> &tables) {
+		for (auto &table : tables) {
+			if (layout_version < version) {
+				later_tables.emplace(table, column);
+			}
 		}
 	};
-	created_by(DuckLakeVersion::V0_2, {"ducklake_column_mapping", "ducklake_name_mapping"});
-	created_by(DuckLakeVersion::V0_3_DEV1, {"ducklake_schema_versions", "ducklake_file_column_stats"});
-	created_by(DuckLakeVersion::V0_4_DEV1,
-	           {"ducklake_macro", "ducklake_macro_impl", "ducklake_macro_parameters", "ducklake_sort_info",
-	            "ducklake_sort_expression", "ducklake_file_variant_stats"});
-	created_by(DuckLakeVersion::V1_1_DEV_1, {"ducklake_view_column_tag"});
-	created_by(DuckLakeVersion::V2_0_DEV1,
-	           {"ducklake_branch", "ducklake_snapshot_tag", "ducklake_snapshot_remap", "ducklake_id_counter",
-	            "ducklake_column_id_counter", "ducklake_file_visibility", "ducklake_delete_file_visibility",
-	            RowVisibilityTableName("inlined_data")});
+	created_by(DuckLakeVersion::V0_2, "mapping_id", {"ducklake_column_mapping", "ducklake_name_mapping"});
+	created_by(DuckLakeVersion::V0_3_DEV1, "schema_version", {"ducklake_schema_versions"});
+	created_by(DuckLakeVersion::V0_3_DEV1, "data_file_id", {"ducklake_file_column_stats"});
+	created_by(DuckLakeVersion::V0_4_DEV1, "macro_id",
+	           {"ducklake_macro", "ducklake_macro_impl", "ducklake_macro_parameters"});
+	created_by(DuckLakeVersion::V0_4_DEV1, "sort_id", {"ducklake_sort_info", "ducklake_sort_expression"});
+	created_by(DuckLakeVersion::V0_4_DEV1, "data_file_id", {"ducklake_file_variant_stats"});
+	created_by(DuckLakeVersion::V1_1_DEV_1, "view_id", {"ducklake_view_column_tag"});
+	created_by(DuckLakeVersion::V2_0_DEV1, "tag_name", {"ducklake_snapshot_tag"});
+	created_by(DuckLakeVersion::V2_0_DEV1, "next_catalog_id", {"ducklake_id_counter"});
+	created_by(DuckLakeVersion::V2_0_DEV1, "next_column_id", {"ducklake_column_id_counter"});
+	created_by(DuckLakeVersion::V2_0_DEV1, "branch_id",
+	           {"ducklake_branch", "ducklake_snapshot_remap", "ducklake_file_visibility",
+	            "ducklake_delete_file_visibility", RowVisibilityTableName("inlined_data")});
 	for (auto &kind : RowVisibilityKinds()) {
-		created_by(DuckLakeVersion::V2_0_DEV1, {RowVisibilityTableName(kind.kind)});
-	}
-	if (names.empty()) {
-		return;
+		created_by(DuckLakeVersion::V2_0_DEV1, "branch_id", {RowVisibilityTableName(kind.kind)});
 	}
 	for (auto table :
 	     {"ducklake_schema", "ducklake_table", "ducklake_view", "ducklake_column", "ducklake_partition_info",
 	      "ducklake_tag", "ducklake_column_tag", "ducklake_data_file", "ducklake_delete_file"}) {
 		if (!HasMetadataColumn(table, "end_snapshot")) {
-			// a begun migration has dropped the column, the next one goes on from the tables it made
+			// a begun migration has changed this table, the next one goes on from the tables it made
 			return;
 		}
 	}
 	auto drop_query = [&]() {
+		vector<string> names;
+		for (auto &table : later_tables) {
+			// a table without the column was not created by DuckLake
+			if (HasMetadataColumn(table.first, table.second)) {
+				names.push_back(table.first);
+			}
+		}
+		if (names.empty()) {
+			return string();
+		}
 		// once another client has migrated the catalog, these tables belong to it
 		auto &schema = transaction.GetCatalog().MetadataSchemaName();
 		auto remote_query = StringUtil::Format(R"(
