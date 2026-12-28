@@ -681,7 +681,7 @@ void DuckLakeMultiFileList::VerifyLocalChanges(DuckLakeTransaction &transaction)
 	auto &metadata_manager = transaction.GetMetadataManager();
 	// a remote metadata manager lists files without the branch that wrote them
 	idx_t branch_id = metadata_manager.IsRemote() ? 0 : transaction.GetCatalog().AttachedBranchId();
-	// a file with rows of the snapshot that was written after it comes from a flush or a merge
+	// a listed file that is newer than the snapshot comes from a flush or a merge
 	bool rows_moved = std::any_of(files.begin(), files.end(), [&](const DuckLakeFileListEntry &entry) {
 		return entry.file_id.IsValid() && entry.snapshot_branch_id == branch_id &&
 		       entry.file_id.index >= read_info.snapshot.next_file_id;

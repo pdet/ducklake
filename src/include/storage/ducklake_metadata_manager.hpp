@@ -903,7 +903,7 @@ public:
 	//! The tables whose values the snapshots after `after_snapshot` up to `last_snapshot` may have removed
 	//! Returns false if their changes cannot all be read
 	bool GetTablesWithRemovedValues(idx_t after_snapshot, idx_t last_snapshot, set<TableIndex> &result);
-	//! Whether the inlined rows of the table at the snapshot were flushed since
+	//! Whether a flush since the snapshot moved inlined rows of the table, over REST only ones the transaction deleted
 	virtual bool InlinedRowsFlushedAfterSnapshot(TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! A REST catalog reads a timestamp without a time zone with the context of the statement of the AT clause
 	virtual unique_ptr<DuckLakeSnapshot> GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
