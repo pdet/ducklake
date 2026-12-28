@@ -662,19 +662,22 @@ void PostgresMetadataManager::VerifyCreation(ClientContext &client, bool has_exp
 			                      db.get().GetName());
 		}
 	}
-	auto &metadata_catalog = transaction.GetMetadataCatalog();
-	if (!has_explicit_schema || !client_transaction.TryGetTransaction(metadata_catalog.GetAttached()) ||
-	    MetadataSchemaExists()) {
+	auto &metadata_database = transaction.GetMetadataCatalog().GetAttached();
+	if (!has_explicit_schema || !client_transaction.TryGetTransaction(metadata_database) || MetadataSchemaExists()) {
 		return;
 	}
-	// the scanner keeps the schemas that the first query sees, so the client asks for new ones and leaves none
-	ClearCache();
-	const bool seen_by_client = metadata_catalog.GetSchema(client, schema, OnEntryNotFound::RETURN_NULL) != nullptr;
-	ClearCache();
-	if (seen_by_client) {
-		throw BinderException("Cannot create the DuckLake in the schema %s, which only the open transaction sees: "
-		                      "commit the transaction first",
-		                      schema);
+	// only the transaction of the client knows which rows it has written itself, those are not older than it
+	auto query =
+	    PostgresQuery(StringUtil::Format("SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = %s AND age(xmin) <= 0",
+	                                     SQLString::ToString(schema.GetIdentifierName())));
+	SubstituteCatalogPlaceholders(query);
+	auto result = Connection::CreateInTransaction(client).Query(query);
+	result->ThrowIfError("Failed to probe DuckLake metadata: ");
+	if (result->RowCount() > 0) {
+		throw BinderException(
+		    "The open transaction has created the schema %s: commit the transaction before creating a "
+		    "DuckLake in it",
+		    schema);
 	}
 }
 

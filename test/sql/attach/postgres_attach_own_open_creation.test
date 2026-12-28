@@ -18,10 +18,11 @@ statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
 
 statement ok
-CALL postgres_execute('shared_metadata', 'DROP SCHEMA IF EXISTS own_open_created, own_open_executed, own_open_attached,
-    own_open_other_created, own_open_other_executed CASCADE')
+CALL postgres_execute('shared_metadata', 'DROP SCHEMA IF EXISTS own_open_created, own_open_executed, own_open_nested,
+    own_open_attached, own_open_dropped, own_open_other_created, own_open_other_executed,
+    own_open_other_nested CASCADE')
 
-foreach schema created executed
+foreach schema created executed nested
 
 statement ok other
 BEGIN
@@ -40,11 +41,19 @@ onlyif schema=executed
 statement ok
 CALL postgres_execute('shared_metadata', 'CREATE SCHEMA own_open_executed')
 
+onlyif schema=nested
+statement ok
+CALL postgres_execute('shared_metadata', 'DO $$ BEGIN
+    CREATE SCHEMA own_open_nested;
+EXCEPTION WHEN division_by_zero THEN
+    NULL;
+END $$')
+
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake_{schema} (DATA_PATH '{DATA_PATH}/own_open_{schema}',
     METADATA_SCHEMA 'own_open_{schema}', METADATA_CATALOG 'shared_metadata')
 ----
-which only the open transaction sees
+The open transaction has created the schema
 
 statement ok
 ROLLBACK
@@ -95,7 +104,37 @@ has created this DuckLake as "lake"
 statement ok
 ROLLBACK
 
-foreach schema created executed
+# the transaction still sees a schema that is gone, the DuckLake creates it again
+statement ok
+CALL postgres_execute('shared_metadata', 'CREATE SCHEMA own_open_dropped')
+
+statement ok
+BEGIN
+
+query I
+FROM shared_metadata.own_open_other_created.t
+----
+42
+
+statement ok other
+CALL postgres_execute('shared_metadata', 'DROP SCHEMA own_open_dropped')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake_dropped (DATA_PATH '{DATA_PATH}/own_open_dropped',
+    METADATA_SCHEMA 'own_open_dropped', METADATA_CATALOG 'shared_metadata')
+
+statement ok
+CREATE TABLE lake_dropped.t AS SELECT 45 AS i
+
+statement ok
+COMMIT
+
+query I
+FROM lake_dropped.t
+----
+45
+
+foreach schema created executed nested dropped
 
 statement ok
 DETACH lake_{schema}
@@ -107,5 +146,5 @@ statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
 
 statement ok
-CALL postgres_execute('shared_metadata', 'DROP SCHEMA own_open_created, own_open_executed,
-    own_open_other_created, own_open_other_executed CASCADE')
+CALL postgres_execute('shared_metadata', 'DROP SCHEMA own_open_created, own_open_executed, own_open_nested,
+    own_open_dropped, own_open_other_created, own_open_other_executed, own_open_other_nested CASCADE')
