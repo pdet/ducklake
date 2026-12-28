@@ -114,7 +114,7 @@ void DuckLakeInitializer::Initialize() {
 	}
 	// after the metadata database is attached initialize the ducklake
 	// check if we are loading an existing DuckLake or creating a new one
-	// directly query a known ducklake metadata table to avoid scanning all attached catalogs via duckdb_tables()
+	// only ask for one known ducklake metadata table to avoid scanning all attached catalogs via duckdb_tables()
 	// this prevents a corrupted ducklake catalog from blocking initialization of unrelated ducklake databases
 	// FIXME: verify that all ducklake tables are in the correct format
 	if (transaction.GetMetadataManager().MetadataExists()) {
@@ -297,9 +297,11 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	// over Quack each ATTACH brings a new database, also for the one that the client attached
 	const bool always_attaches = metadata_manager.CommitsEachStatement();
 	// an ATTACH that finds its database attached leaves its transaction without a change
-	metadata_attached_before = !always_attaches && !attach_transaction.ChangesMade();
+	const bool reuses_database = !always_attaches && !attach_transaction.ChangesMade();
 	catalog.SetMetadataDatabase(transaction.GetMetadataCatalog().GetAttached(),
-	                            always_attaches ? attaches_metadata : !metadata_attached_before);
+	                            always_attaches ? attaches_metadata : !reuses_database);
+	// the table definitions that a reused database has cached can be older or rolled back
+	metadata_cache_stale = metadata_cache_stale || reuses_database;
 	// a rollback of the attach would take the database from another DuckLake that uses it
 	transaction.ReleaseMetadataTransaction();
 	// the extension of the metadata database registers its profile when the ATTACH loads it
@@ -313,20 +315,12 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	transaction.MarkMetadataWritten();
 }
 
-DuckLakeMetadata DuckLakeInitializer::LoadMetadata(DuckLakeMetadataManager &metadata_manager) {
-	if (metadata_attached_before) {
-		// ATTACH OR REPLACE may reuse an attached catalog, whose table definitions can be older or rolled back
-		metadata_manager.ClearCache();
-	}
-	return metadata_manager.LoadDuckLake();
-}
-
 bool DuckLakeInitializer::DuckLakeIsInitialized(DuckLakeTransaction &transaction) {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	if (!metadata_manager.MetadataExists()) {
 		return false;
 	}
-	for (auto &tag : LoadMetadata(metadata_manager).tags) {
+	for (auto &tag : metadata_manager.LoadDuckLake().tags) {
 		if (tag.key == "version") {
 			return true;
 		}
@@ -387,8 +381,12 @@ void DuckLakeInitializer::InitializeNewDuckLake(DuckLakeTransaction &transaction
 void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction) {
 	migrating = false;
 	auto &metadata_manager = transaction.GetMetadataManager();
+	if (metadata_cache_stale && options.automatic_migration) {
+		// a migration reads the layout of the catalog from cached table definitions, which can be older or rolled back
+		metadata_manager.ClearCache();
+	}
 	// load the data path from the existing duck lake
-	auto metadata = LoadMetadata(metadata_manager);
+	auto metadata = metadata_manager.LoadDuckLake();
 	// check the attach options against the stored tags before a migration commits anything
 	DuckLakeVersion resolved_version = DuckLakeVersion::UNSET;
 	DuckLakeVersion catalog_version = DuckLakeVersion::UNSET;
