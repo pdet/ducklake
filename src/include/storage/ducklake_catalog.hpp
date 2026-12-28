@@ -644,6 +644,8 @@ private:
 	void EvictCacheEntries();
 	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
 	void RegisterCatalog(ClientContext &context);
+	//! The path of the ATTACH as its database is opened, a file has its absolute path
+	string ResolveMetadataPath();
 	//! The path of the ATTACH, the one of the metadata database, the schema and the type, a file has its absolute path
 	vector<string> ResolveMetadataTarget(DuckLakeTransaction &transaction);
 	//! Gives an entry loaded from the catalog the oid of its id, so it keeps its oid across snapshots

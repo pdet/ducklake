@@ -1637,19 +1637,26 @@ void DuckLakeCatalog::VerifyCheckpointStep(ClientContext &context) const {
 	}
 }
 
-vector<string> DuckLakeCatalog::ResolveMetadataTarget(DuckLakeTransaction &transaction) {
-	auto &metadata_catalog = transaction.GetMetadataCatalog();
+string DuckLakeCatalog::ResolveMetadataPath() {
 	string prefix;
-	vector<string> target {options.metadata_path, metadata_catalog.GetDBPath()};
+	auto path = options.metadata_path;
 	if (metadata_type.empty() || !options.metadata_parameters.count("type")) {
-		DBPathAndType::ExtractExtensionPrefix(target[0], prefix);
+		DBPathAndType::ExtractExtensionPrefix(path, prefix);
 	}
 	auto type = ExtensionHelper::ApplyExtensionAlias(metadata_type.empty() ? "duckdb" : metadata_type);
+	if (!DBConfig::IsInMemoryDatabase(path.c_str()) && (type == "duckdb" || type == "sqlite_scanner")) {
+		path = LocalFileSystem().CanonicalizePath(GetDatabase().GetContext(), path);
+	}
+	return path;
+}
+
+vector<string> DuckLakeCatalog::ResolveMetadataTarget(DuckLakeTransaction &transaction) {
+	auto &metadata_catalog = transaction.GetMetadataCatalog();
+	vector<string> target {ResolveMetadataPath(), metadata_catalog.GetDBPath()};
+	auto type = ExtensionHelper::ApplyExtensionAlias(metadata_type.empty() ? "duckdb" : metadata_type);
 	if (!metadata_catalog.InMemory() && (type == "duckdb" || type == "sqlite_scanner")) {
-		for (auto &path : target) {
-			// SQLite also opens its file where the file system of DuckDB is disabled
-			path = LocalFileSystem().CanonicalizePath(GetDatabase().GetContext(), path);
-		}
+		// SQLite also opens its file where the file system of DuckDB is disabled
+		target[1] = LocalFileSystem().CanonicalizePath(GetDatabase().GetContext(), target[1]);
 	}
 	auto schema = options.metadata_schema.empty() ? transaction.GetDefaultSchemaName() : options.metadata_schema;
 	target.push_back(schema.GetIdentifierName());
@@ -2058,11 +2065,8 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 			if (!replace) {
 				throw BinderException("Failed to attach database: database with name %s already exists", name);
 			}
-			auto canonical_path = [&](const DuckLakeCatalog &ducklake) {
-				return LocalFileSystem().CanonicalizePath(GetDatabase().GetContext(), ducklake.MetadataPath());
-			};
 			if (other.initialized ||
-			    (other.MetadataType() == MetadataType() && canonical_path(other) == canonical_path(*this))) {
+			    (other.MetadataType() == MetadataType() && other.ResolveMetadataPath() == ResolveMetadataPath())) {
 				// another DuckLake is not replaced while it is being attached
 				continue;
 			}
