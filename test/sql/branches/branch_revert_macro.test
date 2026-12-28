@@ -22,7 +22,7 @@ statement ok
 CREATE MACRO lake.taxed(x, rate := 2) AS x * rate, (x INTEGER, y VARCHAR, z := 'a "b"') AS concat(x, y, z)
 
 statement ok
-CREATE MACRO lake.recent(n) AS TABLE FROM lake.orders LIMIT n
+CREATE MACRO lake.recent(n) AS TABLE SELECT * REPLACE (id AS id, v AS v) FROM lake.orders LIMIT n
 
 statement ok
 CREATE MACRO lake.fallback() AS 7
@@ -306,6 +306,30 @@ main	starred	0	0	0
 
 statement ok
 COMMIT
+
+# snapshot 44 brings back a macro that COPY FROM DATABASE stored, one typed over it alike is that one
+statement ok
+ATTACH ':memory:' AS mem
+
+statement ok
+CREATE MACRO mem.copied() AS TABLE SELECT * REPLACE (i + 1 AS i, j + 1 AS j) FROM (SELECT 1 AS i, 2 AS j)
+
+statement ok
+COPY FROM DATABASE mem TO lake
+
+statement ok
+DROP MACRO TABLE lake.copied
+
+statement ok
+CALL ducklake_revert('lake', 43)
+
+statement ok
+CREATE OR REPLACE MACRO lake.copied() AS TABLE SELECT * REPLACE (i + 1 AS i, j + 1 AS j) FROM (SELECT 1 AS i, 2 AS j)
+
+query TTIII
+CALL ducklake_revert('lake', 44)
+----
+main	copied	0	0	0
 
 statement ok
 DETACH lake

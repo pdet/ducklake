@@ -1119,15 +1119,22 @@ static bool IsSameMacro(ClientContext &context, const CatalogEntry &entry, optio
 	auto stored = [](const MacroCatalogEntry &source) {
 		return DuckLakeMetadataManager::WriteNewMacros({DuckLakeTransactionState::GetMacroInfo(source)}, true);
 	};
-	auto stored_again = [&](const MacroCatalogEntry &source, bool typed = false) {
+	// a macro as it stands, read once more, and that copied once or twice: each can turn the lists of a star around
+	auto texts = [&](const MacroCatalogEntry &source) {
+		vector<string> result {stored(source)};
 		auto info = DuckLakeTransactionState::GetMacroInfo(source);
 		unique_ptr<CreateInfo> read = CreateMacroInfoFromDucklake(context, info, macro->schema.name);
-		// a call stores the copy of a copy, a typed statement none, a copy can turn the list of a star around
-		read = typed ? std::move(read) : read->Copy()->Copy();
-		return stored(*MacroCatalogEntry::Create(macro->catalog, macro->schema, read->Cast<CreateMacroInfo>()));
+		for (idx_t copies = 0; copies < 3; copies++) {
+			auto copy = read->Copy();
+			auto entry = MacroCatalogEntry::Create(macro->catalog, macro->schema, read->Cast<CreateMacroInfo>());
+			result.push_back(stored(*entry));
+			read = std::move(copy);
+		}
+		return result;
 	};
-	return stored(*other) == stored(*macro) || stored(*other) == stored_again(*macro) ||
-	       stored_again(*other) == stored(*macro) || stored(*other) == stored_again(*macro, true);
+	auto known = texts(*macro);
+	auto others = texts(*other);
+	return std::find_first_of(others.begin(), others.end(), known.begin(), known.end()) != others.end();
 }
 
 //! Drops an entry of the state the call begins with, fails unless the attached branch holds it as it was there
