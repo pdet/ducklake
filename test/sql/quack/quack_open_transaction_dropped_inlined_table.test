@@ -45,3 +45,43 @@ SELECT i FROM reader.t
 
 statement ok con1
 COMMIT
+
+# a connection that joined a transaction reads them too, also while the connection that began it is idle
+statement ok
+CREATE TABLE writer.u AS SELECT range AS i FROM range(2)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:con1:txid>
+
+query I con1
+SELECT count(*) FROM writer.current_snapshot()
+----
+1
+
+statement ok con2
+JOIN TRANSACTION '{txid}'
+
+statement ok con2
+DESCRIBE writer.u
+
+statement ok
+ALTER TABLE writer.u ADD COLUMN n INTEGER
+
+statement ok
+CALL ducklake_flush_inlined_data('writer')
+
+query I con2
+SELECT list(i ORDER BY i) FROM writer.u
+----
+[0, 1]
+
+statement ok con2
+COMMIT
+
+statement ok con1
+COMMIT
