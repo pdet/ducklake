@@ -122,5 +122,25 @@ CALL ducklake_revert('lake', 13)
 ----
 it added field "m.key.x" of table "k", which holds a value in a row last written by snapshot 14
 
+# a field that a later commit renamed or added is told ahead of the value
+statement ok
+ALTER TABLE lake.k RENAME COLUMN m.key.a TO b
+
+statement error
+CALL ducklake_revert('lake', 13)
+----
+table "k" was altered since, undo that first
+
+statement ok
+ALTER TABLE lake.k RENAME COLUMN m.key.b TO a
+
+statement ok
+ALTER TABLE lake.k ADD COLUMN m.key.b INTEGER
+
+statement error
+CALL ducklake_revert('lake', 13)
+----
+table "k" was altered since, undo that first
+
 statement ok
 DETACH lake
