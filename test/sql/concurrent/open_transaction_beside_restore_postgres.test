@@ -1,0 +1,207 @@
+# name: test/sql/concurrent/open_transaction_beside_restore_postgres.test
+# description: What a transaction loads that is open while the catalog is restored is not kept for later transactions
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+CALL postgres_execute('meta', 'DROP SCHEMA IF EXISTS beside_restore CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'beside_restore', METADATA_CATALOG 'meta_other', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE other.t AS SELECT 1 AS i
+
+statement ok
+ALTER TABLE other.t ADD COLUMN j INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO other.t VALUES (2, 20)
+
+include test/template/postgres_wait_for.test_template
+
+foreach name read_armed read_began read_released
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE beside_restore.{name}')
+
+endloop
+
+# the first read of the schemas behind read_armed waits in the server until it is released
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION beside_restore.hold_armed_read() RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+    IF (SELECT is_called FROM beside_restore.read_armed) AND nextval(''beside_restore.read_began'') = 1 THEN
+        PERFORM wait_for(''beside_restore.read_released WHERE is_called'');
+    END IF;
+    RETURN true;
+END $f$')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE beside_restore.ducklake_schema RENAME TO held_rows')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW beside_restore.ducklake_schema AS
+    SELECT * FROM beside_restore.held_rows WHERE beside_restore.hold_armed_read()')
+
+statement ok
+CALL postgres_execute('meta', 'DO $b$
+DECLARE
+    name TEXT;
+BEGIN
+    DROP SCHEMA IF EXISTS beside_restore_backup CASCADE;
+    CREATE SCHEMA beside_restore_backup;
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''beside_restore'' LOOP
+        EXECUTE format(''CREATE TABLE beside_restore_backup.%I AS TABLE beside_restore.%I'', name, name);
+    END LOOP;
+END $b$')
+
+# puts the rows back, with the inlined data table that a flush dropped
+statement ok
+CALL postgres_execute('meta', 'CREATE PROCEDURE beside_restore_backup.put_back()
+LANGUAGE plpgsql AS $p$
+DECLARE
+    name TEXT;
+BEGIN
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''beside_restore_backup'' LOOP
+        EXECUTE format(''CREATE TABLE IF NOT EXISTS beside_restore.%I (LIKE beside_restore_backup.%I)'', name, name);
+        EXECUTE format(''DELETE FROM beside_restore.%I'', name);
+        EXECUTE format(''INSERT INTO beside_restore.%I TABLE beside_restore_backup.%I'', name, name);
+    END LOOP;
+END $p$')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'beside_restore', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL postgres_execute('meta', 'SELECT nextval(''beside_restore.read_armed'')')
+
+# a statement reads the newest snapshot ahead of a flush and counts once the catalog lost that flush
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+SELECT count(*) FROM dl.t
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT wait_for(''beside_restore.read_began WHERE is_called'')')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('other')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'CALL beside_restore_backup.put_back()')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT nextval(''beside_restore.read_released'')')
+
+endloop
+
+query I
+SELECT count(*) FROM dl.t
+----
+2
+
+query II
+SELECT i, j FROM dl.t ORDER BY i
+----
+1	7
+2	20
+
+# an open transaction reads the inlined data table that was created again, the next one counts the rows
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'beside_restore', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_current_snapshot('dl')
+
+statement ok
+CALL ducklake_flush_inlined_data('other')
+
+statement ok
+CALL postgres_execute('meta', 'CALL beside_restore_backup.put_back()')
+
+statement ok con1
+SELECT count(*) FROM dl.t
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM dl.t
+----
+2
+
+query II
+SELECT i, j FROM dl.t ORDER BY i
+----
+1	7
+2	20
+
+# an open transaction finds no table of a schema that takes the place of the damaged one, the next one reads its rows
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'beside_restore', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_current_snapshot('dl')
+
+statement ok
+CALL postgres_execute('meta', 'DO $s$
+DECLARE
+    name TEXT;
+BEGIN
+    DROP SCHEMA IF EXISTS beside_restore_damaged CASCADE;
+    CREATE SCHEMA beside_restore_new;
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''beside_restore_backup'' LOOP
+        EXECUTE format(''CREATE TABLE beside_restore_new.%I AS TABLE beside_restore_backup.%I'', name, name);
+    END LOOP;
+    ALTER TABLE beside_restore_new.held_rows RENAME TO ducklake_schema;
+    ALTER SCHEMA beside_restore RENAME TO beside_restore_damaged;
+    ALTER SCHEMA beside_restore_new RENAME TO beside_restore;
+END $s$')
+
+statement error con1
+FROM dl.t
+----
+does not exist
+
+statement ok con1
+ROLLBACK
+
+query II
+SELECT i, j FROM dl.t ORDER BY i
+----
+1	7
+2	20

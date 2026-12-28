@@ -79,7 +79,7 @@ CALL postgres_execute('pg', 'ALTER TABLE head_behind_loss.ducklake_snapshot RENA
 
 statement ok
 CALL postgres_execute('pg', 'CREATE VIEW head_behind_loss.ducklake_snapshot AS
-    SELECT * FROM head_behind_loss.snapshot_rows WHERE head_behind_loss.hold_armed_read()')
+    SELECT *, xmin FROM head_behind_loss.snapshot_rows WHERE head_behind_loss.hold_armed_read()')
 
 statement ok
 CALL postgres_execute('pg', 'DO $b$

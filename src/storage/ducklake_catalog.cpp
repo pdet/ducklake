@@ -1984,9 +1984,9 @@ DuckLakeReadHead DuckLakeCatalog::LastReadHead() const {
 }
 
 bool DuckLakeReadHead::SharesCommit(const DuckLakeReadHead &other, idx_t shared_snapshot) const {
-	auto entry = commit_times.find(shared_snapshot);
-	auto other_entry = other.commit_times.find(shared_snapshot);
-	return entry != commit_times.end() && other_entry != other.commit_times.end() && !entry->second.IsNull() &&
+	auto entry = identities.find(shared_snapshot);
+	auto other_entry = other.identities.find(shared_snapshot);
+	return entry != identities.end() && other_entry != other.identities.end() && !entry->second.IsNull() &&
 	       Value::NotDistinctFrom(entry->second, other_entry->second);
 }
 

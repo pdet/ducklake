@@ -326,6 +326,11 @@ public:
 	virtual unique_ptr<QueryResult> LockSnapshots(bool short_wait) {
 		return nullptr;
 	}
+	// LCOV_EXCL_START
+	//! Lets a statement of the metadata transaction fail where it would wait for a lock
+	virtual void RefuseLockWaits() {
+	}
+	// LCOV_EXCL_STOP
 	//! Whether an attempt failed as a lock was not free in time
 	virtual bool IsLockTimeout(const ErrorData &error) const {
 		return false;
@@ -559,10 +564,10 @@ public:
 	//! The head of the snapshots the predicate selects with the catalog version and its branch
 	static string HeadSnapshotQuery(const string &head_predicate, const string &extra_columns = string());
 	//! Pure parsers for the results of the above queries. ParseSnapshot gives the newest snapshot of the rows and adds
-	//! the commit time of each row to commit_times.
+	//! the last column of each row, the identity of its snapshot, to identities.
 	static unique_ptr<DuckLakeSnapshot> ParseSnapshot(QueryResult &result,
 	                                                  optional_ptr<string> catalog_version = nullptr,
-	                                                  optional_ptr<map<idx_t, Value>> commit_times = nullptr);
+	                                                  optional_ptr<map<idx_t, Value>> identities = nullptr);
 	static vector<DuckLakeGlobalStatsInfo> ParseGlobalTableStats(QueryResult &result);
 	//! Take the table sizes that stats rows lack from the live data files of the source
 	static void FillMissingTableSizes(vector<DuckLakeGlobalStatsInfo> &stats,
@@ -907,6 +912,10 @@ public:
 	//! The generation of the catalog that the last head read saw
 	idx_t HeadGeneration() const {
 		return head_generation;
+	}
+	//! The SQL expression that tells the row of a snapshot from that of another commit under its id
+	virtual string SnapshotIdentitySql() const {
+		return "snapshot_time";
 	}
 	//! Whether the metadata statements run on DuckDB itself, rather than through the scanner of another database
 	static bool IsDuckDBMetadataType(const string &metadata_type);
@@ -1411,7 +1420,7 @@ protected:
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
 	//! The query for the newest snapshot a chain reads. With the head known before it reads every snapshot from shortly
-	//! below that one on, with their commit times.
+	//! below that one on, with their identities.
 	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain,
 	                                      optional_ptr<const DuckLakeReadHead> known_head = nullptr) const;
 	//! Looks for the head from shortly below the one known before on, then among all snapshots

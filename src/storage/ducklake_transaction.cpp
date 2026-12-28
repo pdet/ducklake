@@ -1773,9 +1773,13 @@ void DuckLakeTransaction::DropEmptySupersededInlinedTablesClientSide() {
 	}
 }
 
-void DuckLakeTransaction::RunPostCommitCleanup(const std::function<void()> &cleanup) {
+void DuckLakeTransaction::RunPostCommitCleanup(const std::function<void()> &cleanup, bool waits_for_locks) {
 	try {
 		BeginMetadataTransaction();
+		if (!waits_for_locks) {
+			// a session that holds up the lock can wait for this process, which the server does not see
+			metadata_manager->RefuseLockWaits();
+		}
 		// the catalog must still have the attached version
 		metadata_manager->GetSnapshot();
 		cleanup();
@@ -1785,6 +1789,10 @@ void DuckLakeTransaction::RunPostCommitCleanup(const std::function<void()> &clea
 		try {
 			if (connection->HasActiveTransaction()) {
 				connection->Rollback();
+			}
+			if (metadata_manager->CachesMetadataTables()) {
+				// the loss of a commit is not noticed when its snapshot was not read as the head
+				metadata_manager->ClearCache();
 			}
 		} catch (std::exception &) { // NOLINT
 		}
@@ -2182,6 +2190,11 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		} catch (std::exception &ex) {
 			ReportPostCommitError(ErrorData(ex).Message());
 		}
+	}
+	if (metadata_manager->CachesMetadataTables() && committed_snapshot.snapshot_id != DConstants::INVALID_INDEX &&
+	    committed_snapshot.schema_version != transaction_snapshot.schema_version) {
+		// the scanner can cache the new tables, whose loss is only noticed once their snapshot was read as the head
+		RunPostCommitCleanup([]() {}, false);
 	}
 }
 

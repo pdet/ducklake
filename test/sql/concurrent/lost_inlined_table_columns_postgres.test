@@ -1,0 +1,250 @@
+# name: test/sql/concurrent/lost_inlined_table_columns_postgres.test
+# description: An inlined data table that takes the name of a lost one after a restore is written with its own columns
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+foreach schema lost_columns lost_columns_backup
+
+statement ok
+CALL postgres_execute('meta', 'DROP SCHEMA IF EXISTS {schema} CASCADE')
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'lost_columns', METADATA_CATALOG 'meta_other', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE other.t AS SELECT 1 AS i
+
+# an attach without inlining creates a table that has no inlined data table yet
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS files_only (METADATA_SCHEMA 'lost_columns', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE files_only.late(d BIGINT)
+
+statement ok
+DETACH files_only
+
+statement ok
+CALL postgres_execute('meta', 'DO $b$
+DECLARE
+    name TEXT;
+BEGIN
+    CREATE SCHEMA lost_columns_backup;
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''lost_columns'' LOOP
+        EXECUTE format(''CREATE TABLE lost_columns_backup.%1$I AS TABLE lost_columns.%1$I'', name);
+    END LOOP;
+END $b$')
+
+# drops the tables that are newer than the backup, the others keep the rows that the backup holds too
+statement ok
+CALL postgres_execute('meta', 'CREATE PROCEDURE lost_columns_backup.put_back()
+LANGUAGE plpgsql AS $p$
+DECLARE
+    name TEXT;
+BEGIN
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''lost_columns'' EXCEPT
+            SELECT tablename FROM pg_tables WHERE schemaname = ''lost_columns_backup'' LOOP
+        EXECUTE format(''DROP TABLE lost_columns.%I'', name);
+    END LOOP;
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''lost_columns_backup'' LOOP
+        EXECUTE format(''DELETE FROM lost_columns.%1$I t
+            WHERE t::TEXT NOT IN (SELECT b::TEXT FROM lost_columns_backup.%1$I b)'', name);
+        EXECUTE format(''INSERT INTO lost_columns.%1$I SELECT b.* FROM lost_columns_backup.%1$I b
+            WHERE b::TEXT NOT IN (SELECT t::TEXT FROM lost_columns.%1$I t)'', name);
+    END LOOP;
+END $p$')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'lost_columns', DATA_INLINING_ROW_LIMIT 1000)
+
+# the scanner caches the inlined data table of a commit that is lost, whose name the next table takes
+foreach way rows variant
+
+foreach type BIGINT DOUBLE
+
+statement ok
+CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
+
+onlyif way=variant
+statement ok
+CREATE TABLE dl.v AS SELECT 2.5::{type} AS d, 1::VARIANT AS v
+
+skipif way=variant
+statement ok
+CREATE TABLE dl.v AS SELECT 2.5::{type} AS d FROM range(101)
+
+endloop
+
+query I
+SELECT DISTINCT d FROM other.v
+----
+2.5
+
+endloop
+
+# a query on the metadata catalog, which reads no snapshot, caches the table too
+statement ok
+CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
+
+statement ok
+CREATE TABLE dl.v(d BIGINT)
+
+statement ok
+CALL postgres_clear_cache()
+
+statement ok
+FROM ducklake_metadata_table('dl', 'ducklake_table')
+
+statement ok
+CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
+
+statement ok
+CREATE TABLE dl.v AS SELECT 2.5::DOUBLE AS d FROM range(101)
+
+query I
+SELECT DISTINCT d FROM other.v
+----
+2.5
+
+# the first inlined rows of a table create its inlined data table, a new schema version for the same columns
+statement ok
+CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
+
+statement ok
+INSERT INTO dl.late SELECT 1 FROM range(101)
+
+statement ok
+CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
+
+statement ok
+ALTER TABLE dl.late ALTER COLUMN d TYPE DOUBLE
+
+statement ok
+INSERT INTO dl.late SELECT 2.5 FROM range(101)
+
+query I
+SELECT DISTINCT d FROM other.late
+----
+2.5
+
+# a session that restores the catalog waits for a transaction which reads a metadata table and creates a table
+include test/template/postgres_wait_for.test_template
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE lost_columns_backup.table_created')
+
+statement ok
+CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'SELECT wait_for(''lost_columns_backup.table_created WHERE is_called'')')
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'SET LOCAL lock_timeout = ''10s'';
+    LOCK TABLE lost_columns.ducklake_snapshot IN ACCESS EXCLUSIVE MODE;
+    CALL lost_columns_backup.put_back()', prepare=FALSE)
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+FROM meta.lost_columns.ducklake_snapshot
+
+onlyif threadid=1
+statement ok
+CREATE TABLE dl.v AS SELECT 2.5::BIGINT AS d FROM range(101)
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT nextval(''lost_columns_backup.table_created'')')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta',
+    'SELECT wait_for(''pg_locks WHERE relation = ''''lost_columns.ducklake_snapshot''''::regclass AND NOT granted'')')
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+CREATE TABLE dl.v AS SELECT 2.5::DOUBLE AS d FROM range(101)
+
+query I
+SELECT DISTINCT d FROM other.v
+----
+2.5
+
+# another DuckLake creates the next table, this one only reads it
+statement ok
+CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
+
+statement ok
+CREATE TABLE dl.v AS SELECT 2.5::BIGINT AS d FROM range(101)
+
+statement ok
+CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
+
+statement ok
+CREATE TABLE other.v AS SELECT 2.5::DOUBLE AS d
+
+query I
+FROM dl.v
+----
+2.5
+
+# a statement that reads no snapshot caches the table of a commit that is lost before this DuckLake reads it
+statement ok
+CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
+
+statement ok
+FROM ducklake_current_snapshot('dl')
+
+statement ok
+CREATE TABLE other.v AS SELECT 2.5::BIGINT AS d FROM range(5)
+
+statement ok
+CALL postgres_clear_cache()
+
+statement ok
+FROM ducklake_metadata_table('dl', 'ducklake_table')
+
+statement ok
+CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
+
+# a restore from a dump writes the rows of every snapshot
+statement ok
+CALL postgres_execute('meta', 'UPDATE lost_columns.ducklake_snapshot SET snapshot_time = snapshot_time')
+
+statement ok
+CREATE TABLE dl.v AS SELECT 2.5::DOUBLE AS d FROM range(101)
+
+query I
+SELECT DISTINCT d FROM other.v
+----
+2.5

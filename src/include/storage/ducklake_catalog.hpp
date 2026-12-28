@@ -186,10 +186,10 @@ struct DuckLakeReadHead {
 	idx_t schema_version = 0;
 	//! When the state that holds the head was read
 	DuckLakeReadTime read_time;
-	//! The commit times of the snapshots that were read with the head
-	map<idx_t, Value> commit_times;
+	//! The identities of the snapshots that were read with the head
+	map<idx_t, Value> identities;
 
-	//! Whether the snapshot is the same commit in both catalogs, false where a commit time is not known
+	//! Whether the snapshot has the same identity in both catalogs, false where it is not known
 	bool SharesCommit(const DuckLakeReadHead &other, idx_t shared_snapshot) const;
 };
 
