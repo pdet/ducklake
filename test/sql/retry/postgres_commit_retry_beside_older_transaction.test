@@ -90,7 +90,12 @@ onlyif i=0
 statement ok
 FROM postgres_query('meta', 'SELECT wait_for(''retry_older.attempts WHERE is_called'')')
 
-# the failed attempt has cleared the list of tables, this transaction fills it as of its own snapshot
+onlyif i=0
+statement ok
+FROM postgres_query('meta', 'SELECT wait_for(''(SELECT 1) AS attempt WHERE NOT EXISTS (
+    SELECT FROM pg_locks WHERE relation = ''''retry_older_lake.ducklake_snapshot''''::regclass)'')')
+
+# the failed attempt clears the list of tables behind its rollback, this transaction fills it as of its own snapshot
 onlyif i=0
 statement ok
 SELECT sleep_ms(200)
