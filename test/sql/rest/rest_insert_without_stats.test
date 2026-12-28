@@ -165,7 +165,13 @@ SELECT count(*) FROM lake.t8
 ----
 0
 
-# rows and a file of a GEOMETRY without its extent
+# rows and a file of a GEOMETRY without its extent, not every catalog can hold such rows
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_geo.db' AS geo (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_geo_files')
+
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('geo'))
+
 statement ok
 SET VARIABLE rows = from_hex(
     'ffffffff280100001800000000000000000000000c00180004000600080010000c0000000400010018000000000000000000000000000000' ||
@@ -187,34 +193,34 @@ statement ok
 SET VARIABLE file = written('{TEST_DIR}/{BASE_TEST_NAME}_point.parquet')
 
 statement ok
-CREATE TABLE lake.t9 (g GEOMETRY)
+CREATE TABLE geo.t1 (g GEOMETRY)
 
 statement ok
-INSERT INTO lake.t9 VALUES ('POINT (5 5)')
+INSERT INTO geo.t1 VALUES ('POINT (5 5)')
 
 query I
-FROM send('{"insert_rows": {"table_id": 9}}, {"insert_files": {"table_id": 9, "files": [' || getvariable('file') || ']}}')
+FROM send('{"insert_rows": {"table_id": 1}}, {"insert_files": {"table_id": 1, "files": [' || getvariable('file') || ']}}')
 ----
 200
 
 query I
-SELECT count(*) FROM lake.t9 WHERE g && 'POINT (10 10)'::GEOMETRY
+SELECT count(*) FROM geo.t1 WHERE g && 'POINT (10 10)'::GEOMETRY
 ----
 2
 
 # statistics that do not name the extent
 statement ok
-CREATE TABLE lake.t10 (g GEOMETRY)
+CREATE TABLE geo.t2 (g GEOMETRY)
 
 statement ok
-INSERT INTO lake.t10 VALUES ('POINT (5 5)')
+INSERT INTO geo.t2 VALUES ('POINT (5 5)')
 
 query I
-FROM send('{"insert_rows": {"table_id": 10, "column_stats": [{"column_id": 1, "type": {"id": "geometry"}}]}}')
+FROM send('{"insert_rows": {"table_id": 2, "column_stats": [{"column_id": 1, "type": {"id": "geometry"}}]}}')
 ----
 200
 
 query I
-SELECT count(*) FROM lake.t10 WHERE g && 'POINT (10 10)'::GEOMETRY
+SELECT count(*) FROM geo.t2 WHERE g && 'POINT (10 10)'::GEOMETRY
 ----
 1

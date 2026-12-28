@@ -124,7 +124,7 @@ WHERE name = 'w'
 ----
 w	3
 
-# the server gave the column of the client the number 4 and stored the statistics of its file under 3
+# the server gave the column of the client the number 4, its file has statistics under 3 and unknown ones under 4
 query III rest_db:rest_server_con
 SELECT column_id, column_name, branch_id FROM __ducklake_metadata_rest_lake.ducklake_column WHERE table_id = 1
 ORDER BY column_id
@@ -141,6 +141,7 @@ WHERE data_file_id = 1 ORDER BY column_id
 1	2	2
 2	y	y
 3	42	42
+4	NULL	NULL
 
 # attached again the client knows the version and loads the catalog of the head
 statement ok
