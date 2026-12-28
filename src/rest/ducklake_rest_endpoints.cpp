@@ -361,6 +361,29 @@ static void RemoveUnreadFields(Vector &column, idx_t count, const DuckLakeFieldI
 	}
 }
 
+//! Joins the identifiers that name the same field, an identifier without children stands for the whole field
+static vector<RESTColumnIdentifier> JoinIdentifiers(const vector<RESTColumnIdentifier> &identifiers) {
+	vector<RESTColumnIdentifier> result;
+	unordered_map<idx_t, idx_t> positions;
+	for (auto &identifier : identifiers) {
+		auto position = positions.emplace(identifier.field_id, result.size());
+		if (position.second) {
+			result.push_back(identifier);
+			continue;
+		}
+		auto &children = result[position.first->second].children;
+		if (children.empty() || identifier.children.empty()) {
+			children.clear();
+			continue;
+		}
+		children.insert(children.end(), identifier.children.begin(), identifier.children.end());
+	}
+	for (auto &identifier : result) {
+		identifier.children = JoinIdentifiers(identifier.children);
+	}
+	return result;
+}
+
 //! Reads the inlined rows of a table, in the schema that the table has at the snapshot: the inlined rows of each schema
 //! version of the table are turned into rows of that schema. The rows have the row id, the begin and end snapshot and
 //! the columns of the table. Returns nothing if the table has no inlined rows.
@@ -379,7 +402,8 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 		connection.Query("SET TimeZone = 'UTC'")->ThrowIfError();
 	}
 	unordered_map<idx_t, reference<const RESTColumnIdentifier>> projected_fields;
-	for (auto &column : projection.value) {
+	auto projected_columns = JoinIdentifiers(projection.value);
+	for (auto &column : projected_columns) {
 		projected_fields.emplace(column.field_id, column);
 	}
 	auto &metadata_manager = request.GetMetadataManager();

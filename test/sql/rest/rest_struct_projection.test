@@ -34,6 +34,22 @@ SELECT s::JSON FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/tables/1/sc
 ----
 {"x":null,"y":"one","z":{"p":null,"q":11}}
 
+# the entries of one struct are read together
+query I
+SELECT s::JSON FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/tables/1/scan',
+'{"columns": [{"field_id": 1, "children": [{"field_id": 2}, {"field_id": 4, "children": [{"field_id": 5}]}]},
+  {"field_id": 1, "children": [{"field_id": 4, "children": [{"field_id": 6}]}]}]}') WHERE _ducklake_row_id = 0
+----
+{"x":1,"y":null,"z":{"p":10,"q":11}}
+
+# an entry without children asks for the whole struct
+query I
+SELECT s::JSON FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/tables/1/scan',
+'{"columns": [{"field_id": 1, "children": [{"field_id": 2}]}, {"field_id": 1},
+  {"field_id": 1, "children": [{"field_id": 3}]}]}') WHERE _ducklake_row_id = 0
+----
+{"x":1,"y":"one","z":{"p":10,"q":11}}
+
 # a struct that is NULL stays NULL
 query I
 SELECT s::JSON FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/tables/1/scan',
