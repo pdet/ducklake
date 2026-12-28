@@ -2147,6 +2147,11 @@ static bool UpdateNestedAddedField(NewTableInfo &result, const unordered_map<idx
                                    optional_ptr<DuckLakeNewColumn> removed = nullptr) {
 	for (auto &entry : txn_added_fields) {
 		auto &column = result.new_columns[entry.second];
+		if (replacement && column.column_info.id == field_id && !column.column_info.children.empty()) {
+			// an added field with children is replaced in place, which keeps them
+			ReplaceQueuedField(column.column_info, *replacement);
+			return true;
+		}
 		if (UpdateNestedField(column.column_info.children, column.column_info.id, field_id, replacement, removed)) {
 			if (removed) {
 				removed->table_id = column.table_id;

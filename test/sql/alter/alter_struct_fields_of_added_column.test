@@ -1,5 +1,5 @@
 # name: test/sql/alter/alter_struct_fields_of_added_column.test
-# description: Dropping and renaming fields of a STRUCT column added in the same transaction
+# description: Dropping and renaming fields of a STRUCT column or field added in the same transaction
 # group: [alter]
 
 require ducklake
@@ -80,3 +80,69 @@ SELECT id, s, r, n, c FROM ducklake.t ORDER BY id
 ----
 0	{'a': 1}	{'x': 2, 'z': 3}	{'p': {'qq': 4}, 'v': 5}	{'q': {'a': 6, 'b': 7}, 'm': [8]}
 1	{'a': 1}	{'x': 2, 'z': 3}	{'p': {'qq': 4}, 'v': 5}	{'q': {'a': 6, 'b': 7}, 'm': [8]}
+
+# a field that a type change adds keeps the values of its children when it is renamed
+statement ok
+CREATE TABLE ducklake.f (s STRUCT(a INTEGER))
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 0, table_name => 'f')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.f ALTER s TYPE STRUCT(a INTEGER, d STRUCT(b INTEGER))
+
+statement ok
+INSERT INTO ducklake.f VALUES ({'a': 1, 'd': {'b': 2}})
+
+statement ok
+ALTER TABLE ducklake.f ADD COLUMN s.d.c INTEGER
+
+statement ok
+ALTER TABLE ducklake.f RENAME COLUMN s.d TO e
+
+statement ok
+COMMIT
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/alter_struct_fields_of_added_column')
+
+query I
+SELECT s FROM ducklake.f
+----
+{'a': 1, 'e': {'b': 2, 'c': NULL}}
+
+# also the entries of a map and the elements of a list
+statement ok
+CREATE TABLE ducklake.g (l STRUCT(a INTEGER)[])
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.g ALTER l TYPE STRUCT(a INTEGER, m MAP(VARCHAR, INTEGER), n INTEGER[])[]
+
+statement ok
+ALTER TABLE ducklake.g RENAME COLUMN l.element.m TO o
+
+statement ok
+ALTER TABLE ducklake.g RENAME COLUMN l.element.n TO p
+
+statement ok
+COMMIT
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/alter_struct_fields_of_added_column')
+
+query I
+SELECT column_type FROM (DESCRIBE ducklake.g)
+----
+STRUCT(a INTEGER, o MAP(VARCHAR, INTEGER), p INTEGER[])[]
