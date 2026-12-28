@@ -718,7 +718,10 @@
         "test/sql/branches/branch_cherry_pick_shared_transaction.test",
         "test/sql/branches/branch_cherry_pick_rewrite_number.test",
         "test/sql/branches/branch_cherry_pick_merge_into.test",
-        "test/sql/catalog/schema_cache_failed_load.test"
+        "test/sql/catalog/schema_cache_failed_load.test",
+        "test/sql/deletion_inlining/flush_removed_file_deletions.test",
+        "test/sql/issues/issue_1956_url_path_separators.test",
+        "test/sql/issues/issue_1956_url_schema_path.test"
       ]
     },
     {
@@ -1073,7 +1076,8 @@
         "test/sql/quack/server_side_commit_staged_branch_names.test",
         "test/sql/branches/postgres_branch_merge_inlined_held_tables.test",
         "test/sql/branches/postgres_branch_merge_held_read.test",
-        "test/sql/branches/branch_drop_beside_expiry_postgres.test"
+        "test/sql/branches/branch_drop_beside_expiry_postgres.test",
+        "test/sql/deletion_inlining/postgres_flush_removed_file_deletions_locked_rows.test"
       ]
     },
     {
@@ -1417,7 +1421,10 @@
         "test/sql/branches/branch_write_inlined_snapshot_tags.test",
         "test/sql/branches/branch_write_inlined_snapshot_tags_merge.test",
         "test/sql/branches/branch_superseded_inlined_tables.test",
-        "test/sql/branches/branch_attach_after_lost_snapshot.test"
+        "test/sql/branches/branch_attach_after_lost_snapshot.test",
+        "test/sql/branches/branch_switch.test",
+        "test/sql/branches/branch_switch_elsewhere.test",
+        "test/sql/branches/branch_switch_transactions.test"
       ]
     },
     {
@@ -1778,7 +1785,8 @@
         "test/sql/branches/branch_merge_inlined_file_delete.test",
         "test/sql/branches/branch_merge_inlined_file_delete_rules.test",
         "test/sql/branches/branch_rebase_inlined_file_delete_flush.test",
-        "test/sql/branches/branch_merge_inlined_snapshot_tags.test"
+        "test/sql/branches/branch_merge_inlined_snapshot_tags.test",
+        "test/sql/branches/branch_merge_replay_delete_file_other_table.test"
       ]
     }
   ]
