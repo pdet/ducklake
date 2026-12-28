@@ -217,32 +217,6 @@ SELECT count(*), sum(s.v), sum(pair.v) FROM s JOIN lake.pair USING (i)
 statement ok
 ROLLBACK
 
-statement ok
-BEGIN
-
-query I
-WITH s AS MATERIALIZED (SELECT * FROM lake.pair WHERE v = 3 UNION ALL SELECT * FROM lake.pair WHERE v = 4),
-	u AS (UPDATE lake.pair SET v = v + 100 WHERE i % 4 = 2)
-DELETE FROM lake.pair WHERE i IN (SELECT i FROM s)
-----
-30
-
-statement ok
-ROLLBACK
-
-statement ok
-BEGIN
-
-query I
-WITH s AS MATERIALIZED (SELECT * FROM lake.pair WHERE v = 3 UNION ALL SELECT * FROM lake.pair WHERE v = 4),
-	u AS (UPDATE lake.pair SET v = v + 100 WHERE i % 4 = 2)
-UPDATE lake.pair SET v = s.v + 1 FROM s WHERE pair.i = s.i
-----
-30
-
-statement ok
-ROLLBACK
-
 # the files of the transaction that a change replaces or drops stay until its statement ends
 statement ok
 CREATE OR REPLACE TABLE lake.kept AS SELECT range::INTEGER AS i, 1 AS v FROM range(100)
@@ -326,7 +300,12 @@ DELETE FROM lake.many WHERE (
 statement ok
 ROLLBACK
 
-# each branch stores the rows behind the change in a new sorted table
+# each branch stores the rows behind the change in a new sorted table, sorted behind the inlining or ahead of it
+foreach sort_on_insert false true
+
+statement ok
+CALL lake.set_option('sort_on_insert', {sort_on_insert})
+
 statement ok
 BEGIN
 
@@ -348,6 +327,8 @@ FROM lake.sorted
 
 statement ok
 ROLLBACK
+
+endloop
 
 # without the insertion order a branch runs beside the change, it reads all rows before it or all rows behind it
 statement ok

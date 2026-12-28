@@ -106,3 +106,28 @@ query I
 SELECT id FROM s
 ----
 3
+
+# a WITH member ahead of a change hides the rows that the transaction deleted from the flushed file
+statement ok
+CREATE TABLE f AS SELECT range AS i FROM range(6)
+
+statement ok
+DELETE FROM f WHERE i = 0
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'f')
+
+statement ok
+DELETE FROM f WHERE i = 1
+
+query I
+WITH s AS MATERIALIZED (SELECT 0 FROM range(200000) UNION ALL FROM f), d AS (DELETE FROM f WHERE i = 2)
+SELECT count(*) FROM (FROM s LIMIT 1000000)
+----
+200004
+
+statement ok
+ROLLBACK
