@@ -211,7 +211,7 @@ foreach first,last 12,12 13,13 14,14 16,17 18,19
 statement error
 CALL ducklake_revert('lake', {first}, end_snapshot => {last})
 ----
-<REGEX>:.*(it altered .*[a-cxy]".* undo, ALTER TABLE .. RENAME COLUMN does for its name|\d+ altered .*[bc]".* undo)\n.*
+<REGEX>:.*(it altered (column "[bcxy]"|field "s\.[abc]") of table "o", which a revert does not undo, ALTER TABLE .. RENAME COLUMN does for its name|\d+ altered (column "[bc]"|field "s\.[bc]") of table "o", which a revert does not undo)\n.*
 
 endloop
 
