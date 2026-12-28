@@ -2171,20 +2171,20 @@ void DuckLakeCatalog::SetMetadataDatabase(AttachedDatabase &metadata_database, b
 	}
 }
 
-ErrorData DuckLakeCatalog::VerifyMetadataDatabase() {
+ErrorData DuckLakeCatalog::VerifyMetadataDatabase(const AttachedDatabase &metadata_database) {
 	if (!OwnsMetadataDatabase() || !attached_catalogs) {
 		return ErrorData();
 	}
-	// released after the registry lock, the last reference closes the database
-	auto metadata_database = DatabaseManager::Get(GetDatabase()).GetDatabase(MetadataDatabaseName());
 	lock_guard<mutex> guard(attached_catalogs->lock);
 	// a DuckLake that still attaches its metadata database has none yet
-	if (!metadata_database || !metadata_database_oid.IsValid() || metadata_database_oid == metadata_database->oid) {
+	if (!metadata_database_oid.IsValid() || metadata_database_oid == metadata_database.oid) {
 		return ErrorData();
 	}
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
-		if (other.metadata_database_oid == metadata_database->oid &&
+		const bool attaches_database = other.OwnsMetadataDatabase() && !other.metadata_database_oid.IsValid() &&
+		                               other.MetadataDatabaseName() == MetadataDatabaseName();
+		if ((attaches_database || other.metadata_database_oid == metadata_database.oid) &&
 		    (other.MetadataType() != MetadataType() || other.MetadataPath() != MetadataPath())) {
 			return ErrorData(TransactionException("DuckLake %s was detached during the transaction, its metadata "
 			                                      "catalog %s is that of another DuckLake now",

@@ -231,3 +231,12 @@ query I
 SELECT count(*) FROM ducklake_list_files('dl', 't')
 ----
 2
+
+# a merge that is refused removes the file that it wrote
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_merge_first.db' AS dl
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0

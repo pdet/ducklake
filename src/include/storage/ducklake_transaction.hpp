@@ -255,7 +255,6 @@ public:
 	unique_ptr<QueryResult> ExecuteRawAtHead(string query);
 	//! Execute a statement on the metadata connection, logged with its query text like ExecuteRaw.
 	unique_ptr<QueryResult> ExecuteStatement(unique_ptr<SQLStatement> statement);
-	//! The metadata connection, throws when its next access would find another database than that of the DuckLake
 	Connection &GetConnection();
 	//! Releases the metadata transaction until the next metadata access
 	void ReleaseMetadataTransaction();
@@ -362,6 +361,8 @@ public:
 	//! Whether statements of this transaction wrote to its metadata transaction
 	bool WroteMetadata();
 	void MarkMetadataWritten();
+	//! Lets the metadata transaction use its database, throws when its name leads to that of another DuckLake
+	void UseMetadataDatabase();
 	//! Whether this transaction attaches the DuckLake
 	bool AttachesCatalog() const;
 	//! Whether this transaction created the DuckLake, which no other transaction writes before it commits
@@ -548,8 +549,6 @@ private:
 	//! Lists the branch rows and fails when they no longer give the attached branch its chain, which sets check_failed
 	void VerifyAttachedChain(optional_ptr<bool> check_failed = nullptr);
 	unique_ptr<Connection> NewMetadataConnection();
-	//! Opens the metadata connection, or begins a transaction on it again once it was released
-	Connection &OpenConnection();
 	void BeginMetadataTransaction();
 	//! The error of a statement that would find another database under the name of its metadata database
 	ErrorData VerifyMetadataDatabase();

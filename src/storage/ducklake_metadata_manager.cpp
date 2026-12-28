@@ -8642,6 +8642,7 @@ void DuckLakeMetadataManager::WriteNewDataFilesWithAppender(DuckLakeSnapshot &co
                                                             const vector<DuckLakeFileInfo> &new_files,
                                                             const vector<DuckLakeTableInfo> &new_tables) {
 	auto &catalog = transaction.GetCatalog();
+	transaction.UseMetadataDatabase();
 	auto &connection = transaction.GetConnection();
 	const auto &db_name = catalog.MetadataDatabaseName();
 	auto schema_name = catalog.MetadataSchemaName();

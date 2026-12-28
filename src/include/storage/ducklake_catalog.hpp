@@ -260,8 +260,8 @@ public:
 	unique_lock<std::recursive_mutex> LockMetadataAttach();
 	//! Called with the metadata database once it is attached, an undone attach detaches one that DuckLakes attached
 	void SetMetadataDatabase(AttachedDatabase &metadata_database, bool attached_by_ducklake);
-	//! The error of a transaction whose DuckLake is detached and has lost the name of its metadata catalog to another
-	ErrorData VerifyMetadataDatabase();
+	//! The error of a transaction whose DuckLake is detached when the database is that of another DuckLake
+	ErrorData VerifyMetadataDatabase(const AttachedDatabase &metadata_database);
 	//! Returns whether no other DuckLake uses the metadata database, which an undone attach then detaches
 	bool UnregisterCatalog(bool undo_attach);
 	//! Throws until the ATTACH has loaded the DuckLake, a connection that joined its transaction finds it before
