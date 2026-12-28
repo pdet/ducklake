@@ -169,7 +169,7 @@ SELECT statements - server_tables, deletion_listings, earlier_delete_files, inse
     registrations, name_maps, server_tables = 6 * asks_server()
 FROM logged_kinds()
 ----
-52	6	6	7	13	0	true
+54	6	6	7	13	0	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -200,7 +200,7 @@ SELECT statements - server_tables, deletion_listings, earlier_delete_files, inse
     registrations, name_maps, server_tables = 6 * asks_server()
 FROM logged_kinds()
 ----
-46	6	0	7	13	0	true
+48	6	0	7	13	0	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -232,7 +232,7 @@ SELECT statements - server_tables - branch_rows, deletion_listings, earlier_dele
     registrations, name_maps, server_tables = 8 * asks_server(), branch_rows = 2 + 16 * rechecks_branch()
 FROM logged_kinds()
 ----
-61	6	0	7	13	13	true	true
+63	6	0	7	13	13	true	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -263,7 +263,7 @@ SELECT statements - server_tables - branch_rows, deletion_listings, earlier_dele
     registrations, name_maps, server_tables = 8 * asks_server(), branch_rows = 2 + 16 * rechecks_branch()
 FROM logged_kinds()
 ----
-48	6	0	7	13	0	true	true
+50	6	0	7	13	0	true	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -302,7 +302,7 @@ SELECT statements - server_tables, deletion_listings, earlier_delete_files, inse
     registrations, name_maps, server_tables = 2 * asks_server()
 FROM logged_kinds()
 ----
-15	2	2	0	2	0	true
+16	2	2	0	2	0	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -333,7 +333,7 @@ SELECT statements - server_tables, deletion_listings, earlier_delete_files, inse
     registrations, name_maps, server_tables = 2 * asks_server()
 FROM logged_kinds()
 ----
-15	2	2	0	2	0	true
+16	2	2	0	2	0	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -364,7 +364,7 @@ SELECT statements - server_tables, deletion_listings, earlier_delete_files, inse
     registrations, name_maps, server_tables = 2 * asks_server()
 FROM logged_kinds()
 ----
-13	2	0	0	2	0	true
+14	2	0	0	2	0	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -395,7 +395,7 @@ SELECT statements - server_tables, deletion_listings, earlier_delete_files, inse
     registrations, name_maps, server_tables = 2 * asks_server()
 FROM logged_kinds()
 ----
-14	2	0	0	2	0	true
+15	2	0	0	2	0	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -436,7 +436,7 @@ SELECT statements - server_tables, deletion_listings, earlier_delete_files, inse
     registrations, name_maps, server_tables = 2 * asks_server()
 FROM logged_kinds()
 ----
-13	2	0	0	2	0	true
+14	2	0	0	2	0	true
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -492,7 +492,7 @@ SELECT statements - server_tables, deletion_listings, earlier_delete_files, inse
     registrations, inlined_reads, server_tables = 6 * asks_server()
 FROM logged_kinds()
 ----
-59	6	0	7	13	13	true
+61	6	0	7	13	13	true
 
 statement ok
 CALL truncate_duckdb_logs()

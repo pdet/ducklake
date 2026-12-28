@@ -191,8 +191,8 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 ORDER BY snapshot_id
 ----
 6	created_branch:"dev"
-7	inlined_insert:1,inlined_insert:3,inlined_delete:1,inlined_delete:3
-8	inserted_into_table:1,deleted_from_table:1,inlined_insert:3,inlined_delete:3
+7	inlined_insert:1,inlined_insert:3,inlined_delete:1,inlined_delete:3,inlined_insert:1:1.6,inlined_insert:3:1.6,inlined_delete:1:1.6,inlined_delete:3:1.6
+8	inserted_into_table:1,deleted_from_table:1,inlined_insert:3,inlined_delete:3,inserted_into_table:1:1.7,inlined_insert:3:1.7,deleted_from_table:1:1.7,inlined_delete:3:1.7
 
 # the feed of main for the two picks is the feed of dev for the two commits, each feed is read on its own
 statement ok

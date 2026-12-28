@@ -106,7 +106,7 @@ ORDER BY snapshot_id
 ----
 6	created_branch:"dev"
 7	inlined_insert:3
-8	inserted_into_table:1,deleted_from_table:1
+8	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.8,deleted_from_table:1:1.8
 
 # main holds the pick whole, its feed is the feed of dev for that commit
 statement ok

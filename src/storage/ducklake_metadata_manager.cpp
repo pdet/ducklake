@@ -1454,7 +1454,7 @@ string DuckLakeMetadataManager::MoveIdCounterSql(const DuckLakeIdCounter &read, 
 }
 
 string DuckLakeMetadataManager::GetSnapshotRemapTableStatement(bool if_not_exists) {
-	// a snapshot of branch_id was the snapshot old_snapshot_id of the branch a merge or a rebase ended
+	// a snapshot that merges and rebases moved to branch_id was first made as old_snapshot_id of old_branch_id
 	return StringUtil::Format("CREATE TABLE %s{METADATA_CATALOG}.ducklake_snapshot_remap(branch_id BIGINT, "
 	                          "merge_snapshot_id BIGINT, old_branch_id BIGINT, old_snapshot_id BIGINT, new_snapshot_id "
 	                          "BIGINT, PRIMARY KEY(branch_id, new_snapshot_id));",
@@ -2274,12 +2274,47 @@ static string MovedSnapshotColumn(const string &column, const DuckLakeBranchMerg
 	                          merge.branch.parent_branch_snapshot.GetIndex(), column, merge.snapshot_offset, column);
 }
 
+string DuckLakeMetadataManager::MovedSnapshotsQuery(const set<idx_t> &old_branch_ids) {
+	return StringUtil::Format("SELECT old_branch_id, old_snapshot_id, branch_id, new_snapshot_id FROM "
+	                          "{METADATA_CATALOG}.ducklake_snapshot_remap WHERE old_branch_id IN (%s);",
+	                          GenerateIDList(old_branch_ids));
+}
+
+string DuckLakeMetadataManager::NamedSnapshotsQuery(const set<string> &names) {
+	// a revert names its commit behind a minus
+	vector<string> filters {"c.changes_made LIKE '%:-%'"};
+	for (auto &name : names) {
+		if (StringUtil::StartsWith(name, "-")) {
+			// the rows that a revert brought back can have the names of every snapshot that inserted
+			filters.push_back("c.changes_made LIKE '%insert%'");
+			continue;
+		}
+		auto branch_id = StringUtil::ToUnsigned(name);
+		auto snapshot_id = StringUtil::ToUnsigned(name.substr(name.find('.') + 1));
+		// a list that holds a longer name is passed over where it is parsed
+		filters.push_back(StringUtil::Format(
+		    "(c.branch_id = %llu AND c.snapshot_id = %llu) OR (m.old_branch_id = %llu AND m.old_snapshot_id = %llu) OR "
+		    "c.changes_made LIKE '%%:%llu.%llu%%'",
+		    branch_id, snapshot_id, branch_id, snapshot_id, branch_id, snapshot_id));
+	}
+	return StringUtil::Format(
+	    "SELECT c.branch_id, c.snapshot_id, COALESCE(c.changes_made, ''), m.old_branch_id, m.old_snapshot_id, "
+	    "c.snapshot_id > {SNAPSHOT_ID} FROM {METADATA_CATALOG}.ducklake_snapshot_changes c LEFT JOIN "
+	    "{METADATA_CATALOG}.ducklake_snapshot_remap m ON m.branch_id = c.branch_id AND m.new_snapshot_id = "
+	    "c.snapshot_id WHERE %s ORDER BY c.snapshot_id;",
+	    StringUtil::Join(filters, " OR "));
+}
+
 string DuckLakeMetadataManager::RecordMergedSnapshotsSql(const DuckLakeBranchMerge &merge) {
+	// the changes rows outlive an expiry, and the row of an earlier move says where a snapshot was first made
 	return StringUtil::Format(
 	    "INSERT INTO {METADATA_CATALOG}.ducklake_snapshot_remap (branch_id, merge_snapshot_id, old_branch_id, "
-	    "old_snapshot_id, new_snapshot_id) SELECT %llu, {SNAPSHOT_ID}, branch_id, snapshot_id, snapshot_id + %llu FROM "
-	    "{METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu;\n",
-	    merge.moved_to, merge.snapshot_offset, merge.branch.branch_id);
+	    "old_snapshot_id, new_snapshot_id) SELECT %llu, {SNAPSHOT_ID}, COALESCE(moved.old_branch_id, made.branch_id), "
+	    "COALESCE(moved.old_snapshot_id, made.snapshot_id), made.snapshot_id + %llu FROM "
+	    "{METADATA_CATALOG}.ducklake_snapshot_changes made LEFT JOIN {METADATA_CATALOG}.ducklake_snapshot_remap moved "
+	    "ON moved.branch_id = made.branch_id AND moved.new_snapshot_id = made.snapshot_id WHERE %s AND "
+	    "made.snapshot_id <= %llu;\n",
+	    merge.moved_to, merge.snapshot_offset, ChainConjunct(merge.source, "made", "snapshot_id"), merge.head);
 }
 
 string DuckLakeMetadataManager::MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge) {
@@ -9999,6 +10034,26 @@ ORDER BY c.snapshot_id ASC;)",
 	return commits;
 }
 
+void DuckLakeMetadataManager::ReadPickedMove(DuckLakePickedCommit &commit) {
+	string columns = "old_branch_id, old_snapshot_id";
+	auto filter = StringUtil::Format("branch_id = %llu AND new_snapshot_id = %llu", commit.snapshot.branch_id,
+	                                 commit.snapshot.snapshot_id);
+	if (!commit.range.empty()) {
+		// one statement reads the moves of a range
+		columns += ", new_snapshot_id";
+		filter = StringUtil::Format("%s AND new_snapshot_id >= %llu AND new_snapshot_id <= %llu",
+		                            ChainConjunct(commit.chain, "", "new_snapshot_id"), commit.snapshot.snapshot_id,
+		                            commit.Last().snapshot.snapshot_id);
+	}
+	auto result = Query(
+	    StringUtil::Format("SELECT %s FROM {METADATA_CATALOG}.ducklake_snapshot_remap WHERE %s;", columns, filter));
+	result->ThrowIfError("Failed to read the move of a cherry picked snapshot from DuckLake: ");
+	for (auto &row : *result) {
+		auto &moved = commit.range.empty() ? commit : commit.At(row.GetValue<idx_t>(2));
+		moved.moved_from.emplace_back(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1));
+	}
+}
+
 map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableIndex table_id,
                                                                           DuckLakeSnapshot snapshot,
                                                                           const DuckLakeBranchChain &chain) {
@@ -11549,15 +11604,8 @@ string DuckLakeMetadataManager::DeleteSnapshotsSql(const vector<DuckLakeSnapshot
 	// the changes of expired snapshots are kept, so a transaction that started before them still conflicts
 	auto snapshot_ids = StringUtil::Join(snapshots, snapshots.size(), ", ",
 	                                     [](const DuckLakeSnapshotInfo &snapshot) { return to_string(snapshot.id); });
-	auto sql = StringUtil::Format("DELETE FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id IN (%s)%s;\n",
-	                              snapshot_ids, branch_aware ? " AND branch_id = " + branch_id : "");
-	if (branch_aware) {
-		// a merged snapshot takes the record of the id it had on its branch with it
-		sql += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.ducklake_snapshot_remap WHERE new_snapshot_id IN "
-		                          "(%s) AND branch_id = %s;\n",
-		                          snapshot_ids, branch_id);
-	}
-	return sql;
+	return StringUtil::Format("DELETE FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id IN (%s)%s;\n",
+	                          snapshot_ids, branch_aware ? " AND branch_id = " + branch_id : "");
 }
 
 void DuckLakeMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows) {

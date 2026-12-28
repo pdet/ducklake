@@ -207,11 +207,11 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 ORDER BY snapshot_id
 ----
 5	created_branch:"dev"
-6	inserted_into_table:1
-7	inserted_into_table:1
-8	inserted_into_table:2
-9	inserted_into_table:2
-10	deleted_from_table:2
+6	inserted_into_table:1,inserted_into_table:1:1.5
+7	inserted_into_table:1,inserted_into_table:1:1.9
+8	inserted_into_table:2,inserted_into_table:2:1.16
+9	inserted_into_table:2,inserted_into_table:2:1.22
+10	deleted_from_table:2,deleted_from_table:2:1.24
 
 # main reads its own columns at each version
 set variable lineage main

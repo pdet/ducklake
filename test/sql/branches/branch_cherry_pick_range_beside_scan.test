@@ -168,7 +168,7 @@ SELECT id, a, s FROM lake.t ORDER BY id
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 6
 ----
-inserted_into_table:1,deleted_from_table:1
+inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.3,inserted_into_table:1:1.4,deleted_from_table:1:1.4,deleted_from_table:1:1.5
 
 include test/template/branch_named_files.test_template
 

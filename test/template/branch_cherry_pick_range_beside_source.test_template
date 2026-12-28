@@ -43,8 +43,8 @@ DELETE FROM dev.t4 WHERE id = 4
 statement ok
 DELETE FROM dev.t4 WHERE id = 3
 
-# own, 5 to 8 insert a row into t1 each
-loop i 20 24
+# own, 5 to 9 insert a row into t1 each
+loop i 20 25
 
 statement ok
 INSERT INTO own.t1 VALUES ({i}, 'o')
@@ -151,7 +151,7 @@ SELECT unnamed_files()
 ----
 0
 
-# own is reset to its snapshot 7 above the range behind the call, the range lands
+# own is reset to its snapshot 8 above the range behind the call, the range lands
 statement ok con1
 BEGIN
 
@@ -161,7 +161,7 @@ CALL ducklake_cherry_pick('lake', 'own', 5, end_snapshot => 6)
 main	t1	2	0	0
 
 statement ok
-CALL ducklake_reset_branch('lake', 'own', version => 7)
+CALL ducklake_reset_branch('lake', 'own', version => 8)
 
 statement ok con1
 COMMIT
@@ -188,7 +188,7 @@ statement ok con1
 BEGIN
 
 query TTIII con1
-CALL ducklake_cherry_pick('lake', 'own', 6, end_snapshot => 7)
+CALL ducklake_cherry_pick('lake', 'own', 7, end_snapshot => 8)
 ----
 main	t1	2	0	0
 
@@ -201,13 +201,13 @@ COMMIT
 query IT
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((id, v) ORDER BY id) FROM lake.t1 WHERE id >= 10)
 ----
-15	[(10, x), (11, y), (20, o), (21, o), (21, o), (22, o)]
+15	[(10, x), (11, y), (20, o), (21, o), (22, o), (23, o)]
 
 # the name reads those commits no more
 statement error
-CALL ducklake_cherry_pick('lake', 'own', 6, end_snapshot => 7)
+CALL ducklake_cherry_pick('lake', 'own', 7, end_snapshot => 8)
 ----
-No snapshot found at version 6 of branch "own"
+No snapshot found at version 7 of branch "own"
 
 foreach rows data_file delete_file files_scheduled_for_deletion
 
@@ -247,7 +247,7 @@ A branch with the name "gone" does not exist
 query IT
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((id, v) ORDER BY id) FROM lake.t1 WHERE id >= 10)
 ----
-16	[(10, x), (11, y), (20, o), (21, o), (21, o), (22, o)]
+16	[(10, x), (11, y), (20, o), (21, o), (22, o), (23, o)]
 
 foreach rows data_file delete_file files_scheduled_for_deletion
 
@@ -287,7 +287,7 @@ No snapshot found at version 5 of branch "low"
 query IT
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((id, v) ORDER BY id) FROM lake.t1 WHERE id >= 10)
 ----
-17	[(10, x), (11, y), (20, o), (21, o), (21, o), (22, o)]
+17	[(10, x), (11, y), (20, o), (21, o), (22, o), (23, o)]
 
 foreach rows data_file delete_file files_scheduled_for_deletion
 
@@ -459,5 +459,5 @@ query IT
 SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id <> 0
 GROUP BY branch_id ORDER BY branch_id
 ----
-2	[5, 6, 7, 8]
+2	[5, 6, 7, 8, 9]
 5	[5, 6, 7, 8, 9, 10]

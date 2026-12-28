@@ -41,12 +41,12 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 17
 ORDER BY snapshot_id
 ----
-18	inserted_into_table:1
-19	deleted_from_table:1
-20	inserted_into_table:1,deleted_from_table:1
-21	inserted_into_table:2,deleted_from_table:2
-22	inserted_into_table:2,deleted_from_table:2
-23	inserted_into_table:2
+18	inserted_into_table:1,inserted_into_table:1:1.12
+19	deleted_from_table:1,deleted_from_table:1:1.13
+20	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.14,deleted_from_table:1:1.14
+21	inserted_into_table:2,deleted_from_table:2,inserted_into_table:2:1.15,deleted_from_table:2:1.15
+22	inserted_into_table:2,deleted_from_table:2,inserted_into_table:2:1.16,deleted_from_table:2:1.16
+23	inserted_into_table:2,inserted_into_table:2:1.17
 
 # no call wrote a snapshot or a changes row of dev
 query II

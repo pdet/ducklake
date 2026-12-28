@@ -105,24 +105,33 @@ CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 6)
 ----
 main	t	4	0	0
 
-# 5 is a range without an author and a message, it takes the extra info of the first commit that holds one
+# 6 is a range without an author and a message, it takes the extra info of the first commit that holds one
+statement ok
+DELETE FROM lake.t WHERE i > 2
+
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
 ----
 main	t	2	0	0
 
-# 6 starts at bob and takes his three, 7 starts at a message alone, which counts as an author does
+# 7 starts at bob and takes his three, 9 starts at a message alone, which counts as an author does
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 8)
 ----
 main	t	3	0	0
+
+statement ok
+DELETE FROM lake.t WHERE i > 2
 
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 7, end_snapshot => 8)
 ----
 main	t	2	0	0
 
-# 8 is a range of commits without any info
+# 11 is a range of commits without any info
+statement ok
+DELETE FROM lake.t WHERE i > 2
+
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 9)
 ----
@@ -130,13 +139,13 @@ main	t	2	0	0
 
 query ITTTT
 SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
-WHERE snapshot_id >= 4 ORDER BY snapshot_id
+WHERE snapshot_id IN (4, 6, 7, 9, 11) ORDER BY snapshot_id
 ----
 4	{tables_inserted_into=[1]}	ann	first	NULL
-5	{tables_inserted_into=[1]}	NULL	NULL	only extra
-6	{tables_inserted_into=[1]}	bob	second	{"ticket": 7}
-7	{tables_inserted_into=[1]}	NULL	no author	NULL
-8	{tables_inserted_into=[1]}	NULL	NULL	NULL
+6	{tables_inserted_into=[1]}	NULL	NULL	only extra
+7	{tables_inserted_into=[1]}	bob	second	{"ticket": 7}
+9	{tables_inserted_into=[1]}	NULL	no author	NULL
+11	{tables_inserted_into=[1]}	NULL	NULL	NULL
 
 # a message the transaction set before the range stays
 statement ok
@@ -154,6 +163,9 @@ statement ok
 COMMIT
 
 # a message the transaction sets behind the range replaces the one of its commits
+statement ok
+DELETE FROM lake.t WHERE i > 2
+
 statement ok
 BEGIN
 
@@ -187,6 +199,9 @@ COMMIT
 
 # the three of ann replace the extra info a commit before her gave, in the range and behind a pick
 statement ok
+DELETE FROM lake.t WHERE i > 2
+
+statement ok
 BEGIN
 
 query TTIII
@@ -204,6 +219,9 @@ COMMIT
 
 # an author of the pick stays ahead of the range of bob, the extra info of a range is replaced by the pick of bob
 statement ok
+DELETE FROM lake.t WHERE i > 2
+
+statement ok
 BEGIN
 
 query TTIII
@@ -218,6 +236,9 @@ main	t	2	0	0
 
 statement ok
 COMMIT
+
+statement ok
+DELETE FROM lake.t WHERE i > 2
 
 statement ok
 BEGIN
@@ -237,12 +258,18 @@ COMMIT
 
 # behind the extra info of a pick a range passes its two commits without an author and takes the three of ann
 statement ok
+DELETE FROM lake.t WHERE i > 2
+
+statement ok
 BEGIN
 
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 4)
 ----
 main	t	1	0	0
+
+statement ok
+DELETE FROM lake.t WHERE i = 4
 
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 5)
@@ -255,27 +282,31 @@ COMMIT
 # each of the seven transactions is one snapshot of main
 query ITTTT
 SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
-WHERE snapshot_id >= 9 ORDER BY snapshot_id
+WHERE snapshot_id IN (12, 14, 15, 17, 19, 21, 23) ORDER BY snapshot_id
 ----
-9	{tables_inserted_into=[1]}	me	mine	NULL
-10	{tables_inserted_into=[1]}	late	after	mine too
-11	{tables_inserted_into=[1]}	NULL	NULL	only extra
-12	{tables_inserted_into=[1]}	ann	first	NULL
-13	{tables_inserted_into=[1]}	ann	first	NULL
-14	{tables_inserted_into=[1]}	bob	second	{"ticket": 7}
-15	{tables_inserted_into=[1]}	ann	first	NULL
+12	{tables_inserted_into=[1]}	me	mine	NULL
+14	{tables_inserted_into=[1]}	late	after	mine too
+15	{tables_inserted_into=[1]}	NULL	NULL	only extra
+17	{tables_inserted_into=[1]}	ann	first	NULL
+19	{tables_inserted_into=[1]}	ann	first	NULL
+21	{tables_inserted_into=[1]}	bob	second	{"ticket": 7}
+23	{tables_inserted_into=[1]}	ann	first	NULL
 
 # the rows of a snapshot are those of its range and its pick
 query IT
-SELECT snapshot_id, list(i ORDER BY i) FROM lake.table_changes('t', 11, 15) GROUP BY snapshot_id ORDER BY snapshot_id
+SELECT snapshot_id, list(i ORDER BY i) FROM lake.table_changes('t', 15, 23) WHERE change_type = 'insert'
+GROUP BY snapshot_id ORDER BY snapshot_id
 ----
-11	[3, 4, 8]
-12	[4, 5, 8]
-13	[5, 6, 7]
-14	[3, 4, 6]
-15	[3, 4, 4, 5]
+15	[3, 4, 8]
+17	[4, 5, 8]
+19	[5, 6, 7]
+21	[3, 4, 6]
+23	[3, 4, 5]
 
 # where a commit message is required, a range counts when one of its commits holds an author or a message
+statement ok
+DELETE FROM lake.t WHERE i > 2
+
 statement ok
 CALL lake.set_option('require_commit_message', true)
 
@@ -313,10 +344,10 @@ COMMIT
 
 query ITTTT
 SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
-WHERE snapshot_id >= 16 ORDER BY snapshot_id
+WHERE snapshot_id >= 25 ORDER BY snapshot_id
 ----
-16	{tables_inserted_into=[1]}	ann	first	NULL
-17	{tables_inserted_into=[1]}	NULL	no author	NULL
+25	{tables_inserted_into=[1]}	ann	first	NULL
+26	{tables_inserted_into=[1]}	NULL	no author	NULL
 
 # a refused range ends the transaction with the insert it held, its commit lands nothing
 statement ok
@@ -341,9 +372,12 @@ COMMIT
 query II
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t WHERE i = 100)
 ----
-17	0
+26	0
 
 # so does a refused range behind a range of the same transaction
+statement ok
+DELETE FROM lake.t WHERE i > 2
+
 statement ok
 BEGIN
 
@@ -360,7 +394,11 @@ No snapshot found at version 99 of branch "dev"
 statement ok
 COMMIT
 
-# a merge of the branch behind a range of its transaction is refused when it is called, as behind a pick
+# side is branch 2 and continues from snapshot 27 of main, its creation is snapshot 28 of main
+statement ok
+CALL ducklake_create_branch('lake', 'side')
+
+# a merge of a branch behind a range in its transaction is refused when it is called, as behind a pick
 statement ok
 BEGIN
 
@@ -370,18 +408,18 @@ CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
 main	t	2	0	0
 
 statement error
-CALL ducklake_merge_branch('lake', 'dev')
+CALL ducklake_merge_branch('lake', 'side')
 ----
-Cannot merge branch "dev", a branch is merged in a transaction of its own
+Cannot merge branch "side", a branch is merged in a transaction of its own
 
 statement ok
 ROLLBACK
 
-# main holds the rows of its seventeen snapshots and nothing of the three transactions
+# main holds the rows its last delete left, the creation of side and nothing of the three transactions
 query II
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t)
 ----
-17	41
+28	2
 
 include test/template/branch_named_files.test_template
 

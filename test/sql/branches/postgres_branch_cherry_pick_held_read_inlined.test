@@ -817,28 +817,28 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 34
 ORDER BY snapshot_id
 ----
-35	inlined_insert:1,inlined_delete:1
-36	inlined_insert:1,inlined_delete:1
-37	inlined_delete:1
+35	inlined_insert:1,inlined_delete:1,inlined_insert:1:9.10,inlined_delete:1:9.10
+36	inlined_insert:1,inlined_delete:1,inlined_insert:1:9.12,inlined_delete:1:9.12
+37	inlined_delete:1,inlined_delete:1:9.14
 38	dropped_branch:"dev5"
 39	created_branch:"dev9"
 40	created_branch:"dev9",dropped_branch:"dev9"
 41	created_branch:"dev6",dropped_branch:"dev6"
-42	inlined_insert:1,inlined_delete:1
+42	inlined_insert:1,inlined_delete:1,inlined_insert:1:1.10,inlined_delete:1:1.10
 43	dropped_branch:"dev1"
-44	inlined_insert:1,inlined_delete:1
+44	inlined_insert:1,inlined_delete:1,inlined_insert:1:2.10,inlined_delete:1:2.10
 45	created_branch:"dev2",dropped_branch:"dev2"
-46	inlined_insert:1
+46	inlined_insert:1,inlined_insert:1:4.11
 47	dropped_branch:"dev4"
 48	inline_flush:2
 49	created_branch:"dev10"
-50	inlined_insert:1,inlined_delete:1
-51	inlined_delete:1
-52	inlined_insert:1,inlined_delete:1
-53	inlined_insert:1,inlined_delete:1
+50	inlined_insert:1,inlined_delete:1,inlined_insert:1:18.10,inlined_delete:1:18.10
+51	inlined_delete:1,inlined_delete:1:18.12
+52	inlined_insert:1,inlined_delete:1,inlined_insert:1:18.14,inlined_delete:1:18.14
+53	inlined_insert:1,inlined_delete:1,inlined_insert:1:18.16,inlined_delete:1:18.16
 54	created_branch:"dev11"
 55	created_branch:"dev11",dropped_branch:"dev11"
-56	inlined_insert:1,inlined_delete:1
+56	inlined_insert:1,inlined_delete:1,inlined_insert:1:19.10,inlined_delete:1:19.10
 57	dropped_branch:"dev11"
 
 # the feed of main behind the template is the feed of the branches for ten of the commits that landed here, row ids too

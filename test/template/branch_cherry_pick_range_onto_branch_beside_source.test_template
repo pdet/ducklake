@@ -37,8 +37,8 @@ DELETE FROM dev.t2 WHERE id = 4
 statement ok
 DELETE FROM dev.t2 WHERE id = 3
 
-# own, 4 to 7 insert a row into t1 each
-loop i 20 24
+# own, 4 to 8 insert a row into t1 each
+loop i 20 25
 
 statement ok
 INSERT INTO own.t1 VALUES ({i}, 'o')
@@ -145,7 +145,7 @@ SELECT unnamed_files()
 ----
 0
 
-# own is reset to its snapshot 6 above the range behind the call, the range lands
+# own is reset to its snapshot 7 above the range behind the call, the range lands
 statement ok con1
 BEGIN
 
@@ -155,7 +155,7 @@ CALL ducklake_cherry_pick('tgt', 'own', 4, end_snapshot => 5)
 main	t1	2	0	0
 
 statement ok
-CALL ducklake_reset_branch('lake', 'own', version => 6)
+CALL ducklake_reset_branch('lake', 'own', version => 7)
 
 statement ok con1
 COMMIT
@@ -182,7 +182,7 @@ statement ok con1
 BEGIN
 
 query TTIII con1
-CALL ducklake_cherry_pick('tgt', 'own', 5, end_snapshot => 6)
+CALL ducklake_cherry_pick('tgt', 'own', 6, end_snapshot => 7)
 ----
 main	t1	2	0	0
 
@@ -195,13 +195,13 @@ COMMIT
 query IT
 SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, v) ORDER BY id) FROM tgt.t1 WHERE id >= 10)
 ----
-7	[(10, x), (11, y), (20, o), (21, o), (21, o), (22, o)]
+7	[(10, x), (11, y), (20, o), (21, o), (22, o), (23, o)]
 
 # the name reads those commits no more
 statement error
-CALL ducklake_cherry_pick('tgt', 'own', 5, end_snapshot => 6)
+CALL ducklake_cherry_pick('tgt', 'own', 6, end_snapshot => 7)
 ----
-No snapshot found at version 5 of branch "own"
+No snapshot found at version 6 of branch "own"
 
 foreach rows data_file delete_file files_scheduled_for_deletion
 
@@ -500,4 +500,4 @@ query IT
 SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id NOT IN (0, 1)
 GROUP BY branch_id ORDER BY branch_id
 ----
-3	[4, 5, 6, 7]
+3	[4, 5, 6, 7, 8]

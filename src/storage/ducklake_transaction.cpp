@@ -2895,7 +2895,7 @@ bool DuckLakeTransaction::IsRefusedBesidePick(const std::exception &ex) {
 }
 
 shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::BindPickedCommit(const string &branch_name, idx_t snapshot_id,
-                                                                       bool revert) {
+                                                                       optional_idx end_snapshot_id, bool revert) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	auto result = make_shared_ptr<DuckLakePickedCommit>();
 	auto &commit = *result;
@@ -3050,6 +3050,16 @@ void DuckLakeTransaction::ReadPickedRange(DuckLakePickedCommit &commit, idx_t en
 	commit.snapshots_found = true;
 }
 
+map<TableIndex, DuckLakeTableInserts> DuckLakeTransaction::ReadPickedCopies(const DuckLakePickedCommit &commit) {
+	auto read = [&](string query) {
+		auto result = GetMetadataManager().Query(GetSnapshot(), query);
+		result->ThrowIfError("Failed to read the changes of the attached branch from DuckLake: ");
+		return result;
+	};
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return state->HeldInserts(read, ducklake_catalog.AttachedChain(), commit, false);
+}
+
 void DuckLakeTransaction::CheckPickedSource(const DuckLakePickedCommit &commit) {
 	auto &metadata_manager = GetMetadataManager();
 	set<pair<idx_t, idx_t>> existing;
@@ -3121,9 +3131,13 @@ void DuckLakeTransaction::BindWithoutPick(ClientContext &context, const string &
 	queries.emplace_back(context);
 }
 
-void DuckLakeTransaction::BeginPick(const string &function_name) {
+void DuckLakeTransaction::BeginPick(const DuckLakePickedCommit &commit) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	state->picks_in_flight[function_name]++;
+	auto picked_commit = commit.revert ? optional_idx() : state->InsertsPicked(commit);
+	if (picked_commit.IsValid()) {
+		ThrowCannotCherryPick(commit.At(picked_commit.GetIndex()), "this transaction picked it already");
+	}
+	state->picks_in_flight[commit.FunctionName()]++;
 }
 
 void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {

@@ -181,9 +181,9 @@ query IIT
 SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
 ORDER BY snapshot_id
 ----
-1	7	inserted_into_table:1
-1	8	inserted_into_table:1
-1	9	inserted_into_table:2
+1	7	inserted_into_table:1,inserted_into_table:1:0.8
+1	8	inserted_into_table:1,inserted_into_table:1:0.10
+1	9	inserted_into_table:2,inserted_into_table:2:0.12
 
 # main holds the snapshots it held and reads what it read
 query I

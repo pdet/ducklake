@@ -114,7 +114,20 @@ endloop
 
 # main writes ten rows of t with the values of the fork, the call for 6 rests on row 7 and the two others on no row
 statement ok
+BEGIN
+
+statement ok
 UPDATE lake.t SET v = 'a' || i WHERE i < 10
+
+# the rows that the calls inserted are deleted, so that the calls land them again
+statement ok
+DELETE FROM lake.t WHERE i >= 100
+
+statement ok
+DELETE FROM lake.far.s WHERE i >= 100
+
+statement ok
+COMMIT
 
 include test/template/branch_failed_call_state.test_template
 
@@ -186,7 +199,7 @@ FROM main_state()
 ----
 9	0	0	0
 
-# the call for s alone ends in the read of its one step, the transaction holds no change of t and no file of main
+# the call for s alone ends in its first read, the transaction holds no change of t and no file of main
 statement ok
 BEGIN
 
@@ -285,7 +298,7 @@ RESET default_transaction_invalidation_policy
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 9
 ----
-10	inserted_into_table:1
+10	inserted_into_table:1,inserted_into_table:1:1.8
 
 query III
 SELECT snapshot, changed_rows, new_files - new_file_rows FROM main_state()

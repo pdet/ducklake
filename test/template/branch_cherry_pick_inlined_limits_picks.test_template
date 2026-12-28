@@ -97,16 +97,16 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 11
 ORDER BY snapshot_id
 ----
-12	inlined_delete:1
-13	inlined_insert:1,inlined_delete:1
-14	deleted_from_table:2,inlined_delete:2
-15	inserted_into_table:2
-16	inserted_into_table:2,deleted_from_table:2
-17	inlined_delete:3
-18	inlined_insert:3
-19	deleted_from_table:3
-20	inlined_delete:2
-21	deleted_from_table:2
+12	inlined_delete:1,inlined_delete:1:1.7
+13	inlined_insert:1,inlined_delete:1,inlined_insert:1:1.10,inlined_delete:1:1.10
+14	deleted_from_table:2,inlined_delete:2,deleted_from_table:2:1.12,inlined_delete:2:1.12
+15	inserted_into_table:2,inserted_into_table:2:1.13
+16	inserted_into_table:2,deleted_from_table:2,inserted_into_table:2:1.14,deleted_from_table:2:1.14
+17	inlined_delete:3,inlined_delete:3:1.17
+18	inlined_insert:3,inlined_insert:3:1.19
+19	deleted_from_table:3,deleted_from_table:3:1.20
+20	inlined_delete:2,inlined_delete:2:1.18
+21	deleted_from_table:2,deleted_from_table:2:1.21
 
 # main ended the rows it held inlined, the new version of the row 9 of t stands inlined and that of 7 of u in a file
 query IIIIII

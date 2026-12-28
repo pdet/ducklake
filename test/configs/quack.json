@@ -90,6 +90,7 @@
         "test/sql/branches/branch_cherry_pick_inlined_kinds_sqlite.test",
         "test/sql/branches/branch_cherry_pick_inlined_limits_sqlite.test",
         "test/sql/branches/branch_cherry_pick_inlined_refusal_sqlite.test",
+        "test/sql/branches/branch_merge_cherry_picked_concurrent_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_expiry_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_beside_source_sqlite.test",
@@ -221,6 +222,7 @@
         "test/sql/branches/postgres_branch_cherry_pick_inlined_kinds_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_inlined_limits_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_inlined_refusal_read_committed.test",
+        "test/sql/branches/postgres_branch_merge_cherry_picked_concurrent_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_held_read.test",
         "test/sql/branches/postgres_branch_cherry_pick_held_read_inlined.test",
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_read_committed.test",
@@ -693,6 +695,8 @@
     {
       "reason": "On Quack a revert refuses a commit that inlined rows",
       "paths": [
+        "test/sql/branches/branch_cherry_pick_once_reverted_branch.test",
+        "test/sql/branches/branch_merge_picked_reverted_inlined.test",
         "test/sql/branches/branch_revert.test",
         "test/sql/branches/branch_revert_alter_inlined.test",
         "test/sql/branches/branch_revert_changed_twice.test",

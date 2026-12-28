@@ -146,6 +146,9 @@ SELECT unnamed_files()
 0
 
 # beside an insert of tgt into the table the commit of that range ends, the delete it plans marks the table
+statement ok
+DELETE FROM tgt.t2 WHERE id = 10
+
 statement ok con1
 BEGIN
 
@@ -165,7 +168,7 @@ COMMIT
 query IT
 SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, v) ORDER BY id) FROM tgt.t2)
 ----
-6	[(1, a), (2, b), (3, c), (4, d), (5, e), (10, x)]
+7	[(1, a), (2, b), (3, c), (4, d), (5, e)]
 
 foreach rows data_file delete_file files_scheduled_for_deletion
 
@@ -186,4 +189,5 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('tgt') WHERE snapshot_id > 2
 3	{tables_deleted_from=[1]}
 4	{tables_inserted_into=[1], tables_deleted_from=[1]}
 5	{tables_inserted_into=[2], tables_delete_attempted=[2]}
-6	{tables_inserted_into=[2]}
+6	{tables_deleted_from=[2]}
+7	{tables_inserted_into=[2]}

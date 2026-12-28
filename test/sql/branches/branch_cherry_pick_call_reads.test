@@ -61,7 +61,7 @@ INSERT INTO meta.ducklake_snapshot SELECT 5, NOW(), schema_version, next_catalog
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (5, 'inserted_into_table:1', NULL, NULL, NULL, 1)
 
-# what a statement of a call reads, the statement itself when it is none of the four reads
+# what a statement of a call reads, the statement itself when it is none of the six reads
 statement ok
 CREATE MACRO call_read(query) AS CASE
     WHEN query LIKE '%WHERE (branch_id = 0) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %' THEN 'head of main'
@@ -69,6 +69,8 @@ CREATE MACRO call_read(query) AS CASE
         THEN 'branch rows'
     WHEN query LIKE '%SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,%' THEN 'commit'
     WHEN query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = %' THEN 'snapshot rows'
+    WHEN query LIKE '%SELECT old_branch_id, old_snapshot_id FROM %ducklake_snapshot_remap WHERE %' THEN 'first name'
+    WHEN query LIKE '%LEFT JOIN %ducklake_snapshot_remap m ON %' THEN 'holders'
     ELSE query END
 
 # the lake loads its catalog ahead of the calls
@@ -96,12 +98,14 @@ statement ok
 ROLLBACK
 
 # it lists the branches once, between the head of main and the read of its commit, and reads its snapshot rows once
-query III
+# the name its commit was first made under and the commits of main that hold it are read once each behind them
+query IIII
 SELECT count(*) FILTER (WHERE call_read(query) = 'branch rows'),
-    count(*) FILTER (WHERE call_read(query) = 'snapshot rows'), (list(call_read(query) ORDER BY timestamp))[1:3]
+    count(*) FILTER (WHERE call_read(query) = 'snapshot rows'),
+    count(*) FILTER (WHERE query LIKE '%ducklake_snapshot_remap%'), (list(call_read(query) ORDER BY timestamp))[1:6]
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1	1	[head of main, branch rows, commit]
+1	1	2	[head of main, branch rows, commit, snapshot rows, first name, holders]
 
 # a call that is refused when it is bound, main holds snapshot 1
 statement ok
@@ -186,13 +190,14 @@ Cannot cherry pick snapshot 4 of branch "dev": it deletes row 2 of table "t", wh
 statement ok
 CALL disable_logging()
 
-# it lists the branches once as a call that passes does, its last read is no listing
-query III
-SELECT count(*) FILTER (WHERE call_read(query) = 'branch rows'), (list(call_read(query) ORDER BY timestamp))[1:3],
-    (list(call_read(query) ORDER BY timestamp))[-1] = 'branch rows'
+# it lists the branches once as a call that passes does, its last read is no listing, a delete asks for no holder
+query IIII
+SELECT count(*) FILTER (WHERE call_read(query) = 'branch rows'),
+    count(*) FILTER (WHERE query LIKE '%ducklake_snapshot_remap%'),
+    (list(call_read(query) ORDER BY timestamp))[1:5], (list(call_read(query) ORDER BY timestamp))[-1] = 'branch rows'
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1	[head of main, branch rows, commit]	false
+1	1	[head of main, branch rows, commit, snapshot rows, first name]	false
 
 # a call for a branch that no row names ends at the one listing
 statement ok

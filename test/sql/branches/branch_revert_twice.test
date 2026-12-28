@@ -167,11 +167,11 @@ WHERE snapshot_id > 10 ORDER BY snapshot_id
 ----
 11	deleted_from_table
 12	inserted_into_table,deleted_from_table
-13	inserted_into_table
-14	inserted_into_table
-15	inserted_into_table
+13	inserted_into_table,inserted_into_table:-0.4
+14	inserted_into_table,inserted_into_table:-0.4
+15	inserted_into_table,inserted_into_table:-0.4
 16	deleted_from_table
-17	inserted_into_table
+17	inserted_into_table,inserted_into_table:-0.4,inserted_into_table:-0.4
 
 query IIIT
 SELECT rowid, i, a, v FROM lake.td WHERE rowid > 9 ORDER BY rowid
@@ -202,7 +202,7 @@ query IT
 SELECT snapshot_id, regexp_replace(changes_made, ':\d+', '', 'g') FROM meta.ducklake_snapshot_changes
 WHERE snapshot_id > 17 ORDER BY snapshot_id
 ----
-18	inserted_into_table,deleted_from_table
+18	inserted_into_table,deleted_from_table,inserted_into_table:-0.6
 
 query IITIIT
 SELECT snapshot_id, rowid, change_type, i, a, v FROM lake.table_changes('tt', 18, 18) ORDER BY ALL

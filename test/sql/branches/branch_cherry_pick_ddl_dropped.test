@@ -157,9 +157,9 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 ORDER BY snapshot_id
 ----
 7	created_branch:"dev"
-8	inserted_into_table:1
-9	deleted_from_table:1
-10	inserted_into_table:3
+8	inserted_into_table:1,inserted_into_table:1:1.7
+9	deleted_from_table:1,deleted_from_table:1:1.8
+10	inserted_into_table:3,inserted_into_table:3:1.16
 
 statement ok
 CREATE TEMP TABLE reads (version BIGINT, t VARCHAR, o VARCHAR, others BIGINT)

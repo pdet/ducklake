@@ -81,8 +81,8 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 13
 ORDER BY snapshot_id
 ----
-14	deleted_from_table:1
-15	deleted_from_table:2
+14	deleted_from_table:1,deleted_from_table:1:1.14
+15	deleted_from_table:2,deleted_from_table:2:3.14
 
 # the feed of main for the two picks is the feed of the sources for the two commits, with the row ids
 statement ok

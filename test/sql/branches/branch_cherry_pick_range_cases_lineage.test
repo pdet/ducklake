@@ -83,7 +83,7 @@ SELECT rowid, k FROM lake.u
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 6
 ----
-6	inserted_into_table:1,inserted_into_table:2,deleted_from_table:2
+6	inserted_into_table:1,inserted_into_table:2,deleted_from_table:2,inserted_into_table:1:1.5,inserted_into_table:2:1.5,inserted_into_table:1:1.6,deleted_from_table:2:1.7,inserted_into_table:2:1.8,deleted_from_table:2:1.8
 
 # old is branch 2 and continues from snapshot 6 of main, the range, main inserts a row at 8 and updates it at 9
 statement ok
@@ -119,11 +119,24 @@ CALL ducklake_cherry_pick('old', 'kid', 7, end_snapshot => 11)
 ----
 <REGEX>:.*snapshot 7 of branch "kid".*created_branch:"old", only inserts, updates and deletes of rows are picked, and renamed columns, NOT NULL, defaults and comments of tables\n
 
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 # the range above it crosses the fork of kid, two commits of main and two of kid are one snapshot of old
 query TTIII
 CALL ducklake_cherry_pick('old', 'kid', 8, end_snapshot => 11)
 ----
 main	t	1	0	1
+
+statement ok
+CALL disable_logging()
+
+# one statement asks where the commits of the range were made
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'new_snapshot_id FROM \S+ducklake_snapshot_remap WHERE')
+----
+1
 
 query T
 SELECT list(i || v ORDER BY i) FROM old.t
@@ -138,7 +151,7 @@ SELECT list(i || v ORDER BY i) FROM kid.t
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
 ----
-7	inserted_into_table:1,deleted_from_table:1
+7	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:0.8,inserted_into_table:1:0.9,deleted_from_table:1:0.9,inserted_into_table:1:3.10,deleted_from_table:1:3.10,deleted_from_table:1:3.11
 
 # rst is branch 4 and continues from snapshot 10 of main, its snapshot 11 inserts two rows, 12 updates a row of main
 statement ok
@@ -213,7 +226,7 @@ ORDER BY snapshot_id
 ----
 11	created_branch:"rst"
 12	created_branch:"rst",dropped_branch:"rst"
-13	inserted_into_table:1,deleted_from_table:1
+13	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:4.11,inserted_into_table:1:4.12,deleted_from_table:1:4.12,inserted_into_table:1:5.13,deleted_from_table:1:5.13,deleted_from_table:1:5.14,inserted_into_table:1:5.15
 
 include test/template/branch_named_files.test_template
 

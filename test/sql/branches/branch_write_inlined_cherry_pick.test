@@ -85,6 +85,10 @@ SELECT getvariable('dev_inlined_rows'), getvariable('dev_deletion_rows'), getvar
 ----
 2	2	0
 
+# 7 of main is not on dev yet
+statement ok
+INSERT INTO dl.t VALUES (6, 'f')
+
 statement ok
 SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 
@@ -93,7 +97,7 @@ statement ok
 BEGIN
 
 query TTIII
-CALL ducklake_cherry_pick('dev', 'main', 4)
+CALL ducklake_cherry_pick('dev', 'main', 7)
 ----
 main	t	1	0	0
 
@@ -115,7 +119,7 @@ CALL ducklake_flush_inlined_data('dev')
 main	t	2
 
 query TTIII
-CALL ducklake_cherry_pick('dev', 'main', 4)
+CALL ducklake_cherry_pick('dev', 'main', 7)
 ----
 main	t	1	0	0
 
@@ -126,14 +130,14 @@ flushing inlined data together with other reads or changes of the same transacti
 
 # one statement holds no pick beside a flush in either order
 statement error
-SELECT table_name FROM ducklake_cherry_pick('dev', 'main', 4)
+SELECT table_name FROM ducklake_cherry_pick('dev', 'main', 7)
 UNION ALL SELECT table_name FROM ducklake_flush_inlined_data('dev')
 ----
 ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
 
 statement error
 SELECT table_name FROM ducklake_flush_inlined_data('dev')
-UNION ALL SELECT table_name FROM ducklake_cherry_pick('dev', 'main', 4)
+UNION ALL SELECT table_name FROM ducklake_cherry_pick('dev', 'main', 7)
 ----
 ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
 
@@ -154,7 +158,7 @@ SELECT count(*) - getvariable('files_before') FROM glob('{DATA_PATH}/{BASE_TEST_
 ----
 0
 
-# 7 of main deletes the row whose new version dev holds inlined, its pick ends that version
+# 8 of main deletes the row whose new version dev holds inlined, its pick ends that version
 statement ok
 DELETE FROM dl.t WHERE i = 3
 
@@ -166,7 +170,7 @@ statement ok
 UPDATE dev.t SET v = 'local' WHERE i = 3
 
 statement error
-CALL ducklake_cherry_pick('dev', 'main', 7)
+CALL ducklake_cherry_pick('dev', 'main', 8)
 ----
 it deletes row 2 of table "t", which the attached branch holds with other values
 
@@ -174,7 +178,7 @@ statement ok
 ROLLBACK
 
 query TTIII
-CALL ducklake_cherry_pick('dev', 'main', 7)
+CALL ducklake_cherry_pick('dev', 'main', 8)
 ----
 main	t	0	0	1
 
@@ -196,16 +200,13 @@ SELECT list((i, v) ORDER BY i)::VARCHAR FROM dev.t
 
 # a pick beside an insert above the limit commits a file and an inlined row
 statement ok
-INSERT INTO dl.t VALUES (6, 'f')
-
-statement ok
 BEGIN
 
 statement ok
 INSERT INTO dev.t SELECT range, 'bulk' FROM range(100, 111)
 
 query TTIII
-CALL ducklake_cherry_pick('dev', 'main', 8)
+CALL ducklake_cherry_pick('dev', 'main', 7)
 ----
 main	t	1	0	0
 

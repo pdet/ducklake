@@ -168,11 +168,10 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl
 statement ok
 CALL disable_logging()
 
-# its one batch deletes the snapshots, then their records, then ends the tag whose time has passed for branch 0
+# its one batch deletes the snapshots, then ends the tag whose time has passed for branch 0
 query II
 SELECT count(*), count(*) FILTER (WHERE regexp_matches(q,
     'DELETE FROM \S*ducklake_snapshot WHERE snapshot_id IN \(0, 1, 3, [0-9, ]*, 19\) AND branch_id = 0; ' ||
-    'DELETE FROM \S*ducklake_snapshot_remap WHERE new_snapshot_id IN \(0, 1, 3, [0-9, ]*, 19\) AND branch_id = 0; ' ||
     'INSERT INTO \S*ducklake_snapshot_tag_visibility \(branch_id, tag_name, row_branch_id, row_snapshot, ' ||
     'end_snapshot\) SELECT 0, [^;]* = ''brief'' AND t\.branch_id = 0 AND t\.begin_snapshot = 13 AND '))
 FROM logged() WHERE q LIKE '%INSERT INTO %ducklake_snapshot_changes %'
@@ -194,13 +193,12 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot
 ----
 [2, 7, 10, 16, 20, 21]
 
-# the records of the two replayed snapshots that stay
+# the records of the ten replayed snapshots stay, also those of the eight that went
 query IIIII
-SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
-ORDER BY ALL
+SELECT branch_id, merge_snapshot_id, old_branch_id, new_snapshot_id - old_snapshot_id, count(*)
+FROM meta.ducklake_snapshot_remap GROUP BY ALL
 ----
-0	20	1	6	10
-0	20	1	12	16
+0	20	1	4	10
 
 # the row of held went with the snapshots between its birth and its end, the others stand
 query TIII
@@ -282,7 +280,7 @@ SELECT tag_name FROM ducklake_tags('dl')
 ----
 moved
 
-# kid keeps the replayed snapshot the dropped tag names until kid is dropped, its record goes with it
+# kid keeps the replayed snapshot the dropped tag names until kid is dropped
 query I
 SELECT count(*) FROM ducklake_expire_snapshots('dl', dry_run => true, versions => [10])
 ----
@@ -295,11 +293,6 @@ query I
 SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [10])
 ----
 10
-
-query IIIII
-SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
-----
-0	20	1	12	16
 
 include test/template/branch_write_invariants.test_template
 

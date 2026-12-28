@@ -98,8 +98,8 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 11
 ORDER BY snapshot_id
 ----
-12	inlined_delete:2
-13	deleted_from_table:3
+12	inlined_delete:2,inlined_delete:2:1.18
+13	deleted_from_table:3,deleted_from_table:3:1.20
 
 # main row by row around the rows of the two picks, through both of its attaches
 query IIT
