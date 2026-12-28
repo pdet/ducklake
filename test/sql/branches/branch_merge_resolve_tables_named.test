@@ -290,9 +290,9 @@ SELECT table_id, table_name, branch_change, main_change, answers, tables_in_same
 FROM ducklake_merge_conflicts('dl', 'strict') ORDER BY ALL ASC
 ----
 15	near	dropped_table	altered_table	[main, prefer_main, prefer_branch]	[17]
-16	far	dropped_table	altered_table	[main, prefer_branch]	[18]
-17	near_from	altered_table	inserted_into_table	[main]	[]
-18	far_from	altered_table	inserted_into_table	[main]	[16]
+16	far	dropped_table	altered_table	[main, prefer_main, prefer_branch]	[18]
+17	near_from	altered_table	inserted_into_table	[main, prefer_main]	[]
+18	far_from	altered_table	inserted_into_table	[main, prefer_main]	[16]
 
 statement error
 CALL ducklake_merge_branch('dl', 'strict', resolve_tables => MAP {15: 'prefer_main', 16: 'prefer_main', 17: 'main',

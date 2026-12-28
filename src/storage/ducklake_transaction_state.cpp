@@ -271,9 +271,9 @@ constexpr TableRule ALTER_RULES[] = {
 
 //! The rules for a new NOT NULL, the rows the commit checked for NULL values do not include those others inserted
 constexpr TableRule SET_NOT_NULL_RULES[] = {{&SnapshotChangeInformation::inserted_tables, "set not null on table",
-                                             "inserted into it", "inserted_into_table", false},
+                                             "inserted into it", "inserted_into_table", true},
                                             {&SnapshotChangeInformation::tables_inserted_inlined,
-                                             "set not null on table", "inserted into it", "inlined_insert", false}};
+                                             "set not null on table", "inserted into it", "inlined_insert", true}};
 
 //! The rules for a table a merged snapshot dropped, which ends no column, key or comment main wrote since the fork
 constexpr TableRule DROP_RULES[] = {
@@ -352,11 +352,6 @@ const TableRule &CreatedRule(const TableRule (&rules)[RULE_COUNT], const string 
 bool IsDropRule(const TableRule &rule) {
 	return rule.other_tables == &SnapshotChangeInformation::dropped_tables ||
 	       rule.other_change == string("dropped_schema");
-}
-
-//! Whether a rule sets a new NOT NULL against rows the others inserted
-bool IsNotNullRule(const TableRule &rule) {
-	return &rule == &SET_NOT_NULL_RULES[0] || &rule == &SET_NOT_NULL_RULES[1];
 }
 
 //! Checks each table against the rules of an array in their order
@@ -3976,8 +3971,11 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		all_others.dropped_schemas.insert(changes.dropped_schemas.begin(), changes.dropped_schemas.end());
 	}
 	schemas_dropped = schemas_dropped || !all_others.dropped_schemas.empty();
+	// where rows of main can hold a NULL in a column that the branch set NOT NULL
+	map<TableIndex, map<idx_t, string>> target_nulls;
 	auto not_null_columns =
-	    read(DuckLakeMetadataManager::MergedNotNullColumnsQuery(source, target_rows), "the columns of the branch");
+	    read(DuckLakeMetadataManager::MergedNotNullColumnsQuery(source, target_rows, target_head.snapshot_id),
+	         "the columns of the branch");
 	for (auto &row : *not_null_columns) {
 		TableIndex table_id(row.GetValue<idx_t>(0));
 		if (all_others.inserted_tables.find(table_id) == all_others.inserted_tables.end() &&
@@ -3990,6 +3988,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		                                 counts_nulls, target_rows, fork, executor);
 		if (!null_place.empty()) {
 			side_snapshot(source.BranchId(), row.GetValue<idx_t>(1)).null_places.emplace(table_id, null_place);
+			target_nulls[table_id].emplace(row.GetValue<idx_t>(2), null_place);
 		}
 	}
 	auto own_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(source, fork, 0),
@@ -5467,22 +5466,29 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	map<idx_t, set<string>> added_changes;
 	// the tables whose alterations an answer leaves out, by the snapshot of the branch
 	map<idx_t, set<TableIndex>> left_out_alterations;
-	// what each side did to the tables that both altered, read once for all that the answer both is tested for
-	map<TableIndex, DuckLakeAlteredTable> both_altered;
+	// what each side did to the tables whose alterations an answer settles, read once for all that one is tested for:
+	// those that both altered, and those in which main can have a NULL that the branch forbids
+	set<TableIndex> settled_tables;
+	map<TableIndex, DuckLakeAlteredTable> altered_tables;
 	for (auto &table_id : own_altered_tables) {
-		bool asked = !answered || passed.find(table_id) != passed.end();
-		if (asked && all_others.altered_tables.find(table_id) != all_others.altered_tables.end()) {
+		if (answered && passed.find(table_id) == passed.end()) {
+			continue;
+		}
+		if (all_others.altered_tables.find(table_id) != all_others.altered_tables.end()) {
 			merge.both_altered_tables.insert(table_id);
+			settled_tables.insert(table_id);
+		} else if (target_nulls.find(table_id) != target_nulls.end()) {
+			settled_tables.insert(table_id);
 		}
 	}
-	auto read_both_altered = [&]() {
-		auto altered_rows = read(DuckLakeMetadataManager::BothAlteredRowsQuery(
-		                             merge.both_altered_tables, source, target_rows, fork, target_head.snapshot_id),
-		                         "the columns, comments and keys both sides changed");
+	auto read_altered_tables = [&]() {
+		auto altered_rows = read(DuckLakeMetadataManager::BothAlteredRowsQuery(settled_tables, source, target_rows,
+		                                                                       fork, target_head.snapshot_id),
+		                         "the columns, comments and keys that an answer settles");
 		for (auto &row : *altered_rows) {
-			both_altered[TableIndex(AsIdx(row, 0))].AddRow(row, merge.branch.branch_id);
+			altered_tables[TableIndex(AsIdx(row, 0))].AddRow(row, merge.branch.branch_id);
 		}
-		for (auto &table_id : merge.both_altered_tables) {
+		for (auto &table_id : settled_tables) {
 			auto holds = [&](const set<TableIndex> &tables) {
 				return tables.find(table_id) != tables.end();
 			};
@@ -5505,7 +5511,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 					writes.emplace(snapshot.snapshot_id, written);
 				}
 			}
-			both_altered[table_id].Finish(dropped_at, std::move(writes));
+			altered_tables[table_id].Finish(dropped_at, std::move(writes), std::move(target_nulls[table_id]));
 		}
 	};
 	// where rows of the branch can hold a NULL in a column main set NOT NULL, the first place for each column
@@ -5540,13 +5546,13 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		}
 		return nulls;
 	};
-	// gives each contradiction between the alterations of both sides to the side the answer prefers, a list tries every
-	// answer, and returns what keeps them all from the table
+	// settles the alterations of a table as its answer says, a list tries every answer, and returns what keeps them all
+	// from the table
 	auto settle_alterations = [&](TableIndex table_id, optional_ptr<RefusedDataFiles> refused_files) {
-		if (both_altered.empty()) {
-			read_both_altered();
+		if (altered_tables.empty()) {
+			read_altered_tables();
 		}
-		auto &altered = both_altered.at(table_id);
+		auto &altered = altered_tables.at(table_id);
 		vector<MergeBothObstacle> nulls;
 		bool nulls_read = false;
 		auto settle = [&](DuckLakeMergeAnswer answer) {
@@ -5587,8 +5593,10 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	// the first data file that keeps both from the table, the list is given every such file
 	auto both_obstacle = [&](TableIndex table_id, optional_ptr<RefusedDataFiles> refused_files) {
 		MergeBothObstacle obstacle;
-		if (merge.BothAltered(table_id)) {
+		if (settled_tables.find(table_id) != settled_tables.end()) {
 			obstacle.contradiction = settle_alterations(table_id, refused_files);
+		}
+		if (merge.BothAltered(table_id)) {
 			for (auto &snapshot : own) {
 				auto &dropped_tables = snapshot.changes.dropped_tables;
 				if (dropped_tables.find(table_id) != dropped_tables.end()) {
@@ -5602,14 +5610,14 @@ void DuckLakeTransactionState::PlanBranchMerge(
 					    "snapshot %d of the branch dropped a macro that the table of main calls", snapshot.snapshot_id);
 				}
 			}
-			if (!obstacle.contradiction.empty()) {
-				obstacle.kind = MergeBothObstacle::Kind::CONTRADICTION;
-				return obstacle;
-			}
-			if (!InlinedRowsHaveForkColumns(merge, table_id, executor)) {
-				obstacle.kind = MergeBothObstacle::Kind::INLINED_COLUMNS;
-				return obstacle;
-			}
+		}
+		if (!obstacle.contradiction.empty()) {
+			obstacle.kind = MergeBothObstacle::Kind::CONTRADICTION;
+			return obstacle;
+		}
+		if (merge.BothAltered(table_id) && !InlinedRowsHaveForkColumns(merge, table_id, executor)) {
+			obstacle.kind = MergeBothObstacle::Kind::INLINED_COLUMNS;
+			return obstacle;
 		}
 		// an answer that prefers a side takes the rows in doubt, kept here by the data file that held them at the fork
 		bool prefers_main = merge.HasAnswer(table_id, DuckLakeMergeAnswer::PREFER_MAIN);
@@ -6625,11 +6633,9 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			auto unpassed = unpassed_rules.find(table_id);
 			if (unpassed != unpassed_rules.end()) {
 				auto &found = unpassed->second.second;
-				auto &rule = found.rule.get();
-				auto own_change = IsNotNullRule(rule) ? ", and the branch set NOT NULL on a column of it" : "";
 				auto obstacle = definitions.Obstacle(found, unpassed->second.first, merge.answers.at(table_id));
 				// a drop is final, a later merge may replay the rows of the branch into an altered table
-				ThrowCannotTakeBoth(merge, table_id, entry, obstacle + own_change, !IsDropRule(rule));
+				ThrowCannotTakeBoth(merge, table_id, entry, obstacle, !IsDropRule(found.rule));
 			}
 			if (schema) {
 				// what the branch made in its schema lands in the one of main, if main holds one

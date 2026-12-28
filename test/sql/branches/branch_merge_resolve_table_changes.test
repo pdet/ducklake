@@ -118,7 +118,7 @@ query ITTTTT
 SELECT table_id, table_name, branch_change, main_change, answers, tables_in_same_snapshots
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-1	checked	altered_table	inserted_into_table	[main]	[]
+1	checked	altered_table	inserted_into_table	[main, prefer_main]	[]
 2	added	altered_table	altered_table	[main, both]	[]
 2	added	inserted_into_table	altered_table	[main, both]	[]
 2	added	deleted_from_table	altered_table	[main, both]	[]

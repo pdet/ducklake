@@ -1,0 +1,318 @@
+# name: test/sql/branches/branch_merge_resolve_not_null_rows.test
+# description: rows of both sides land beside a NOT NULL that an answer leaves out
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables take the ids 1 to 6, 8 and 9
+foreach name own_columns old_columns flushed gone changed_row deleted_row
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 10), (2, 20)
+
+endloop
+
+# the table called has a default that calls a macro
+statement ok
+CREATE MACRO dl.next_to(x) AS x + 1
+
+statement ok
+CREATE TABLE dl.called (i INTEGER, j INTEGER, k INTEGER DEFAULT main.next_to(4))
+
+statement ok
+INSERT INTO dl.called VALUES (1, 10, 100), (2, 20, 200)
+
+statement ok
+CREATE TABLE dl.one_left (i INTEGER, j INTEGER, k INTEGER)
+
+# the branch changes these two rows in a data file
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'changed_row')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'deleted_row')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# rows that the branch inlined ahead of its NOT NULL and behind it
+foreach name own_columns flushed
+
+statement ok
+ALTER TABLE dev.{name} ADD COLUMN k INTEGER DEFAULT 5
+
+statement ok
+INSERT INTO dev.{name} VALUES (3, 30, 300)
+
+statement ok
+ALTER TABLE dev.{name} ALTER COLUMN j SET NOT NULL
+
+statement ok
+INSERT INTO dev.{name} VALUES (4, 40, 400)
+
+endloop
+
+statement ok
+INSERT INTO dev.old_columns VALUES (3, 30)
+
+statement ok
+ALTER TABLE dev.old_columns ALTER COLUMN j SET NOT NULL
+
+statement ok
+INSERT INTO dev.old_columns VALUES (4, 40)
+
+statement ok
+CALL ducklake_flush_inlined_data('dev', table_name => 'flushed')
+
+# no snapshot shows a NOT NULL whose column goes in the same commit
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.gone ALTER COLUMN j SET NOT NULL
+
+statement ok
+ALTER TABLE dev.gone DROP COLUMN j
+
+statement ok
+COMMIT
+
+# but the one of another column of that commit
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.one_left ALTER COLUMN j SET NOT NULL
+
+statement ok
+ALTER TABLE dev.one_left DROP COLUMN j
+
+statement ok
+ALTER TABLE dev.one_left ALTER COLUMN k SET NOT NULL
+
+statement ok
+COMMIT
+
+# the branch drops the macro that the table of main calls
+statement ok
+ALTER TABLE dev.called ALTER COLUMN k SET DEFAULT 7
+
+statement ok
+DROP MACRO dev.next_to
+
+statement ok
+UPDATE dev.changed_row SET i = 100 WHERE i = 1
+
+statement ok
+DELETE FROM dev.deleted_row WHERE i = 1
+
+foreach name changed_row deleted_row called
+
+statement ok
+ALTER TABLE dev.{name} ALTER COLUMN j SET NOT NULL
+
+endloop
+
+statement ok
+DETACH dev
+
+foreach name own_columns old_columns flushed gone
+
+statement ok
+INSERT INTO dl.{name} VALUES (5, NULL)
+
+endloop
+
+statement ok
+INSERT INTO dl.called VALUES (5, NULL, 500)
+
+statement ok
+INSERT INTO dl.one_left VALUES (5, NULL, NULL)
+
+# the row that both sides changed is the one with the NULL
+foreach name changed_row deleted_row
+
+statement ok
+UPDATE dl.{name} SET j = NULL WHERE i = 1
+
+endloop
+
+query ITTTT
+SELECT table_id, table_name, branch_change, main_change, answers
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	own_columns	altered_table	inlined_insert	[main, prefer_main]
+2	old_columns	altered_table	inlined_insert	[main, prefer_main]
+3	flushed	altered_table	inlined_insert	[main, prefer_main]
+4	gone	altered_table	inlined_insert	[main, both]
+5	changed_row	altered_table	inlined_insert	[main, prefer_main]
+5	changed_row	inlined_delete	inlined_insert	[main, prefer_main]
+5	changed_row	inlined_insert	inlined_delete	[main, prefer_main]
+5	changed_row	NULL	NULL	[main, prefer_main]
+6	deleted_row	altered_table	inlined_insert	[main, prefer_main]
+6	deleted_row	inlined_delete	inlined_insert	[main, prefer_main]
+6	deleted_row	NULL	NULL	[main, prefer_main]
+8	called	altered_table	inlined_insert	[main, prefer_main]
+9	one_left	altered_table	inlined_insert	[main, prefer_main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_main', 2: 'prefer_main', 3: 'prefer_main', 4: 'both', 5: 'prefer_branch', 6: 'prefer_main',
+         8: 'prefer_main', 9: 'prefer_main'})
+----
+Cannot merge branch "dev", table 5 cannot take prefer_branch: the branch set NOT NULL on a column of it, and an inlined row of snapshot 26 holds a NULL in column "j"
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {9: 'both'})
+----
+Cannot merge branch "dev", table 9 cannot take both: the branch set NOT NULL on a column of it, and an inlined row of snapshot 25 holds a NULL in column "k"
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_main', 2: 'prefer_main', 3: 'prefer_main', 4: 'both', 5: 'prefer_main', 6: 'prefer_main',
+         8: 'prefer_main', 9: 'prefer_main'})
+----
+19	28	{tables_altered=[1]}	NULL	{prefer_main=[1]}
+20	29	{inlined_insert=[1]}	NULL	{prefer_main=[1]}
+21	30	{}	NULL	{prefer_main=[1]}
+22	31	{inlined_insert=[1]}	NULL	{prefer_main=[1]}
+23	32	{tables_altered=[3]}	NULL	{prefer_main=[3]}
+24	33	{inlined_insert=[3]}	NULL	{prefer_main=[3]}
+25	34	{}	NULL	{prefer_main=[3]}
+26	35	{inlined_insert=[3]}	NULL	{prefer_main=[3]}
+27	36	{inlined_insert=[2]}	NULL	{prefer_main=[2]}
+28	37	{}	NULL	{prefer_main=[2]}
+29	38	{inlined_insert=[2]}	NULL	{prefer_main=[2]}
+30	39	{flushed_inlined=[3]}	NULL	{prefer_main=[3]}
+31	40	{tables_altered=[4]}	NULL	{both=[4]}
+32	41	{tables_altered=[9]}	NULL	{prefer_main=[9]}
+33	42	{tables_altered=[8]}	NULL	{prefer_main=[8]}
+34	43	{scalar_macros_dropped=[7]}	NULL	{}
+35	44	{inlined_insert=[5], inlined_delete=[5]}	NULL	{prefer_main=[5]}
+36	45	{inlined_delete=[6]}	NULL	{prefer_main=[6]}
+37	46	{}	NULL	{prefer_main=[5]}
+38	47	{}	NULL	{prefer_main=[6]}
+39	48	{}	NULL	{prefer_main=[8]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+query TTI
+SELECT table_name, column_name, is_nullable FROM duckdb_columns() WHERE database_name = 'shown'
+ORDER BY table_name, column_index
+----
+called	i	1
+called	j	1
+called	k	1
+changed_row	i	1
+changed_row	j	1
+deleted_row	i	1
+deleted_row	j	1
+flushed	i	1
+flushed	j	1
+flushed	k	1
+gone	i	1
+old_columns	i	1
+old_columns	j	1
+one_left	i	1
+one_left	k	1
+own_columns	i	1
+own_columns	j	1
+own_columns	k	1
+
+query III
+FROM shown.own_columns ORDER BY i
+----
+1	10	5
+2	20	5
+3	30	300
+4	40	400
+5	NULL	5
+
+query II
+FROM shown.old_columns ORDER BY i
+----
+1	10
+2	20
+3	30
+4	40
+5	NULL
+
+query III
+FROM shown.flushed ORDER BY i
+----
+1	10	5
+2	20	5
+3	30	300
+4	40	400
+5	NULL	5
+
+query I
+FROM shown.gone ORDER BY i
+----
+1
+2
+5
+
+query II
+FROM shown.changed_row ORDER BY i
+----
+1	NULL
+2	20
+
+query II
+FROM shown.deleted_row ORDER BY i
+----
+1	NULL
+2	20
+
+# the rows of both sides go to data files behind the merge
+foreach name own_columns old_columns flushed gone changed_row deleted_row called one_left
+
+statement ok
+INSERT INTO shown.{name} (i) VALUES (6)
+
+statement ok
+CALL ducklake_flush_inlined_data('shown', table_name => '{name}')
+
+endloop
+
+query IIIIII
+SELECT (SELECT count(DISTINCT i) FROM shown.own_columns), (SELECT count(DISTINCT i) FROM shown.old_columns),
+    (SELECT count(DISTINCT i) FROM shown.flushed), (SELECT count(DISTINCT i) FROM shown.gone),
+    (SELECT count(DISTINCT i) FROM shown.changed_row), (SELECT count(DISTINCT i) FROM shown.deleted_row)
+----
+6	6	6	4	3	3
+
+query III
+FROM shown.called ORDER BY i
+----
+1	10	100
+2	20	200
+5	NULL	500
+6	NULL	7
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

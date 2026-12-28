@@ -1,0 +1,209 @@
+# name: test/sql/branches/branch_rebase_resolve_not_null.test
+# description: a rebase that prefers main leaves out a NOT NULL of the branch that a row of main breaks
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 5
+foreach name together alone fitting dropped left_out
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT 1 AS i, 10 AS j
+
+endloop
+
+# new rows of this table are inlined on both sides
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'together')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.together VALUES (3, 30)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.together RENAME COLUMN j TO amount
+
+statement ok
+ALTER TABLE dev.together ALTER COLUMN amount SET NOT NULL
+
+statement ok
+ALTER TABLE dev.together ALTER COLUMN i SET NOT NULL
+
+statement ok
+COMMENT ON COLUMN dev.together.amount IS 'in cents'
+
+statement ok
+COMMIT
+
+foreach name alone fitting dropped left_out
+
+statement ok
+ALTER TABLE dev.{name} ALTER COLUMN j SET NOT NULL
+
+endloop
+
+statement ok
+ALTER TABLE dev.dropped ALTER COLUMN j DROP NOT NULL
+
+statement ok
+ALTER TABLE dev.left_out ADD COLUMN k INTEGER DEFAULT 7
+
+foreach name together alone dropped left_out
+
+statement ok
+INSERT INTO dl.{name} VALUES (2, NULL)
+
+endloop
+
+statement ok
+INSERT INTO dl.fitting VALUES (2, 20)
+
+query ITTT
+SELECT table_id, table_name, answers, regexp_extract(rule, ', and (.*)', 1)
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
+----
+1	together	[main, prefer_main]	an inlined row of snapshot 7 holds a NULL in column "amount"
+2	alone	[main, prefer_main]	data file 7 may hold a NULL in column "j"
+4	dropped	[main, prefer_main]	data file 8 may hold a NULL in column "j"
+5	left_out	[main, prefer_main]	data file 9 may hold a NULL in column "j"
+
+# neither of these gives way to the row of main
+statement error
+CALL ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'prefer_main', 2: 'both', 4: 'main', 5: 'main'})
+----
+Cannot rebase branch "dev", table 2 cannot take both: the branch set NOT NULL on a column of it, and data file 7 may hold a NULL in column "j"
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch', 4: 'main', 5: 'main'})
+----
+Cannot rebase branch "dev", table 2 cannot take prefer_branch: the branch set NOT NULL on a column of it, and data file 7 may hold a NULL in column "j"
+
+statement ok
+DETACH dev
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, changes
+FROM ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_main', 4: 'prefer_main', 5: 'main'})
+----
+6	12	NULL	{inlined_insert=[1]}
+7	13	NULL	{tables_altered=[1]}
+8	14	NULL	{}
+9	15	NULL	{tables_altered=[3]}
+10	16	NULL	{}
+11	17	NULL	{}
+12	18	NULL	{}
+13	19	NULL	{}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query TTTT
+SELECT table_name, column_name, is_nullable, comment FROM duckdb_columns()
+WHERE database_name = 'dev' ORDER BY table_name, column_index
+----
+alone	i	1	NULL
+alone	j	1	NULL
+dropped	i	1	NULL
+dropped	j	1	NULL
+fitting	i	1	NULL
+fitting	j	0	NULL
+left_out	i	1	NULL
+left_out	j	1	NULL
+together	i	0	NULL
+together	amount	1	in cents
+
+query II
+FROM dev.together ORDER BY i
+----
+1	10
+2	NULL
+3	30
+
+query II
+FROM dev.dropped ORDER BY i
+----
+1	10
+2	NULL
+
+# the NOT NULL that landed is one of the branch still, a NULL that main writes now meets it at the merge
+statement ok
+INSERT INTO dl.fitting VALUES (3, NULL)
+
+query ITTT
+SELECT table_id, table_name, answers, regexp_extract(rule, ', and (.*)', 1)
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
+----
+3	fitting	[main, prefer_main]	data file 12 may hold a NULL in column "j"
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'prefer_main'})
+----
+12	14	{inlined_insert=[1]}	NULL	{}
+13	15	{tables_altered=[1]}	NULL	{}
+14	16	{}	NULL	{}
+15	17	{}	NULL	{prefer_main=[3]}
+16	18	{}	NULL	{}
+17	19	{}	NULL	{}
+18	20	{}	NULL	{}
+19	21	{}	NULL	{}
+
+statement ok
+DETACH dev
+
+query TTTT
+SELECT table_name, column_name, is_nullable, comment FROM duckdb_columns()
+WHERE database_name = 'dl' ORDER BY table_name, column_index
+----
+alone	i	1	NULL
+alone	j	1	NULL
+dropped	i	1	NULL
+dropped	j	1	NULL
+fitting	i	1	NULL
+fitting	j	1	NULL
+left_out	i	1	NULL
+left_out	j	1	NULL
+together	i	0	NULL
+together	amount	1	in cents
+
+query II
+FROM dl.together ORDER BY i
+----
+1	10
+2	NULL
+3	30
+
+# what stayed out is set on main once its rows allow it
+statement error
+ALTER TABLE dl.together ALTER COLUMN amount SET NOT NULL
+----
+Cannot SET NOT NULL on column "amount" - the column has NULL values
+
+statement ok
+UPDATE dl.together SET amount = 20 WHERE amount IS NULL
+
+statement ok
+ALTER TABLE dl.together ALTER COLUMN amount SET NOT NULL

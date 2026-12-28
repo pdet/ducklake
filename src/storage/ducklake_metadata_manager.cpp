@@ -2290,7 +2290,7 @@ string DuckLakeMetadataManager::EntryNamesQuery(const string &kind, const set<Ta
 }
 
 string DuckLakeMetadataManager::MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows,
-                                                          const DuckLakeBranchChain &target) {
+                                                          const DuckLakeBranchChain &target, idx_t head) {
 	// a new column replaced no version, any other row the one whose end its commit wrote, no field takes NOT NULL
 	return StringUtil::Format(R"(
 SELECT DISTINCT fresh.table_id, fresh.begin_snapshot, fresh.column_id, fresh.column_name, fresh.column_type
@@ -2305,9 +2305,9 @@ LEFT JOIN {METADATA_CATALOG}.ducklake_column replaced
  AND replaced.branch_id = ended.row_branch_id AND replaced.begin_snapshot = ended.row_snapshot
 WHERE %s AND fresh.parent_column IS NULL
   AND fresh.nulls_allowed = FALSE AND COALESCE(replaced.nulls_allowed, TRUE)
-  AND (known.column_id IS NOT NULL OR fresh.initial_default IS NULL)
+  AND COALESCE(known.nulls_allowed, fresh.initial_default IS NULL)
 ORDER BY fresh.column_id ASC;)",
-	                          ChainConjunct(target, "known", "begin_snapshot"),
+	                          RowVisibility(target, "known", RowKind("column"), to_string(head)),
 	                          ChainConjunct(rows, "fresh", "begin_snapshot"));
 }
 

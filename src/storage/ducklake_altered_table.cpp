@@ -79,6 +79,17 @@ bool IsNotNull(Version version) {
 	return version && !ValueOf(version, COLUMN_ATTRIBUTES[NOT_NULL].first_value).GetValue<bool>();
 }
 
+//! What a column that main does not have shows in place of a NOT NULL that stays out
+Version WithoutNotNull() {
+	static const DuckLakePartVersion NULLABLE = []() {
+		DuckLakePartVersion version;
+		version.values.resize(COLUMN_ATTRIBUTES[NOT_NULL].first_value);
+		version.values.push_back(Value::INTEGER(1));
+		return version;
+	}();
+	return &NULLABLE;
+}
+
 //! Whether a key can take no values or other ones of a column whose type is not the one it was made for
 bool MovesWithType(const DuckLakeKeyColumn &taken, bool other_key, Version made_for, Version shown) {
 	if (SameAttribute(made_for, shown, TYPE)) {
@@ -275,8 +286,10 @@ void DuckLakeAlteredTable::ResolveKey(DuckLakePartVersion &version,
 	version.values = {value.empty() ? Value() : Value(value)};
 }
 
-void DuckLakeAlteredTable::Finish(optional_idx dropped_at, map<idx_t, DuckLakeTableWrites> writes) {
+void DuckLakeAlteredTable::Finish(optional_idx dropped_at, map<idx_t, DuckLakeTableWrites> writes,
+                                  map<idx_t, string> null_places_p) {
 	own_writes = std::move(writes);
+	null_places = std::move(null_places_p);
 	for (idx_t i = 0; i < parts.size(); i++) {
 		auto &part = parts[i];
 		if (part.IsColumn()) {
@@ -360,11 +373,14 @@ optional_ptr<const DuckLakePartVersion> DuckLakeAlteredTable::ShownAt(idx_t inde
 	}
 	auto own = part.OwnAt(snapshot_id);
 	bool one_side = part.IsColumn() && (!own || !main);
+	bool of_main = settled.main_attributes.find(attribute) != settled.main_attributes.end();
+	if (one_side && own && of_main) {
+		return WithoutNotNull();
+	}
 	if (one_side || (!part.WrittenByMain() && settled.main_attributes.empty())) {
 		return own;
 	}
-	if (settled.main_attributes.find(attribute) != settled.main_attributes.end() ||
-	    !part.ChangedByBranch(attribute, snapshot_id)) {
+	if (of_main || !part.ChangedByBranch(attribute, snapshot_id)) {
 		return main;
 	}
 	if (!part.IsColumn() || attribute != TYPE || HoldsType(part, own, main)) {
@@ -646,6 +662,22 @@ string DuckLakeAlteredTable::SettleKeys(DuckLakeMergeAnswer answer, Settlement &
 	return string();
 }
 
+string DuckLakeAlteredTable::SettleNotNull(DuckLakeMergeAnswer answer, Settlement &result) const {
+	for (auto &entry : null_places) {
+		auto index = columns.at(entry.first);
+		if (answer == DuckLakeMergeAnswer::PREFER_MAIN) {
+			result.parts[index].main_attributes.insert(NOT_NULL);
+			continue;
+		}
+		for (auto &snapshot_id : own_snapshots) {
+			if (IsNotNull(ShownAt(index, NOT_NULL, snapshot_id, result))) {
+				return "the branch set NOT NULL on a column of it, and " + entry.second;
+			}
+		}
+	}
+	return string();
+}
+
 string DuckLakeAlteredTable::FindEmptyParent(const Settlement &result) const {
 	for (auto &entry : below) {
 		auto &held = entry.second;
@@ -793,6 +825,9 @@ DuckLakeTableSettlement DuckLakeAlteredTable::Settle(DuckLakeMergeAnswer answer,
 		if (settled && obstacle.empty()) {
 			obstacle = SettleKeys(answer, result, settled);
 		}
+	}
+	if (obstacle.empty()) {
+		obstacle = SettleNotNull(answer, result);
 	}
 	if (obstacle.empty()) {
 		obstacle = FindEmptyParent(result);

@@ -179,9 +179,9 @@ FROM ducklake_merge_conflicts('dl', 'dev')
 ORDER BY first_source_snapshot, rule
 ----
 0	main	of_main	attempting to drop table with index "4" - but another transaction has renamed it	dropped_table	created_table	[main, prefer_main, prefer_branch]
-0	main	filled	attempting to set not null on table with index "5" - but another transaction has inserted into it, and an inlined row of snapshot 14 holds a NULL in column "i"	altered_table	inlined_insert	[main]
-0	main	counted	attempting to set not null on table with index "6" - but another transaction has inserted into it, and data file 4 may hold a NULL in column "i"	altered_table	inserted_into_table	[main]
-0	main	counted	attempting to delete from table with index "6" - but another transaction has inserted into it	deleted_from_table	inserted_into_table	[main, both]
+0	main	filled	attempting to set not null on table with index "5" - but another transaction has inserted into it, and an inlined row of snapshot 14 holds a NULL in column "i"	altered_table	inlined_insert	[main, prefer_main]
+0	main	counted	attempting to set not null on table with index "6" - but another transaction has inserted into it, and data file 4 may hold a NULL in column "i"	altered_table	inserted_into_table	[main, prefer_main]
+0	main	counted	attempting to delete from table with index "6" - but another transaction has inserted into it	deleted_from_table	inserted_into_table	[main, prefer_main]
 0	main	given	attempting to rename table with index "9" - but another transaction has renamed it	created_table	created_table	[main, prefer_main, prefer_branch]
 2	up.up	beside	attempting to create table "beside" in schema "up"."up" - but this table has been created by another transaction already	created_table	created_table	[main, prefer_main, prefer_branch]
 2	up.up	same	attempting to create table "same" in schema "up"."up" - but this table has been created by another transaction already	created_table	created_table	[main, prefer_main, prefer_branch]
@@ -193,7 +193,7 @@ ORDER BY first_source_snapshot, rule
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'both'})
 ----
-Cannot merge branch "dev" yet, table 5 cannot take both: snapshot 14 of main inserted into it, and the branch set NOT NULL on a column of it
+Cannot merge branch "dev", table 5 cannot take both: the branch set NOT NULL on a column of it, and an inlined row of snapshot 14 holds a NULL in column "i"
 
 # a dropped schema is final as a dropped table is
 statement error

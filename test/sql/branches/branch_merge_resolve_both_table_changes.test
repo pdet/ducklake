@@ -96,9 +96,9 @@ SELECT table_id, table_name, branch_change, main_change, answers FROM ducklake_m
 7	stays_dev	dropped_table	altered_table	[main, prefer_main, prefer_branch]
 1	lands	inserted_into_table	deleted_from_table	[main, both]
 2	stays	inserted_into_table	deleted_from_table	[main, both]
-3	strict	altered_table	inserted_into_table	[main]
+3	strict	altered_table	inserted_into_table	[main, prefer_main]
 4	altered	altered_table	altered_table	[main, prefer_main, prefer_branch]
-3	strict	deleted_from_table	inserted_into_table	[main, both]
+3	strict	deleted_from_table	inserted_into_table	[main, prefer_main]
 4	altered	deleted_from_table	altered_table	[main, prefer_main, prefer_branch]
 4	altered	deleted_from_table	inserted_into_table	[main, prefer_main, prefer_branch]
 5	plain	deleted_from_table	inserted_into_table	[main, both]
@@ -109,7 +109,7 @@ statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev',
     resolve_tables => MAP {1: 'both', 2: 'main', 3: 'both', 4: 'main', 5: 'both', 6: 'both', 7: 'main'})
 ----
-Cannot merge branch "dev" yet, table 3 cannot take both: snapshot 20 of main inserted into it, and the branch set NOT NULL on a column of it
+Cannot merge branch "dev", table 3 cannot take both: the branch set NOT NULL on a column of it, and data file 15 may hold a NULL in column "j"
 
 statement error
 SELECT * FROM ducklake_merge_branch('dl', 'dev',

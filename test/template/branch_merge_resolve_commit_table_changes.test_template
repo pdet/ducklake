@@ -174,7 +174,7 @@ INSERT INTO dl.w VALUES (NULL)
 statement error con1
 COMMIT
 ----
-attempting to merge branch "four" with answers - but table 3 cannot take both any more: snapshot 30 of main inserted into it, and the branch set NOT NULL on a column of it. Run the dry run again, in a new transaction
+attempting to merge branch "four" with answers - but table 3 cannot take both any more: the branch set NOT NULL on a column of it, and data file 11 may hold a NULL in column "i". Run the dry run again, in a new transaction
 
 # main comments on the view that five commented on, the refusal names the view
 statement ok con1

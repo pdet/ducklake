@@ -107,13 +107,13 @@ struct DuckLakeTableSettlement {
 	string obstacle;
 };
 
-//! What main and a branch each did to a table that both altered
+//! What main and a branch each did to a table whose alterations an answer settles
 class DuckLakeAlteredTable {
 public:
 	//! Takes in a row of BothAlteredRowsQuery, the source is the branch that is merged
 	void AddRow(const QueryResultRow &row, idx_t source);
 	//! Ends the reading. The drop of the table by the branch is no change of its columns
-	void Finish(optional_idx dropped_at, map<idx_t, DuckLakeTableWrites> writes);
+	void Finish(optional_idx dropped_at, map<idx_t, DuckLakeTableWrites> writes, map<idx_t, string> null_places);
 	DuckLakeTableSettlement Settle(DuckLakeMergeAnswer answer, bool rebase) const;
 	//! Hands the version rows that the answer changes to the merge, returns the snapshots of which none lands
 	set<idx_t> Write(TableIndex table_id, const DuckLakeTableSettlement &settlement, DuckLakeBranchMerge &merge) const;
@@ -130,6 +130,7 @@ private:
 	string SettleWhole(idx_t index, DuckLakeMergeAnswer answer, Settlement &result) const;
 	string SettleNames(DuckLakeMergeAnswer answer, Settlement &result, bool &settled) const;
 	string SettleKeys(DuckLakeMergeAnswer answer, Settlement &result, bool &settled) const;
+	string SettleNotNull(DuckLakeMergeAnswer answer, Settlement &result) const;
 	string FindEmptyParent(const Settlement &result) const;
 	string FindLostValues(const Settlement &result) const;
 	string FindLostBounds(Settlement &result, bool rebase) const;
@@ -159,6 +160,8 @@ private:
 	map<idx_t, DuckLakeTableWrites> own_writes;
 	//! The types that commits of the branch gave a column which they dropped as well
 	map<idx_t, vector<Value>> passing_types;
+	//! Where rows main wrote since the fork can hold a NULL in a column that the branch set NOT NULL
+	map<idx_t, string> null_places;
 };
 
 } // namespace duckdb

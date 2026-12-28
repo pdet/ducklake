@@ -1,0 +1,374 @@
+# name: test/sql/branches/branch_merge_resolve_not_null.test
+# description: an answer leaves out the NOT NULL of a branch that a row of main breaks and lands the rest of its table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 12
+foreach name alone together two added twice both_sides renamed alike removed inlined dropped untouched
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER, k INTEGER DEFAULT 5)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 10, 100)
+
+endloop
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'inlined')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name alone renamed alike removed inlined dropped untouched
+
+statement ok
+ALTER TABLE dev.{name} ALTER COLUMN j SET NOT NULL
+
+endloop
+
+# all else that a commit does to the table lands, also what it does to the column
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.together RENAME COLUMN j TO price
+
+statement ok
+ALTER TABLE dev.together ALTER COLUMN price SET NOT NULL
+
+statement ok
+ALTER TABLE dev.together ALTER COLUMN price SET DEFAULT 7
+
+statement ok
+ALTER TABLE dev.together ADD COLUMN note VARCHAR DEFAULT 'new'
+
+statement ok
+COMMENT ON COLUMN dev.together.price IS 'in cents'
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dev.together ALTER COLUMN price TYPE BIGINT
+
+statement ok
+INSERT INTO dev.together (i) VALUES (3)
+
+# main has a NULL in one of the two columns alone
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.two ALTER COLUMN j SET NOT NULL
+
+statement ok
+ALTER TABLE dev.two ALTER COLUMN k SET NOT NULL
+
+statement ok
+COMMIT
+
+# the rows of main read a NULL in a column that was added without a default
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.added ADD COLUMN extra INTEGER
+
+statement ok
+ALTER TABLE dev.added ALTER COLUMN extra SET DEFAULT 9
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE dev.added SET extra = 8
+
+statement ok
+ALTER TABLE dev.added ALTER COLUMN extra SET NOT NULL
+
+# no snapshot may show it, also where the branch gave it up again
+statement ok
+ALTER TABLE dev.twice ALTER COLUMN j SET NOT NULL
+
+statement ok
+ALTER TABLE dev.twice ALTER COLUMN j DROP NOT NULL
+
+statement ok
+ALTER TABLE dev.both_sides ALTER COLUMN j SET NOT NULL
+
+statement ok
+ALTER TABLE dev.both_sides RENAME COLUMN k TO of_branch
+
+statement ok
+ALTER TABLE dev.both_sides ALTER COLUMN i SET DEFAULT 6
+
+statement ok
+DROP TABLE dev.dropped
+
+statement ok
+DETACH dev
+
+foreach name alone together two added twice both_sides inlined dropped
+
+statement ok
+INSERT INTO dl.{name} VALUES (2, NULL, 200)
+
+endloop
+
+statement ok
+INSERT INTO dl.untouched VALUES (2, 20, 200)
+
+statement ok
+ALTER TABLE dl.both_sides RENAME COLUMN k TO of_main
+
+statement ok
+ALTER TABLE dl.renamed RENAME COLUMN j TO main_j
+
+statement ok
+ALTER TABLE dl.renamed ALTER COLUMN main_j TYPE BIGINT
+
+statement ok
+INSERT INTO dl.renamed VALUES (2, NULL, 200)
+
+# a data file counts the NULL of a row that is gone
+statement ok
+INSERT INTO dl.alike VALUES (2, NULL, 200), (3, 30, 300)
+
+statement ok
+DELETE FROM dl.alike WHERE j IS NULL
+
+statement ok
+INSERT INTO dl.removed VALUES (2, NULL, 200), (3, 30, 300)
+
+statement ok
+DELETE FROM dl.removed WHERE j IS NULL
+
+# more rows than the limit go to a data file, the list names both kinds of inserts
+statement ok
+INSERT INTO dl.inlined SELECT i, i, i FROM range(10, 21) r(i)
+
+# the last commit of main sets the column NOT NULL as well
+statement ok
+ALTER TABLE dl.alike ALTER COLUMN j SET NOT NULL
+
+query ITTTT
+SELECT table_id, table_name, branch_change, main_change, answers
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	alone	altered_table	inserted_into_table	[main, prefer_main]
+2	together	altered_table	inserted_into_table	[main, prefer_main]
+3	two	altered_table	inserted_into_table	[main, prefer_main]
+4	added	altered_table	inserted_into_table	[main, prefer_main]
+4	added	deleted_from_table	inserted_into_table	[main, prefer_main]
+5	twice	altered_table	inserted_into_table	[main, prefer_main]
+6	both_sides	altered_table	altered_table	[main, prefer_main]
+6	both_sides	altered_table	inserted_into_table	[main, prefer_main]
+7	renamed	altered_table	altered_table	[main, prefer_main]
+7	renamed	altered_table	inserted_into_table	[main, prefer_main]
+8	alike	altered_table	altered_table	[main, both]
+9	removed	altered_table	inserted_into_table	[main, prefer_main]
+10	inlined	altered_table	inlined_insert	[main, prefer_main]
+10	inlined	altered_table	inserted_into_table	[main, prefer_main]
+11	dropped	altered_table	inserted_into_table	[main, prefer_main]
+
+query IT
+SELECT DISTINCT table_id, regexp_extract(rule, '(set not null .*)', 1) AS rule
+FROM ducklake_merge_conflicts('dl', 'dev') WHERE rule LIKE '%set not null%' ORDER BY ALL ASC
+----
+1	set not null on table with index "1" - but another transaction has inserted into it, and data file 14 may hold a NULL in column "j"
+2	set not null on table with index "2" - but another transaction has inserted into it, and data file 15 may hold a NULL in column "price"
+3	set not null on table with index "3" - but another transaction has inserted into it, and data file 16 may hold a NULL in column "j"
+4	set not null on table with index "4" - but another transaction has inserted into it, and data file 17 may hold a NULL in column "extra"
+5	set not null on table with index "5" - but another transaction has inserted into it, and data file 18 may hold a NULL in column "j"
+6	set not null on table with index "6" - but another transaction has inserted into it, and data file 19 may hold a NULL in column "j"
+7	set not null on table with index "7" - but another transaction has inserted into it, and data file 23 may hold a NULL in column "j"
+9	set not null on table with index "9" - but another transaction has inserted into it, and data file 26 may hold a NULL in column "j"
+10	set not null on table with index "10" - but another transaction has inserted into it, and an inlined row of snapshot 32 holds a NULL in column "j"
+11	set not null on table with index "11" - but another transaction has inserted into it, and data file 21 may hold a NULL in column "j"
+
+# no answer changes the rows of main to make them fit
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "dev", table 1 cannot take both: the branch set NOT NULL on a column of it, and data file 14 may hold a NULL in column "j"
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {9: 'prefer_branch'})
+----
+Cannot merge branch "dev", table 9 cannot take prefer_branch: the branch set NOT NULL on a column of it, and data file 26 may hold a NULL in column "j"
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {10: 'both'})
+----
+Cannot merge branch "dev", table 10 cannot take both: the branch set NOT NULL on a column of it, and an inlined row of snapshot 32 holds a NULL in column "j"
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_main', 2: 'prefer_main', 3: 'prefer_main', 4: 'prefer_main', 5: 'prefer_main', 6: 'prefer_main',
+         7: 'prefer_main', 8: 'both', 9: 'prefer_main', 10: 'prefer_main', 11: 'prefer_main'})
+----
+25	45	{}	NULL	{prefer_main=[1]}
+26	46	{}	NULL	{prefer_main=[7]}
+27	47	{}	NULL	{both=[8]}
+28	48	{}	NULL	{prefer_main=[9]}
+29	49	{}	NULL	{prefer_main=[10]}
+30	50	{}	NULL	{prefer_main=[11]}
+31	51	{tables_altered=[12]}	NULL	{}
+32	52	{tables_altered=[2]}	NULL	{prefer_main=[2]}
+33	53	{tables_altered=[2]}	NULL	{prefer_main=[2]}
+34	54	{tables_inserted_into=[2]}	NULL	{prefer_main=[2]}
+35	55	{tables_altered=[3]}	NULL	{prefer_main=[3]}
+36	56	{tables_altered=[4]}	NULL	{prefer_main=[4]}
+37	57	{tables_inserted_into=[4], tables_deleted_from=[4]}	NULL	{prefer_main=[4]}
+38	58	{}	NULL	{prefer_main=[4]}
+39	59	{}	NULL	{prefer_main=[5]}
+40	60	{}	NULL	{prefer_main=[5]}
+41	61	{}	NULL	{prefer_main=[6]}
+42	62	{}	NULL	{prefer_main=[6]}
+43	63	{tables_altered=[6]}	NULL	{prefer_main=[6]}
+44	64	{tables_dropped=[11]}	NULL	{prefer_main=[11]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query TTTITT
+SELECT table_name, column_name, data_type, is_nullable, column_default, comment FROM duckdb_columns()
+WHERE database_name = 'shown' ORDER BY table_name, column_index
+----
+added	i	INTEGER	1	NULL	NULL
+added	j	INTEGER	1	NULL	NULL
+added	k	INTEGER	1	5	NULL
+added	extra	INTEGER	1	9	NULL
+alike	i	INTEGER	1	NULL	NULL
+alike	j	INTEGER	0	NULL	NULL
+alike	k	INTEGER	1	5	NULL
+alone	i	INTEGER	1	NULL	NULL
+alone	j	INTEGER	1	NULL	NULL
+alone	k	INTEGER	1	5	NULL
+both_sides	i	INTEGER	1	6	NULL
+both_sides	j	INTEGER	1	NULL	NULL
+both_sides	of_main	INTEGER	1	5	NULL
+inlined	i	INTEGER	1	NULL	NULL
+inlined	j	INTEGER	1	NULL	NULL
+inlined	k	INTEGER	1	5	NULL
+removed	i	INTEGER	1	NULL	NULL
+removed	j	INTEGER	1	NULL	NULL
+removed	k	INTEGER	1	5	NULL
+renamed	i	INTEGER	1	NULL	NULL
+renamed	main_j	BIGINT	1	NULL	NULL
+renamed	k	INTEGER	1	5	NULL
+together	i	INTEGER	1	NULL	NULL
+together	price	BIGINT	1	CAST(7 AS BIGINT)	in cents
+together	k	INTEGER	1	5	NULL
+together	note	VARCHAR	1	'new'	NULL
+twice	i	INTEGER	1	NULL	NULL
+twice	j	INTEGER	1	NULL	NULL
+twice	k	INTEGER	1	5	NULL
+two	i	INTEGER	1	NULL	NULL
+two	j	INTEGER	1	NULL	NULL
+two	k	INTEGER	0	5	NULL
+untouched	i	INTEGER	1	NULL	NULL
+untouched	j	INTEGER	0	NULL	NULL
+untouched	k	INTEGER	1	5	NULL
+
+query IIIT
+FROM shown.together ORDER BY i
+----
+1	10	100	new
+2	NULL	200	new
+3	7	5	new
+
+query IIII
+FROM shown.added ORDER BY i
+----
+1	10	100	8
+2	NULL	200	NULL
+
+query III
+FROM shown.both_sides ORDER BY i
+----
+1	10	100
+2	NULL	200
+
+# no snapshot shows a NOT NULL that stayed out, these are all that any version has
+query ITII
+SELECT table_id, column_name, begin_snapshot, branch_id FROM meta.ducklake_column
+WHERE NOT nulls_allowed ORDER BY ALL ASC
+----
+3	k	55	0
+8	j	44	0
+12	j	51	0
+
+# a row without the column is taken again
+foreach name alone together two added twice both_sides renamed removed inlined
+
+statement ok
+INSERT INTO shown.{name} (i) VALUES (4)
+
+endloop
+
+# the NOT NULL of the branch goes to main by hand once its rows allow it
+statement error
+ALTER TABLE shown.alone ALTER COLUMN j SET NOT NULL
+----
+the column has NULL values
+
+statement ok
+UPDATE shown.alone SET j = 0 WHERE j IS NULL
+
+statement ok
+ALTER TABLE shown.alone ALTER COLUMN j SET NOT NULL
+
+include test/template/branch_table_row_ends.test_template
+
+query TIITITI
+SELECT kind, id, branch_id, name, begin_snapshot, ended_by, end_snapshot FROM table_row_ends
+WHERE id IN (2, 3, 4, 5, 6) AND kind <> 'table' ORDER BY ALL ASC
+----
+column	2	0	i	3	NULL	NULL
+column	2	0	j	3	0	52
+column	2	0	k	3	NULL	NULL
+column	2	0	note	52	NULL	NULL
+column	2	0	price	52	0	53
+column	2	0	price	53	NULL	NULL
+column	3	0	i	5	NULL	NULL
+column	3	0	j	5	NULL	NULL
+column	3	0	k	5	0	55
+column	3	0	k	55	NULL	NULL
+column	4	0	extra	56	NULL	NULL
+column	4	0	i	7	NULL	NULL
+column	4	0	j	7	NULL	NULL
+column	4	0	k	7	NULL	NULL
+column	5	0	i	9	NULL	NULL
+column	5	0	j	9	NULL	NULL
+column	5	0	k	9	NULL	NULL
+column	6	0	i	11	0	63
+column	6	0	i	63	NULL	NULL
+column	6	0	j	11	NULL	NULL
+column	6	0	k	11	0	35
+column	6	0	of_main	35	NULL	NULL
+comment on column	2	0	in cents	52	NULL	NULL
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

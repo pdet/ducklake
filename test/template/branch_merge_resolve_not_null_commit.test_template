@@ -1,0 +1,227 @@
+# What the answer for a NOT NULL that a row of main breaks does at the commit when main wrote other rows since the call
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 5
+foreach name second_column taken_away first_null both_changed rebased
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT 1 AS i, 10 AS j, 100 AS k
+
+endloop
+
+# new rows of taken_away are inlined, so a NULL that is deleted no longer counts
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'taken_away')
+
+foreach branch,table one,second_column two,taken_away three,first_null four,both_changed five,rebased
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE {branch}.{table} ALTER COLUMN j SET NOT NULL
+
+statement ok
+ALTER TABLE {branch}.{table} ALTER COLUMN k SET NOT NULL
+
+statement ok
+ALTER TABLE {branch}.{table} ADD COLUMN of_branch INTEGER DEFAULT 7
+
+statement ok
+COMMIT
+
+statement ok
+DETACH {branch}
+
+endloop
+
+foreach name second_column taken_away rebased
+
+statement ok
+INSERT INTO dl.{name} VALUES (2, NULL, 200)
+
+endloop
+
+statement ok
+ALTER TABLE dl.both_changed ADD COLUMN of_main INTEGER
+
+# main writes a NULL into the second column, both NOT NULL stay out then
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'one', resolve_tables => MAP {1: 'prefer_main'})
+----
+6	15	{tables_altered=[1]}	NULL	{prefer_main=[1]}
+
+statement ok con2
+INSERT INTO dl.second_column VALUES (3, 30, NULL)
+
+statement ok con1
+COMMIT
+
+# main takes its NULL away, both land
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'two', resolve_tables => MAP {2: 'prefer_main'})
+----
+6	18	{tables_altered=[2]}	NULL	{prefer_main=[2]}
+
+statement ok con2
+UPDATE dl.taken_away SET j = 20 WHERE j IS NULL
+
+statement ok con1
+COMMIT
+
+# the first NULL of main comes behind the call, for which no answer was given
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'three')
+----
+6	21	{tables_altered=[3]}	NULL	{}
+
+statement ok con2
+INSERT INTO dl.first_null VALUES (2, 20, NULL)
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "three" - but its snapshot 6 meets snapshot 21 of main - attempting to set not null on table with index "3" - but another transaction has inserted into it, and data file 12 may hold a NULL in column "k"
+
+# an answer that gives way to no side does not take it either
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'four', resolve_tables => MAP {4: 'both'})
+----
+6	22	{tables_altered=[4]}	NULL	{both=[4]}
+
+statement ok con2
+INSERT INTO dl.both_changed VALUES (2, NULL, 200, 1)
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "four" with answers - but table 4 cannot take both any more: the branch set NOT NULL on a column of it, and data file 13 may hold a NULL in column "j". Run the dry run again, in a new transaction
+
+# a rebase looks at the rows of main at its commit as well
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_rebase_branch('dl', 'five', resolve_tables => MAP {5: 'prefer_main'})
+----
+6	23	NULL
+
+statement ok con2
+INSERT INTO dl.rebased VALUES (3, 30, NULL)
+
+statement ok con1
+COMMIT
+
+query IT
+SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 14 ORDER BY snapshot_id ASC
+----
+15	{tables_inserted_into=[1]}
+16	{tables_altered=[1]}
+17	{branches_merged=[one], tables_resolved_prefer_main=[1]}
+18	{inlined_insert=[2], inlined_delete=[2]}
+19	{tables_altered=[2]}
+20	{branches_merged=[two], tables_resolved_prefer_main=[2]}
+21	{tables_inserted_into=[3]}
+22	{tables_inserted_into=[4]}
+23	{tables_inserted_into=[5]}
+24	{branches_created=[five], branches_dropped=[five], tables_resolved_prefer_main=[5]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+query TTT
+SELECT table_name, column_name, is_nullable FROM duckdb_columns()
+WHERE database_name = 'shown' AND column_name <> 'i' ORDER BY table_name, column_index
+----
+both_changed	j	1
+both_changed	k	1
+both_changed	of_main	1
+first_null	j	1
+first_null	k	1
+rebased	j	1
+rebased	k	1
+second_column	j	1
+second_column	k	1
+second_column	of_branch	1
+taken_away	j	0
+taken_away	k	0
+taken_away	of_branch	1
+
+query IIII
+FROM shown.second_column ORDER BY i
+----
+1	10	100	7
+2	NULL	200	7
+3	30	NULL	7
+
+query IIII
+FROM shown.taken_away ORDER BY i
+----
+1	10	100	7
+2	20	200	7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS five (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'five')
+
+query TT
+SELECT column_name, is_nullable FROM duckdb_columns()
+WHERE database_name = 'five' AND table_name = 'rebased' ORDER BY column_index
+----
+i	1
+j	1
+k	1
+of_branch	1
+
+query IIII
+FROM five.rebased ORDER BY i
+----
+1	10	100	7
+2	NULL	200	7
+3	30	NULL	7
+
+statement ok
+DETACH five
+
+# nothing of main is in the way of the branch any more
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('shown', 'five')
+----
+24	25	{tables_altered=[5]}	NULL
+
+query IIII
+FROM shown.rebased ORDER BY i
+----
+1	10	100	7
+2	NULL	200	7
+3	30	NULL	7

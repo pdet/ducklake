@@ -1259,8 +1259,9 @@ public:
 	//! The statement that reads the names and schemas the given tables or views have at a snapshot of the chain
 	static string EntryNamesQuery(const string &kind, const set<TableIndex> &entries, const DuckLakeBranchChain &chain,
 	                              idx_t snapshot_id);
-	//! The statement that reads the columns the branch set NOT NULL, but none it added with a default other than NULL
-	static string MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows, const DuckLakeBranchChain &target);
+	//! The statement that reads the columns the branch set NOT NULL for which rows of the target need a check
+	static string MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows, const DuckLakeBranchChain &target,
+	                                        idx_t head);
 	//! The top level columns of a table the target set NOT NULL since the fork, as a query. Where both sides altered
 	//! the table those the fork has NOT NULL as well
 	static string NotNullColumnsSince(TableIndex table_id, const DuckLakeBranchChain &target, idx_t fork, idx_t head,
