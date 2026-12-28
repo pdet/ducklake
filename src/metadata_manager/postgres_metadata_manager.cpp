@@ -625,11 +625,19 @@ static bool ServerHasRows(DuckLakeMetadataManager &metadata_manager, const strin
 }
 
 bool PostgresMetadataManager::MetadataExists() {
-	auto schema = SQLString::ToString(transaction.GetCatalog().MetadataSchemaName().GetIdentifierName());
-	return ServerHasRows(*this, StringUtil::Format("SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n "
-	                                               "ON n.oid = c.relnamespace WHERE n.nspname = %s AND c.relname = "
-	                                               "'ducklake_metadata'",
-	                                               schema));
+	auto &schema = transaction.GetCatalog().MetadataSchemaName();
+	if (!ServerHasRows(*this, StringUtil::Format(R"(
+SELECT 1
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = %s AND c.relname = 'ducklake_metadata' AND c.relkind IN ('r', 'v', 'm', 'f', 'p'))",
+	                                             SQLString::ToString(schema.GetIdentifierName())))) {
+		return false;
+	}
+	// a role without the right to read the table gets its error here, an attempt to load the DuckLake is repeated
+	ServerHasRows(
+	    *this, StringUtil::Format("SELECT 1 FROM %s.ducklake_metadata LIMIT 1", SQLQuotedIdentifier::ToString(schema)));
+	return true;
 }
 
 bool PostgresMetadataManager::ProbeSucceeds(string query) {

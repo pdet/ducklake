@@ -150,6 +150,7 @@
         "test/sql/concurrent/postgres_new_lake_beside_older_transaction.test",
         "test/sql/concurrent/postgres_attach_layout_beside_older_transaction.test",
         "test/sql/concurrent/postgres_concurrent_attach_new_beside_existing.test",
+        "test/sql/metadata/postgres_unreadable_metadata.test",
         "test/sql/metadata/postgres_cache_clear_scope.test",
         "test/sql/concurrent/postgres_concurrent_attach_new_migrate.test",
         "test/sql/attach/postgres_attach_failed_other_lake.test",

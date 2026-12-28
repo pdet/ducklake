@@ -821,6 +821,7 @@
         "test/sql/concurrent/postgres_new_lake_beside_older_transaction.test",
         "test/sql/concurrent/postgres_attach_layout_beside_older_transaction.test",
         "test/sql/concurrent/postgres_concurrent_attach_new_beside_existing.test",
+        "test/sql/metadata/postgres_unreadable_metadata.test",
         "test/sql/data_inlining/flush_drop_superseded_filter_query_read_committed_postgres.test",
         "test/sql/data_inlining/inlined_superseded_drop_failure_postgres.test",
         "test/sql/data_inlining/postgres_column_limit.test",

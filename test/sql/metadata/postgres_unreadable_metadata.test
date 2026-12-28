@@ -1,0 +1,49 @@
+# name: test/sql/metadata/postgres_unreadable_metadata.test
+# description: an attach fails with the error of Postgres when the metadata table cannot be read or is no table
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS unreadable_metadata, sequence_metadata CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA unreadable_metadata')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW unreadable_metadata.ducklake_metadata AS
+    SELECT ''version'' AS key, ''1.0'' AS value, NULL AS scope, NULL::BIGINT AS scope_id WHERE 1 / (SELECT 0) = 1')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/unreadable_metadata',
+    METADATA_SCHEMA 'unreadable_metadata')
+----
+<REGEX>:.*Failed to probe DuckLake metadata.*division by zero.*
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA sequence_metadata')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE sequence_metadata.ducklake_metadata')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/sequence_metadata',
+    METADATA_SCHEMA 'sequence_metadata')
+----
+relation "ducklake_metadata" already exists
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA unreadable_metadata, sequence_metadata CASCADE')
