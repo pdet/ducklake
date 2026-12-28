@@ -1,0 +1,146 @@
+# name: test/sql/concurrent/name_map_read_beside_loss_postgres.test
+# description: A load of the name maps that ends behind the loss of one of them keeps none for the other connections
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS name_map_beside_loss CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS name_map_beside_loss_backup CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'name_map_beside_loss')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j INTEGER)
+
+statement ok
+COPY (SELECT 1 AS i, 10 AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_lost.parquet'
+
+statement ok
+COPY (SELECT 2 AS i, 20 AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_SCHEMA 'name_map_beside_loss', METADATA_CATALOG 'meta_other')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE name_map_beside_loss.read_began')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE name_map_beside_loss.read_released')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE PROCEDURE name_map_beside_loss.wait_for(name TEXT)
+LANGUAGE plpgsql AS $w$
+DECLARE
+    called BOOLEAN;
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        EXECUTE format(''SELECT is_called FROM name_map_beside_loss.%I'', name) INTO called;
+        IF called THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''% was never reached'', name;
+END $w$')
+
+statement ok
+CALL postgres_execute('pg', 'DO $b$
+DECLARE
+    name TEXT;
+BEGIN
+    CREATE SCHEMA name_map_beside_loss_backup;
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''name_map_beside_loss'' LOOP
+        EXECUTE format(''CREATE TABLE name_map_beside_loss_backup.%I AS TABLE name_map_beside_loss.%I'', name, name);
+    END LOOP;
+END $b$')
+
+# the catalog loses this file and its name map
+statement ok
+CALL ducklake_add_data_files('other', 't', '{TEST_DIR}/{BASE_TEST_NAME}_lost.parquet')
+
+# the first read of the name maps waits in the server until it is released
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION name_map_beside_loss.hold_first_read() RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+    IF nextval(''name_map_beside_loss.read_began'') = 1 THEN
+        CALL name_map_beside_loss.wait_for(''read_released'');
+    END IF;
+    RETURN true;
+END $f$')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE name_map_beside_loss.ducklake_column_mapping RENAME TO mapping_rows')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE name_map_beside_loss_backup.ducklake_column_mapping RENAME TO mapping_rows')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW name_map_beside_loss.ducklake_column_mapping AS
+    SELECT * FROM name_map_beside_loss.mapping_rows WHERE name_map_beside_loss.hold_first_read()')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query II
+FROM dl.t
+----
+1	10
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'CALL name_map_beside_loss.wait_for(''read_began'')')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $p$
+DECLARE
+    name TEXT;
+BEGIN
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''name_map_beside_loss_backup'' LOOP
+        EXECUTE format(''DELETE FROM name_map_beside_loss.%I'', name);
+        EXECUTE format(''INSERT INTO name_map_beside_loss.%I TABLE name_map_beside_loss_backup.%I'', name, name);
+    END LOOP;
+END $p$')
+
+onlyif threadid=1
+statement ok
+ALTER TABLE other.t RENAME j TO k
+
+# the name map of this file takes the id of the lost one
+onlyif threadid=1
+statement ok
+CALL ducklake_add_data_files('other', 't', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet')
+
+onlyif threadid=1
+statement ok
+FROM ducklake_current_snapshot('dl')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT nextval(''name_map_beside_loss.read_released'')')
+
+endloop
+
+query II
+SELECT i, k FROM dl.t
+----
+2	20
