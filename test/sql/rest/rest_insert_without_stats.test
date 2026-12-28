@@ -44,7 +44,7 @@ CREATE MACRO written(file) AS (SELECT json_object('path', file_name, 'record_cou
 statement ok
 SET VARIABLE file = written('{TEST_DIR}/{BASE_TEST_NAME}.parquet')
 
-# a commit whose first two requests can insert the rows
+# a commit whose first three requests can insert the rows
 statement ok
 CREATE MACRO part(name, type, content) AS encode(E'\r\n--part\r\nContent-Disposition: form-data; name="' || name ||
     E'"\r\nContent-Type: ' || type || E'\r\n\r\n') || content
@@ -54,7 +54,8 @@ CREATE MACRO send(requests) AS TABLE
 SELECT status FROM ducklake_rest_request(getvariable('rest_uri'), 'POST', '/v1/transactions/commit',
     part('request', 'application/json', encode('{"requests": [' || requests || ']}')) ||
     part('rows.0', 'application/vnd.apache.arrow.stream', getvariable('rows')) ||
-    part('rows.1', 'application/vnd.apache.arrow.stream', getvariable('rows')) || encode(E'\r\n--part--\r\n'),
+    part('rows.1', 'application/vnd.apache.arrow.stream', getvariable('rows')) ||
+    part('rows.2', 'application/vnd.apache.arrow.stream', getvariable('rows')) || encode(E'\r\n--part--\r\n'),
     content_type := 'multipart/mixed; boundary=part')
 
 # rows and a file without statistics, both with those of i alone, two inserts of rows with and without statistics
@@ -102,40 +103,10 @@ SELECT (SELECT max(i) FROM lake.t{table_id}), EXISTS (FROM lake.t{table_id} WHER
 
 endloop
 
-# the commit computes the bounds of rows, those of a file stay unknown
-query IIIII
-SELECT stats.table_id, unnest(stats.column_stats, recursive := true)
-FROM ducklake_rest_request(getvariable('rest_uri'), 'GET', '/v1/snapshots/latest?include_stats=true', ''),
-    unnest(from_json(response->'$.stats', '[{"table_id": "BIGINT", "column_stats": [{"column_id": "BIGINT",
-        "contains_null": "BOOLEAN", "min_value": "VARCHAR", "max_value": "VARCHAR"}]}]')) t(stats)
-ORDER BY ALL
-----
-1	2	true	5	10
-1	3	true	5	10
-2	2	NULL	NULL	NULL
-2	3	NULL	NULL	NULL
-3	2	true	5	10
-3	3	true	5	10
-4	2	NULL	NULL	NULL
-4	3	true	5	10
-5	2	true	5	10
-5	3	true	5	10
-6	2	true	5	10
-6	3	true	5	10
-
-loop table_id 1 5
-
-query I
-DELETE FROM lake.t{table_id} WHERE s.a = 10
-----
-1
-
-endloop
-
 # rows and a file with a column that the same commit adds, older rows have its default
 statement ok
 CREATE MACRO add_i(table_id) AS '{"alter": {"entry_id": ' || table_id || ', "alter": {"add_column": {"column":
-    {"column_name": "i", "column_type": {"id": "int32"}, "initial_default": "7"}}}}}, '
+    {"column_name": "i", "column_type": {"id": "int32"}, "default": "7"}}}}}, '
 
 statement ok
 INSERT INTO commits VALUES (7, add_i(7) || '{"insert_rows": {"table_id": 7}}'),
@@ -164,19 +135,93 @@ SELECT count(*) FROM lake.t{table_id} WHERE i = 10
 
 endloop
 
-# rows with more columns than the table are refused
-statement ok
-CREATE TABLE lake.t9 (s STRUCT(a INTEGER))
+# the commit computes the bounds of rows, those of a file stay unknown
+query IIIII
+SELECT stats.table_id, unnest(stats.column_stats, recursive := true)
+FROM ducklake_rest_request(getvariable('rest_uri'), 'GET', '/v1/snapshots/latest?include_stats=true', ''),
+    unnest(from_json(response->'$.stats', '[{"table_id": "BIGINT", "column_stats": [{"column_id": "BIGINT",
+        "contains_null": "BOOLEAN", "min_value": "VARCHAR", "max_value": "VARCHAR"}]}]')) t(stats)
+ORDER BY ALL
+----
+1	2	true	5	10
+1	3	true	5	10
+2	2	NULL	NULL	NULL
+2	3	NULL	NULL	NULL
+3	2	true	5	10
+3	3	true	5	10
+4	2	NULL	NULL	NULL
+4	3	true	5	10
+5	2	true	5	10
+5	3	true	5	10
+6	2	true	5	10
+6	3	true	5	10
+7	2	true	5	10
+7	3	true	7	10
+8	2	NULL	NULL	NULL
+8	3	NULL	NULL	NULL
+
+loop table_id 1 5
 
 query I
-SELECT status IN (400, 409) FROM send('{"insert_rows": {"table_id": 9}}')
+DELETE FROM lake.t{table_id} WHERE s.a = 10
 ----
-true
+1
+
+endloop
+
+# rows with more or fewer columns than the table are refused, also behind other rows
+statement ok
+CREATE TABLE lake.t9 (s STRUCT(a INTEGER), i INTEGER)
+
+query I
+FROM send('{"insert_rows": {"table_id": 9}}, {"alter": {"entry_id": 9, "alter": {"remove_column":
+    {"column_name": "i"}}}}, {"insert_rows": {"table_id": 9}}')
+----
+400
+
+query I
+FROM send('{"alter": {"entry_id": 9, "alter": {"add_column": {"column":
+    {"column_name": "j", "column_type": {"id": "int32"}}}}}}, {"insert_rows": {"table_id": 9}}')
+----
+400
 
 query I
 SELECT count(*) FROM lake.t9
 ----
 0
+
+# two files in an empty table, one with statistics of the list elements, the other with those of the top-level columns
+statement ok
+CREATE TABLE lake.t10 (l INTEGER[], i INTEGER)
+
+foreach value 5 10
+
+statement ok
+COPY (SELECT [{value}::INTEGER] AS l, {value}::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_{value}.parquet'
+    (FORMAT PARQUET, FIELD_IDS {l: {__duckdb_field_id: 1, element: 2}, i: 3})
+
+endloop
+
+statement ok
+SET VARIABLE requests = '{"insert_files": {"table_id": 10, "files": [' ||
+    json_merge_patch(written('{TEST_DIR}/{BASE_TEST_NAME}_5.parquet'), '{"column_stats": [
+        {"column_id": 2, "type": {"id": "int32"}, "min_value": "5", "max_value": "5"}]}') || ', ' ||
+    json_merge_patch(written('{TEST_DIR}/{BASE_TEST_NAME}_10.parquet'), '{"column_stats": [
+        {"column_id": 1, "type": {"id": "list", "child": {"id": "int32"}}},
+        {"column_id": 3, "type": {"id": "int32"}, "min_value": "10", "max_value": "10"}]}') || ']}}'
+
+query I
+FROM send(getvariable('requests'))
+----
+200
+
+query II
+SELECT EXISTS (FROM lake.t10 WHERE l[1] = 10), EXISTS (FROM lake.t10 WHERE i = 5)
+----
+true	true
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1))
 
 # rows and a file of a GEOMETRY without its extent, in a lake on a DuckDB file since not every catalog holds such rows
 statement ok
@@ -235,3 +280,6 @@ SELECT count(*) FROM geo.t{table_id} WHERE g && 'POINT (10 10)'::GEOMETRY
 1
 
 endloop
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1))
