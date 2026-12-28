@@ -1,0 +1,39 @@
+# name: test/sql/metadata/attach_catalog_without_version.test
+# description: an attach waits for the version of a catalog and refuses a catalog that gets none
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/attach_catalog_without_version',
+    METADATA_CATALOG 'meta')
+
+# the state between the tables and the options of a catalog that is created statement by statement
+statement ok
+DELETE FROM meta.ducklake_metadata
+
+statement ok
+DETACH lake
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+SET ducklake_max_retry_count = 1
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta')
+----
+has not finished, it has no version yet
+
+# the attach has read the options twice
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SELECT key, value, scope%'
+----
+2

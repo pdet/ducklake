@@ -27,15 +27,14 @@ public:
 private:
 	void InitializeNewDuckLake(DuckLakeTransaction &transaction, bool has_explicit_schema);
 	void LoadExistingDuckLake(DuckLakeTransaction &transaction);
-	//! Loads an existing DuckLake, retrying when another attach migrates it at the same time
-	void LoadExistingDuckLakeWithRetries(DuckLakeTransaction &transaction);
+	//! Loads a DuckLake, retrying while another attach creates or migrates it, and throws the first error in the end
+	void LoadExistingDuckLakeWithRetries(DuckLakeTransaction &transaction, ErrorData first_error = ErrorData());
 	void AttachMetadata(DuckLakeTransaction &transaction);
 	//! Fails when the database that has the name of the metadata catalog cannot be the metadata database
 	void CheckMetadataCatalogName(DuckLakeTransaction &transaction);
 	//! Whether this database, which has the name of the metadata catalog, can be the metadata database
 	bool IsMetadataDatabase(DuckLakeTransaction &transaction, AttachedDatabase &database);
 	void RestartMetadataTransaction(DuckLakeTransaction &transaction);
-	bool DuckLakeIsInitialized(DuckLakeTransaction &transaction);
 	void InitializeDataPath();
 	//! Throws unless the attach may create or migrate the DuckLake, which an attach at a branch never does
 	void VerifyCanChangeLayout() const;

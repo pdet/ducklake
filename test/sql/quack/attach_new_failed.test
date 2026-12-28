@@ -1,0 +1,32 @@
+# name: test/sql/quack/attach_new_failed.test
+# description: a DuckLake whose creation fails on a Quack server leaves no table behind
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+# the creation reaches the name of this table behind other tables
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE ducklake_view(i INTEGER)')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/attach_new_failed')
+----
+Table with name "ducklake_view" already exists!
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'DROP TABLE ducklake_view')
+
+# the next attach creates the DuckLake
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/attach_new_failed')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)

@@ -129,13 +129,14 @@ void DuckLakeInitializer::Initialize() {
 			InitializeNewDuckLake(transaction, has_explicit_schema);
 			transaction.MarkCatalogCreated();
 		} catch (std::exception &ex) {
-			// another attach may have created the same DuckLake at the same time
+			// another attach may create the same DuckLake at the same time, a conflict tells that it is not done yet
 			ErrorData error(ex);
 			RestartMetadataTransaction(transaction);
-			if (!DuckLakeIsInitialized(transaction)) {
+			if (!transaction.GetMetadataManager().MetadataExists() &&
+			    !DuckLakeTransaction::RetryOnError(error.RawMessage())) {
 				error.Throw();
 			}
-			LoadExistingDuckLakeWithRetries(transaction);
+			LoadExistingDuckLakeWithRetries(transaction, std::move(error));
 		}
 	}
 	auto &current_metadata_manager = transaction.GetMetadataManager();
@@ -196,11 +197,10 @@ static bool PermanentLoadError(const ErrorData &error) {
 	}
 }
 
-void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &transaction) {
-	// wait for a migration of another attach, whose errors we cannot tell from a real failure
+void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &transaction, ErrorData first_error) {
+	// wait for a creation or migration of another attach, whose errors we cannot tell from a real failure
 	static constexpr idx_t MAX_WAIT_MS = 3000;
 	auto retry_config = DuckLakeRetryConfig::FromContext(context);
-	ErrorData first_error;
 	idx_t waited_ms = 0;
 	for (idx_t attempt = 0;; attempt++) {
 		try {
@@ -212,7 +212,7 @@ void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &t
 			if (PermanentLoadError(error) && !migrating) {
 				error.Throw();
 			}
-			if (attempt == 0) {
+			if (!first_error.HasError()) {
 				first_error = error;
 			}
 		}
@@ -296,21 +296,6 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	                                     catalog.MetadataProfile().reset_settings);
 	// a rollback of the transaction can undo the attach and the creation or migration of the catalog
 	transaction.MarkMetadataWritten();
-}
-
-bool DuckLakeInitializer::DuckLakeIsInitialized(DuckLakeTransaction &transaction) {
-	auto &metadata_manager = transaction.GetMetadataManager();
-	if (!metadata_manager.MetadataExists()) {
-		return false;
-	}
-	for (auto &tag : metadata_manager.LoadDuckLake().tags) {
-		if (tag.key == "version") {
-			return true;
-		}
-	}
-	// LCOV_EXCL_START
-	return false;
-	// LCOV_EXCL_STOP
 }
 
 void DuckLakeInitializer::InitializeDataPath() {
@@ -512,9 +497,14 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 	for (auto &entry : metadata.table_settings) {
 		options.table_options[entry.table_id][entry.tag.key] = entry.tag.value;
 	}
-	if (resolved_version != DuckLakeVersion::UNSET) {
-		catalog.SetDuckLakeVersion(resolved_version);
+	if (resolved_version == DuckLakeVersion::UNSET) {
+		// a client that creates the catalog statement by statement stores the version behind the tables
+		throw TransactionException("The creation of the DuckLake at metadata catalog \"%s\" has not finished, it has "
+		                           "no version yet. Wait for the client that creates it, or drop its metadata tables "
+		                           "if that client has stopped.",
+		                           options.metadata_path);
 	}
+	catalog.SetDuckLakeVersion(resolved_version);
 }
 
 DuckLakeVersion DuckLakeInitializer::ResolveTargetVersion(DuckLakeVersion catalog_version,

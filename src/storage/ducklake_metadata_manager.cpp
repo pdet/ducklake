@@ -385,7 +385,8 @@ INSERT INTO {METADATA_CATALOG}.ducklake_schema (schema_id, schema_uuid, begin_sn
 INSERT INTO {METADATA_CATALOG}.ducklake_schema (schema_id, schema_uuid, begin_snapshot, end_snapshot, schema_name, path, path_is_relative) VALUES (0, '%s'::UUID, 0, NULL, 'main', 'main/', true);
 	)",
 	                                       initial_schema_uuid);
-	auto result = Execute(initialize_query);
+	// a server that commits each statement creates the whole catalog in one transaction
+	auto result = CommitsEachStatement() ? ExecuteInTransaction(initialize_query) : Execute(initialize_query);
 	result->ThrowIfError("Failed to initialize DuckLake: ");
 }
 
