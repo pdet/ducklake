@@ -206,12 +206,12 @@ DETACH lake
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta')
 
-foreach first,last 12,12 13,13 14,14 16,17 18,19
+foreach first,last,n 12,12,[xy] 13,13,[bc] 14,14,s.[ab] 16,17,c 18,19,s.[bc]
 
 statement error
 CALL ducklake_revert('lake', {first}, end_snapshot => {last})
 ----
-<REGEX>:.*: (it altered (column "[bcxy]"|field "s.[ab]") of table "o", which a revert does not undo, ALTER TABLE .. RENAME COLUMN does for its name|its range to snapshot (17 altered column "c"|19 altered field "s.[bc]") of table "o", which a revert does not undo)\n.*
+<REGEX>:.*(it altered .*"{n}".* undo, ALTER TABLE .. RENAME COLUMN does for its name|{last} altered .*"{n}".* undo)\n.*
 
 endloop
 
