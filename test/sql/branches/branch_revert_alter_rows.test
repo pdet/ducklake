@@ -257,6 +257,43 @@ CALL ducklake_revert('lake', 15)
 ----
 Constraint Error: NOT NULL constraint failed: t.i
 
+# snapshots 19 to 22 alter two tables and delete their rows, which go back into their partitions, those of p sorted
+statement ok
+CREATE TABLE lake.p PARTITIONED BY (bucket(1, i)) AS FROM (VALUES (3), (1)) v(i)
+
+statement ok
+ALTER TABLE lake.p SET SORTED BY (i)
+
+statement ok
+CREATE TABLE lake.q PARTITIONED BY (i) AS SELECT 1 AS i, {'a': 1} AS s
+
+statement ok
+ALTER TABLE lake.p ALTER i SET NOT NULL
+
+statement ok
+DELETE FROM lake.p
+
+statement ok
+ALTER TABLE lake.q RENAME COLUMN s.a TO b
+
+statement ok
+DELETE FROM lake.q
+
+statement ok
+CALL ducklake_revert('lake', 19, end_snapshot => 22)
+
+query I
+SELECT partition_id IS NOT NULL FROM meta.ducklake_data_file ORDER BY data_file_id DESC LIMIT 2
+----
+true
+true
+
+query I
+SELECT i FROM lake.p ORDER BY rowid
+----
+1
+3
+
 include test/template/branch_revert_sort_key_macro.test_template
 
 statement ok
