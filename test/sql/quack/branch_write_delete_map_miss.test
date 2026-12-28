@@ -108,14 +108,14 @@ SELECT * FROM listings_around_flush()
 ----
 2	1	2	2
 
-# src read the inlined rows, which follow the superseded table in its list, behind the last listing of the delete map
+# the delete map asks once the scans have ended, so src read the inlined rows ahead of its last listing
 query I
 SELECT count(*) FROM duckdb_logs() WHERE message IN ('src read 1000', 'src read 1001', 'src read 1002')
 AND timestamp > (SELECT max(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
     AND lower(regexp_replace(query, '\s+', '', 'g'))
         LIKE '%selectdata.data_file_id,del.delete_file_id,data.record_count,%')
 ----
-3
+0
 
 # the flush dropped the superseded inlined data table
 query IT
