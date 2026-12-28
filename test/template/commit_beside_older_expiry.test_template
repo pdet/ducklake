@@ -60,5 +60,68 @@ SELECT i FROM dl.other ORDER BY i
 1
 2
 
+# an expiry keeps the newest version, so a single commit behind the start is never lost
+statement ok
+CREATE TABLE dl.apart (i INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.apart VALUES (1)
+
+statement ok con2
+SET VARIABLE start = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok con2
+CREATE TABLE dl.newer (i INTEGER)
+
+foreach table ducklake_snapshot_changes ducklake_snapshot
+
+statement ok con2
+DELETE FROM {META}.{table} WHERE snapshot_id = getvariable('start')
+
+endloop
+
+statement ok con1
+COMMIT
+
+query I
+SELECT i FROM dl.apart
+----
+1
+
+# a second older client takes the version of a lost commit again
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.apart VALUES (2)
+
+statement ok con2
+SET VARIABLE start = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok con2
+DROP TABLE dl.apart
+
+statement ok con2
+DROP TABLE dl.newer
+
+foreach table ducklake_snapshot_changes ducklake_snapshot
+
+statement ok con2
+DELETE FROM {META}.{table} WHERE snapshot_id BETWEEN getvariable('start') AND getvariable('start') + 1
+
+statement ok con2
+INSERT INTO {META}.{table}
+SELECT snapshot_id - 1, * EXCLUDE (snapshot_id) FROM {META}.{table} WHERE snapshot_id = getvariable('start') + 2
+
+endloop
+
+statement error con1
+COMMIT
+----
+an older DuckLake expired snapshots since this transaction started
+
 statement ok
 DETACH dl

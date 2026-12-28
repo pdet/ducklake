@@ -9326,9 +9326,10 @@ string DuckLakeMetadataManager::SnapshotAndStatsAndChangesQuery(bool include_exa
 	}
 	if (finds_lost_changes) {
 		// every commit records its changes, an expiry of DuckLake 1.0 deletes the record with the snapshot
-		snapshot_arm_padding += ",\n    snapshot_id - {SNAPSHOT_ID} >= (SELECT COUNT(*) FROM "
-		                        "{METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id >= {SNAPSHOT_ID}) AS "
-		                        "lost_changes";
+		// it keeps the newest one, any other can stand at an id that was freed and taken again
+		snapshot_arm_padding += ",\n    snapshot_id - {SNAPSHOT_ID} > 1 AND snapshot_id - {SNAPSHOT_ID} >= (SELECT "
+		                        "COUNT(*) FROM {METADATA_CATALOG}.ducklake_snapshot_changes "
+		                        "WHERE snapshot_id >= {SNAPSHOT_ID}) AS lost_changes";
 		stats_arm_columns += ",\n    NULL";
 	}
 	// from 2.0 on the conflict read selects the head of the commit lineage as the head read does
