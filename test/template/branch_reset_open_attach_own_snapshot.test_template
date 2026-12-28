@@ -95,7 +95,7 @@ CALL disable_logging()
 
 statement ok
 SET VARIABLE first_reads = (SELECT list_sort(list(query)) FROM duckdb_logs_parsed('DuckLakeMetadata')
-    WHERE query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %' OR regexp_matches(query, 'ducklake_branch\b'))
+    WHERE regexp_matches(query, '\) AND snapshot_id (= \(SELECT MAX|>= \d+;)|ducklake_branch\b'))
 
 # the including file holds how many statements of the scan read the head or the branch table on its catalog
 query I
@@ -262,7 +262,7 @@ CALL disable_logging()
 
 # it issued no head read, the probe for branches and one listing of them name the branch table
 query II
-SELECT count(*) FILTER (WHERE query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %'),
+SELECT count(*) FILTER (WHERE regexp_matches(query, '\) AND snapshot_id (= \(SELECT MAX|>= \d+;)')),
     count(*) FILTER (WHERE regexp_matches(query, 'ducklake_branch\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----

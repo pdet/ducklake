@@ -174,7 +174,7 @@ SELECT count(*), max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 
 statement ok
 CREATE MACRO pick_read(query) AS CASE
     WHEN query LIKE '%STRING_AGG(changes_made%' THEN 'changes of dev'
-    WHEN query LIKE '%OR branch_id = 1) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %' THEN 'head of dev'
+    WHEN query LIKE '%OR branch_id = 1) AND snapshot_id >= %' THEN 'head of dev'
     WHEN query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'
         THEN 'branch rows'
     WHEN query LIKE '%SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,%' THEN 'commit'

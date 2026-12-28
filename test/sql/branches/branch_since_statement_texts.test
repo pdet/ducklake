@@ -51,7 +51,7 @@ CREATE TEMP MACRO looks_up(query, snapshot) AS query LIKE
 statement ok
 CREATE TEMP MACRO logged_steps(end_snapshot) AS TABLE SELECT list(step ORDER BY timestamp) FROM (
     SELECT timestamp, CASE
-        WHEN query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
+        WHEN regexp_matches(query, '\) AND snapshot_id (= \(SELECT MAX|>= \d+;)') THEN 'head'
         WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches'
         WHEN query LIKE '%FULL JOIN%' THEN 'steps'
         WHEN looks_up(query, end_snapshot) THEN 'end' END AS step
@@ -210,7 +210,7 @@ CREATE TEMP MACRO reads_table_versions(query, head, shared) AS query LIKE
 statement ok
 CREATE TEMP MACRO logged_table_steps() AS TABLE SELECT list(step ORDER BY timestamp) FROM (
     SELECT timestamp, CASE
-        WHEN query LIKE '%snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE%' THEN 'head'
+        WHEN regexp_matches(query, '\) AND snapshot_id (= \(SELECT MAX|>= \d+;)') THEN 'head'
         WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches'
         WHEN query LIKE '%FULL JOIN%' THEN 'steps'
         WHEN reads_schema_paths(query) THEN 'schemas'

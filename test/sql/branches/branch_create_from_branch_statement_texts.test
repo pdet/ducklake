@@ -122,7 +122,7 @@ CREATE MACRO moving_values_out(query, name, head, fork, branch) AS
 regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(
     replace(query, name, 'NAME'),
     '''[0-9]{4}-[0-9]{2}-[0-9]{2} [^'']*''', 'TIME'),
-    'BETWEEN ' || greatest(head - 17, 0) || ' AND ' || (head + 15) || '\b', 'AROUND BEFORE'),
+    'snapshot_id >= ' || greatest(head - 17, 0) || ';', 'snapshot_id >= BEFORE;'),
     'c\.snapshot_id > ' || head || '\b', 'c.snapshot_id > HEAD'),
     'snapshot_id = ' || fork || '\)', 'snapshot_id = FORK)'),
     'VALUES \(' || (head + 1) || ', ', 'VALUES (NEXT, ', 'g'),
@@ -191,7 +191,7 @@ query II
 SELECT count(*), max(timestamp) < (SELECT min(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
         WHERE query LIKE '%FROM %ducklake_branch;%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%ducklake_metadata WHERE key = %version%WHERE (branch_id = 0) AND snapshot_id = (SELECT MAX(%'
+WHERE query LIKE '%ducklake_metadata WHERE key = %version%WHERE (branch_id = 0) AND snapshot_id >= %'
 ----
 1	true
 

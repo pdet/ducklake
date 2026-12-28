@@ -556,8 +556,8 @@ public:
 	static string HeadSnapshotFilter(const string &head_predicate);
 	//! The head of the snapshots the predicate selects with the catalog version and its branch
 	static string HeadSnapshotQuery(const string &head_predicate, const string &extra_columns = string());
-	//! Pure parsers for the results of the above queries. With commit times each row holds the one of its snapshot, and
-	//! a row without a schema version nothing else.
+	//! Pure parsers for the results of the above queries. ParseSnapshot gives the newest snapshot of the rows and adds
+	//! the commit time of each row to commit_times.
 	static unique_ptr<DuckLakeSnapshot> ParseSnapshot(QueryResult &result,
 	                                                  optional_ptr<string> catalog_version = nullptr,
 	                                                  optional_ptr<map<idx_t, Value>> commit_times = nullptr);
@@ -1405,10 +1405,12 @@ protected:
 	enum class FileListType : uint8_t { SCAN, EXTENDED };
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
-	//! The query for the newest snapshot a chain reads. With the head known before it also reads the commit times of
-	//! the newest snapshot and of the ones around the known head.
+	//! The query for the newest snapshot a chain reads. With the head known before it reads every snapshot from shortly
+	//! below that one on, with their commit times.
 	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain,
 	                                      optional_ptr<const DuckLakeReadHead> known_head = nullptr) const;
+	//! Looks for the head from shortly below the one known before on, then among all snapshots
+	unique_ptr<DuckLakeSnapshot> TryGetSnapshot(const DuckLakeReadHead &known_head);
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
 	//! The same for the snapshots of the attached branch

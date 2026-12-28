@@ -101,6 +101,34 @@ SELECT count(*), sum(j) FROM ducklake.t
 ----
 22	110
 
+# a catalog that lost more commits than a read of the head goes back
+loop i 0 20
+
+statement ok
+CREATE SCHEMA ducklake.lost_{i}
+
+endloop
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'ducklake' AND schema_name LIKE 'lost%'
+----
+20
+
+statement ok
+SET VARIABLE kept_head = (SELECT max(snapshot_id) - 20 FROM meta.ducklake_snapshot)
+
+foreach table ducklake_snapshot ducklake_snapshot_changes
+
+statement ok
+DELETE FROM meta.{table} WHERE snapshot_id > getvariable('kept_head')
+
+endloop
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'ducklake' AND schema_name LIKE 'lost%'
+----
+0
+
 # a catalog in the format of a released version
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_released.db' AS released (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_released',
@@ -138,9 +166,9 @@ SELECT count(*), max(i) FROM released.t
 ----
 22	610
 
-# the snapshots around the known one pass the range of an INTEGER
+# the first snapshot that the second read looks at is above the range of an INTEGER
 statement ok
-UPDATE released_meta.ducklake_snapshot SET snapshot_id = 2147483647 WHERE snapshot_id = 3
+UPDATE released_meta.ducklake_snapshot SET snapshot_id = 2147483664 WHERE snapshot_id = 3
 
 foreach read first second
 

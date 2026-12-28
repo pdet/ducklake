@@ -177,7 +177,7 @@ include test/template/branch_lake_state.test_template
 # what a statement of a call reads, the statement itself when it is none of the three reads
 statement ok
 CREATE MACRO call_read(query) AS CASE
-    WHEN query LIKE '%WHERE (branch_id = 0) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %' THEN 'head of main'
+    WHEN query LIKE '%WHERE (branch_id = 0) AND snapshot_id >= %' THEN 'head of main'
     WHEN query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'
         THEN 'branch rows'
     WHEN query LIKE '%SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,%' THEN 'commit'
@@ -381,7 +381,7 @@ CALL disable_logging()
 
 # the refused call reads the head of the lineage of tgt and the branch rows for its transaction, no row of the commit
 query TT
-SELECT catalog, list(CASE WHEN query LIKE '%OR branch_id = 2) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %'
+SELECT catalog, list(CASE WHEN query LIKE '%OR branch_id = 2) AND snapshot_id >= %'
                           THEN 'head of tgt' ELSE call_read(query) END ORDER BY timestamp)
 FROM duckdb_logs_parsed('DuckLakeMetadata') GROUP BY catalog ORDER BY catalog
 ----

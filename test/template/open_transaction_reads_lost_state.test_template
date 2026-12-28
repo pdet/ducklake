@@ -206,3 +206,30 @@ query II
 SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 4
 ----
 7	7
+
+# a transaction whose state ends further below the last head than a read of the head goes back
+statement ok con5
+BEGIN
+
+statement ok con5
+FROM ducklake_tags('dl')
+
+loop i 0 20
+
+statement ok
+CREATE SCHEMA dl.later_{i}
+
+endloop
+
+query I con5
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'dl' AND schema_name LIKE 'later%'
+----
+0
+
+statement ok con5
+COMMIT
+
+query I con5
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'dl' AND schema_name LIKE 'later%'
+----
+20

@@ -41,10 +41,10 @@ SELECT count(*) FROM dl.t AT (VERSION => 1)
 statement ok
 CALL disable_logging()
 
-# the head read selects the greatest snapshot id of the one table
+# the head read selects the snapshots of the one table by their id alone
 query I
 SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%WHERE snapshot_id = (SELECT MAX(snapshot_id) FROM %ducklake_snapshot);%'
+WHERE query LIKE '%FROM %ducklake_snapshot%WHERE snapshot_id >= 0;%'
 ----
 true
 

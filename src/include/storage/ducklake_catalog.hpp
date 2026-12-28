@@ -179,14 +179,14 @@ private:
 
 //! The head of the catalog that a transaction read
 struct DuckLakeReadHead {
-	//! A read of the head also reads the commit times of the snapshots that are this near to the head known before
+	//! A read of the head begins this many ids below the head known before
 	static constexpr idx_t COMMIT_DISTANCE = 16;
 
 	optional_idx snapshot_id;
 	idx_t schema_version = 0;
 	//! When the state that holds the head was read
 	DuckLakeReadTime read_time;
-	//! The commit times of the head and of the snapshots around the one known before
+	//! The commit times of the snapshots that were read with the head
 	map<idx_t, Value> commit_times;
 
 	//! Whether the snapshot is the same commit in both catalogs, false where a commit time is not known

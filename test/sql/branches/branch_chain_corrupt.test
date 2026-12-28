@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_chain_corrupt.test
-# description: a branch attach refuses a chain whose parent is missing, cyclic or without a parent snapshot
+# description: a branch attach refuses a missing or cyclic parent, one without a parent snapshot and a head of two rows
 # group: [branches]
 
 require ducklake
@@ -32,6 +32,18 @@ INSERT INTO meta.ducklake_branch VALUES (3, 'loop_b', 2, 1)
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (4, 'unforked', 0, NULL)
 
+# twice holds the snapshot it continues from once more as its own, and a newer one
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (5, 'twice', 0, 1)
+
+foreach own_snapshot 1 2
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT * REPLACE ({own_snapshot} AS snapshot_id, 5 AS branch_id)
+FROM meta.ducklake_snapshot WHERE snapshot_id = 1 AND branch_id = 0
+
+endloop
+
 statement ok
 DETACH dl
 
@@ -62,6 +74,32 @@ query I
 SELECT i FROM dl.t
 ----
 42
+
+statement ok
+DETACH dl
+
+# the newest snapshot of twice is one row, the second read also finds the two rows below it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'twice')
+
+foreach read first second
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+2
+
+endloop
+
+# without that row two rows are the newest snapshot
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE branch_id = 5 AND snapshot_id = 2
+
+statement error
+SELECT id FROM dl.current_snapshot()
+----
+Corrupt DuckLake - multiple snapshots returned from database
 
 statement ok
 DETACH dl
