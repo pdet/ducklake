@@ -119,19 +119,22 @@ SELECT s FROM ducklake.f
 
 # also the entries of a map and the elements of a list
 statement ok
-CREATE TABLE ducklake.g (l STRUCT(a INTEGER)[])
+CREATE TABLE ducklake.g (s STRUCT(a INTEGER))
 
 statement ok
 BEGIN
 
 statement ok
-ALTER TABLE ducklake.g ALTER l TYPE STRUCT(a INTEGER, m MAP(VARCHAR, INTEGER), n INTEGER[])[]
+ALTER TABLE ducklake.g ALTER s TYPE STRUCT(a INTEGER, m MAP(VARCHAR, INTEGER), n INTEGER[])
 
 statement ok
-ALTER TABLE ducklake.g RENAME COLUMN l.element.m TO o
+ALTER TABLE ducklake.g RENAME COLUMN s.m TO o
 
 statement ok
-ALTER TABLE ducklake.g RENAME COLUMN l.element.n TO p
+ALTER TABLE ducklake.g RENAME COLUMN s.n TO p
+
+statement ok
+INSERT INTO ducklake.g VALUES ({'a': 1, 'o': MAP {'k': 2}, 'p': [3]})
 
 statement ok
 COMMIT
@@ -143,6 +146,6 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/alter_struct_fields_of_added_column')
 
 query I
-SELECT column_type FROM (DESCRIBE ducklake.g)
+SELECT s FROM ducklake.g
 ----
-STRUCT(a INTEGER, o MAP(VARCHAR, INTEGER), p INTEGER[])[]
+{'a': 1, 'o': {k=2}, 'p': [3]}
