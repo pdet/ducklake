@@ -156,6 +156,10 @@ void DuckLakeServerSideCommit::ReadCommitHeader() {
 	if (row.IsNull(3)) {
 		transaction_snapshot = ReadLatestSnapshot();
 	} else {
+		// an older client does not send the time
+		if (DuckLakeMetadataManager::ResultHasColumn(*result, "transaction_snapshot_time") && !row.IsNull(8)) {
+			transaction_snapshot_time = row.GetValue<string>(8);
+		}
 		transaction_snapshot.snapshot_id = AsIdx(row, 3);
 		transaction_snapshot.next_catalog_id = row.GetValue<uint64_t>(6);
 		transaction_snapshot.next_file_id = row.GetValue<uint64_t>(7);
@@ -659,6 +663,11 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 	ctx.conflict_query_executor = [this](string q) {
 		return Query(std::move(q), transaction_snapshot);
 	};
+	ctx.base_snapshot_id = transaction_snapshot.snapshot_id;
+	ctx.base_snapshot_identity = transaction_snapshot_time;
+	ctx.base_snapshot_query =
+	    DuckLakeMetadataManager::BaseSnapshotQuery(ctx.SupportsBranching() ? " AND branch_id = 0" : "");
+	ctx.base_query_executor = ctx.conflict_query_executor;
 	ctx.get_snapshot = [this]() {
 		return transaction_snapshot;
 	};

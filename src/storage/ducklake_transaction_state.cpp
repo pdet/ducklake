@@ -2131,6 +2131,22 @@ string DuckLakeTransactionState::WriteParentRecordChanges() const {
 	return result;
 }
 
+map<idx_t, idx_t> DuckLakeTransactionState::ChangedBranchHeads() const {
+	map<idx_t, idx_t> heads;
+	for (auto &record : parent_records) {
+		heads.emplace(record.first, record.second.snapshot_id - 1);
+	}
+	for (auto &branch : dropped_branches) {
+		// the key follows the newest snapshot of the branch, or the one it continues from when it holds none
+		auto head = dropped_branch_keys.at(branch.branch_id) - 1;
+		if (retired_branches.find(branch.branch_id) != retired_branches.end() &&
+		    head != branch.parent_branch_snapshot.GetIndex()) {
+			heads.emplace(branch.branch_id, head);
+		}
+	}
+	return heads;
+}
+
 //! Replaces a field queued by this transaction, which keeps the children queued for it
 static void ReplaceQueuedField(DuckLakeColumnInfo &field, const DuckLakeColumnInfo &replacement) {
 	auto children = std::move(field.children);
@@ -4978,6 +4994,80 @@ SnapshotAndStats DuckLakeTransactionState::CheckForConflicts(const TransactionCh
 	return snapshot_and_stats;
 }
 
+static void CheckBaseSnapshot(const DuckLakeCommitContext &context) {
+	if (context.base_snapshot_identity.empty()) {
+		return;
+	}
+	auto result = context.base_query_executor(context.base_snapshot_query);
+	result->ThrowIfError("Failed to look up the snapshot of a transaction in DuckLake: ");
+	for (auto &row : *result) {
+		// an expiry keeps the newest snapshot, so a newer one follows a snapshot that it removed
+		if (row.GetValue<idx_t>(0) != context.base_snapshot_id ||
+		    row.GetBaseValue(1).ToString() == context.base_snapshot_identity) {
+			return;
+		}
+	}
+	// a branch that was dropped or reset took its snapshots along
+	context.verify_commit_chain();
+	throw TransactionException(
+	    "Transaction conflict - attempting to commit on top of snapshot %d - but the catalog was "
+	    "restored since the transaction began",
+	    context.base_snapshot_id);
+}
+
+//! Whether the snapshot of a branch is still the commit of that time and not another one with its number
+static bool HoldsCommit(const DuckLakeCommitContext &context, idx_t branch_id, idx_t snapshot_id,
+                        const string &snapshot_time) {
+	auto result = context.base_query_executor(
+	    StringUtil::Format("SELECT snapshot_time FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu "
+	                       "AND snapshot_id = %llu",
+	                       branch_id, snapshot_id));
+	result->ThrowIfError("Failed to look up the snapshot of a branch in DuckLake: ");
+	bool holds_commit = false;
+	for (auto &row : *result) {
+		holds_commit = row.GetBaseValue(0).ToString() == snapshot_time;
+	}
+	return holds_commit;
+}
+
+void DuckLakeTransactionState::CheckBaseSnapshots(const DuckLakeCommitContext &context) const {
+	CheckBaseSnapshot(context);
+	for (auto &commit : picked_commits) {
+		if (!HoldsCommit(context, commit.snapshot.branch_id, commit.snapshot.snapshot_id, commit.snapshot_time)) {
+			ThrowPickConflict(commit, "removed the snapshot");
+		}
+	}
+}
+
+void DuckLakeTransactionState::CheckBranchForkCommits(const DuckLakeCommitContext &context) const {
+	for (auto &branch : new_branches) {
+		auto parent_snapshot = branch.parent_branch_snapshot.GetIndex();
+		if (!branch.parent_snapshot_time.empty() &&
+		    !HoldsCommit(context, branch.parent_id.GetIndex(), parent_snapshot, branch.parent_snapshot_time)) {
+			// an expiry can have removed it since the forks were read
+			CheckBranchForksExist(context);
+			bool reset = ResetsBranch(branch.name);
+			throw TransactionException("Transaction conflict - attempting to %s branch %s %s snapshot %d - but the "
+			                           "catalog was restored since the transaction began",
+			                           reset ? "reset" : "create", branch.name, reset ? "to" : "at", parent_snapshot);
+		}
+	}
+}
+
+string DuckLakeTransactionState::GuardBranchForksSql() const {
+	string result;
+	for (auto &branch : new_branches) {
+		if (!branch.parent_snapshot_time.empty()) {
+			result += DuckLakeMetadataManager::GuardSnapshotSql(
+			    StringUtil::Format("SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu "
+			                       "AND snapshot_id = %llu AND snapshot_time = %s",
+			                       branch.parent_id.GetIndex(), branch.parent_branch_snapshot.GetIndex(),
+			                       SQLString::ToString(branch.parent_snapshot_time)));
+		}
+	}
+	return result;
+}
+
 optional_idx DuckLakeTransactionState::NumberedFrom(const DuckLakeTableEntry &table) const {
 	// the newest entry of a table holds the number its alters ended at, a created table read none
 	auto read = next_column_ids.find(table.GetTableId());
@@ -5056,6 +5146,8 @@ bool DuckLakeTransactionState::FindConflictWithOtherCommits(const TransactionCha
 	bool found_conflict = false;
 	try {
 		CheckForConflicts(changes, context);
+		CheckBaseSnapshots(context);
+		CheckBranchForkCommits(context);
 		CheckColumnCounters(context);
 	} catch (std::exception &ex) {
 		ErrorData conflict(ex);
@@ -5246,6 +5338,16 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				// a branch without a parent has no fork to name
 				throw InvalidInputException("No snapshot found in DuckLake");
 			}
+			// a retry tells why a snapshot is gone
+			can_retry = i == 0;
+			if (i > 0 || !context.reads_base_state || commit_snapshot.snapshot_id != context.base_snapshot_id) {
+				// the attempt reads another state than the transaction
+				CheckBaseSnapshots(context);
+			}
+			CheckBranchForkCommits(context);
+			can_retry = false;
+			// a restore can still commit while the attempt runs
+			context.hold_snapshots(commit_snapshot.snapshot_id, ChangedBranchHeads());
 			commit_snapshot.snapshot_id++;
 			commit_snapshot.branch_id = context.commit_chain.BranchId();
 			if (SchemaChangesMade()) {

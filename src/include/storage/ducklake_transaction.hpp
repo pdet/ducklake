@@ -45,6 +45,7 @@ struct NewTableInfo;
 struct NewNameMapInfo;
 struct CompactionInformation;
 struct DuckLakePath;
+struct DuckLakeCommitContext;
 struct DuckLakeCommitState;
 struct DuckLakeSchemaCacheEntry;
 class DuckLakeSchemaPinState;
@@ -256,6 +257,8 @@ public:
 	//! Execute a statement on the metadata connection, logged with its query text like ExecuteRaw.
 	unique_ptr<QueryResult> ExecuteStatement(unique_ptr<SQLStatement> statement);
 	Connection &GetConnection();
+	//! Whether the commit looks its snapshot up at the head, as the metadata transaction can read an older state
+	bool ChecksBaseAtHead();
 	//! When the metadata transaction read the state that it sees, its first query ends that read
 	DuckLakeReadTime StateReadTime();
 	//! Releases the metadata transaction until the next metadata access
@@ -274,6 +277,10 @@ public:
 	}
 	//! Pins the snapshot that the transaction operates on
 	void SetSnapshot(DuckLakeSnapshot new_snapshot);
+	//! What tells the snapshot of the transaction from another commit under its id, empty where that is not known
+	const string &SnapshotIdentity() const {
+		return snapshot_identity;
+	}
 	//! The snapshot written by the commit of this transaction, invalid if it did not write one
 	DuckLakeSnapshot GetCommittedSnapshot() const;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id
@@ -595,11 +602,13 @@ private:
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
 	//! Queues a branch that continues from the snapshot of its parent and notes whether that parent holds a name
 	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot,
-	                    const vector<DuckLakeBranchInfo> &branches);
+	                    const vector<DuckLakeBranchInfo> &branches, string parent_snapshot_time = string());
 	//! Reads the head of the chain of a branch and returns the snapshot an AT clause names in it, else that head
 	unique_ptr<DuckLakeSnapshot> FindBranchSnapshot(const DuckLakeBranchChain &chain, const string &branch_name,
 	                                                optional_ptr<const BoundAtClause> at_clause, const char *action,
-	                                                unique_ptr<DuckLakeSnapshot> &head);
+	                                                unique_ptr<DuckLakeSnapshot> &head, string &snapshot_time);
+	//! Has a commit check that the catalog still holds the snapshot that the transaction is based on
+	void SetBaseSnapshot(DuckLakeCommitContext &context, const DuckLakeSnapshot &base_snapshot);
 	//! Loads the branches and returns the committed one of the name, fails for a name none has
 	const DuckLakeBranchInfo &LoadNamedBranch(const string &name, vector<DuckLakeBranchInfo> &branches);
 	//! Loads the branches and returns the committed one a drop or a reset names, fails for main, an unknown name or id
@@ -665,6 +674,8 @@ private:
 	mutex connection_lock;
 	bool metadata_transaction_released = false;
 	DuckLakeReadTime state_read_time;
+	//! The restores that were noticed when the metadata transaction began
+	atomic<idx_t> restores_at_begin {0};
 	unique_ptr<Connection> connection;
 	//! Reads at the head of the catalog, it holds no transaction between two statements
 	unique_ptr<Connection> head_connection;
@@ -699,6 +710,9 @@ private:
 	//! catalog is opened at a fixed snapshot
 	mutex snapshot_lock;
 	unique_ptr<DuckLakeSnapshot> snapshot;
+	string snapshot_identity;
+	//! Whether the first attempt of the commit runs in the metadata transaction that read the snapshot
+	bool snapshot_state_open = false;
 	atomic<idx_t> catalog_generation;
 	//! Whether the commit runs again, with a head of its own for each attempt
 	bool retries_commit = false;

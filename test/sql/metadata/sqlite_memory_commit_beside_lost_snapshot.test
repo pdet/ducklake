@@ -1,0 +1,47 @@
+# name: test/sql/metadata/sqlite_memory_commit_beside_lost_snapshot.test
+# description: Another catalog loses a snapshot beside a commit on a SQLite catalog in memory, which takes one transaction at a time
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+statement ok
+ATTACH 'ducklake:sqlite::memory:' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS other (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_other',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE other.t (i INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 1
+
+query I
+FROM ducklake_current_snapshot('other')
+----
+0
+
+statement ok con1
+COMMIT
+
+query I
+FROM dl.t
+----
+1

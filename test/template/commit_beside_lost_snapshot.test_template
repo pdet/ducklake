@@ -1,0 +1,144 @@
+# Commits of transactions that are open while the catalog of dl is put back to a state without the snapshot they read
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the catalog keeps the snapshot that this one reads
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.u VALUES (3)
+
+statement ok
+ATTACH ':memory:' AS backup
+
+foreach table ducklake_snapshot_changes ducklake_id_counter ducklake_column_id_counter ducklake_table ducklake_table_visibility ducklake_column ducklake_column_visibility ducklake_schema_versions ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats
+
+statement ok
+CREATE TABLE backup.{table} AS FROM meta.{table}
+
+endloop
+
+# the catalog loses this commit, which the other transactions read, its file has more rows than the table had before
+statement ok
+INSERT INTO dl.t VALUES (10), (11), (12)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DELETE FROM dl.t WHERE i >= 10
+
+statement ok con3
+BEGIN
+
+statement ok con3
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok con4
+BEGIN
+
+statement ok con4
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+statement ok con6
+BEGIN
+
+statement ok con6
+COMMENT ON TABLE dl.t IS 'mine'
+
+statement ok con5
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con5
+BEGIN
+
+statement ok con5
+INSERT INTO dl.u VALUES (4)
+
+statement ok
+BEGIN
+
+# the snapshots that stay keep their rows, as behind a restore from a physical backup
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 4
+
+foreach table ducklake_snapshot_changes ducklake_id_counter ducklake_column_id_counter ducklake_table ducklake_table_visibility ducklake_column ducklake_column_visibility ducklake_schema_versions ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats
+
+statement ok
+DELETE FROM meta.{table}
+
+statement ok
+INSERT INTO meta.{table} FROM backup.{table}
+
+endloop
+
+statement ok
+COMMIT
+
+# no other commit has a snapshot of this number yet
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 4 - but the catalog was restored since the transaction began
+
+# another session goes on, its commit takes the snapshot and the file of the lost one
+statement ok
+INSERT INTO other.t VALUES (20)
+
+statement error con3
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 4 - but the catalog was restored since the transaction began
+
+statement error con4
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 4 - but the catalog was restored since the transaction began
+
+statement error con5
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 4 - but the catalog was restored since the transaction began
+
+# this read notices the restore
+query I
+SELECT count(*) FROM dl.t
+----
+3
+
+# the commit of a comment changes no row that the restore wrote
+statement error con6
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 4 - but the catalog was restored since the transaction began
+
+statement ok con1
+COMMIT
+
+query I
+FROM dl.t ORDER BY i
+----
+1
+2
+20
+
+query I
+FROM dl.u
+----
+3
+
+query I
+SELECT max(snapshot_id) FROM dl.snapshots()
+----
+5

@@ -43,6 +43,18 @@ struct DuckLakeCommitContext {
 	std::function<DuckLakeExpiry(idx_t, idx_t)> get_expired_snapshots = [](idx_t, idx_t) {
 		return DuckLakeExpiry();
 	};
+	//! The snapshot that the changes are based on and what tells it from another one, empty where that is not known
+	idx_t base_snapshot_id = DConstants::INVALID_INDEX;
+	string base_snapshot_identity;
+	string base_snapshot_query;
+	//! Whether the first attempt reads the state of the base snapshot, and no restore was noticed since
+	bool reads_base_state = false;
+	//! Looks up the snapshots that the changes are based on, at the head once a restore was noticed
+	std::function<unique_ptr<QueryResult>(string)> base_query_executor;
+	//! Has the batch lock the head that its attempt continues from and the heads of other branches, by their ids
+	std::function<void(idx_t head_id, const map<idx_t, idx_t> &branch_heads)> hold_snapshots =
+	    [](idx_t, const map<idx_t, idx_t> &) {
+	    };
 	//! Deletes the metadata that only the expired snapshots referenced, after the batch that deleted them
 	std::function<void(const vector<DuckLakeSnapshotInfo> &)> cleanup_expired_snapshots =
 	    [](const vector<DuckLakeSnapshotInfo> &) {
@@ -293,6 +305,12 @@ public:
 	optional_idx NumberedFrom(const DuckLakeTableEntry &table) const;
 	//! The tables that existed before the transaction and whose columns it numbered, with the move of their counter
 	map<TableIndex, DuckLakeColumnCounterMove> GetNumberedTables() const;
+	//! Fails when a restore of the catalog took the snapshot away that the changes are based on, or one that they pick
+	void CheckBaseSnapshots(const DuckLakeCommitContext &context) const;
+	//! Fails when a new branch would continue from another commit that took the number of its snapshot
+	void CheckBranchForkCommits(const DuckLakeCommitContext &context) const;
+	//! The SQL that fails where one of these snapshots is another commit by now
+	string GuardBranchForksSql() const;
 	//! Fails with the conflict of an alter when the counter of a numbered table no longer holds what was read
 	void CheckColumnCounters(const DuckLakeCommitContext &context) const;
 	//! Throws the conflict of an action on the entry with the index that another transaction changed
@@ -364,6 +382,8 @@ public:
 	string WriteParentRecordSnapshots() const;
 	//! Their changes rows, each names the new branches under its parent in the order of the calls
 	string WriteParentRecordChanges() const;
+	//! The heads of the branches that the attempt records a new branch on or that keep their rows behind a reset
+	map<idx_t, idx_t> ChangedBranchHeads() const;
 	//! The id of the first branch this commit creates
 	idx_t AllocateBranchIds(const DuckLakeCommitContext &context, const vector<DuckLakeBranchInfo> &branches) const;
 	//! The statements that remove the files only the deleted branches name, when one of them can hold a snapshot

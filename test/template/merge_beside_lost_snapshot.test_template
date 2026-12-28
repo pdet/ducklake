@@ -1,0 +1,83 @@
+# A merge of files that runs by itself writes while the catalog of dl is put back to a state without the snapshot it read
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+# each row of the merge sleeps for a second
+statement ok
+ALTER TABLE dl.t SET SORTED BY (COALESCE(write_log('merging')::INTEGER, sleep_ms(1000), i))
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH ':memory:' AS backup
+
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats
+
+statement ok
+CREATE TABLE backup.{table} AS FROM meta.{table}
+
+endloop
+
+# the catalog loses this commit
+statement ok
+INSERT INTO dl.t VALUES (10)
+
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CALL ducklake_merge_adjacent_files('dl', 't')
+----
+Transaction conflict - attempting to commit on top of snapshot 4 - but the catalog was restored since the transaction began
+
+onlyif threadid=1
+query I
+WITH RECURSIVE gate(done, i, z) AS (
+	SELECT false, 0, sleep_ms(0)
+	UNION ALL
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'merging'), i + 1, sleep_ms(1) FROM gate
+	WHERE NOT done AND i < 20000
+)
+SELECT count(*) FROM gate WHERE done
+----
+1
+
+# the first statement takes the snapshot away, the merge looks for it once its file is written
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats
+
+onlyif threadid=1
+statement ok
+DELETE FROM meta.{table}
+
+onlyif threadid=1
+statement ok
+INSERT INTO meta.{table} FROM backup.{table}
+
+endloop
+
+onlyif threadid=1
+statement ok
+INSERT INTO other.u VALUES (20)
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query I
+FROM dl.t
+----
+1
+
+query I
+FROM dl.u
+----
+20

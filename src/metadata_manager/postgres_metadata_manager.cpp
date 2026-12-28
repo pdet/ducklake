@@ -553,6 +553,17 @@ unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string
 	return ExecuteInTransaction(batch);
 }
 
+unique_ptr<QueryResult> PostgresMetadataManager::TryQueryAtHead(string query) {
+	// the transaction that asks can hold up the lock request this read would wait behind
+	auto result = QueryAtHead("BEGIN TRANSACTION;\nCALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, "
+	                          "'SET LOCAL lock_timeout = 1');");
+	if (!result->HasError()) {
+		result = QueryAtHead(std::move(query));
+	}
+	QueryAtHead("ROLLBACK;");
+	return result;
+}
+
 unique_ptr<QueryResult> PostgresMetadataManager::AttachMetadata(const string &attach_query) {
 	auto &context = *transaction.GetConnection().context;
 	// postgres_scanner registers the setting when it is loaded and reads it when it attaches the database
@@ -662,9 +673,34 @@ SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE 
 	return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
 }
 
+string PostgresMetadataManager::GetBaseSnapshotQuery(DuckLakeSnapshot snapshot) const {
+	// a scan of the table by postgres_scanner would not use the primary key
+	auto remote_query = DuckLakeMetadataManager::GetBaseSnapshotQuery(snapshot);
+	SubstituteCatalogPlaceholders(remote_query,
+	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
+	SubstituteSnapshotPlaceholders(snapshot, remote_query);
+	return PostgresQuery(remote_query);
+}
+
 string PostgresMetadataManager::SnapshotIdentitySql() const {
 	// a restore from a dump writes the row of every snapshot again, which changes its xmin
 	return "(EXTRACT(EPOCH FROM snapshot_time) * 1000000)::BIGINT::TEXT || ' ' || xmin::TEXT";
+}
+
+string PostgresMetadataManager::HoldSnapshotSql(const string &condition) const {
+	// waiting for a restore that has not committed could deadlock with it
+	return GuardSnapshotSql("SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot WHERE " + condition +
+	                        " FOR SHARE SKIP LOCKED");
+}
+
+string PostgresMetadataManager::HoldForkSql(idx_t branch_id, const string &snapshot_condition) const {
+	// an open expiry can have locked the snapshot, it keeps the ones that a branch continues from when it commits
+	return "SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot WHERE " + snapshot_condition +
+	       " FOR SHARE SKIP LOCKED;" +
+	       GuardSnapshotSql(
+	           StringUtil::Format("SELECT 1 FROM {METADATA_CATALOG}.ducklake_branch WHERE branch_id = %llu "
+	                              "FOR SHARE SKIP LOCKED",
+	                              branch_id));
 }
 
 string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain,

@@ -1363,6 +1363,8 @@ const char *DuckLakeMetadataManager::TransactionConflictPrefix() {
 static constexpr const char *ID_COUNTER_NAME = "the id counter";
 static constexpr const char *ROW_ID_COUNTER_NAME = "the row id counter of table ";
 static constexpr const char *COLUMN_ID_COUNTER_NAME = "the column id counter of table ";
+//! The snapshot that a commit continues from has the same kind of guard
+static constexpr const char *SNAPSHOT_NAME = "the snapshot of the transaction";
 
 //! The text the cast of a guarded counter fails with, the retry of a commit takes it for a conflict
 static string CounterConflictText(const string &counter) {
@@ -1370,9 +1372,9 @@ static string CounterConflictText(const string &counter) {
 	                          counter);
 }
 
-//! Whether the text names a guarded counter as its conflict text does
+//! Whether the text names a guarded counter or the snapshot as its conflict text does
 static bool NamesGuardedCounter(const string &counter) {
-	if (counter == ID_COUNTER_NAME) {
+	if (counter == ID_COUNTER_NAME || counter == SNAPSHOT_NAME) {
 		return true;
 	}
 	for (auto &name : {string(ROW_ID_COUNTER_NAME), string(COLUMN_ID_COUNTER_NAME)}) {
@@ -1424,6 +1426,11 @@ string DuckLakeMetadataManager::MoveIdCounterSql(const DuckLakeIdCounter &read, 
 	return StringUtil::Format(
 	    "UPDATE {METADATA_CATALOG}.ducklake_id_counter SET next_catalog_id = %s, next_file_id = %llu;", next_catalog_id,
 	    ended.next_file_id);
+}
+
+string DuckLakeMetadataManager::GuardSnapshotSql(const string &snapshot_query) {
+	return StringUtil::Format("SELECT %s FROM (%s) AS snapshot;",
+	                          GuardedCounterSql("COUNT(*) = 1", 1, CounterConflictText(SNAPSHOT_NAME)), snapshot_query);
 }
 
 string DuckLakeMetadataManager::GetSnapshotRemapTableStatement(bool if_not_exists) {
@@ -9517,6 +9524,19 @@ string DuckLakeMetadataManager::BranchLineageFilter(const DuckLakeBranchChain &c
 	return " AND (" + chain.Predicate(prefix) + ")";
 }
 
+string DuckLakeMetadataManager::BaseSnapshotQuery(const string &lineage_filter, const string &identity) {
+	return StringUtil::Format(R"(SELECT snapshot_id, %s
+FROM {METADATA_CATALOG}.ducklake_snapshot
+WHERE snapshot_id >= {SNAPSHOT_ID}%s
+ORDER BY snapshot_id ASC
+LIMIT 1)",
+	                          identity, lineage_filter);
+}
+
+string DuckLakeMetadataManager::GetBaseSnapshotQuery(DuckLakeSnapshot) const {
+	return BaseSnapshotQuery(BranchLineageFilter(), SnapshotIdentitySql());
+}
+
 string DuckLakeMetadataManager::SchemaVersionsLineageFilter(const string &prefix) const {
 	auto &catalog = transaction.GetCatalog();
 	if (!catalog.SupportsBranching()) {
@@ -9529,7 +9549,7 @@ string DuckLakeMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain
                                                        optional_ptr<const DuckLakeReadHead> known_head) const {
 	auto branching = transaction.GetCatalog().SupportsBranching();
 	if (!known_head) {
-		return branching ? HeadSnapshotQuery(chain.Predicate("")) : LatestSnapshotQuery();
+		return branching ? HeadSnapshotQuery(chain.Predicate(""), ", snapshot_time") : LatestSnapshotQuery();
 	}
 	auto identity = ", " + SnapshotIdentitySql();
 	if (!known_head->snapshot_id.IsValid()) {
@@ -9561,17 +9581,18 @@ string DuckLakeMetadataManager::OwnSegmentFilter(const string &begin_segment) co
 	return StringUtil::Format(" AND %s = %llu", begin_segment, chain.Segments().size() - 1);
 }
 
-unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetHeadSnapshot(const DuckLakeBranchChain &chain) {
+unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetHeadSnapshot(const DuckLakeBranchChain &chain,
+                                                                      optional_ptr<map<idx_t, Value>> commit_times) {
 	auto result = Query(GetLatestSnapshotQuery(chain));
 	result->ThrowIfError("Failed to query the head snapshot of a branch for DuckLake: ");
-	return ParseSnapshot(*result);
+	return ParseSnapshot(*result, nullptr, commit_times);
 }
 
 bool DuckLakeMetadataManager::ReadPickedCommit(DuckLakePickedCommit &commit) {
 	// an expiry removes the snapshot row of a commit and keeps its changes row
 	auto result = Query(StringUtil::Format(R"(
 SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,
-       s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id
+       s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id, s.snapshot_time
 FROM {METADATA_CATALOG}.ducklake_snapshot_changes c
 LEFT JOIN {METADATA_CATALOG}.ducklake_snapshot s ON s.branch_id = c.branch_id AND s.snapshot_id = c.snapshot_id
 WHERE c.branch_id = %llu AND c.snapshot_id = %llu;)",
@@ -9591,6 +9612,7 @@ WHERE c.branch_id = %llu AND c.snapshot_id = %llu;)",
 			commit.snapshot.schema_version = row.GetValue<idx_t>(5);
 			commit.snapshot.next_catalog_id = row.GetValue<idx_t>(6);
 			commit.snapshot.next_file_id = row.GetValue<idx_t>(7);
+			commit.snapshot_time = row.GetBaseValue(8).ToString();
 		}
 	}
 	return found;
@@ -9651,6 +9673,8 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::TryGetSnapshot(const DuckL
 		return known_head.snapshot_id.IsValid() ? TryGetSnapshot(DuckLakeReadHead()) : nullptr;
 	}
 	head.snapshot_id = snapshot->snapshot_id;
+	auto &identity = head.identities[snapshot->snapshot_id];
+	head_identity = identity.IsNull() ? string() : identity.ToString();
 	head.schema_version = snapshot->schema_version;
 	head_generation = catalog.SetLastReadHead(*this, std::move(head));
 	auto attached_version = DuckLakeVersionToString(transaction.GetCatalog().GetDuckLakeVersion());
@@ -9664,7 +9688,8 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::TryGetSnapshot(const DuckL
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::FindSnapshot(const BoundAtClause &at_clause, SnapshotBound bound,
                                                                    idx_t newest_snapshot_id,
-                                                                   const DuckLakeBranchChain &chain) {
+                                                                   const DuckLakeBranchChain &chain,
+                                                                   optional_ptr<map<idx_t, Value>> commit_times) {
 	auto &unit = at_clause.Unit();
 	auto &val = at_clause.GetValue();
 	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(val);
@@ -9676,7 +9701,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::FindSnapshot(const BoundAt
 	// the version column of the head query is not read here, the branch follows it
 	string snapshot_columns = "snapshot_id, schema_version, next_catalog_id, next_file_id";
 	if (transaction.GetCatalog().SupportsBranching()) {
-		snapshot_columns += ", NULL, branch_id";
+		snapshot_columns += ", NULL, branch_id, snapshot_time";
 	}
 	if (unit == "version") {
 		result = Query(StringUtil::Format(R"(
@@ -9708,7 +9733,7 @@ WHERE snapshot_id = (
 	}
 	result->ThrowIfError(StringUtil::Format("Failed to query snapshot at %s %s for DuckLake: ",
 	                                        StringUtil::Lower(unit.GetIdentifierName()), val.ToString()));
-	return ParseSnapshot(*result);
+	return ParseSnapshot(*result, nullptr, commit_times);
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
@@ -10458,6 +10483,10 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::QueryAtHead(string query) {
 	}
 	SubstituteCatalogPlaceholders(query);
 	return transaction.ExecuteRawAtHead(std::move(query));
+}
+
+unique_ptr<QueryResult> DuckLakeMetadataManager::TryQueryAtHead(string query) {
+	return QueryAtHead(std::move(query));
 }
 
 void DuckLakeMetadataManager::VerifyNoCommitBesideMigration() {

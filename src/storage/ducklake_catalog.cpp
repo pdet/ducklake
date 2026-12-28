@@ -2044,8 +2044,11 @@ idx_t DuckLakeCatalog::SetLastReadHead(DuckLakeMetadataManager &metadata_manager
 	auto &last_head = last_read_head;
 	if (head.read_time.end <= last_head.read_time.begin) {
 		// the last head is of a later state, what is read from this one is kept if that state knows its head
-		auto known_later = last_head.SharesCommit(head, head.snapshot_id.GetIndex());
-		return known_later ? catalog_generation.load() : head.read_time.end;
+		if (last_head.SharesCommit(head, head.snapshot_id.GetIndex())) {
+			return catalog_generation;
+		}
+		NoticeRestore();
+		return head.read_time.end;
 	}
 	auto below_last = last_head.snapshot_id.IsValid() && head.snapshot_id.GetIndex() < last_head.snapshot_id.GetIndex();
 	// a state that was not read behind the last one can have an older head in the same catalog
@@ -2054,6 +2057,8 @@ idx_t DuckLakeCatalog::SetLastReadHead(DuckLakeMetadataManager &metadata_manager
 	if (!shared_snapshot.IsValid() || !last_head.SharesCommit(head, shared_snapshot.GetIndex())) {
 		// a catalog that was put back to a backup gives the ids of its lost snapshots to other commits
 		if (last_head.snapshot_id.IsValid()) {
+			// an open transaction of any DuckLake on the catalog can still read the state from before
+			NoticeRestore();
 			// a scanner that caches the metadata tables can hold an inlined data table under the columns it had
 			metadata_manager.ClearCache();
 		}

@@ -402,6 +402,8 @@ struct DuckLakeBranchInfo {
 	optional_idx parent_branch_snapshot;
 	//! Whether the parent held a name when the branch was queued, false on a committed row
 	bool parent_named = false;
+	//! When the parent snapshot was committed, stored as text, set when the branch was queued from a named branch
+	string parent_snapshot_time;
 };
 
 //! The inlined tables a branch drop clears
@@ -856,6 +858,8 @@ struct DuckLakePickedCommit {
 	//! The stored name of the branch and the chain it reads
 	string branch_name;
 	DuckLakeBranchChain chain = DuckLakeBranchChain::Main();
+	//! When the snapshot was committed, stored as text
+	string snapshot_time;
 	//! The snapshot of the commit under the branch that owns it
 	DuckLakeSnapshot snapshot;
 	//! Whether an expiry removed the snapshot row, the changes row outlives it

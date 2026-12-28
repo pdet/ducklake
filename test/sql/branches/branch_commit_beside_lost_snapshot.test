@@ -1,0 +1,181 @@
+# name: test/sql/branches/branch_commit_beside_lost_snapshot.test
+# description: A transaction on a branch does not commit on a catalog that lost the snapshot of the branch it read
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+# main records the creation in its snapshot 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+foreach name dev other
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# the first snapshot of dev has the number 2 too, the catalog keeps it
+statement ok
+INSERT INTO dev.t VALUES (0)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (2)
+
+statement ok
+ATTACH ':memory:' AS backup
+
+foreach table ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats
+
+statement ok
+CREATE TABLE backup.{table} AS FROM meta.{table}
+
+endloop
+
+# the catalog loses this commit
+statement ok
+INSERT INTO dev.t VALUES (10), (11)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DELETE FROM dev.t WHERE i = 10
+
+# the catalog keeps the snapshot of main that both read, and of the picked commits the snapshot 2 alone
+statement ok con3
+BEGIN
+
+statement ok con3
+CALL ducklake_cherry_pick('dl', 'dev', 2)
+
+statement ok con4
+BEGIN
+
+statement ok con4
+CALL ducklake_cherry_pick('dl', 'dev', 3)
+
+statement ok con4
+CALL ducklake_cherry_pick('dl', 'dev', 2)
+
+statement ok con6
+BEGIN
+
+statement ok con6
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok con7
+BEGIN
+
+statement ok con7
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok con8
+BEGIN
+
+statement ok con8
+CALL ducklake_cherry_pick('dl', 'dev', 3)
+
+# the snapshots that stay keep their rows, as behind a restore from a physical backup
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 3
+
+foreach table ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats
+
+statement ok
+DELETE FROM meta.{table}
+
+statement ok
+INSERT INTO meta.{table} FROM backup.{table}
+
+endloop
+
+# this read notices the loss
+query I
+FROM dev.t ORDER BY i
+----
+0
+1
+
+statement error con6
+COMMIT
+----
+Transaction conflict - attempting to create branch kid at snapshot 3 - but another transaction has expired the snapshot
+
+statement error con8
+COMMIT
+----
+Transaction conflict - attempting to cherry pick snapshot 3 of branch dev - but another transaction has removed the snapshot
+
+# another commit of dev takes the ids of the snapshot and of the file
+statement ok
+INSERT INTO other.t VALUES (20), (21)
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 3 - but the catalog was restored since the transaction began
+
+statement error con7
+COMMIT
+----
+Transaction conflict - attempting to create branch kid at snapshot 3 - but the catalog was restored since the transaction began
+
+statement ok con1
+COMMIT
+
+query I
+FROM dev.t ORDER BY i
+----
+0
+1
+2
+20
+21
+
+statement ok con3
+COMMIT
+
+statement error con4
+COMMIT
+----
+Transaction conflict - attempting to cherry pick snapshot 3 of branch dev - but another transaction has removed the snapshot
+
+query I
+FROM dl.t ORDER BY i
+----
+0
+1
+
+# a dropped branch took its snapshots along, the last attempt of a commit names it
+statement ok con5
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con5
+BEGIN
+
+statement ok con5
+INSERT INTO dev.t VALUES (30)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement error con5
+COMMIT
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped

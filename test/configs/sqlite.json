@@ -238,6 +238,9 @@
         "test/sql/concurrent/head_read_behind_loss_postgres.test",
         "test/sql/concurrent/head_read_lost_inlined_table_postgres.test",
         "test/sql/concurrent/head_read_overtaken_postgres.test",
+        "test/sql/concurrent/head_read_in_flight_postgres.test",
+        "test/sql/concurrent/commit_beside_restore_postgres.test",
+        "test/sql/concurrent/commit_batch_beside_restore_postgres.test",
         "test/sql/concurrent/open_transaction_beside_restore_postgres.test",
         "test/sql/concurrent/lost_inlined_table_columns_postgres.test",
         "test/sql/concurrent/head_read_read_committed_postgres.test",
@@ -279,8 +282,7 @@
         "test/sql/branches/branch_rebase_transaction_at_fork_read_committed_postgres.test",
         "test/sql/branches/branch_write_read_committed_rule_postgres.test",
         "test/sql/branches/postgres_branch_merge_held_read.test",
-        "test/sql/partitioning/postgres_identity_partition_lookup.test",
-        "test/sql/concurrent/head_read_in_flight_postgres.test"
+        "test/sql/partitioning/postgres_identity_partition_lookup.test"
       ]
     },
     {
@@ -416,7 +418,11 @@
         "test/sql/metadata/open_transaction_reads_lost_state.test",
         "test/sql/metadata/add_files_beside_lost_snapshot.test",
         "test/sql/metadata/retried_commit_beside_lost_snapshot.test",
+        "test/sql/metadata/commit_beside_lost_snapshot.test",
+        "test/sql/cleanup/expire_beside_lost_snapshot.test",
+        "test/sql/branches/branch_commit_beside_lost_snapshot.test",
         "test/sql/metadata/attach_after_lost_flush.test",
+        "test/sql/data_inlining/superseded_inlined_table_older_reader.test",
         "test/sql/branches/branch_merge_reset_concurrent_commit.test",
         "test/sql/branches/branch_merge_reset_concurrent_attempts.test",
         "test/sql/branches/branch_merge_reset_concurrent_side.test",
@@ -428,8 +434,7 @@
         "test/sql/branches/branch_snapshot_tags_merge_concurrent.test",
         "test/sql/branches/branch_snapshot_tags_expiry_concurrent.test",
         "test/sql/retry/delete_files_commit_retry_memory_limit.test",
-        "test/sql/retry/deletion_vector_commit_retry_memory_limit.test_slow",
-        "test/sql/data_inlining/superseded_inlined_table_older_reader.test"
+        "test/sql/retry/deletion_vector_commit_retry_memory_limit.test_slow"
       ]
     }
   ]

@@ -79,10 +79,10 @@ read committed	repeatable read
 statement ok
 INSERT INTO held_key.t VALUES (10)
 
-# the key of a drop is a changes row without a change, the last statement of the changes of its commit
+# the first statement of a drop is the snapshot of main, a commit of the branch gives way once the drop began its deletes
 statement ok
-CALL postgres_execute('pg', 'CREATE TRIGGER hold_key BEFORE INSERT ON branch_drop_writer_rc.ducklake_snapshot_changes
-    FOR EACH ROW WHEN (NEW.branch_id = 1 AND NEW.changes_made IS NULL)
+CALL postgres_execute('pg', 'CREATE TRIGGER hold_key BEFORE INSERT ON branch_drop_writer_rc.ducklake_snapshot
+    FOR EACH ROW WHEN (NEW.branch_id = 0)
     EXECUTE FUNCTION branch_drop_writer_rc.hold_key()')
 
 statement ok
@@ -93,7 +93,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 concurrentloop threadid 0 2
 
-# the drop read the head of the branch, deleted the rows of the branch and waits at its key
+# the drop read the head of the branch and waits ahead of its key
 onlyif threadid=0
 statement ok
 CALL ducklake_drop_branch('dl', 'held_key')
@@ -109,7 +109,7 @@ BEGIN
         END IF;
         PERFORM pg_sleep(0.05);
     END LOOP;
-    RAISE EXCEPTION ''the drop never wrote its key'';
+    RAISE EXCEPTION ''the drop never wrote its snapshot'';
 END $w$')
 
 onlyif threadid=1
@@ -161,7 +161,7 @@ SELECT (SELECT count(*) FROM meta.branch_drop_writer_rc.ducklake_files_scheduled
 statement ok
 DETACH held_key
 
-# held_first has the id 2 and no snapshot, its first commit lands while the drop waits at its key
+# held_first has the id 2 and no snapshot, its first commit lands while the drop waits ahead of its deletes
 statement ok
 CALL ducklake_create_branch('dl', 'held_first')
 
@@ -171,8 +171,8 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_first (DATA_PATH '{DATA_PATH}/{B
     DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-CALL postgres_execute('pg', 'CREATE TRIGGER hold_first BEFORE INSERT ON branch_drop_writer_rc.ducklake_snapshot_changes
-    FOR EACH ROW WHEN (NEW.branch_id = 2 AND NEW.changes_made IS NULL)
+CALL postgres_execute('pg', 'CREATE TRIGGER hold_first BEFORE INSERT ON branch_drop_writer_rc.ducklake_snapshot
+    FOR EACH ROW WHEN (NEW.branch_id = 0)
     EXECUTE FUNCTION branch_drop_writer_rc.hold_first()')
 
 statement ok
@@ -197,7 +197,7 @@ BEGIN
         END IF;
         PERFORM pg_sleep(0.05);
     END LOOP;
-    RAISE EXCEPTION ''the drop never wrote its key'';
+    RAISE EXCEPTION ''the drop never wrote its snapshot'';
 END $w$')
 
 onlyif threadid=1

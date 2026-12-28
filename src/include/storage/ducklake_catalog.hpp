@@ -139,6 +139,8 @@ struct DuckLakeSchemaCacheEntry : public ObjectCacheEntry {
 //! The DuckLakes of a database instance, including those that are still attaching
 struct DuckLakeAttachedCatalogs : public ObjectCacheEntry {
 	mutex lock;
+	//! How often one of them noticed that its metadata catalog was restored
+	atomic<idx_t> restores {0};
 	vector<reference<DuckLakeCatalog>> catalogs;
 
 	static string ObjectType() {
@@ -431,6 +433,15 @@ public:
 	//! The end of the read that found the catalog whose contents this DuckLake keeps
 	idx_t CatalogGeneration() const {
 		return catalog_generation;
+	}
+	//! How often a DuckLake of the database instance noticed that its metadata catalog was restored
+	idx_t NoticedRestores() const {
+		return attached_catalogs ? attached_catalogs->restores.load() : 0;
+	}
+	void NoticeRestore() {
+		if (attached_catalogs) {
+			attached_catalogs->restores++;
+		}
 	}
 	//! The time at which a read of a state of the catalog begins
 	idx_t BeginStateRead() const {

@@ -1,0 +1,385 @@
+# name: test/sql/concurrent/commit_batch_beside_restore_postgres.test
+# description: A commit does not land when a Postgres catalog is restored while its statements run
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+include test/template/postgres_wait_for.test_template
+
+foreach committed false true
+
+# the restore commits beside the first attempt, or beside the retry that follows another commit
+foreach attempt first retried
+
+foreach name restored_batch restored_batch_backup
+
+statement ok
+CALL postgres_execute('meta', 'DROP SCHEMA IF EXISTS {name} CASCADE')
+
+endloop
+
+onlyif committed=false
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'restored_batch', DATA_INLINING_ROW_LIMIT 10)
+
+onlyif committed=true
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'restored_batch', DATA_INLINING_ROW_LIMIT 10, META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+foreach name opened batch_armed batch_began batch_released
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE restored_batch.{name}')
+
+endloop
+
+# the first commit behind batch_armed waits in the server until it is released
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION restored_batch.hold_armed_batch() RETURNS TRIGGER
+LANGUAGE plpgsql AS $f$
+BEGIN
+    IF (SELECT is_called FROM restored_batch.batch_armed) AND nextval(''restored_batch.batch_began'') = 1 THEN
+        PERFORM wait_for(''restored_batch.batch_released WHERE is_called'');
+    END IF;
+    RETURN NEW;
+END $f$')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER hold_armed_batch BEFORE INSERT ON restored_batch.ducklake_snapshot_changes
+    FOR EACH ROW EXECUTE FUNCTION restored_batch.hold_armed_batch()')
+
+statement ok
+CALL postgres_execute('meta', 'DO $b$
+DECLARE
+    name TEXT;
+BEGIN
+    CREATE SCHEMA restored_batch_backup;
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''restored_batch'' LOOP
+        EXECUTE format(''CREATE TABLE restored_batch_backup.%I AS TABLE restored_batch.%I'', name, name);
+    END LOOP;
+END $b$')
+
+# changes only the rows that differ from the backup
+statement ok
+CALL postgres_execute('meta', 'CREATE PROCEDURE restored_batch_backup.put_back()
+LANGUAGE plpgsql AS $p$
+DECLARE
+    name TEXT;
+BEGIN
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''restored_batch_backup'' LOOP
+        EXECUTE format(''DELETE FROM restored_batch.%I r
+            WHERE r::TEXT NOT IN (SELECT b::TEXT FROM restored_batch_backup.%I b)'', name, name);
+        EXECUTE format(''INSERT INTO restored_batch.%I SELECT * FROM restored_batch_backup.%I b
+            WHERE b::TEXT NOT IN (SELECT r::TEXT FROM restored_batch.%I r)'', name, name, name);
+    END LOOP;
+END $p$')
+
+# the catalog loses this commit
+statement ok
+INSERT INTO dl.t VALUES (10)
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+DELETE FROM dl.t WHERE i = 10
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'SELECT nextval(''restored_batch.opened'')')
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'SELECT wait_for(''restored_batch.batch_armed WHERE is_called'')')
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 3 - but the catalog was restored since the transaction began
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT wait_for(''restored_batch.opened WHERE is_called'')')
+
+onlyif threadid=1&&attempt=retried
+statement ok
+INSERT INTO dl.u VALUES (20)
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT nextval(''restored_batch.batch_armed'')')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT wait_for(''restored_batch.batch_began WHERE is_called'')')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'CALL restored_batch_backup.put_back()')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT nextval(''restored_batch.batch_released'')')
+
+endloop
+
+query I
+SELECT max(snapshot_id) FROM ducklake_snapshots('dl')
+----
+2
+
+query I
+FROM dl.t
+----
+1
+
+query I
+SELECT count(*) FROM dl.u
+----
+0
+
+# a restore that has not committed yet, the commit does not wait for it
+statement ok con1
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.t
+
+statement ok
+BEGIN
+
+statement ok
+CALL postgres_execute('meta', 'DELETE FROM restored_batch.ducklake_snapshot WHERE snapshot_id = 2')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - another commit moved the snapshot of the transaction
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH dl
+
+endloop
+
+endloop
+
+# a commit of options waits for a restore ahead of its snapshot, so the restore can still change that one
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'restored_batch', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE restored_batch.opened RESTART')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE restored_batch.options_locked')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL dl.set_option('parquet_row_group_size', 1000)
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'SELECT nextval(''restored_batch.opened'')')
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'SELECT wait_for(''restored_batch.options_locked WHERE is_called'')')
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 2 - but the catalog was restored since the transaction began
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT wait_for(''restored_batch.opened WHERE is_called'')')
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'UPDATE restored_batch.ducklake_metadata SET value = value WHERE key = ''version''')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT nextval(''restored_batch.options_locked'')')
+
+# a wait of more than a second has looked for a deadlock already, so this one would end the restore
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT wait_for(''pg_locks WHERE NOT granted
+    AND pg_backend_pid() = ANY(pg_blocking_pids(pid))''), pg_sleep(1.5)')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'WITH removed AS (DELETE FROM restored_batch.ducklake_snapshot RETURNING *)
+    INSERT INTO restored_batch.ducklake_snapshot SELECT * FROM removed')
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+endloop
+
+# an expiry that is sent again removes the snapshot that its transaction began on
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+INSERT INTO dl.t VALUES (20)
+
+statement ok con2
+COMMIT
+
+query I
+SELECT min(snapshot_id) FROM ducklake_snapshots('dl')
+----
+3
+
+# the restore can keep the head of main and replace the one of the branch that a new branch continues from
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_SCHEMA 'restored_batch', METADATA_CATALOG 'meta_dev',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (30)
+
+statement ok
+INSERT INTO dev.t VALUES (31)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_committed (METADATA_SCHEMA 'restored_batch',
+    METADATA_CATALOG 'meta_committed', META_ISOLATION_LEVEL 'READ COMMITTED')
+
+foreach lake dl dl_committed
+
+# the newest snapshot of dev and an older one
+foreach version 6 5
+
+# without a retry the check behind the failed attempt names the restore
+foreach retries 0 10
+
+statement ok
+SET ducklake_max_retry_count = {retries}
+
+foreach name batch_began batch_released
+
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE restored_batch.{name} RESTART')
+
+endloop
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CALL ducklake_create_branch('{lake}', 'kid', from_branch => 'dev', version => {version})
+----
+<REGEX>:.*attempting to create branch kid at snapshot [56] - but the catalog was restored since the transaction began.*
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT wait_for(''restored_batch.batch_began WHERE is_called'')')
+
+# the other commits of dev have the same numbers
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'UPDATE restored_batch.ducklake_snapshot
+    SET snapshot_time = snapshot_time - INTERVAL ''1 hour'' WHERE branch_id = 1')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT nextval(''restored_batch.batch_released'')')
+
+endloop
+
+endloop
+
+endloop
+
+endloop
+
+# the commit of an expiry does not wait behind a session that waits for the snapshots the expiry removed
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE restored_batch.opened RESTART')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'SELECT nextval(''restored_batch.opened'')')
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta',
+    'SELECT wait_for(''pg_locks WHERE relation = ''''restored_batch.ducklake_snapshot''''::regclass AND NOT granted'')')
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT wait_for(''restored_batch.opened WHERE is_called'')')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SET LOCAL lock_timeout = ''10s'';
+    LOCK TABLE restored_batch.ducklake_snapshot IN ACCESS EXCLUSIVE MODE', prepare=FALSE)
+
+endloop

@@ -30,7 +30,8 @@ static const StagedTableDef STAGED_TABLES[] = {
     {DuckLakeStagedTableType::COMMIT_HEADER, "ducklake_staged_commit",
      "commit_author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR, "
      "transaction_snapshot_id BIGINT, data_path VARCHAR, path_separator VARCHAR, "
-     "transaction_next_catalog_id UBIGINT, transaction_next_file_id UBIGINT"},
+     "transaction_next_catalog_id UBIGINT, transaction_next_file_id UBIGINT, "
+     "transaction_snapshot_time VARCHAR"},
     {DuckLakeStagedTableType::DATA_FILE, "ducklake_staged_data_file",
      "data_file_id BIGINT, table_id BIGINT, file_order BIGINT, "
      "path VARCHAR, path_is_relative BOOLEAN, file_format VARCHAR, "
@@ -199,15 +200,16 @@ static void StageDeleteFile(StagedRows &staged, const DuckLakeDeleteFile &file, 
 }
 
 static void StageCommitHeader(StagedRows &staged, const DuckLakeSnapshotCommit &h, const DuckLakeSnapshot &snap,
-                              const string &data_path, const string &separator) {
+                              const string &snapshot_time, const string &data_path, const string &separator) {
 	bool has_snapshot = snap.snapshot_id != DConstants::INVALID_INDEX;
 	string snap_id = has_snapshot ? std::to_string(snap.snapshot_id) : "NULL";
 	string next_cat = has_snapshot ? std::to_string(snap.next_catalog_id) : "NULL";
 	string next_file = has_snapshot ? std::to_string(snap.next_file_id) : "NULL";
 	staged[DuckLakeStagedTableType::COMMIT_HEADER].push_back(StringUtil::Format(
-	    "(%s, %s, %s, %s, %s, %s, %s, %s)", DuckLakeUtil::TextLiteralOrNull(h.author),
+	    "(%s, %s, %s, %s, %s, %s, %s, %s, %s)", DuckLakeUtil::TextLiteralOrNull(h.author),
 	    DuckLakeUtil::TextLiteralOrNull(h.commit_message), DuckLakeUtil::TextLiteralOrNull(h.commit_extra_info),
-	    snap_id, SQLString::ToString(data_path), SQLString::ToString(separator), next_cat, next_file));
+	    snap_id, SQLString::ToString(data_path), SQLString::ToString(separator), next_cat, next_file,
+	    snapshot_time.empty() ? "NULL" : SQLString::ToString(snapshot_time)));
 }
 
 //! Stages the new data files and the delete files attached to them
@@ -382,8 +384,8 @@ string DuckLakeStagedCommit::Build(ClientContext &context, DuckLakeTransaction &
 	auto &local_changes = transaction.GetLocalChanges();
 
 	StagedRows staged;
-	StageCommitHeader(staged, transaction.GetCommitInfo(), transaction_snapshot, ducklake_catalog.DataPath(),
-	                  ducklake_catalog.Separator());
+	StageCommitHeader(staged, transaction.GetCommitInfo(), transaction_snapshot, transaction.SnapshotIdentity(),
+	                  ducklake_catalog.DataPath(), ducklake_catalog.Separator());
 	idx_t local_file_id = 0;
 	StageDataFiles(staged, local_changes, local_file_id);
 	StageCompactions(staged, local_changes, local_file_id);

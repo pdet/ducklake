@@ -539,6 +539,8 @@ public:
 	unique_ptr<QueryResult> Query(string &&query);
 	//! Reads at the head of the catalog rather than in the view of the transaction
 	unique_ptr<QueryResult> QueryAtHead(string query);
+	//! Reads at the head of the catalog, failing where the read would wait for a lock
+	virtual unique_ptr<QueryResult> TryQueryAtHead(string query);
 
 protected:
 	void SubstituteCatalogPlaceholders(string &query) const;
@@ -916,6 +918,22 @@ public:
 	virtual string SnapshotIdentitySql() const {
 		return "snapshot_time";
 	}
+	//! The identity of the snapshot that the last head read found, stored as text
+	const string &HeadIdentity() const {
+		return head_identity;
+	}
+	//! Reads the snapshot that a commit is based on with its identity, or the next one of its lineage
+	static string BaseSnapshotQuery(const string &lineage_filter, const string &identity = "snapshot_time");
+	virtual string GetBaseSnapshotQuery(DuckLakeSnapshot snapshot) const;
+	//! The SQL that locks the one snapshot that meets the condition until the commit is done. It fails where a restore
+	//! took the snapshot away or an open transaction changes it. Empty where a commit does not need it
+	virtual string HoldSnapshotSql(const string &condition) const {
+		return string();
+	}
+	//! The same for a branch without a commit of its own and the snapshot that it continues from
+	virtual string HoldForkSql(idx_t branch_id, const string &snapshot_condition) const {
+		return string();
+	}
 	//! Whether the metadata statements run on DuckDB itself, rather than through the scanner of another database
 	static bool IsDuckDBMetadataType(const string &metadata_type);
 	//! Throws when the newest expired snapshot a time travel by timestamp could see is its resolved snapshot or newer
@@ -934,11 +952,13 @@ public:
 	                                                 optional_ptr<ClientContext> context = nullptr);
 	//! The snapshot of the AT clause among the snapshots a chain reads up to the newest one, unset when it reads none
 	unique_ptr<DuckLakeSnapshot> FindSnapshot(const BoundAtClause &at_clause, SnapshotBound bound,
-	                                          idx_t newest_snapshot_id, const DuckLakeBranchChain &chain);
+	                                          idx_t newest_snapshot_id, const DuckLakeBranchChain &chain,
+	                                          optional_ptr<map<idx_t, Value>> commit_times = nullptr);
 	//! Fails for an AT clause that names no snapshot
 	[[noreturn]] static void ThrowSnapshotNotFound(const BoundAtClause &at_clause);
 	//! The newest snapshot a chain reads, unset when it reads none
-	unique_ptr<DuckLakeSnapshot> GetHeadSnapshot(const DuckLakeBranchChain &chain);
+	unique_ptr<DuckLakeSnapshot> GetHeadSnapshot(const DuckLakeBranchChain &chain,
+	                                             optional_ptr<map<idx_t, Value>> commit_times = nullptr);
 	//! Reads the commit a pick names by the branch and the id of its snapshot, false when the branch holds none
 	bool ReadPickedCommit(DuckLakePickedCommit &commit);
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
@@ -1099,6 +1119,8 @@ public:
 	static string EmbeddedCounterConflict(const string &message);
 	//! Fails unless the row holds the counters the commit read
 	static string MoveIdCounterSql(const DuckLakeIdCounter &read, const DuckLakeIdCounter &ended);
+	//! Fails with a conflict text unless the query returns one snapshot
+	static string GuardSnapshotSql(const string &snapshot_query);
 	//! The table that holds the id of the next column of every table
 	static string GetColumnIdCounterTableStatement();
 	static string ReadColumnCountersSql(const vector<TableIndex> &table_ids);
@@ -1614,6 +1636,7 @@ private:
 protected:
 	DuckLakeTransaction &transaction;
 	idx_t head_generation;
+	string head_identity;
 	mutex paths_lock;
 	map<TableIndex, string> table_paths;
 	bool pending_cache_clear = false;

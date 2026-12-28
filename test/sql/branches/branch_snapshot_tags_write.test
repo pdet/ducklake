@@ -57,14 +57,16 @@ CALL ducklake_create_tag('dl', 'late', version => 3)
 statement ok
 CALL ducklake_drop_tag('dl', 'old')
 
-# the statements an attach logged in their order, quotes undoubled and the capped segments of its chain as a token
+# the statements an attach logged in their order, quotes undoubled and the capped segments of its chain as a token,
+# without the look up of the snapshot that a commit is based on, which only Quack needs in the first attempt
 statement ok
 CREATE MACRO attach_statements(attach, fork) AS TABLE
 SELECT row_number() OVER (ORDER BY timestamp) AS position,
        regexp_replace(regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g'),
     '\(([a-z_]+\.)?"?_?[a-z_]*branch_id"? = 0 AND ([a-z_]+\.)?"?[a-z_]*snapshot[a-z_]*"? <= ' || fork || '\)',
     'CAPPED', 'g') AS query
-FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = attach AND NOT contains(query, 'SELECT snapshot_id, snapshot_time')
 
 # the statements of the commits of dev that are logged below, under the name the test gives each commit
 statement ok
@@ -77,7 +79,7 @@ SELECT commit_name, row_number() OVER (PARTITION BY commit_name ORDER BY place) 
 FROM (SELECT commit_name, trim(unnest(string_split(query, ';'))) AS statement,
              generate_subscripts(string_split(query, ';'), 1) AS place
       FROM logged WHERE commit_name LIKE name AND query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
-WHERE statement LIKE '%ducklake_%'
+WHERE statement LIKE '%ducklake_%' AND NOT contains(statement, ' FOR SHARE ')
 
 # the tag rows of a branch on a snapshot of another branch, its tag rows and ends dated at its fork, the ends of no row
 statement ok

@@ -1,5 +1,5 @@
 # name: test/sql/metadata/retried_commit_beside_lost_snapshot.test
-# description: A commit that runs again on a catalog without the snapshot it began at keeps nothing for others
+# description: A commit that runs again on a restored catalog leaves nothing that it loads to the other transactions
 # group: [metadata]
 
 require ducklake
@@ -59,6 +59,10 @@ INSERT INTO other.altered VALUES (2)
 
 statement ok
 INSERT INTO other.altered VALUES (3)
+
+# con1 cannot tell its snapshot from one that only expired, so it goes on
+statement ok
+CALL ducklake_expire_snapshots('other', older_than => now())
 
 # the attach forgets what it keeps
 statement ok

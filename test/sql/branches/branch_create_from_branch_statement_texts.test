@@ -64,10 +64,12 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT 
 ----
 1	[[ducklake_snapshot, ducklake_branch, ducklake_snapshot_changes]]	false	true
 
-# the logged statements in their order
+# the logged statements in their order, without the reads of the commit of a fork and the checks behind a Postgres batch
 statement ok
 CREATE MACRO logged_statements() AS TABLE
-SELECT row_number() OVER (ORDER BY timestamp) AS position, query FROM duckdb_logs_parsed('DuckLakeMetadata')
+SELECT row_number() OVER (ORDER BY timestamp) AS position,
+    regexp_replace(query, 'SELECT [^;]* (FOR SHARE|snapshot_time =) [^;]*;', '', 'g') AS query
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE NOT contains(query, 'SELECT snapshot_time FROM')
 
 statement ok
 CREATE TEMP TABLE without_argument AS FROM logged_statements()
@@ -140,7 +142,7 @@ true	0
 # the commit batch as it was logged, quotes undoubled and white space folded
 statement ok
 CREATE MACRO commit_batch() AS (SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g')
-    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_branch\b'))
+    FROM logged_statements() WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_branch\b'))
 
 # the last statement of the batch that names a table
 statement ok

@@ -25,7 +25,7 @@ COPY (SELECT 2 AS i, 20 AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_2.parquet'
 statement ok
 ATTACH ':memory:' AS backup
 
-foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats ducklake_column_mapping ducklake_name_mapping
+foreach table ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats ducklake_column_mapping ducklake_name_mapping
 
 statement ok
 CREATE TABLE backup.{table} AS FROM meta.{table}
@@ -47,7 +47,11 @@ FROM dl.t
 ----
 1	10
 
-foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats ducklake_column_mapping ducklake_name_mapping
+# the snapshots that stay keep their rows, as behind a restore from a physical backup
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 2
+
+foreach table ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats ducklake_column_mapping ducklake_name_mapping
 
 statement ok
 DELETE FROM meta.{table}

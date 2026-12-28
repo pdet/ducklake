@@ -47,6 +47,7 @@ SELECT row_number() OVER (ORDER BY position, place) AS position, statement
 FROM (SELECT position, trim(unnest(string_split(query, ';'))) AS statement,
              generate_subscripts(string_split(query, ';'), 1) AS place
       FROM attach_statements(attach, fork) WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
+WHERE NOT contains(statement, ' FOR SHARE ')
 
 # the commit of an insert
 include test/template/branch_lake_state.test_template

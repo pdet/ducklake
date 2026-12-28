@@ -105,6 +105,8 @@ private:
 
 	DuckLakeNameMapSet new_name_maps;
 	unique_ptr<DuckLakeTransactionState> state;
+	//! When the client's snapshot was committed, empty where the client does not say it
+	string transaction_snapshot_time;
 	DuckLakeSnapshot transaction_snapshot;
 	TransactionChangeInformation transaction_changes;
 	map<pair<TableIndex, FieldIndex>, LogicalType> column_types;

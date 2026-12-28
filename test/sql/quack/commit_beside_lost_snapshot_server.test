@@ -1,0 +1,146 @@
+# name: test/sql/quack/commit_beside_lost_snapshot_server.test
+# description: The commits of a client fail on a server whose catalog lost the snapshot that the client read
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+test-env DATA_PATH {TEST_DIR}
+
+foreach attach dl other
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {attach} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+# the catalog keeps the snapshot that this one reads
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.u VALUES (3)
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_other', '
+CREATE TEMPORARY TABLE kept_snapshot AS FROM ducklake_snapshot;
+CREATE TEMPORARY TABLE kept_snapshot_changes AS FROM ducklake_snapshot_changes;
+CREATE TEMPORARY TABLE kept_id_counter AS FROM ducklake_id_counter;
+CREATE TEMPORARY TABLE kept_table_stats AS FROM ducklake_table_stats;
+CREATE TEMPORARY TABLE kept_table_column_stats AS FROM ducklake_table_column_stats;
+CREATE TEMPORARY TABLE kept_data_file AS FROM ducklake_data_file;
+CREATE TEMPORARY TABLE kept_file_visibility AS FROM ducklake_file_visibility;
+CREATE TEMPORARY TABLE kept_file_column_stats AS FROM ducklake_file_column_stats;
+')
+
+# the catalog loses this commit, which the transactions of the client read
+statement ok
+INSERT INTO other.t VALUES (10)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO dl.u VALUES (4)
+
+statement ok con3
+BEGIN
+
+statement ok con3
+DELETE FROM dl.t WHERE i = 10
+
+# the client runs the commit of this one itself
+statement ok con4
+BEGIN
+
+statement ok con4
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_other', '
+BEGIN TRANSACTION;
+DELETE FROM ducklake_snapshot; INSERT INTO ducklake_snapshot FROM kept_snapshot;
+DELETE FROM ducklake_snapshot_changes; INSERT INTO ducklake_snapshot_changes FROM kept_snapshot_changes;
+DELETE FROM ducklake_id_counter; INSERT INTO ducklake_id_counter FROM kept_id_counter;
+DELETE FROM ducklake_table_stats; INSERT INTO ducklake_table_stats FROM kept_table_stats;
+DELETE FROM ducklake_table_column_stats; INSERT INTO ducklake_table_column_stats FROM kept_table_column_stats;
+DELETE FROM ducklake_data_file; INSERT INTO ducklake_data_file FROM kept_data_file;
+DELETE FROM ducklake_file_visibility; INSERT INTO ducklake_file_visibility FROM kept_file_visibility;
+DELETE FROM ducklake_file_column_stats; INSERT INTO ducklake_file_column_stats FROM kept_file_column_stats;
+COMMIT;
+')
+
+# another client goes on, its commit takes the snapshot and the file of the lost one
+statement ok
+INSERT INTO other.t VALUES (20)
+
+statement error con2
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 3 - but the catalog was restored since the transaction began
+
+statement error con3
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 3 - but the catalog was restored since the transaction began
+
+statement error con4
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 3 - but the catalog was restored since the transaction began
+
+statement ok con1
+COMMIT
+
+query I
+FROM dl.t ORDER BY i
+----
+1
+20
+
+query I
+FROM dl.u
+----
+3
+
+# a branch can hold a commit of the same number, the server asks for the one of main
+statement ok
+CALL ducklake_create_branch('other', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (BRANCH 'dev')
+
+loop i 30 32
+
+statement ok
+INSERT INTO dev.u VALUES ({i})
+
+endloop
+
+statement ok
+INSERT INTO other.u VALUES (5)
+
+query I
+SELECT count(DISTINCT newest)
+FROM (SELECT max(snapshot_id) AS newest FROM __ducklake_metadata_other.ducklake_snapshot GROUP BY branch_id)
+----
+1
+
+statement ok
+INSERT INTO dl.u VALUES (6)
+
+query I
+FROM dl.u ORDER BY i
+----
+3
+5
+6

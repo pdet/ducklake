@@ -1,0 +1,22 @@
+# name: test/sql/metadata/sqlite_wal_commit_beside_lost_snapshot.test
+# description: On a SQLite catalog in WAL mode a transaction does not commit on a catalog that lost the snapshot it read
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, META_JOURNAL_MODE 'wal')
+
+include test/template/commit_beside_lost_snapshot.test_template

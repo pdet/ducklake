@@ -1,0 +1,358 @@
+# name: test/sql/concurrent/commit_beside_restore_postgres.test
+# description: A transaction does not commit on a Postgres catalog that was restored under it, also from a backup with its snapshot
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+# at READ COMMITTED each statement of the commit reads the restored rows
+foreach committed false true
+
+foreach name restored_commit restored_commit_new restored_commit_damaged restored_commit_before restored_commit_after restored_commit_lost restored_commit_removed restored_commit_replaced restored_commit_branch restored_commit_main restored_commit_fork_40 restored_commit_fork_41 restored_commit_tools
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS {name} CASCADE')
+
+endloop
+
+onlyif committed=false
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'restored_commit', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+onlyif committed=true
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'restored_commit', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10,
+    META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA restored_commit_tools')
+
+# writes the same rows again
+statement ok
+CALL postgres_execute('pg', 'CREATE PROCEDURE restored_commit_tools.write_again()
+LANGUAGE plpgsql AS $p$
+DECLARE
+    name TEXT;
+BEGIN
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''restored_commit'' LOOP
+        EXECUTE format(''WITH removed AS (DELETE FROM restored_commit.%I RETURNING *)
+            INSERT INTO restored_commit.%I SELECT * FROM removed'', name, name);
+    END LOOP;
+END $p$')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (10)
+
+# the restored schema holds the snapshot of the transaction, in a row that another transaction wrote
+statement ok
+CALL postgres_execute('pg', 'DO $s$
+DECLARE
+    name TEXT;
+BEGIN
+    CREATE SCHEMA restored_commit_new;
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''restored_commit'' LOOP
+        EXECUTE format(''CREATE TABLE restored_commit_new.%I (LIKE restored_commit.%I INCLUDING ALL)'', name, name);
+        EXECUTE format(''INSERT INTO restored_commit_new.%I TABLE restored_commit.%I'', name, name);
+    END LOOP;
+    ALTER SCHEMA restored_commit RENAME TO restored_commit_damaged;
+    ALTER SCHEMA restored_commit_new RENAME TO restored_commit;
+END $s$')
+
+# this read notices the restore
+query I
+FROM dl.t
+----
+1
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 1 - but the catalog was restored since the transaction began
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (20)
+
+# nothing notices this restore before the commit
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.write_again()')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 1 - but the catalog was restored since the transaction began
+
+statement ok
+CALL postgres_execute('pg', 'CREATE PROCEDURE restored_commit_tools.keep(target TEXT)
+LANGUAGE plpgsql AS $p$
+DECLARE
+    name TEXT;
+BEGIN
+    EXECUTE format(''CREATE SCHEMA %I'', target);
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''restored_commit'' LOOP
+        EXECUTE format(''CREATE TABLE %I.%I AS TABLE restored_commit.%I'', target, name, name);
+    END LOOP;
+END $p$')
+
+# changes only the rows that differ from the kept state
+statement ok
+CALL postgres_execute('pg', 'CREATE PROCEDURE restored_commit_tools.put_back(source TEXT)
+LANGUAGE plpgsql AS $p$
+DECLARE
+    name TEXT;
+BEGIN
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = source LOOP
+        EXECUTE format(''DELETE FROM restored_commit.%I r WHERE r::TEXT NOT IN (SELECT k::TEXT FROM %I.%I k)'',
+            name, source, name);
+        EXECUTE format(''INSERT INTO restored_commit.%I SELECT * FROM %I.%I k
+            WHERE k::TEXT NOT IN (SELECT r::TEXT FROM restored_commit.%I r)'', name, source, name, name);
+    END LOOP;
+END $p$')
+
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.keep(''restored_commit_before'')')
+
+statement ok
+INSERT INTO dl.t VALUES (1000)
+
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.keep(''restored_commit_after'')')
+
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.put_back(''restored_commit_before'')')
+
+# the lost commit has the snapshot and the row id of the commit that is put back below
+statement ok
+INSERT INTO dl.t VALUES (10)
+
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.keep(''restored_commit_lost'')')
+
+foreach change delete option both
+
+# con1 begins behind the notice of the state that the pass before put back
+query I
+SELECT count(*) FROM dl.t
+----
+2
+
+statement ok con1
+BEGIN
+
+# this commit takes no id, so it meets none of the rows that the restore changes
+skipif change=option
+statement ok con1
+DELETE FROM dl.t WHERE i = 10
+
+skipif change=delete
+statement ok con1
+CALL dl.set_option('parquet_row_group_size', 1000, table_name => 't')
+
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.put_back(''restored_commit_after'')')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 2 - but the catalog was restored since the transaction began
+
+skipif change=both
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.put_back(''restored_commit_lost'')')
+
+endloop
+
+query I
+SELECT count(*) FROM ducklake_options('dl') WHERE option_name = 'parquet_row_group_size'
+----
+0
+
+query I
+FROM dl.t ORDER BY i
+----
+1
+1000
+
+# the commit of a tag reads the newest head, here the one of another commit
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_tag('dl', 'held')
+
+statement ok
+INSERT INTO dl.t VALUES (30)
+
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.write_again()')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 2 - but the catalog was restored since the transaction began
+
+# a restore can also keep the head of main and take the snapshot that a new branch continues from
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_SCHEMA 'restored_commit', METADATA_CATALOG 'meta_dev',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.keep(''restored_commit_removed'')')
+
+foreach i 20 21
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.keep(''restored_commit_replaced'')')
+
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.put_back(''restored_commit_removed'')')
+
+foreach i 10 11
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.keep(''restored_commit_branch'')')
+
+foreach snapshot removed replaced
+
+foreach call create reset
+
+statement ok con1
+BEGIN
+
+onlyif call=create
+statement ok con1
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev', version => 4)
+
+onlyif call=reset
+statement ok con1
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.put_back(''restored_commit_{snapshot}'')')
+
+onlyif snapshot=removed
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to (create branch kid at|reset branch dev to) snapshot 4 - but another transaction has expired the snapshot.*
+
+onlyif snapshot=replaced
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to (create branch kid at|reset branch dev to) snapshot 4 - but the catalog was restored since the transaction began.*
+
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.put_back(''restored_commit_branch'')')
+
+endloop
+
+endloop
+
+# a branch without a commit of its own reads the snapshot of main that it continues from
+statement ok
+DETACH dev
+
+foreach i 40 41
+
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.put_back(''restored_commit_after'')')
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+onlyif i=41
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.keep(''restored_commit_main'')')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.keep(''restored_commit_fork_{i}'')')
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_SCHEMA 'restored_commit', METADATA_CATALOG 'meta_dev',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# one state lacks the branch, the other one holds it on top of another commit
+foreach state main fork_40
+
+query I
+FROM dev.t ORDER BY i
+----
+1
+41
+1000
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (50)
+
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.put_back(''restored_commit_{state}'')')
+
+onlyif state=main
+statement error con1
+COMMIT
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+onlyif state=fork_40
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 3 - but the catalog was restored since the transaction began
+
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.put_back(''restored_commit_fork_41'')')
+
+endloop
+
+foreach name dev dl
+
+statement ok
+DETACH {name}
+
+endloop
+
+endloop
