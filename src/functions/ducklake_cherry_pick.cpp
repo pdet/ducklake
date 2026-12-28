@@ -924,7 +924,8 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 	};
 	auto from_count = count_names(from, to);
 	auto to_count = count_names(to, from);
-	if (from_count != to_count) {
+	// a pick takes the first rename of a column, which adds a name to the version behind it
+	if (from_count > to_count || (commit.revert && from_count < to_count)) {
 		return refuse("altered a column with several names", ", ALTER TABLE does");
 	}
 	return alters;
