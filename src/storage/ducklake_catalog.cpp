@@ -2043,9 +2043,20 @@ void DuckLakeCatalog::ForgetLoadedCatalog(idx_t new_generation) {
 		schema_version_row_snapshots.clear();
 		table_schema_versions.clear();
 	}
+	{
+		lock_guard<mutex> guard(commit_lock);
+		schema_version_floor = optional_idx();
+	}
 	lock_guard<mutex> guard(columns_with_values_lock);
 	columns_with_values_snapshot = optional_idx();
 	columns_with_values.clear();
+}
+
+void DuckLakeCatalog::SetSchemaVersionFloor(const DuckLakeTransaction &transaction, idx_t schema_version) {
+	lock_guard<mutex> guard(commit_lock);
+	if (ReadsKeptCatalog(transaction)) {
+		schema_version_floor = schema_version;
+	}
 }
 
 void DuckLakeCatalog::EvictCacheEntries() {

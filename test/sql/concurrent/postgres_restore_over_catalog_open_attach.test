@@ -1,0 +1,66 @@
+# name: test/sql/concurrent/postgres_restore_over_catalog_open_attach.test
+# description: an attach that stays open during a restore over a PostgreSQL catalog removes what its lost commits left
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/postgres_restore_over_catalog.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS restored_open, restored_open_backup CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA restored_open_backup')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'restored_open')
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(100)
+
+statement ok
+CREATE TABLE lake.other (i INTEGER)
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_open'', ''restored_open_backup'')')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_SCHEMA 'restored_open', METADATA_CATALOG 'other_meta')
+
+# the restore takes back a commit of another attach that lake has read, the last commit of lake is in the backup
+statement ok
+DELETE FROM other.t WHERE i < 5
+
+query I
+SELECT count(DISTINCT i) FROM lake.t
+----
+95
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_open_backup'', ''restored_open'')')
+
+loop i 0 3
+
+statement ok
+INSERT INTO lake.other VALUES ({i})
+
+query I
+SELECT count(DISTINCT i) FROM lake.t
+----
+100
+
+endloop

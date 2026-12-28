@@ -207,6 +207,8 @@
         "test/sql/branches/postgres_branch_reset_read_committed.test",
         "test/sql/branches/postgres_branch_restore_over_catalog.test",
         "test/sql/concurrent/postgres_restore_over_catalog_commits.test",
+        "test/sql/concurrent/postgres_restore_over_catalog_open_attach.test",
+        "test/sql/concurrent/postgres_restore_over_catalog_unread_loss.test",
         "test/sql/metadata/postgres_restore_over_catalog.test",
         "test/sql/rest/rest_commit_restored_catalog_postgres.test",
         "test/sql/retry/postgres_restore_over_catalog_retry.test",

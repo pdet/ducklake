@@ -529,10 +529,8 @@ public:
 		lock_guard<mutex> guard(commit_lock);
 		return schema_version_floor;
 	}
-	void SetSchemaVersionFloor(idx_t schema_version) {
-		lock_guard<mutex> guard(commit_lock);
-		schema_version_floor = schema_version;
-	}
+	//! A commit on a catalog that this DuckLake forgot since tells nothing about the one it keeps
+	void SetSchemaVersionFloor(const DuckLakeTransaction &transaction, idx_t schema_version);
 
 	//! Connects to the REST server that serves the metadata, for REST catalogs
 	void ConnectREST();

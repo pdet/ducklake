@@ -2169,7 +2169,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		committed_snapshot.snapshot_id = snapshot_id;
 		committed_snapshot.next_catalog_id = next_catalog_id;
 		committed_snapshot.next_file_id = next_file_id;
-		ducklake_catalog.SetSchemaVersionFloor(schema_version_floor);
+		ducklake_catalog.SetSchemaVersionFloor(*this, schema_version_floor);
 		ducklake_catalog.AdvanceColumnsWithValues(snapshot_id);
 	};
 	context.set_entry_oids = [&](const ducklake_entry_oids_t &oids) {
@@ -3427,6 +3427,10 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 		if (retries_commit && generation != catalog_generation) {
 			// what the changes were made on can be forgotten by now, so nobody shares what the commit loads
 			generation = ducklake_catalog.EndStateRead();
+		}
+		if (generation != catalog_generation) {
+			// the floor at the start was that of a catalog that is forgotten since
+			known_schema_version_floor = optional_idx();
 		}
 		catalog_generation = generation;
 	} else if (branch_checked_query != GetActiveQuery()) {

@@ -1,0 +1,78 @@
+# name: test/sql/concurrent/postgres_restore_over_catalog_unread_loss.test
+# description: an attach that stays open over a restore of a PostgreSQL catalog removes the rows of lost commits it never read
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/postgres_restore_over_catalog.test_template
+
+foreach writer other lake
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS restored_unread, restored_unread_backup CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA restored_unread_backup')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{writer}',
+    METADATA_SCHEMA 'restored_unread')
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(100)
+
+statement ok
+CREATE TABLE lake.other (i INTEGER)
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_unread'', ''restored_unread_backup'')')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_SCHEMA 'restored_unread', METADATA_CATALOG 'other_meta')
+
+# the restore takes back a commit that lake never read, of another attach or its own
+statement ok
+DELETE FROM {writer}.t WHERE i < 5
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_unread_backup'', ''restored_unread'')')
+
+# a read can notice the restore ahead of the first commit
+onlyif writer=other
+query I
+SELECT count(DISTINCT i) FROM lake.t
+----
+100
+
+loop i 0 3
+
+statement ok
+INSERT INTO lake.other VALUES ({i})
+
+query I
+SELECT count(DISTINCT i) FROM lake.t
+----
+100
+
+endloop
+
+statement ok
+DETACH other
+
+statement ok
+DETACH lake
+
+endloop
