@@ -1,0 +1,141 @@
+# name: test/sql/migration/postgres_restored_version_two_migrations.test
+# description: a migration after restoring an older version waits for the one of another client and keeps its tables
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/postgres_wait_for.test_template
+
+include test/template/postgres_restore_over_catalog.test_template
+
+foreach schema two_migrations two_migrations_backup two_migrations_other
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS {schema} CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA {schema}')
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE two_migrations.other_begins')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'two_migrations', DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(100)
+
+statement ok
+DETACH lake
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''two_migrations'', ''two_migrations_backup'')')
+
+# the migration that the restore takes back, and that of the other client with the branch it creates behind it
+foreach branch lost other
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''two_migrations_backup'', ''two_migrations'')')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'two_migrations', AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CALL ducklake_create_branch('lake', '{branch}')
+
+statement ok
+DETACH lake
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''two_migrations'', ''two_migrations_other'')')
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''two_migrations_backup'', ''two_migrations'')')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the other client holds the version of the catalog, and migrates once the attach that saw the lost tables waits for it
+concurrentloop i 0 2
+
+onlyif i=0
+statement ok
+BEGIN
+
+onlyif i=0
+statement ok
+CALL postgres_execute('pg', 'UPDATE two_migrations.ducklake_metadata SET value = value WHERE key = ''version''')
+
+onlyif i=0
+statement ok
+CALL postgres_execute('meta', 'SELECT nextval(''two_migrations.other_begins'')', use_transaction = false)
+
+onlyif i=1
+statement ok
+FROM postgres_query('meta', 'SELECT wait_for(''two_migrations.other_begins WHERE is_called'')', use_transaction = false)
+
+onlyif i=1
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'two_migrations', AUTOMATIC_MIGRATION TRUE)
+
+onlyif i=0
+statement ok
+FROM postgres_query('meta', 'SELECT wait_for(''pg_locks WHERE NOT granted
+    AND relation = ''''two_migrations.ducklake_metadata''''::regclass'')', use_transaction = false)
+
+onlyif i=0
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''two_migrations_other'', ''two_migrations'')')
+
+onlyif i=0
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# it drops nothing, the tables that it saw are gone and those of the same names belong to the other client
+query II
+SELECT count(*) FILTER (query LIKE '%LOCK TABLE%'), count(*) FILTER (query LIKE '%DROP TABLE%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+query I
+SELECT list(branch_name ORDER BY branch_name) FROM ducklake_branches('lake')
+----
+[main, other]
+
+query I
+SELECT count(*) FROM lake.t
+----
+100
+
+statement ok
+DETACH lake
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA two_migrations, two_migrations_backup, two_migrations_other CASCADE')

@@ -644,6 +644,85 @@ ORDER BY lost.relname ASC)",
 	return schema_version_floor;
 }
 
+void PostgresMetadataManager::RemoveLostMigration(DuckLakeVersion catalog_version) {
+	auto layout_version = catalog_version;
+	if (catalog_version == DuckLakeVersion::V0_3_DEV1 &&
+	    HasMetadataColumn("ducklake_file_column_statistics", "data_file_id") &&
+	    HasMetadataColumn("ducklake_file_column_stats", "data_file_id")) {
+		// DuckLake 0.2 wrote this version too, with the statistics of the files under their first name
+		layout_version = DuckLakeVersion::V0_2;
+	}
+	// tables of later versions come from a lost migration, or from one that has begun on this catalog
+	vector<string> names;
+	auto created_by = [&](DuckLakeVersion version, const vector<string> &tables) {
+		if (layout_version < version) {
+			names.insert(names.end(), tables.begin(), tables.end());
+		}
+	};
+	created_by(DuckLakeVersion::V0_2, {"ducklake_column_mapping", "ducklake_name_mapping"});
+	created_by(DuckLakeVersion::V0_3_DEV1, {"ducklake_schema_versions", "ducklake_file_column_stats"});
+	created_by(DuckLakeVersion::V0_4_DEV1,
+	           {"ducklake_macro", "ducklake_macro_impl", "ducklake_macro_parameters", "ducklake_sort_info",
+	            "ducklake_sort_expression", "ducklake_file_variant_stats"});
+	created_by(DuckLakeVersion::V1_1_DEV_1, {"ducklake_view_column_tag"});
+	created_by(DuckLakeVersion::V2_0_DEV1,
+	           {"ducklake_branch", "ducklake_snapshot_tag", "ducklake_snapshot_remap", "ducklake_id_counter",
+	            "ducklake_column_id_counter", "ducklake_file_visibility", "ducklake_delete_file_visibility",
+	            RowVisibilityTableName("inlined_data")});
+	for (auto &kind : RowVisibilityKinds()) {
+		created_by(DuckLakeVersion::V2_0_DEV1, {RowVisibilityTableName(kind.kind)});
+	}
+	if (names.empty()) {
+		return;
+	}
+	for (auto table :
+	     {"ducklake_schema", "ducklake_table", "ducklake_view", "ducklake_column", "ducklake_partition_info",
+	      "ducklake_tag", "ducklake_column_tag", "ducklake_data_file", "ducklake_delete_file"}) {
+		if (!HasMetadataColumn(table, "end_snapshot")) {
+			// a begun migration has dropped the column, the next one goes on from the tables it made
+			return;
+		}
+	}
+	auto drop_query = [&]() {
+		// once another client has migrated the catalog, these tables belong to it
+		auto &schema = transaction.GetCatalog().MetadataSchemaName();
+		auto remote_query = StringUtil::Format(R"(
+SELECT tablename
+FROM pg_catalog.pg_tables
+WHERE schemaname = %s AND tablename IN ('%s')
+  AND EXISTS (SELECT 1 FROM %s.ducklake_metadata WHERE key = 'version' AND value = %s)
+ORDER BY tablename ASC)",
+		                                       SQLString::ToString(schema.GetIdentifierName()),
+		                                       StringUtil::Join(names, "', '"), SQLQuotedIdentifier::ToString(schema),
+		                                       SQLString(DuckLakeVersionToString(catalog_version)));
+		auto tables = DuckLakeMetadataManager::Query(PostgresQuery(remote_query));
+		tables->ThrowIfError("Failed to list the tables that a restore of the DuckLake catalog left: ");
+		string drops;
+		for (auto &row : *tables) {
+			drops += StringUtil::Format("DROP TABLE {METADATA_CATALOG}.%s;", row.GetValue<Identifier>(0));
+		}
+		return drops;
+	};
+	if (!drop_query().empty()) {
+		// the release commits the attach, so a failed attempt before this one left its table definitions in the cache
+		ClearCache();
+		ResetProbedColumns();
+		transaction.ReleaseMetadataTransaction();
+		// another client that drops the same tables or migrates the catalog holds a lock that this one waits for
+		string lock = "LOCK TABLE {METADATA_CATALOG}.ducklake_metadata IN SHARE ROW EXCLUSIVE MODE;";
+		auto locked = Execute(DuckLakeSnapshot(), lock);
+		locked->ThrowIfError("Failed to lock the DuckLake catalog for its migration: ");
+		auto drops = drop_query();
+		if (drops.empty()) {
+			throw TransactionException("Another client migrates the DuckLake catalog");
+		}
+		auto dropped = Execute(DuckLakeSnapshot(), drops);
+		dropped->ThrowIfError("Failed to drop the tables that a restore of the DuckLake catalog left: ");
+	}
+	// a migration refuses a catalog with inlined deletions, the lost ones included
+	RemoveLostInlinedRows();
+}
+
 DuckLakeCommitOutcome PostgresMetadataManager::ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
                                                                  const vector<string> &created_files) {
 	string key = "snapshot_id";

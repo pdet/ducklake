@@ -336,6 +336,9 @@ public:
 	virtual idx_t RemoveLostInlinedRows() {
 		return 0;
 	}
+	//! Drops the tables that a restore of a catalog of this version left, a migration would take them for its own
+	virtual void RemoveLostMigration(DuckLakeVersion catalog_version) {
+	}
 	//! Whether a commit that was sent and failed is in the catalog, the unique names of its created files identify it
 	virtual DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
 	                                                const vector<string> &created_files) {

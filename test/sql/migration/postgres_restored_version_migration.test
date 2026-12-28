@@ -1,0 +1,221 @@
+# name: test/sql/migration/postgres_restored_version_migration.test
+# description: a migration after restoring an older version over the PostgreSQL catalog that was migrated since
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/postgres_restore_over_catalog.test_template
+
+include test/template/postgres_changed_tables.test_template
+
+foreach version 1.0 1.1
+
+foreach schema restored_version restored_version_backup restored_version_migrated
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS {schema} CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA {schema}')
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{version}',
+    METADATA_SCHEMA 'restored_version', DUCKLAKE_VERSION '{version}')
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(100)
+
+statement ok
+CREATE TABLE lake.gone AS SELECT range AS i FROM range(20)
+
+statement ok
+CREATE TABLE lake.other (i INTEGER)
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_version'', ''restored_version_backup'')')
+
+# a migration refuses a catalog with inlined deletions, the restore takes these back
+statement ok
+DELETE FROM lake.t WHERE i < 5
+
+statement ok
+DETACH lake
+
+# the second migration does what the first one did
+foreach migration first second
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_version_backup'', ''restored_version'')')
+
+# the second one ends behind its first batch, the next attach goes on with it
+onlyif migration=second
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE restored_version.ducklake_metadata ADD CONSTRAINT cut_short CHECK (value <> ''2.0-dev1'') NOT VALID')
+
+onlyif migration=second
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'restored_version', AUTOMATIC_MIGRATION TRUE)
+----
+cut_short
+
+onlyif migration=second
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE restored_version.ducklake_metadata DROP CONSTRAINT cut_short')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'restored_version', AUTOMATIC_MIGRATION TRUE)
+
+onlyif migration=first
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_version'', ''restored_version_migrated'')')
+
+query I
+FROM postgres_query('pg', 'SELECT changed_tables(''restored_version'', ''restored_version_migrated'')')
+----
+NULL
+
+query I
+SELECT count(*) FROM lake.t
+----
+100
+
+# none of what follows is in the backup
+statement ok
+DELETE FROM lake.t WHERE i < 5
+
+statement ok
+ALTER TABLE lake.other ADD COLUMN x INTEGER
+
+statement ok
+INSERT INTO lake.other VALUES (5, 5)
+
+statement ok
+DROP TABLE lake.gone
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_create_tag('lake', 'lost')
+
+statement ok
+DETACH lake
+
+endloop
+
+# the lake goes on at its old version, its next ids pass those that the lost migration kept
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_version_backup'', ''restored_version'')')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'restored_version', DUCKLAKE_VERSION '{version}')
+
+loop i 0 10
+
+statement ok
+CREATE TABLE lake.grown_{i} AS SELECT {i} AS i
+
+endloop
+
+statement ok
+DETACH lake
+
+# the migration refuses inlined rows in each of its attempts
+statement ok
+SET ducklake_max_retry_count = 1
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'restored_version', AUTOMATIC_MIGRATION TRUE)
+----
+holds rows and the migration to 2.0 converts no inlined rows
+
+statement ok
+RESET ducklake_max_retry_count
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'restored_version', DUCKLAKE_VERSION '{version}')
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+# this backup holds the tables of the lost migration too
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_version'', ''restored_version_backup'')')
+
+statement ok
+DELETE FROM lake.gone WHERE i < 5
+
+statement ok
+DETACH lake
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_version_backup'', ''restored_version'')')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'restored_version', AUTOMATIC_MIGRATION TRUE)
+
+query II
+SELECT (SELECT list(branch_name) FROM ducklake_branches('lake')), (SELECT count(*) FROM ducklake_tags('lake'))
+----
+[main]	0
+
+query III
+SELECT (SELECT count(*) FROM lake.t), (SELECT count(*) FROM lake.gone), (SELECT count(*) FROM lake.other)
+----
+100	20	0
+
+statement ok
+CREATE TABLE lake.next AS SELECT 42 AS i
+
+statement ok
+INSERT INTO lake.other VALUES (1)
+
+statement ok
+DELETE FROM lake.t WHERE i = 50
+
+statement ok
+DELETE FROM lake.gone WHERE i = 7
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'restored_version')
+
+query IIIII
+SELECT (SELECT count(*) FROM lake.t), (SELECT count(*) FROM lake.gone), (SELECT list(i) FROM lake.other),
+    (SELECT list(i) FROM lake.next), (SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake')
+----
+99	19	[1]	[42]	14
+
+loop i 0 10
+
+query I
+SELECT i = {i} FROM lake.grown_{i}
+----
+true
+
+endloop
+
+statement ok
+DETACH lake
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA restored_version, restored_version_backup, restored_version_migrated CASCADE')

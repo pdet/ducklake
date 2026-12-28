@@ -1,0 +1,114 @@
+# name: test/sql/migration/postgres_restored_old_catalog_migration.test
+# description: attaches that migrate at the same time after restoring the first versions over the migrated catalog
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+unzip data/old_ducklake/v01.db.gz {TEST_DIR}/restored_v01.db
+
+unzip data/old_ducklake/v02.db.gz {TEST_DIR}/restored_v02.db
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/postgres_restore_over_catalog.test_template
+
+include test/template/postgres_changed_tables.test_template
+
+# DuckLake 0.2 gave its catalogs the version 0.3-dev1
+foreach version v01 v02
+
+foreach schema restored_old restored_old_backup restored_old_migrated
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS {schema} CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA {schema}')
+
+endloop
+
+statement ok
+ATTACH '{TEST_DIR}/restored_{version}.db' AS old_metadata (READ_ONLY)
+
+foreach table column column_tag data_file delete_file file_column_statistics file_partition_value files_scheduled_for_deletion inlined_data_tables metadata partition_column partition_info schema snapshot snapshot_changes table table_column_stats table_stats tag view
+
+statement ok
+CREATE TABLE pg.restored_old_backup.ducklake_{table} AS FROM old_metadata.ducklake_{table}
+
+endloop
+
+foreach table column_mapping name_mapping
+
+onlyif version=v02
+statement ok
+CREATE TABLE pg.restored_old_backup.ducklake_{table} AS FROM old_metadata.ducklake_{table}
+
+endloop
+
+statement ok
+DETACH old_metadata
+
+# the second restore takes back the first migration and what followed it
+foreach restore first second
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_old_backup'', ''restored_old'')')
+
+concurrentloop i 0 2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_{i} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{version}',
+    METADATA_SCHEMA 'restored_old', METADATA_CATALOG 'meta_{i}', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+endloop
+
+onlyif restore=first
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_old'', ''restored_old_migrated'')')
+
+query I
+FROM postgres_query('pg', 'SELECT changed_tables(''restored_old'', ''restored_old_migrated'')')
+----
+NULL
+
+statement ok
+INSERT INTO dl_1.test VALUES (42)
+
+statement ok
+CREATE MACRO dl_1.lost(a) AS a + 1
+
+statement ok
+CALL ducklake_create_branch('dl_1', 'dev')
+
+statement ok
+CALL ducklake_create_tag('dl_1', 'lost')
+
+query I
+SELECT list(i) FROM dl_0.test
+----
+[42]
+
+foreach i 0 1
+
+statement ok
+DETACH dl_{i}
+
+endloop
+
+endloop
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA restored_old, restored_old_backup, restored_old_migrated CASCADE')

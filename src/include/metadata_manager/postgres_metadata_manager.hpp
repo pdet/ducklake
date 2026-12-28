@@ -53,6 +53,7 @@ public:
 	DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
 	                                        const vector<string> &created_files) override;
 	idx_t RemoveLostInlinedRows() override;
+	void RemoveLostMigration(DuckLakeVersion catalog_version) override;
 	bool ProbeMetadataColumns() override;
 	string ConfigOptionLockSql() const override;
 	string RowCompanionRenameSql(const string &kind) const override;

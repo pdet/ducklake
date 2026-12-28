@@ -1,0 +1,23 @@
+# changed_tables(a, b) names the tables whose rows differ between two schemas, a missing table counts as an empty one
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION changed_tables(a TEXT, b TEXT) RETURNS TEXT LANGUAGE plpgsql AS $f$
+DECLARE
+    item TEXT;
+    queries TEXT[];
+    differs BOOLEAN;
+    changed TEXT[];
+BEGIN
+    FOR item, queries IN SELECT tablename, array_agg(format(''SELECT t::TEXT FROM %I.%I t'', schemaname, tablename))
+            FROM pg_tables WHERE schemaname IN (a, b) GROUP BY tablename ORDER BY tablename LOOP
+        IF cardinality(queries) = 1 THEN
+            EXECUTE format(''SELECT EXISTS (%s)'', queries[1]) INTO differs;
+        ELSE
+            EXECUTE format(''SELECT EXISTS ((%1$s EXCEPT ALL %2$s) UNION ALL (%2$s EXCEPT ALL %1$s))'', queries[1],
+                queries[2]) INTO differs;
+        END IF;
+        IF differs THEN
+            changed := changed || item;
+        END IF;
+    END LOOP;
+    RETURN array_to_string(changed, '', '');
+END $f$')
