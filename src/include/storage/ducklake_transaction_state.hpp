@@ -106,6 +106,10 @@ struct DuckLakeCommitContext {
 	std::function<bool()> lock_snapshots = []() {
 		return false;
 	};
+	//! Removes the inlined rows that a restore of the catalog left, returns the schema version floor.
+	std::function<idx_t()> remove_lost_inlined_rows = []() {
+		return 0;
+	};
 	//! Writes again what the transaction wrote to the metadata before its commit, in a retried attempt.
 	std::function<void()> rewrite_before_retry = []() {
 	};

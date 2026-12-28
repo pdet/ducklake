@@ -5206,6 +5206,10 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				locks_snapshots = context.lock_snapshots();
 			}
 			context.verify_branch_writes();
+			// of two commits that remove the same rows one is retried
+			can_retry = true;
+			auto schema_version_floor = context.remove_lost_inlined_rows();
+			can_retry = false;
 			if (i > 0 || files_owned_by_client || attempt_changes.HasRefChanges() || !picked_commits.empty()) {
 				// a retry, a commit of catalog-wide names, a pick or one from a client's older snapshot checks first
 				commit_stats_snapshot = CheckForConflicts(attempt_changes, context);
@@ -5229,8 +5233,8 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			commit_snapshot.snapshot_id++;
 			commit_snapshot.branch_id = context.commit_chain.BranchId();
 			if (SchemaChangesMade()) {
-				// we changed the schema - need to get a new schema version
-				commit_snapshot.schema_version++;
+				// the new version names new inlined tables, which take no name of a table that a restore left
+				commit_snapshot.schema_version = MaxValue(commit_snapshot.schema_version + 1, schema_version_floor);
 			}
 			// a counter another commit moved is a conflict of the alter, which no retry resolves
 			CheckColumnCounters(context);

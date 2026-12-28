@@ -898,6 +898,7 @@ const LocalTableChanges &DuckLakeTransaction::GetLocalChanges() const {
 }
 
 void DuckLakeTransaction::Start() {
+	known_schema_version_floor = ducklake_catalog.SchemaVersionFloor();
 }
 
 void DuckLakeTransaction::UndoConfigOptions() {
@@ -1820,6 +1821,12 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.get_snapshot = [&]() {
 		return GetSnapshot();
 	};
+	idx_t schema_version_floor = 0;
+	context.remove_lost_inlined_rows = [&]() {
+		schema_version_floor = known_schema_version_floor.IsValid() ? known_schema_version_floor.GetIndex()
+		                                                            : metadata_manager->RemoveLostInlinedRows();
+		return schema_version_floor;
+	};
 	vector<DuckLakeSnapshotInfo> committed_expiry;
 	bool expired_by_statements = false;
 	bool snapshot_lock_failed = false;
@@ -1987,6 +1994,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		}
 	};
 	context.prepare_retry = [&]() {
+		// a restore of the catalog can come between two attempts
+		known_schema_version_floor = optional_idx();
 		option_lock_failed = false;
 		inlined_inserts.clear();
 		metadata_manager->ClearInlinedTableCaches();
@@ -2029,8 +2038,16 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.write_inlined_data = [&](DuckLakeSnapshot &snapshot, const vector<DuckLakeInlinedDataInfo> &new_data,
 	                                 const vector<DuckLakeTableInfo> &new_tables,
 	                                 const vector<DuckLakeTableInfo> &new_inlined_data_tables_result) {
-		return metadata_manager->WriteNewInlinedData(client_context, snapshot, new_data, new_tables,
-		                                             new_inlined_data_tables_result, inlined_inserts);
+		// a table that gets its first inlined rows raises the version by one
+		auto schema_version = snapshot.schema_version;
+		auto raised_from = MaxValue(schema_version + 1, schema_version_floor) - 1;
+		snapshot.schema_version = raised_from;
+		auto batch_query = metadata_manager->WriteNewInlinedData(client_context, snapshot, new_data, new_tables,
+		                                                         new_inlined_data_tables_result, inlined_inserts);
+		if (snapshot.schema_version == raised_from) {
+			snapshot.schema_version = schema_version;
+		}
+		return batch_query;
 	};
 	// a commit reads the stats of the tables it changes in one query, not of the whole lake
 	auto commit_tables = transaction_changes.GetChangedTables();
@@ -2129,6 +2146,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		committed_snapshot.snapshot_id = snapshot_id;
 		committed_snapshot.next_catalog_id = next_catalog_id;
 		committed_snapshot.next_file_id = next_file_id;
+		ducklake_catalog.SetSchemaVersionFloor(schema_version_floor);
 		ducklake_catalog.AdvanceColumnsWithValues(snapshot_id);
 	};
 	context.set_entry_oids = [&](const ducklake_entry_oids_t &oids) {

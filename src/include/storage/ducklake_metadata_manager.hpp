@@ -331,6 +331,11 @@ public:
 	}
 	//! Whether the catalog rejected the commit with the error: it rolled back, so the commit is not in it
 	bool IsCatalogRejection(const string &message) const;
+	//! Removes the rows that its backup does not hold from the inlined tables that a restore of the catalog left
+	//! Returns the first schema version above those in the names of these tables
+	virtual idx_t RemoveLostInlinedRows() {
+		return 0;
+	}
 	//! Whether a commit that was sent and failed is in the catalog, the unique names of its created files identify it
 	virtual DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
 	                                                const vector<string> &created_files) {

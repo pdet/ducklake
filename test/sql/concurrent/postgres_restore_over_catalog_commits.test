@@ -1,0 +1,166 @@
+# name: test/sql/concurrent/postgres_restore_over_catalog_commits.test
+# description: the first commits of two attaches meet behind a restore over a PostgreSQL catalog
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/postgres_restore_over_catalog.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS restored_commits, restored_commits_backup CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA restored_commits_backup')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'restored_commits')
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(100)
+
+statement ok
+CREATE TABLE lake.other (i INTEGER)
+
+# the first inlined rows of d create its inlined table
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS plain (METADATA_SCHEMA 'restored_commits', METADATA_CATALOG 'plain_meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE plain.d (v DOUBLE)
+
+statement ok
+DETACH plain
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_commits'', ''restored_commits_backup'')')
+
+statement ok
+DELETE FROM lake.t WHERE i < 5
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.d ADD COLUMN lost INTEGER
+
+statement ok
+ALTER TABLE lake.d DROP COLUMN v
+
+statement ok
+ALTER TABLE lake.d RENAME COLUMN lost TO v
+
+statement ok
+COMMIT
+
+statement ok
+DROP TABLE lake.other
+
+# this attach stays open over the restore, it only read
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS second (METADATA_SCHEMA 'restored_commits', METADATA_CATALOG 'second_meta')
+
+query II
+SELECT count(DISTINCT i), (SELECT count(*) FROM duckdb_tables() WHERE database_name = 'second') FROM second.t
+----
+95	2
+
+statement ok
+DETACH lake
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_commits_backup'', ''restored_commits'')')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'restored_commits')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM lake.t WHERE i = 50
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO second.other VALUES (1)
+
+statement ok con1
+COMMIT
+
+# both commits remove the deletion that the restore undid, so the second one is sent again
+statement ok con2
+COMMIT
+
+# commits of rows alone keep the schema version
+foreach reader lake second
+
+query III
+SELECT count(DISTINCT i), min(i), (SELECT list(i) FROM {reader}.other) FROM {reader}.t
+----
+99	0	[1]
+
+endloop
+
+statement ok
+DETACH second
+
+# the version that the first inlined rows of d raise names no table that the restore left
+statement ok
+INSERT INTO lake.d VALUES (2.5)
+
+query I
+SELECT v FROM lake.d
+----
+2.5
+
+# the second commit of an attach does not look for tables that a restore left, the first removes rows only where it finds one
+foreach schema,removals restored_commits,1 restored_commits_backup,0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fresh (METADATA_SCHEMA '{schema}', METADATA_CATALOG 'fresh_meta')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+loop commit 0 2
+
+statement ok
+INSERT INTO fresh.other VALUES (2)
+
+query II
+SELECT count(*) FILTER (query LIKE '%pg_catalog.pg_class lost%'),
+    count(*) FILTER (query LIKE '%DELETE FROM%WHERE NOT EXISTS%') = {removals}
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	true
+
+endloop
+
+query I
+SELECT count(DISTINCT i) = 99 + (1 - {removals}) FROM fresh.t
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DETACH fresh
+
+endloop

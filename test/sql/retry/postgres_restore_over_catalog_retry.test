@@ -1,0 +1,70 @@
+# name: test/sql/retry/postgres_restore_over_catalog_retry.test
+# description: a commit that is sent again looks for what a restore over a PostgreSQL catalog left
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/postgres_restore_over_catalog.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS restored_retry, restored_retry_backup CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA restored_retry_backup')
+
+# this attach commits before the restore and stays open
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'restored_retry')
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(100)
+
+statement ok
+CREATE TABLE lake.other (i INTEGER)
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_retry'', ''restored_retry_backup'')')
+
+statement ok
+DELETE FROM lake.t WHERE i < 5
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_retry_backup'', ''restored_retry'')')
+
+# the first attempt of the next commit meets a conflict
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE restored_retry.attempts;
+CREATE FUNCTION restored_retry.fail_once() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    IF nextval(''restored_retry.attempts'') = 1 THEN
+        RAISE EXCEPTION ''conflict'';
+    END IF;
+    RETURN NEW;
+END $f$;
+CREATE TRIGGER fail_once BEFORE INSERT ON restored_retry.ducklake_snapshot
+    FOR EACH ROW EXECUTE FUNCTION restored_retry.fail_once()', prepare = false)
+
+statement ok
+INSERT INTO lake.other VALUES (1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fresh (METADATA_SCHEMA 'restored_retry', METADATA_CATALOG 'fresh_meta')
+
+query II
+SELECT (SELECT count(*) FROM fresh.t), (SELECT count(*) FROM fresh.other)
+----
+100	1

@@ -1,0 +1,15 @@
+# put_tables(source, target) creates the tables of a schema anew in another one in the order of their names, as
+# pg_restore --clean does, a table that only the other schema has stays
+statement ok
+CALL postgres_execute('pg', 'CREATE PROCEDURE put_tables(source TEXT, target TEXT) LANGUAGE plpgsql AS $p$
+DECLARE
+    item TEXT;
+BEGIN
+    FOR item IN SELECT tablename FROM pg_tables WHERE schemaname = source LOOP
+        EXECUTE format(''DROP TABLE IF EXISTS %I.%I'', target, item);
+    END LOOP;
+    FOR item IN SELECT tablename FROM pg_tables WHERE schemaname = source ORDER BY tablename LOOP
+        EXECUTE format(''CREATE TABLE %I.%I (LIKE %I.%I INCLUDING ALL)'', target, item, source, item);
+        EXECUTE format(''INSERT INTO %I.%I SELECT * FROM %I.%I'', target, item, source, item);
+    END LOOP;
+END $p$')

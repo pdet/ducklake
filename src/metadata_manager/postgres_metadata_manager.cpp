@@ -591,6 +591,54 @@ ORDER BY c.relname, a.attnum)",
 	return ProbeMetadataColumnsFromListing(PostgresQuery(remote_query));
 }
 
+idx_t PostgresMetadataManager::RemoveLostInlinedRows() {
+	// a restore creates the tables of its backup in the order of their names, so a table it left has a lower oid
+	auto schema = SQLString::ToString(transaction.GetCatalog().MetadataSchemaName().GetIdentifierName());
+	auto remote_query = StringUtil::Format(R"(
+SELECT lost.relname
+FROM pg_catalog.pg_class lost
+JOIN pg_catalog.pg_class restored ON restored.relnamespace = lost.relnamespace AND restored.oid > lost.oid
+JOIN pg_catalog.pg_namespace n ON n.oid = lost.relnamespace
+WHERE n.nspname = %s AND lost.relkind = 'r' AND restored.relname = 'ducklake_column'
+  AND lost.relname ~ '^ducklake_inlined_(data_[0-9]+_[0-9]+|delete_[0-9]+)$'
+ORDER BY lost.relname ASC)",
+	                                       schema);
+	auto tables = DuckLakeMetadataManager::Query(PostgresQuery(remote_query));
+	tables->ThrowIfError("Failed to list the inlined tables that a restore of the DuckLake catalog left: ");
+	idx_t schema_version_floor = 0;
+	string removals;
+	for (auto &row : *tables) {
+		auto table_name = row.GetValue<Identifier>(0);
+		idx_t schema_version;
+		if (ParseInlinedTableName(table_name.GetIdentifierName(), schema_version).IsValid()) {
+			schema_version_floor = MaxValue(schema_version_floor, schema_version + 1);
+			removals += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE NOT EXISTS (SELECT 1 FROM "
+			                               "{METADATA_CATALOG}.ducklake_inlined_data_tables WHERE table_name = %s);",
+			                               table_name, SQLString(table_name.GetIdentifierName()));
+			continue;
+		}
+		// a deletion of the restored catalog begins at or below the newest snapshot of its branch
+		removals += StringUtil::Format(
+		    "DELETE FROM {METADATA_CATALOG}.%s lost WHERE NOT EXISTS (SELECT 1 FROM "
+		    "{METADATA_CATALOG}.ducklake_snapshot s WHERE s.snapshot_id >= "
+		    "lost.begin_snapshot%s);",
+		    table_name, transaction.GetCatalog().SupportsBranching() ? " AND s.branch_id = lost.branch_id" : "");
+	}
+	if (removals.empty()) {
+		return schema_version_floor;
+	}
+	auto removed = Execute(DuckLakeSnapshot(), removals);
+	if (removed->HasError()) {
+		auto &error = removed->GetErrorObject();
+		// another commit can remove the same rows, the server can translate the text of that error
+		auto code = error.ExtraInfo().find("sqlstate");
+		bool conflict = code != error.ExtraInfo().end() && (code->second == "40001" || code->second == "40P01");
+		error.Throw(conflict ? "Transaction conflict in the inlined rows that a restore of the DuckLake catalog left: "
+		                     : "Failed to remove the inlined rows that a restore of the DuckLake catalog left: ");
+	}
+	return schema_version_floor;
+}
+
 DuckLakeCommitOutcome PostgresMetadataManager::ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
                                                                  const vector<string> &created_files) {
 	string key = "snapshot_id";

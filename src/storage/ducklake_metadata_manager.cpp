@@ -2181,9 +2181,13 @@ WHERE %s AND is_delete = TRUE AND snapshot_id > %llu;)",
 
 string DuckLakeMetadataManager::MergedInlinedFileChangesQuery(const Identifier &deletion_table,
                                                               const DuckLakeBranchChain &rows, idx_t after_snapshot) {
+	// a restore of the catalog can leave deletions above its newest snapshot
 	return StringUtil::Format("SELECT DISTINCT file_id, begin_snapshot FROM {METADATA_CATALOG}.%s WHERE %s AND "
-	                          "begin_snapshot > %llu ORDER BY begin_snapshot DESC;",
-	                          deletion_table, ChainConjunct(rows, "", "begin_snapshot"), after_snapshot);
+	                          "begin_snapshot > %llu AND begin_snapshot <= (SELECT MAX(snapshot_id) FROM "
+	                          "{METADATA_CATALOG}.ducklake_snapshot WHERE %s AND snapshot_id > %llu) "
+	                          "ORDER BY begin_snapshot DESC;",
+	                          deletion_table, ChainConjunct(rows, "", "begin_snapshot"), after_snapshot,
+	                          ChainConjunct(rows, "", "snapshot_id"), after_snapshot);
 }
 
 //! The assignment that moves a snapshot column of a merged branch, a snapshot the two branches share stays

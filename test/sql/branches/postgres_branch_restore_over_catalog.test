@@ -1,0 +1,148 @@
+# name: test/sql/branches/postgres_branch_restore_over_catalog.test
+# description: branches behind a restore over a PostgreSQL catalog
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/postgres_restore_over_catalog.test_template
+
+foreach first merge open_merge pick rebase write
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS restored_branches, restored_branches_backup CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA restored_branches_backup')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{first}',
+    METADATA_SCHEMA 'restored_branches')
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(100)
+
+statement ok
+CREATE TABLE lake.other (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (100)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_SCHEMA 'restored_branches', METADATA_CATALOG 'dev_meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 50
+
+# dev holds a snapshot with the number of the deletion that the restore undoes
+loop i 0 2
+
+statement ok
+INSERT INTO dev.other VALUES ({i})
+
+endloop
+
+statement ok
+DETACH dev
+
+# the plan of a merge or a rebase reads the inlined deletions of main in the table from which dev deletes
+statement ok
+DELETE FROM lake.t WHERE i = 100
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_branches'', ''restored_branches_backup'')')
+
+# the backup does not hold this deletion in the file from which dev deletes too
+statement ok
+DELETE FROM lake.t WHERE i < 5
+
+statement ok
+DETACH lake
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_branches_backup'', ''restored_branches'')')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'restored_branches')
+
+# the first commit behind the restore
+onlyif first=merge
+statement ok
+CALL ducklake_merge_branch('lake', 'dev')
+
+# another connection of the attach commits first while the merge is open, whose view keeps the lost deletion
+onlyif first=open_merge
+statement ok con1
+BEGIN
+
+onlyif first=open_merge
+statement ok con1
+CALL ducklake_merge_branch('lake', 'dev')
+
+onlyif first=open_merge
+statement ok con2
+INSERT INTO lake.other VALUES (3)
+
+onlyif first=open_merge
+statement ok con1
+COMMIT
+
+onlyif first=pick
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+
+onlyif first=rebase
+statement ok
+CALL ducklake_rebase_branch('lake', 'dev')
+
+onlyif first<>merge&&first<>open_merge
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_SCHEMA 'restored_branches', METADATA_CATALOG 'dev_meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+loop i 0 3
+
+onlyif first<>merge&&first<>open_merge
+statement ok
+INSERT INTO dev.other VALUES ({i})
+
+onlyif first<>merge&&first<>open_merge
+query I
+SELECT count(DISTINCT i) FROM dev.t WHERE i < 100
+----
+99
+
+statement ok
+INSERT INTO lake.other VALUES ({i})
+
+query I
+SELECT count(DISTINCT i) = if('{first}' IN ('merge', 'open_merge', 'pick'), 99, 100) FROM lake.t WHERE i < 100
+----
+true
+
+endloop
+
+onlyif first<>merge&&first<>open_merge
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake
+
+endloop
