@@ -489,7 +489,7 @@ string PostgresMetadataManager::RowCompanionRenameSql(const string &kind) const 
 	       StringUtil::Format("CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, %s);\n", SQLString(rename_index));
 }
 
-static void ListMetadataTables(DuckLakeTransaction &transaction) {
+static void LoadMetadataTables(DuckLakeTransaction &transaction) {
 	auto &catalog = transaction.GetCatalog();
 	auto &context = *transaction.GetConnection().context;
 	context.RunFunctionInTransaction([&]() {
@@ -521,7 +521,7 @@ unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
 	if (reads_metadata) {
 		// DuckDB repeats a failed lookup and reports the aborted transaction, listing the tables first keeps the cause
 		try {
-			ListMetadataTables(transaction);
+			LoadMetadataTables(transaction);
 		} catch (std::exception &ex) {
 			return make_uniq<QueryResult>(ErrorData(ex));
 		}
@@ -536,7 +536,7 @@ unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
 	for (idx_t wait_ms = 5;; wait_ms *= 2) {
 		try {
 			ClearCache();
-			ListMetadataTables(transaction);
+			LoadMetadataTables(transaction);
 		} catch (std::exception &) {
 			return result;
 		}
