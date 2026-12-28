@@ -1,0 +1,40 @@
+# name: test/sql/retry/commit_retried_after_migration.test
+# description: A commit that is tried again is refused once another connection has migrated the catalog
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS stale (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE stale.t AS SELECT i FROM range(100) r(i)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE OR REPLACE TABLE stale.t (i BIGINT)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS migrated (METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1',
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
+
+# the first attempt meets a table that the migration has altered, the second one would create a table of version 1.0
+statement error con1
+COMMIT
+----
+The catalog was migrated by another connection from version 1.0 to 1.1, reattach to pick up the new version
+
+statement ok
+INSERT INTO migrated.t VALUES (100)
+
+query II
+SELECT count(*), max(i) FROM migrated.t
+----
+101	100

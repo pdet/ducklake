@@ -2009,6 +2009,10 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		}
 	};
 	context.rewrite_before_retry = [&]() {
+		if (!ducklake_catalog.SupportsBranching()) {
+			// a migration between two attempts changes the layout of the tables that the commit creates
+			GetSnapshot();
+		}
 		RewriteConfigOptions();
 		if (!cleaned_up_files.empty()) {
 			metadata_manager->RemoveFilesScheduledForCleanup(cleaned_up_files);
