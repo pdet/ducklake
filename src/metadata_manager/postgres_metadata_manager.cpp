@@ -654,6 +654,13 @@ bool PostgresMetadataManager::ProbeSucceeds(string query) {
 void PostgresMetadataManager::VerifyCreation(ClientContext &client, bool has_explicit_schema) {
 	auto &catalog = transaction.GetCatalog();
 	auto &schema = catalog.MetadataSchemaName();
+	// the scanner lists the schema of the DuckLake that attached the database alone, and finds it in another case too
+	auto shared_schema = catalog.SharedSchemaInOtherCase();
+	if (!shared_schema.empty() && catalog.AttachesMetadataDatabase()) {
+		throw BinderException("Metadata catalog %s reads the schema %s: name another METADATA_CATALOG for the DuckLake "
+		                      "in the schema %s",
+		                      catalog.MetadataDatabaseName(), shared_schema, schema);
+	}
 	auto &client_transaction = MetaTransaction::Get(client);
 	auto &manager = catalog.GetAttached().GetTransactionManager().Cast<DuckLakeTransactionManager>();
 	for (auto &opened : manager.GetTransactionsOf(client_transaction)) {

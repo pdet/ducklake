@@ -134,6 +134,36 @@ DETACH lower_case
 statement ok
 DETACH upper_case
 
+# a metadata database that a DuckLake attached reads its schema for both
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS new_case (DATA_PATH '{DATA_PATH}/own_open_new_case',
+    METADATA_SCHEMA 'own_open_new_case', METADATA_CATALOG 'case_metadata')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS mixed_case (DATA_PATH '{DATA_PATH}/own_open_mixed_case',
+    METADATA_SCHEMA 'Own_Open_New_Case', METADATA_CATALOG 'case_metadata')
+----
+Metadata catalog "case_metadata" reads the schema "own_open_new_case"
+
+statement ok
+ROLLBACK
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lower_case (DATA_PATH '{DATA_PATH}/own_open_lower_case',
+    METADATA_SCHEMA 'own_open_case', METADATA_CATALOG 'case_metadata')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS mixed_case (DATA_PATH '{DATA_PATH}/own_open_mixed_case',
+    METADATA_SCHEMA 'Own_Open_Case', METADATA_CATALOG 'case_metadata')
+----
+Metadata catalog "case_metadata" reads the schema "own_open_case"
+
+statement ok
+DETACH lower_case
+
 # the transaction still sees a schema that is gone, the DuckLake creates it again
 statement ok
 CALL postgres_execute('shared_metadata', 'CREATE SCHEMA own_open_dropped')

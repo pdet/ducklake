@@ -2100,6 +2100,21 @@ bool DuckLakeCatalog::SharesMetadataCatalog() {
 	return false;
 }
 
+Identifier DuckLakeCatalog::SharedSchemaInOtherCase() {
+	auto &schema = MetadataSchemaName();
+	lock_guard<mutex> guard(attached_catalogs->lock);
+	for (auto &entry : attached_catalogs->catalogs) {
+		auto &other = entry.get();
+		// an attach that has not ended can still set the name of its schema
+		if (other.initialized && other.OwnsMetadataDatabase() &&
+		    other.MetadataDatabaseName() == MetadataDatabaseName() && other.MetadataSchemaName() == schema &&
+		    other.MetadataSchemaName().GetIdentifierName() != schema.GetIdentifierName()) {
+			return other.MetadataSchemaName();
+		}
+	}
+	return Identifier();
+}
+
 bool DuckLakeCatalog::AttachesMetadataDatabase() {
 	auto metadata_database = DatabaseManager::Get(GetDatabase()).GetDatabase(MetadataDatabaseName());
 	if (!metadata_database) {

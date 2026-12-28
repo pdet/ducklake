@@ -252,6 +252,8 @@ public:
 	}
 	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
 	bool SharesMetadataCatalog();
+	//! The metadata schema of a DuckLake with the metadata catalog of this one whose name differs in case alone
+	Identifier SharedSchemaInOtherCase();
 	//! Whether the metadata database is not attached yet or a DuckLake has attached it
 	bool AttachesMetadataDatabase();
 	//! Keeps other DuckLakes from attaching or detaching the metadata database, empty for a metadata database itself
