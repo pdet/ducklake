@@ -80,11 +80,11 @@ private:
 	void ApplyLocalChanges(DuckLakeTransaction &transaction) const;
 	void AddLocalEntries(DuckLakeTransaction &transaction) const;
 	void GetFilesForTable() const;
-	//! Read the committed files, and the committed inlined rows before them when each metadata query commits
+	//! Read the committed files, and the committed inlined rows first when the scan has to notice a concurrent flush
 	vector<DuckLakeFileListEntry>
 	ReadCommittedFiles(DuckLakeTransaction &transaction,
 	                   identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const;
-	//! Keep to the files and inlined rows that the optimizer listed when the new list names other files
+	//! Keep to the inlined rows that the optimizer read, and to its files when the new list names other ones
 	void KeepPlannedFiles(DuckLakeTransaction &transaction) const;
 	//! Read the files of the insertions or deletions between the snapshots of the scan
 	void GetTableChanges() const;

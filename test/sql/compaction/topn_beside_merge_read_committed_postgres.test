@@ -1,5 +1,5 @@
 # name: test/sql/compaction/topn_beside_merge_read_committed_postgres.test
-# description: a top n at READ COMMITTED reads the files it was planned with while another connection merges them
+# description: a top n at READ COMMITTED keeps its planned files and inlined rows while another connection moves them
 # group: [compaction]
 
 require ducklake
@@ -16,54 +16,137 @@ test-env DATA_PATH {TEST_DIR}
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS opens (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED')
 
 # this attach reads at the level of the one that opened the metadata catalog
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta')
 
 include test/template/topn_beside_merge.test_template
 
-# a flush moves the inlined rows before the scans read them, so they stand in the new files only
 statement ok
-CALL lake.set_option('data_inlining_row_limit', 5)
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
 
 statement ok
-CREATE OR REPLACE TABLE lake.t (i INTEGER, v INTEGER, w VARCHAR)
-
-foreach first,last 0,40 100,105
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS topn_held CASCADE')
 
 statement ok
-INSERT INTO lake.t SELECT range, range, 'w' || range FROM range({first}, {last})
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_held_files',
+    METADATA_SCHEMA 'topn_held', META_ISOLATION_LEVEL 'READ COMMITTED')
+
+foreach table a b
+
+statement ok
+CREATE TABLE held.{table} (i INTEGER, w VARCHAR)
+
+# the last five rows are inlined
+foreach first,last 0,40 40,45
+
+statement ok
+INSERT INTO held.{table} SELECT range, 'w' || range FROM range({first}, {last})
 
 endloop
+
+endloop
+
+statement ok
+DELETE FROM held.a WHERE i IN (7, 41)
+
+# a row of the transaction makes the optimizer list the files of a change feed, both scans read that list
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO held.a VALUES (50, 'own')
+
+query I
+SELECT w FROM ducklake_table_deletions('held', 'main', 'a', 7, 7) ORDER BY i DESC LIMIT 2
+----
+w41
+w7
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL ducklake_create_branch('held', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held_dev (METADATA_SCHEMA 'topn_held', BRANCH 'dev',
+    META_ISOLATION_LEVEL 'READ COMMITTED')
+
+set variable schema topn_held
+
+set variable gated ducklake_data_file
+
+include test/template/branch_read_gate.test_template
+
+# the gate holds a read of the inlined rows of one table too
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE topn_held.ducklake_inlined_data_1_1 RENAME TO ducklake_inlined_data_1_1_rows')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW topn_held.ducklake_inlined_data_1_1 AS
+    SELECT * FROM topn_held.ducklake_inlined_data_1_1_rows WHERE topn_held.hold_first_read()')
+
+statement ok
+SELECT write_log('ready')
+
+# main flushes while the server holds the inlined rows that both scans share, then the new list of a scan of a branch
+foreach table,reads,ahead a,held,armed_a b,held_dev,ready
 
 concurrentloop threadid 0 2
 
 onlyif threadid=0
-query III
-WITH waits AS (DELETE FROM lake.gate WHERE (SELECT wait_for('rows moved')))
-SELECT * FROM lake.t WHERE v < 104 ORDER BY i DESC LIMIT 2
+query I
+SELECT wait_for('{ahead}')
 ----
-103	103	w103
-102	102	w102
+true
+
+onlyif threadid=0
+query I
+WITH waits AS (DELETE FROM lake.gate WHERE (SELECT wait_for('armed_{table}')))
+SELECT w FROM {reads}.{table} ORDER BY i DESC LIMIT 2
+----
+w44
+w43
 
 onlyif threadid=1
 query I
-SELECT wait_for('waits for rows moved')
+SELECT wait_for('waits for armed_{table}')
 ----
 true
 
 onlyif threadid=1
 statement ok
-CALL ducklake_flush_inlined_data('lake')
+{arm}
 
 onlyif threadid=1
 statement ok
-CALL ducklake_merge_adjacent_files('lake')
+SELECT write_log('armed_{table}')
 
 onlyif threadid=1
 statement ok
-SELECT write_log('rows moved')
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('held', table_name => '{table}')
+
+onlyif threadid=1
+statement ok
+{release}
 
 endloop
+
+endloop
+
+# the file of the flush has an id above those that the branch knows
+query I
+SELECT w FROM held_dev.b ORDER BY i DESC LIMIT 2
+----
+w44
+w43
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA topn_held CASCADE')

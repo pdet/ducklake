@@ -558,6 +558,14 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::Copy() const {
 	}
 
 	auto result = CopyWithFilters(std::move(filter_copy));
+	if (!inlined_data_tables.empty() && read_info.scan_type == DuckLakeScanType::SCAN_TABLE) {
+		auto transaction = read_info.GetTransaction();
+		auto &metadata_manager = transaction->GetMetadataManager();
+		if (!metadata_manager.CommitsEachStatement() && metadata_manager.MetadataCatalogIsReadCommitted()) {
+			// the list that the optimizer read lacks the inlined rows that both scans have to share
+			read_file_list = false;
+		}
+	}
 	shares_files = true;
 	result->shares_files = true;
 	result->files = GetFiles();
@@ -761,8 +769,11 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
     DuckLakeTransaction &transaction, identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const {
 	static constexpr idx_t MAX_ATTEMPTS = 10;
 	auto &metadata_manager = transaction.GetMetadataManager();
+	bool commits_each_statement = metadata_manager.CommitsEachStatement();
+	// at READ COMMITTED a list for two scans keeps its inlined rows, any other scan reads them when it gets to them
+	bool keeps_rows = commits_each_statement || (shares_files && metadata_manager.MetadataCatalogIsReadCommitted());
 	// a remote metadata manager reads the files and the inlined rows of the same snapshot
-	if (!metadata_manager.CommitsEachStatement() || metadata_manager.IsRemote() || inlined_data_tables.empty()) {
+	if (!keeps_rows || metadata_manager.IsRemote() || inlined_data_tables.empty()) {
 		return metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
 		                                         read_info.include_local_changes, GetProjection());
 	}
@@ -774,6 +785,10 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 			// the flush can have dropped an inlined table it emptied
 			inlined_data_tables =
 			    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
+		}
+		if (!commits_each_statement) {
+			// a query can read the rows ahead of the counter that it returns with them, so the counter is read first
+			next_file_id = metadata_manager.GetHeadSnapshot(DuckLakeBranchChain::Main())->next_file_id;
 		}
 		for (auto &table : inlined_data_tables) {
 			vector<MultiFileColumnDefinition> columns;
@@ -814,10 +829,8 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 
 void DuckLakeMultiFileList::KeepPlannedFiles(DuckLakeTransaction &transaction) const {
 	auto &metadata_manager = transaction.GetMetadataManager();
-	// at READ COMMITTED the inlined rows are read after the list, those that a flush moved are in the new files only
 	if (!planned_list ||
-	    (!metadata_manager.CommitsEachStatement() &&
-	     (!planned_list->inlined_data_tables.empty() || !metadata_manager.MetadataCatalogIsReadCommitted()))) {
+	    (!metadata_manager.CommitsEachStatement() && !metadata_manager.MetadataCatalogIsReadCommitted())) {
 		return;
 	}
 	if (read_info.include_local_changes) {
@@ -835,11 +848,9 @@ void DuckLakeMultiFileList::KeepPlannedFiles(DuckLakeTransaction &transaction) c
 	auto new_files = std::stable_partition(files.begin(), files.end(), [&](const DuckLakeFileListEntry &entry) {
 		return planned_ids.count(entry.file_id.index) > 0;
 	});
-	if (NumericCast<idx_t>(files.end() - new_files) == inlined_data_tables.size()) {
-		return;
-	}
+	bool names_new_file = NumericCast<idx_t>(files.end() - new_files) > inlined_data_tables.size();
 	// the new list lacks a planned file that was merged or that the filters rule out, and does not tell which
-	bool keep_all = NumericCast<idx_t>(new_files - files.begin()) < planned_ids.size();
+	bool keep_all = names_new_file && NumericCast<idx_t>(new_files - files.begin()) < planned_ids.size();
 	files.erase(keep_all ? files.begin() : new_files, files.end());
 	for (auto &entry : planned_files) {
 		if (entry.data_type == DuckLakeDataType::INLINED_DATA || (keep_all && entry.file_id.IsValid())) {

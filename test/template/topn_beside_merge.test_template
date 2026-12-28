@@ -55,6 +55,10 @@ concurrentloop threadid 0 2
 
 onlyif threadid=0
 statement ok
+SET VARIABLE older = (SELECT max(snapshot_id) - 1 FROM ducklake_snapshots('lake'))
+
+onlyif threadid=0
+statement ok
 BEGIN
 
 onlyif threadid=0
@@ -72,9 +76,13 @@ WITH waits AS (DELETE FROM lake.gate WHERE (SELECT wait_for('{maintenance} done'
 SELECT count(*), sum(v), min(v), sum(length(w)) FROM (SELECT * FROM lake.t ORDER BY v DESC LIMIT 20)
 UNION ALL
 SELECT count(*), sum(v), min(v), sum(length(w)) FROM (SELECT * FROM lake.t WHERE v < 98 ORDER BY i LIMIT 20)
+UNION ALL
+SELECT count(*), sum(v), min(v), sum(length(w))
+FROM (SELECT * FROM lake.t AT (VERSION => getvariable('older')) ORDER BY v DESC LIMIT 20)
 ----
 20	1891	90	40
 20	205	0	51
+20	1790	80	60
 
 onlyif threadid=0
 statement ok
@@ -102,9 +110,10 @@ endloop
 
 endloop
 
-# only a scan on Quack reads each row that another connection flushes once
+# a scan over REST can read a row twice that another connection flushes
 statement ok
-SET VARIABLE inlined_rows = (SELECT CASE catalog_type WHEN 'quack' THEN 10 ELSE 0 END FROM ducklake_settings('lake'))
+SET VARIABLE inlined_rows = (SELECT CASE WHEN catalog_type IN ('postgres', 'quack') THEN 10 ELSE 0 END
+    FROM ducklake_settings('lake'))
 
 statement ok
 CALL lake.set_option('data_inlining_row_limit', getvariable('inlined_rows'))
