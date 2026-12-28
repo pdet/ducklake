@@ -24,7 +24,7 @@ statement ok
 INSERT INTO lake.t VALUES (1, 10, 'x'), (2, 20, 'y'), (3, 30, 'z')
 
 statement ok
-INSERT INTO lake.u VALUES (1, 1, 1)
+INSERT INTO lake.u VALUES (1, 1, 1), (3, 3, 3), (4, NULL, 4)
 
 # rel inlines what it writes
 foreach name,limit dev,0 rel,10
@@ -68,10 +68,10 @@ statement ok
 ALTER TABLE dev.u ALTER w TYPE BIGINT
 
 statement ok
-INSERT INTO dev.u VALUES (2, 2::VARIANT, 2), (2, 2::BIGINT::VARIANT, 2)
+INSERT INTO dev.u VALUES (2, 2::VARIANT, 2), (2, 2::BIGINT::VARIANT, 2), (4, NULL, 4), (5, 5, 5)
 
 statement ok
-UPDATE dev.u SET v = 2::BIGINT WHERE i = 2
+UPDATE dev.u SET v = 2::BIGINT WHERE i IN (2, 3, 5)
 
 statement ok
 ALTER TABLE dev.u DROP COLUMN w
@@ -89,7 +89,7 @@ statement ok
 UPDATE {name}.t SET a = 21 WHERE i = 2
 
 statement ok
-UPDATE {name}.u SET v = 3 WHERE i = 1
+UPDATE {name}.u SET v = 3, w = NULL WHERE i = 1
 
 foreach snapshot 5 6
 
@@ -157,17 +157,19 @@ endloop
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 9, end_snapshot => 11)
 ----
-main	u	2	0	0
+main	u	4	1	0
 
 # a row of dev stands for one row however often dev wrote it, the third of three equal ones is a row of rel
 statement ok
 CALL ducklake_cherry_pick('rel', 'dev', 9, end_snapshot => 10)
 
+foreach value 2 3
+
 statement ok
 BEGIN
 
 statement ok
-INSERT INTO rel.u VALUES (2, 2::BIGINT, 2)
+INSERT INTO rel.u VALUES ({value}, 2::BIGINT, {value})
 
 statement error
 CALL ducklake_cherry_pick('rel', 'dev', 11)
@@ -176,6 +178,8 @@ snapshot 11 of branch "dev": it dropped column "w" of table "u", which holds a v
 
 statement ok
 ROLLBACK
+
+endloop
 
 query TTIII
 CALL ducklake_cherry_pick('rel', 'dev', 11)
@@ -193,6 +197,10 @@ SELECT i, v::VARCHAR FROM rel.u ORDER BY i
 1	3
 2	2
 2	2
+3	2
+4	NULL
+4	NULL
+5	2
 
 include test/template/branch_write_invariants.test_template
 
@@ -219,6 +227,27 @@ statement error
 CALL ducklake_cherry_pick('lake', 'old', 19)
 ----
 it dropped column "b" of table "t", which holds a value in a row of the attached branch last written by snapshot
+
+# the branches part where the earlier one forks, a row that main wrote between the two forks is one of dev as well
+statement ok
+CALL ducklake_create_branch('lake', 'early', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS early (METADATA_CATALOG 'meta', BRANCH 'early', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_cherry_pick('early', 'dev', 8, end_snapshot => 9)
+
+statement ok
+INSERT INTO early.u VALUES (1, 1::VARIANT, 1), (5, 2::BIGINT::VARIANT, 5)
+
+query TTIII
+CALL ducklake_cherry_pick('early', 'dev', 11)
+----
+main	u	0	0	0
+
+statement ok
+DETACH early
 
 statement ok
 DETACH old
