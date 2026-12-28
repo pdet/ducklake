@@ -662,6 +662,8 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 	// the transaction of a client does not keep its snapshot from an expiry on the server
 	metadata_manager.VerifySnapshotStands(snapshot);
 	if (result.published_inlined_data && result.inlined_data) {
+		// the rows of a branch that was dropped or reset are not published
+		request.VerifyAttachedBranch();
 		PublishRESTInlinedRows(*request.connection.context, request.inlined_data_path, *result.inlined_data,
 		                       *result.published_inlined_data);
 		result.inlined_data.reset();
