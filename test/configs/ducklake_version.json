@@ -1335,7 +1335,13 @@
         "test/sql/branches/branch_merge_resolve_below_merged_file.test",
         "test/sql/branches/branch_rebase_resolve_below_shared_rules.test",
         "test/sql/branches/branch_merge_resolve_below_siblings.test",
-        "test/sql/branches/branch_rebase_resolve_below_own_row.test"
+        "test/sql/branches/branch_rebase_resolve_below_own_row.test",
+        "test/sql/branches/branch_switch.test",
+        "test/sql/branches/branch_switch_elsewhere.test",
+        "test/sql/branches/branch_switch_elsewhere_sqlite.test",
+        "test/sql/branches/branch_switch_options.test",
+        "test/sql/branches/branch_switch_transactions.test",
+        "test/sql/branches/branch_merge_replay_delete_file_other_table.test"
       ]
     }
   ]
