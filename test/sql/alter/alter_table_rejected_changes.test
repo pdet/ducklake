@@ -44,6 +44,56 @@ ALTER TABLE ducklake.a ALTER i TYPE BIGINT USING (i + 1)::BIGINT
 ----
 Column type cannot be modified using an expression
 
+# another column, a field, another table, a missing column and another type
+statement ok
+CREATE TABLE ducklake.c(i INTEGER, j INTEGER, s STRUCT(i INTEGER))
+
+foreach expression j::BIGINT s.i::BIGINT memory.main.c.i::BIGINT missing::BIGINT i::SMALLINT
+
+statement error
+ALTER TABLE ducklake.c ALTER i TYPE BIGINT USING {expression}
+----
+Column type cannot be modified using an expression
+
+endloop
+
+# TRY_CAST makes the values NULL that do not convert
+statement error
+ALTER TABLE ducklake.c ALTER i TYPE BIGINT USING TRY_CAST(i AS BIGINT)
+----
+Column type cannot be modified using an expression
+
+# the column and its new type can be spelled in another way
+statement ok
+CREATE TYPE big AS BIGINT
+
+foreach expression i::BIGINT C."I"::INT8 main.c.i::big ducklake.c.i::BIGINT ducklake.main.c.i::BIGINT
+
+statement ok
+ALTER TABLE ducklake.c ALTER i TYPE BIGINT USING {expression}
+
+endloop
+
+# DuckDB reads these names as the fields of the struct column
+statement ok
+CREATE TABLE ducklake.ducklake(i INTEGER, main STRUCT(ducklake STRUCT(i INTEGER)))
+
+foreach expression main.ducklake.i::BIGINT ducklake.main.ducklake.i::BIGINT
+
+statement error
+ALTER TABLE ducklake.ducklake ALTER i TYPE BIGINT USING {expression}
+----
+Column type cannot be modified using an expression
+
+endloop
+
+foreach table c ducklake
+
+statement ok
+DROP TABLE ducklake.{table}
+
+endloop
+
 # dropping a field of a column that does not exist is a no-op with IF EXISTS
 statement ok
 ALTER TABLE ducklake.a DROP COLUMN IF EXISTS missing.x

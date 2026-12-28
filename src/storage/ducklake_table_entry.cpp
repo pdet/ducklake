@@ -1042,15 +1042,38 @@ static bool FindMergingKeyPromotion(const LogicalType &source, const LogicalType
 	return false;
 }
 
-static bool IsSimpleCast(const ParsedExpression &expr) {
-	if (expr.GetExpressionType() != ExpressionType::OPERATOR_CAST) {
+//! Whether a column reference is the column of the table, which the path of the table can qualify
+static bool RefersToColumn(const TableCatalogEntry &table, const ColumnRefExpression &colref,
+                           const Identifier &column) {
+	auto names = colref.ColumnNames();
+	if (names.size() > 2) {
+		// DuckDB reads longer names as the fields of a column if the table has it
+		if (table.ColumnExists(names[names[0] == table.name ? 1 : 0])) {
+			return false;
+		}
+		if (names[0] == table.ParentCatalog().GetName()) {
+			names.erase(names.begin());
+		}
+	}
+	auto path = table.ParentSchema().GetSchemaPath();
+	path.push_back(table.name);
+	path.push_back(column);
+	return names.size() <= path.size() && std::equal(names.rbegin(), names.rend(), path.rbegin());
+}
+
+//! Whether the expression of a type change is the cast of the column to its new type
+static bool IsSimpleCast(ClientContext &context, const TableCatalogEntry &table, const ChangeColumnTypeInfo &info) {
+	if (info.expression->GetExpressionType() != ExpressionType::OPERATOR_CAST) {
 		return false;
 	}
-	auto &cast = expr.Cast<CastExpression>();
-	if (cast.Child().GetExpressionType() != ExpressionType::COLUMN_REF) {
+	auto &cast = info.expression->Cast<CastExpression>();
+	if (cast.IsTryCast() || cast.Child().GetExpressionType() != ExpressionType::COLUMN_REF) {
 		return false;
 	}
-	return true;
+	if (!RefersToColumn(table, cast.Child().Cast<ColumnRefExpression>(), info.column_path[0])) {
+		return false;
+	}
+	return Binder::CreateBinder(context)->BindLogicalType(cast.TargetType()) == info.target_type;
 }
 
 unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::GetNestedEvolution(const DuckLakeFieldId &source_id,
@@ -1194,7 +1217,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 	auto &col = table_info.columns.GetColumnMutable(GetColumnIndex(info.column_path[0]));
 	auto &field_id = GetFieldId(col.Physical());
-	if (!IsSimpleCast(*info.expression)) {
+	if (!IsSimpleCast(context, *this, info)) {
 		throw NotImplementedException("Column type cannot be modified using an expression");
 	}
 	LogicalType key_source;
