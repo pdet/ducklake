@@ -1,0 +1,106 @@
+# name: test/sql/branches/branch_merge_ddl_not_null_types.test
+# description: a merge finds a NULL of main in inlined columns of 16 types, in data files where the type has NULL counts
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+foreach tbl inlined_values inlined_nulls file_values file_nulls
+
+statement ok
+CREATE TABLE dl.{tbl} (bo BOOLEAN, i INTEGER, h HUGEINT, de DECIMAL(30, 2), f DOUBLE, s VARCHAR, bl BLOB, da DATE,
+    ts TIMESTAMPTZ, tz TIMETZ, iv INTERVAL, u UUID, st STRUCT(x INTEGER), l INTEGER[], m MAP(INTEGER, INTEGER),
+    v VARIANT)
+
+endloop
+
+foreach tbl file_values file_nulls
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => '{tbl}')
+
+endloop
+
+# dev forks at 4 and takes the NOT NULL of each column in a commit of its own, those of the first table at 5 to 20
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach tbl inlined_values inlined_nulls file_values file_nulls
+
+foreach col bo i h de f s bl da ts tz iv u st l m v
+
+statement ok
+ALTER TABLE dev.{tbl} ALTER COLUMN {col} SET NOT NULL
+
+endloop
+
+endloop
+
+statement ok
+DETACH dev
+
+# a value can hold a NULL below it or read like one
+foreach tbl inlined_values file_values
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (false, 0, 0, 0, 'nan', 'NULL', '', 'infinity', '2020-01-01 00:00:00+00', '00:00:00+00',
+    INTERVAL 0 DAY, '00000000-0000-0000-0000-000000000000', {'x': NULL}, [NULL], MAP {1: NULL}, 'null'::VARIANT)
+
+endloop
+
+foreach tbl inlined_nulls file_nulls
+
+statement ok
+INSERT INTO dl.{tbl} (i) VALUES (NULL)
+
+endloop
+
+query TTT
+SELECT regexp_extract(conflict, 'index "(\d+)"', 1) AS table_id,
+    regexp_extract(conflict, ', and (an inlined row|data file)', 1) AS found,
+    string_agg(regexp_extract(conflict, 'column "(\w+)"', 1), ' ' ORDER BY source_snapshot ASC)
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true) WHERE conflict IS NOT NULL GROUP BY ALL ORDER BY ALL ASC
+----
+2	an inlined row	bo i h de f s bl da ts tz iv u st l m v
+3	data file	tz iv st l m v
+4	data file	bo i h de f s bl da ts tz iv u st l m v
+
+# without the commits behind 20 the branch lands
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 20)
+
+query II
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+16	0
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT count(*) FROM (DESCRIBE dl.inlined_values) WHERE "null" = 'NO'
+----
+16
+
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('dl', table_name => 'inlined_values')
+----
+inlined_values	1
+
+query I
+SELECT count(*) FROM dl.inlined_values one JOIN dl.file_values two ON one::VARCHAR = two::VARCHAR
+----
+1

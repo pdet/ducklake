@@ -419,6 +419,7 @@ void CollectMacroConflicts(const set<MacroIndex> &macros, const set<MacroIndex> 
 vector<TableConflict> CollectTableConflicts(const TransactionChangeInformation &changes,
                                             const set<TableIndex> &deleted_inlined_rows,
                                             const set<TableIndex> &renamed_tables, const set<TableIndex> &renamed_views,
+                                            const map<TableIndex, string> &null_places,
                                             const SnapshotChangeInformation &other_changes, idx_t &rule_order) {
 	vector<TableConflict> conflicts;
 	auto unit = DuckLakeMergeConflictUnit::TABLE;
@@ -442,8 +443,18 @@ vector<TableConflict> CollectTableConflicts(const TransactionChangeInformation &
 	                      rule_order, conflicts);
 	CollectTableConflicts(unit, changes.altered_tables, "altered_table", ALTER_RULES, other_changes, rule_order,
 	                      conflicts);
-	CollectTableConflicts(unit, changes.tables_set_not_null, "altered_table", SET_NOT_NULL_RULES, other_changes,
-	                      rule_order, conflicts);
+	for (auto &rule : SET_NOT_NULL_RULES) {
+		auto &inserted = other_changes.*rule.other_tables;
+		for (auto &null_place : null_places) {
+			if (inserted.find(null_place.first) != inserted.end()) {
+				auto conflict_action = string(rule.conflict_action) + ", and " + null_place.second;
+				conflicts.push_back(
+				    TableConflict {unit, null_place.first, rule, rule_order, "altered_table",
+				                   ConflictText(null_place.first, rule.action, conflict_action.c_str())});
+			}
+		}
+		rule_order++;
+	}
 	CollectTableConflicts(unit, changes.dropped_tables, "dropped_table", DROP_RULES, other_changes, rule_order,
 	                      conflicts);
 	CollectTableConflicts(unit, renamed_tables, "created_table", RENAME_RULES, other_changes, rule_order, conflicts);
@@ -1653,6 +1664,58 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 	                                                                     separator);
 }
 
+//! The top-level columns of each inlined table of `table_id` at the schema version it was written with
+static map<Identifier, map<FieldIndex, DuckLakeColumnSchemaEntry>>
+ReadInlinedTableColumns(TableIndex table_id, bool row_visibility,
+                        const std::function<unique_ptr<QueryResult>(string)> &executor) {
+	map<Identifier, map<FieldIndex, DuckLakeColumnSchemaEntry>> result;
+	// a commit runs on a complete layout, which has the lineage columns
+	auto columns = executor(DuckLakeMetadataManager::GetInlinedTableColumnsSql(table_id.index, row_visibility,
+	                                                                           DuckLakeBranchChain::Main(), true));
+	columns->ThrowIfError("Failed to read the columns of the inlined data tables from DuckLake: ");
+	for (auto &row : *columns) {
+		auto inlined_table_name = row.GetValue<Identifier>(0);
+		if (row_visibility) {
+			DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id, 0);
+		}
+		FieldIndex field_index(AsIdx(row, 3));
+		DuckLakeColumnSchemaEntry column {field_index, row.GetValue<Identifier>(1),
+		                                  DuckLakeTypes::FromString(row.GetValue<string>(2)), true};
+		result[inlined_table_name].emplace(field_index, std::move(column));
+	}
+	return result;
+}
+
+//! Where a row that the target of a merge wrote above the fork can hold a NULL in a column, empty where none can
+static string FindTargetNull(TableIndex table_id, FieldIndex column_id, const string &column_name, bool counts_nulls,
+                             const DuckLakeBranchChain &target, idx_t fork,
+                             const std::function<unique_ptr<QueryResult>(string)> &executor) {
+	auto null_files =
+	    executor(DuckLakeMetadataManager::TargetNullFileQuery(table_id, column_id, counts_nulls, target, fork));
+	null_files->ThrowIfError("Failed to read the NULL counts of data files for a merge from DuckLake: ");
+	for (auto &row : *null_files) {
+		if (!row.IsNull(0)) {
+			return StringUtil::Format("data file %d may hold a NULL in column \"%s\"", row.GetValue<idx_t>(0),
+			                          column_name);
+		}
+	}
+	for (auto &inlined : ReadInlinedTableColumns(table_id, true, executor)) {
+		// the column has the name of the version the table was made with, a column the branch added is missing
+		auto column = inlined.second.find(column_id);
+		auto inlined_name = column == inlined.second.end() ? Identifier() : column->second.column_name;
+		auto null_rows = executor(
+		    DuckLakeMetadataManager::TargetInlinedNullQuery(inlined.first, inlined_name, target.BranchId(), fork));
+		null_rows->ThrowIfError("Failed to read the inlined rows of a table for a merge from DuckLake: ");
+		for (auto &row : *null_rows) {
+			if (!row.IsNull(0)) {
+				return StringUtil::Format("an inlined row of snapshot %d holds a NULL in column \"%s\"",
+				                          row.GetValue<idx_t>(0), column_name);
+			}
+		}
+	}
+	return string();
+}
+
 namespace {
 
 //! Scalar macros by the name a table calls them with, two schemas can hold one name
@@ -1676,8 +1739,9 @@ struct MergeSideSnapshot {
 	SnapshotChangeInformation changes;
 	//! The names it gave to what it created or renamed, read where a merge asks which entries have them
 	map<TableIndex, DuckLakeMergedEntryName> names;
-	//! The tables in which a column lost its NULL values and those whose inlined rows were ended
-	set<TableIndex> tables_set_not_null;
+	//! The tables with a new NOT NULL that a row of the other side can break, with the place of that row
+	map<TableIndex, string> null_places;
+	//! The tables whose inlined rows were ended
 	set<TableIndex> tables_deleted_inlined_rows;
 	//! The data files that were deleted from or ended, other than by the drop of their table, each with its table
 	map<DataFileIndex, TableIndex> files;
@@ -1796,7 +1860,6 @@ TransactionChangeInformation MergedSnapshotChanges(const MergeSideSnapshot &snap
 	TransactionChangeInformation result;
 	result.altered_tables = changes.altered_tables;
 	result.altered_views = changes.altered_views;
-	result.tables_set_not_null = snapshot.tables_set_not_null;
 	result.dropped_tables = changes.dropped_tables;
 	result.dropped_views = changes.dropped_views;
 	result.dropped_scalar_macros = changes.dropped_scalar_macros;
@@ -1829,10 +1892,11 @@ MergeSideSnapshot WithoutEntries(MergeSideSnapshot snapshot, const set<TableInde
 		     {&changes.inserted_tables, &changes.tables_deleted_from, &changes.tables_delete_attempted,
 		      &changes.tables_inserted_inlined, &changes.tables_deleted_inlined, &snapshot.tables_deleted_inlined_rows,
 		      &changes.tables_flushed_inlined, &changes.tables_merge_adjacent, &changes.tables_rewrite_delete,
-		      &changes.altered_tables, &changes.dropped_tables, &changes.renamed_tables, &snapshot.tables_set_not_null,
-		      &changes.altered_views, &changes.dropped_views, &changes.renamed_views}) {
+		      &changes.altered_tables, &changes.dropped_tables, &changes.renamed_tables, &changes.altered_views,
+		      &changes.dropped_views, &changes.renamed_views}) {
 			changed->erase(entry_id);
 		}
+		snapshot.null_places.erase(entry_id);
 		for (auto dropped : {&changes.dropped_scalar_macros, &changes.dropped_table_macros}) {
 			dropped->erase(MacroIndex(entry_id.index));
 		}
@@ -3841,12 +3905,6 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			named.name = row.GetValue<Identifier>(2);
 		}
 	}
-	auto not_null_columns =
-	    read(DuckLakeMetadataManager::MergedNotNullColumnsQuery(source), "the columns of the branch");
-	for (auto &row : *not_null_columns) {
-		side_snapshot(source.BranchId(), row.GetValue<idx_t>(1))
-		    .tables_set_not_null.insert(TableIndex(row.GetValue<idx_t>(0)));
-	}
 	auto inlined_row_ends =
 	    read(DuckLakeMetadataManager::MergedInlinedRowEndsQuery(source), "the inlined row ends of the branch");
 	// the tables in which the branch ended inlined rows it inherits
@@ -3904,6 +3962,9 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		all_others.tables_deleted_from.insert(changes.tables_deleted_from.begin(), changes.tables_deleted_from.end());
 		all_others.tables_deleted_inlined.insert(changes.tables_deleted_inlined.begin(),
 		                                         changes.tables_deleted_inlined.end());
+		all_others.inserted_tables.insert(changes.inserted_tables.begin(), changes.inserted_tables.end());
+		all_others.tables_inserted_inlined.insert(changes.tables_inserted_inlined.begin(),
+		                                          changes.tables_inserted_inlined.end());
 		all_others.tables_merge_adjacent.insert(changes.tables_merge_adjacent.begin(),
 		                                        changes.tables_merge_adjacent.end());
 		all_others.tables_rewrite_delete.insert(changes.tables_rewrite_delete.begin(),
@@ -3915,6 +3976,22 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		all_others.dropped_schemas.insert(changes.dropped_schemas.begin(), changes.dropped_schemas.end());
 	}
 	schemas_dropped = schemas_dropped || !all_others.dropped_schemas.empty();
+	auto not_null_columns =
+	    read(DuckLakeMetadataManager::MergedNotNullColumnsQuery(source, target_rows), "the columns of the branch");
+	for (auto &row : *not_null_columns) {
+		TableIndex table_id(row.GetValue<idx_t>(0));
+		if (all_others.inserted_tables.find(table_id) == all_others.inserted_tables.end() &&
+		    all_others.tables_inserted_inlined.find(table_id) == all_others.tables_inserted_inlined.end()) {
+			continue;
+		}
+		// the branch checked the rows it reads, not those that main wrote since the fork
+		auto counts_nulls = StoredStatsShowNulls(DuckLakeTypes::FromString(row.GetValue<string>(4)));
+		auto null_place = FindTargetNull(table_id, FieldIndex(row.GetValue<idx_t>(2)), row.GetValue<string>(3),
+		                                 counts_nulls, target_rows, fork, executor);
+		if (!null_place.empty()) {
+			side_snapshot(source.BranchId(), row.GetValue<idx_t>(1)).null_places.emplace(table_id, null_place);
+		}
+	}
 	auto own_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(source, fork, 0),
 	                          "the data files the branch deleted from");
 	// the data files the branch holds a delete file on or ended, and their tables
@@ -4540,6 +4617,12 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			ConflictCheck(changes.dropped_views, "drop view", {{other.changes.altered_views, "altered it"}});
 			// a comment of the branch names the view by the name it had at the fork
 			ConflictCheck(changes.altered_views, "alter view", {{other.changes.renamed_views, "renamed it"}});
+			for (auto &null_place : snapshot.null_places) {
+				auto conflict_action = "inserted into it, and " + null_place.second;
+				for (auto inserted : {&other.changes.inserted_tables, &other.changes.tables_inserted_inlined}) {
+					ConflictCheck(null_place.first, *inserted, "set not null on table", conflict_action.c_str());
+				}
+			}
 			check_macro_calls(snapshot, other, false);
 			check_macro_calls(other, snapshot, true);
 		};
@@ -4557,7 +4640,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		idx_t rule_order = 0;
 		auto found =
 		    CollectTableConflicts(changes, snapshot.tables_deleted_inlined_rows, snapshot.changes.renamed_tables,
-		                          snapshot.changes.renamed_views, other.changes, rule_order);
+		                          snapshot.changes.renamed_views, snapshot.null_places, other.changes, rule_order);
 		auto other_dropped_schemas = dropped_schemas(snapshot, other);
 		auto collect_created = [&](const case_insensitive_map_t<identifier_map_t<string>> &created,
 		                           const case_insensitive_map_t<identifier_map_t<string>> &other_created) {
@@ -7798,27 +7881,6 @@ static identifier_set_t ReadInlinedTablesBeforeSchemaChange(TableIndex table_id,
 	return result;
 }
 
-//! The top-level columns of each inlined table of `table_id` at the schema version it was written with
-static map<Identifier, map<FieldIndex, DuckLakeColumnSchemaEntry>>
-ReadInlinedTableColumns(TableIndex table_id, const DuckLakeCommitContext &context) {
-	map<Identifier, map<FieldIndex, DuckLakeColumnSchemaEntry>> result;
-	// a commit runs on a complete layout, which has the lineage columns
-	auto columns = context.query_metadata(DuckLakeMetadataManager::GetInlinedTableColumnsSql(
-	    table_id.index, context.SupportsRowVisibility(), DuckLakeBranchChain::Main(), true));
-	columns->ThrowIfError("Failed to read the columns of the inlined data tables from DuckLake: ");
-	for (auto &row : *columns) {
-		auto inlined_table_name = row.GetValue<Identifier>(0);
-		if (context.SupportsRowVisibility()) {
-			DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id, 0);
-		}
-		FieldIndex field_index(AsIdx(row, 3));
-		DuckLakeColumnSchemaEntry column {field_index, row.GetValue<Identifier>(1),
-		                                  DuckLakeTypes::FromString(row.GetValue<string>(2)), true};
-		result[inlined_table_name].emplace(field_index, std::move(column));
-	}
-	return result;
-}
-
 static void CountInlinedRows(const vector<Identifier> &inlined_table_names, DuckLakeSnapshot snapshot,
                              const DuckLakeCommitContext &context, idx_t &stored_rows, idx_t &live_rows) {
 	stored_rows = 0;
@@ -7912,7 +7974,7 @@ bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
 	auto older_tables = ReadInlinedTablesBeforeSchemaChange(table_id, snapshot, context);
 	map<Identifier, map<FieldIndex, DuckLakeColumnSchemaEntry>> older_columns;
 	if (!older_tables.empty()) {
-		older_columns = ReadInlinedTableColumns(table_id, context);
+		older_columns = ReadInlinedTableColumns(table_id, context.SupportsRowVisibility(), context.query_metadata);
 	}
 	for (auto &inlined_table_name : inlined_table_names) {
 		vector<reference<const DuckLakeColumnSchemaEntry>> sources(columns.begin(), columns.end());
@@ -8872,7 +8934,7 @@ static void RemoveColumnsWithInlinedValues(TableIndex table_id, const vector<Flu
                                            const set<FieldIndex> &top_level_columns, set<FieldIndex> &columns,
                                            const DuckLakeCommitContext &context) {
 	vector<vector<DuckLakeInlinedValueCheck>> table_checks;
-	for (auto &table : ReadInlinedTableColumns(table_id, context)) {
+	for (auto &table : ReadInlinedTableColumns(table_id, context.SupportsRowVisibility(), context.query_metadata)) {
 		// this commit flushes the rows up to the flush snapshot into its new files
 		idx_t flushed_up_to = 0;
 		for (auto &flushed : flushed_tables) {

@@ -138,7 +138,7 @@ query IT
 SELECT source_snapshot, regexp_replace(conflict, 'snapshot \d+ of main - ', '')
 FROM ducklake_merge_branch('dl', 'dev', dry_run => true) WHERE conflict IS NOT NULL
 ----
-22	attempting to set not null on table with index "1" - but another transaction has inserted into it
+22	attempting to set not null on table with index "1" - but another transaction has inserted into it, and data file 15 may hold a NULL in column "j"
 23	attempting to alter table with index "2" - but another transaction has altered it
 24	attempting to insert into table with index "2" - but another transaction has altered it
 25	attempting to delete from table with index "2" - but another transaction has altered it

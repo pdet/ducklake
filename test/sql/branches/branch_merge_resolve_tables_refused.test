@@ -98,7 +98,6 @@ FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
 ----
 1	renamed	NULL	created_table	created_table	[main, prefer_main]	[]
 3	gone	NULL	altered_table	dropped_table	[main, prefer_main]	[]
-3	gone	NULL	altered_table	inserted_into_table	[main, prefer_main]	[]
 4	kept	NULL	dropped_table	altered_table	[main, prefer_branch]	[5]
 5	emptied	4	NULL	NULL	[main]	[4]
 6	NULL	NULL	created_schema	created_schema	[main, both]	[7]

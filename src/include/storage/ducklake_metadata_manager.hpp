@@ -1259,8 +1259,8 @@ public:
 	//! The statement that reads the names and schemas the given tables or views have at a snapshot of the chain
 	static string EntryNamesQuery(const string &kind, const set<TableIndex> &entries, const DuckLakeBranchChain &chain,
 	                              idx_t snapshot_id);
-	//! The statement that reads the tables in which the branch set a column that allowed NULL to NOT NULL
-	static string MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows);
+	//! The statement that reads the columns the branch set NOT NULL, but none it added with a default other than NULL
+	static string MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows, const DuckLakeBranchChain &target);
 	//! The top level columns of a table the target set NOT NULL since the fork, as a query. Where both sides altered
 	//! the table those the fork has NOT NULL as well
 	static string NotNullColumnsSince(TableIndex table_id, const DuckLakeBranchChain &target, idx_t fork, idx_t head,
@@ -1287,6 +1287,12 @@ public:
 	static string SharedInlinedRowEndsQuery(const DuckLakeBranchMerge &merge, idx_t target_head);
 	//! The statement that deletes the ends of a merged branch on the inlined rows its target ended as well
 	static string DeleteSharedInlinedRowEndsSql(const DuckLakeBranchMerge &merge);
+	//! The statement that reads a live data file of the target from above the fork that can hold a NULL in a column
+	static string TargetNullFileQuery(TableIndex table_id, FieldIndex column_id, bool counts_nulls,
+	                                  const DuckLakeBranchChain &target, idx_t fork);
+	//! The statement that reads the first snapshot above the fork with a live inlined row that has a NULL in a column
+	static string TargetInlinedNullQuery(const Identifier &table_name, const Identifier &column_name, idx_t target,
+	                                     idx_t fork);
 	//! The statement that reads every schema with its name and the schema it lies in
 	static string SchemaPathsQuery();
 	//! The statement that reads the scalar macros a branch made above a snapshot and the given ones, newest first
