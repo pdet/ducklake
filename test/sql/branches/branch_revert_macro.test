@@ -331,5 +331,14 @@ CALL ducklake_revert('lake', 44)
 ----
 main	copied	0	0	0
 
+# one that puts the values of two columns the other way round is another one
+statement ok
+CREATE MACRO lake.copied() AS TABLE SELECT * REPLACE (j + 1 AS i, i + 1 AS j) FROM (SELECT 1 AS i, 2 AS j)
+
+statement error
+CALL ducklake_revert('lake', 44)
+----
+table macro function "copied" was altered, replaced or dropped since, another entry has its name
+
 statement ok
 DETACH lake

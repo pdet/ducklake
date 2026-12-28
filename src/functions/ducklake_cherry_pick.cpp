@@ -1119,16 +1119,15 @@ static bool IsSameMacro(ClientContext &context, const CatalogEntry &entry, optio
 	auto stored = [](const MacroCatalogEntry &source) {
 		return DuckLakeMetadataManager::WriteNewMacros({DuckLakeTransactionState::GetMacroInfo(source)}, true);
 	};
-	// a macro as it stands, read once more, and that copied once or twice: each can turn the lists of a star around
+	// a macro as it stands, read once more, and that copied once or twice, a copy can turn the list of a star around
 	auto texts = [&](const MacroCatalogEntry &source) {
 		vector<string> result {stored(source)};
 		auto info = DuckLakeTransactionState::GetMacroInfo(source);
-		unique_ptr<CreateInfo> read = CreateMacroInfoFromDucklake(context, info, macro->schema.name);
+		auto read_info = CreateMacroInfoFromDucklake(context, info, macro->schema.name);
+		unique_ptr<CatalogEntry> read = MacroCatalogEntry::Create(macro->catalog, macro->schema, *read_info);
 		for (idx_t copies = 0; copies < 3; copies++) {
-			auto copy = read->Copy();
-			auto entry = MacroCatalogEntry::Create(macro->catalog, macro->schema, read->Cast<CreateMacroInfo>());
-			result.push_back(stored(*entry));
-			read = std::move(copy);
+			result.push_back(stored(read->Cast<MacroCatalogEntry>()));
+			read = read->Copy(context);
 		}
 		return result;
 	};
