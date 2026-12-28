@@ -236,6 +236,9 @@ public:
 	void SetMetadataCatalogType(string catalog_type) {
 		metadata_catalog_type = std::move(catalog_type);
 	}
+	void SetMetadataTarget(DuckLakeTransaction &transaction) {
+		metadata_target = ResolveMetadataTarget(transaction);
+	}
 	const DuckLakeMetadataProfile &MetadataProfile() const;
 	//! Set once the metadata database is attached, when its extension has had the chance to register the profile
 	void SetMetadataProfile(shared_ptr<const DuckLakeMetadataProfile> profile);
@@ -263,12 +266,16 @@ public:
 	void VerifyWritable() const;
 	//! Throws when a step of a CHECKPOINT reaches another attach than its own and either of them writes a branch
 	void VerifyCheckpointStep(ClientContext &context) const;
+	//! Whether the ATTACH switches the branch and so keeps the metadata connection, throws where it leads elsewhere
+	bool VerifySwitchBranch(ClientContext &context);
 	//! Refuses what an attach at a branch cannot do yet, the hint names the way out
 	[[noreturn]] static void ThrowUnsupportedOnBranch(const string &what, const string &hint = string());
 	idx_t GetTargetFileSize(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	string &Separator() {
 		return separator;
 	}
+	//! The separator of a path without asking its file system, '/' for a URL and otherwise that of the data path
+	string PathSeparator(const string &path) const;
 	//! Sets a config option, returning what it held before so a rollback can put it back
 	DuckLakeConfigOptionUndo SetConfigOption(const DuckLakeConfigOption &option);
 	DuckLakeConfigOptionUndo ResetConfigOption(const DuckLakeConfigOption &option);
@@ -342,7 +349,8 @@ public:
 	}
 	//! The data path of a table at the snapshot if its schema is loaded, empty otherwise
 	string GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableIndex table_id);
-	string GeneratePathFromName(const string &uuid, const string &name);
+	//! The path of a new directory below the parent path, with a separator at its end
+	string GeneratePathFromName(const string &parent_path, const string &uuid, const string &name);
 
 	bool InMemory() override;
 	string GetDBPath() override;
@@ -437,6 +445,10 @@ public:
 	                                         idx_t metadata_oid);
 	//! Fails when a transaction of a copy at a branch reads another metadata database than the one it was made for
 	void VerifySharedMetadata(DuckLakeTransaction &transaction) const;
+	//! The ATTACH with the options that it gave
+	const AttachInfo &GetAttachInfo() const {
+		return *options.attach_info;
+	}
 	//! The branches the attached branch reads through, main alone by default
 	const DuckLakeBranchChain &AttachedChain() const {
 		return attached_chain;
@@ -626,6 +638,8 @@ private:
 	void RegisterCatalog(ClientContext &context);
 	//! Returns whether no other DuckLake uses the metadata catalog
 	bool UnregisterCatalog();
+	//! The path of the ATTACH, the one of the metadata database, the schema and the type, a file has its absolute path
+	vector<string> ResolveMetadataTarget(DuckLakeTransaction &transaction);
 	//! Gives an entry loaded from the catalog the oid of its id, so it keeps its oid across snapshots
 	void AssignStableOid(CatalogEntry &entry, idx_t id);
 
@@ -649,6 +663,8 @@ private:
 	//! The metadata server type
 	string metadata_type;
 	string metadata_catalog_type;
+	//! What the ATTACH led to, a path can lead elsewhere later
+	vector<string> metadata_target;
 	//! The profile of the metadata database, nullptr if it has none
 	shared_ptr<const DuckLakeMetadataProfile> metadata_profile;
 	//! The client of the REST server that serves the metadata, for REST catalogs
