@@ -558,11 +558,11 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::Copy() const {
 	}
 
 	auto result = CopyWithFilters(std::move(filter_copy));
-	if (!inlined_data_tables.empty() && read_info.scan_type == DuckLakeScanType::SCAN_TABLE) {
+	if (!shares_files && !inlined_data_tables.empty() && read_info.scan_type == DuckLakeScanType::SCAN_TABLE) {
 		auto transaction = read_info.GetTransaction();
 		auto &metadata_manager = transaction->GetMetadataManager();
 		if (!metadata_manager.CommitsEachStatement() && metadata_manager.MetadataCatalogIsReadCommitted()) {
-			// the list that the optimizer read lacks the inlined rows that both scans have to share
+			// the list that the optimizer read lacks the inlined rows that the scans have to share
 			read_file_list = false;
 		}
 	}
@@ -770,7 +770,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 	static constexpr idx_t MAX_ATTEMPTS = 10;
 	auto &metadata_manager = transaction.GetMetadataManager();
 	bool commits_each_statement = metadata_manager.CommitsEachStatement();
-	// a scan with a planned list takes the rows from there, at READ COMMITTED only a list for two scans keeps its rows
+	// a scan with a planned list takes the rows from there, at READ COMMITTED only a shared list keeps its rows
 	bool keeps_rows = !planned_list &&
 	                  (commits_each_statement || (shares_files && metadata_manager.MetadataCatalogIsReadCommitted()));
 	// a remote metadata manager reads the files and the inlined rows of the same snapshot

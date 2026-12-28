@@ -79,6 +79,21 @@ w7
 statement ok
 ROLLBACK
 
+# a window over a window reads the table in three scans
+statement ok
+CREATE TABLE held.e AS SELECT range AS i, 'w' || range AS w, '' AS x, '' AS y FROM range(40)
+
+statement ok
+INSERT INTO held.e SELECT range, 'w' || range, '', '' FROM range(40, 45)
+
+statement ok
+CREATE VIEW e AS SELECT i, w || x || y AS w
+FROM (FROM held.e QUALIFY row_number() OVER (PARTITION BY i ORDER BY w) = 1)
+QUALIFY row_number() OVER (PARTITION BY x ORDER BY i DESC) <= 2
+
+statement ok
+CREATE MACRO current_snapshot() AS TABLE FROM held.current_snapshot()
+
 statement ok
 CALL ducklake_create_branch('held', 'dev')
 
@@ -95,8 +110,8 @@ include test/template/branch_read_gate.test_template
 statement ok
 SELECT write_log('ready')
 
-# main flushes while the server holds the shared inlined rows, the new list of a scan or the file counter
-foreach table,reads,ahead,gate a,held,armed_a,inlined_data_1_1 b,held_dev,ready,inlined_data_2_2 c,held,armed_c,snapshot d,held,ready,inlined_data_4_4
+# main flushes while the server holds the shared inlined rows, the new list of a scan, the file counter or a first list
+foreach table,reads,ahead,gate a,held,armed_a,inlined_data_1_1 b,held_dev,ready,inlined_data_2_2 e,memory,armed_e,delete_file c,held,armed_c,snapshot d,held,ready,inlined_data_4_4
 
 # the gate holds the first read of this table too
 statement ok
