@@ -176,6 +176,76 @@ endloop
 
 endloop
 
+# a filter that waits until the sequence moves and is false after a minute, a wait in a subquery would be a join
+statement ok
+CREATE SEQUENCE merges
+
+statement ok
+SELECT nextval('merges')
+
+statement ok
+CREATE MACRO hold_scan() AS write_log('a scan waits') IS NULL AND list_reduce(range(6000), lambda held, tick:
+    CASE WHEN currval('merges') > 1 THEN -1 ELSE coalesce(sleep_ms(10)::INTEGER, tick) END) = -1
+
+statement ok
+CREATE OR REPLACE TABLE lake.m (i INTEGER, v INTEGER, w VARCHAR)
+
+foreach first,last 0,40 40,80 90,100
+
+statement ok
+INSERT INTO lake.m SELECT range, range, range FROM range({first}, {last})
+
+endloop
+
+# a deletion from the file of the flush makes both scans read a new list, a merge between them changes none of it
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query I
+WITH gone AS (DELETE FROM lake.m WHERE i = 96 AND (SELECT wait_for('flushed ahead of the scans')))
+SELECT string_agg(w, '_' ORDER BY i DESC) FROM (SELECT * FROM lake.m
+    WHERE CASE WHEN i = 98 THEN hold_scan() ELSE true END ORDER BY v DESC LIMIT 4)
+----
+99_98_97_95
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+onlyif threadid=1
+query I
+SELECT wait_for('waits for flushed ahead of the scans')
+----
+true
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+onlyif threadid=1
+statement ok
+SELECT write_log('flushed ahead of the scans')
+
+onlyif threadid=1
+query I
+SELECT wait_for('a scan waits')
+----
+true
+
+onlyif threadid=1
+statement ok
+CALL ducklake_merge_adjacent_files('lake')
+
+onlyif threadid=1
+statement ok
+SELECT nextval('merges')
+
+endloop
+
 statement ok
 CALL lake.set_option('data_inlining_row_limit', 0)
 

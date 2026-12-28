@@ -563,8 +563,14 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::Copy() const {
 			read_file_list = false;
 		}
 	}
+	if (!shares_files) {
+		newer_list = CopyWithFilters(nullptr);
+		newer_list->shares_files = true;
+		newer_list->reads_planned_change = true;
+	}
 	shares_files = true;
 	result->shares_files = true;
+	result->newer_list = newer_list;
 	result->files = GetFiles();
 	result->has_projection = has_projection;
 	result->projection = projection;
@@ -748,6 +754,12 @@ shared_ptr<DuckLakeInlinedData> DuckLakeMultiFileList::RefreshLocalData(ClientCo
 			                           }),
 			            files.end());
 			AddLocalEntries(*transaction);
+		} else if (newer_list) {
+			// the scans that share the planned list share the new one too
+			newer_list->RefreshLocalData(context);
+			files = newer_list->GetFiles();
+			inlined_data_tables = newer_list->inlined_data_tables;
+			read_file_list = true;
 		}
 		// each iteration of a recursion starts the scan again and keeps these rows
 		reads_planned_change = false;

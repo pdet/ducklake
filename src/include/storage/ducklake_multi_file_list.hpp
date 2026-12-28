@@ -145,6 +145,8 @@ private:
 	mutable bool read_file_list;
 	//! Whether the optimizer joins the scan with another one by file and row number, so both read the same files
 	mutable bool shares_files = false;
+	//! What both of them read once the statement changed a file that the list of the optimizer lacks
+	mutable shared_ptr<DuckLakeMultiFileList> newer_list;
 	//! The set of transaction-local files
 	mutable vector<DuckLakeDataFile> transaction_local_files;
 	//! Inlined transaction-local data
