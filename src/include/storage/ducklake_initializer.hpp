@@ -35,6 +35,7 @@ private:
 	//! Whether this database, which has the name of the metadata catalog, can be the metadata database
 	bool IsMetadataDatabase(DuckLakeTransaction &transaction, AttachedDatabase &database);
 	void RestartMetadataTransaction(DuckLakeTransaction &transaction);
+	bool DuckLakeIsInitialized(DuckLakeTransaction &transaction);
 	void InitializeDataPath();
 	//! Throws unless the attach may create or migrate the DuckLake, which an attach at a branch never does
 	void VerifyCanChangeLayout() const;

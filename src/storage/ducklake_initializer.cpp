@@ -132,11 +132,12 @@ void DuckLakeInitializer::Initialize() {
 			// another attach may create the same DuckLake at the same time, a conflict tells that it is not done yet
 			ErrorData error(ex);
 			RestartMetadataTransaction(transaction);
-			const bool exists = transaction.GetMetadataManager().MetadataExists();
-			if (!exists && !DuckLakeTransaction::RetryOnError(error.RawMessage())) {
+			const bool initialized = DuckLakeIsInitialized(transaction);
+			if (!initialized && !DuckLakeTransaction::RetryOnError(error.RawMessage()) &&
+			    !transaction.GetMetadataManager().MetadataExists()) {
 				error.Throw();
 			}
-			LoadExistingDuckLakeWithRetries(transaction, exists ? ErrorData() : error);
+			LoadExistingDuckLakeWithRetries(transaction, initialized ? ErrorData() : error);
 		}
 	}
 	auto &current_metadata_manager = transaction.GetMetadataManager();
@@ -296,6 +297,21 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	                                     catalog.MetadataProfile().reset_settings);
 	// a rollback of the transaction can undo the attach and the creation or migration of the catalog
 	transaction.MarkMetadataWritten();
+}
+
+bool DuckLakeInitializer::DuckLakeIsInitialized(DuckLakeTransaction &transaction) {
+	auto &metadata_manager = transaction.GetMetadataManager();
+	if (!metadata_manager.MetadataExists()) {
+		return false;
+	}
+	for (auto &tag : metadata_manager.LoadDuckLake().tags) {
+		if (tag.key == "version") {
+			return true;
+		}
+	}
+	// LCOV_EXCL_START
+	return false;
+	// LCOV_EXCL_STOP
 }
 
 void DuckLakeInitializer::InitializeDataPath() {
