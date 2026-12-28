@@ -98,6 +98,9 @@ SELECT count(*) FROM ducklake_table_info('dl')
 
 # another DuckLake takes this name too
 statement ok
+DETACH renamed_meta
+
+statement ok
 ATTACH OR REPLACE 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS dl (
     DATA_PATH '{DATA_PATH}/metadata_database_replaced_other', METADATA_CATALOG 'renamed_meta')
 
