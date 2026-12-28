@@ -124,7 +124,7 @@ CALL ducklake_revert('lake', 5)
 statement error
 CALL ducklake_revert('lake', 6)
 ----
-<REGEX>:.*snapshot 6 of .*: it changed the type or a field name of column "b" .*, which a revert does not undo\n.*
+<REGEX>:.*snapshot 6 of .*: it changed the type of column "b" of table .*, which a revert does not undo\n.*
 
 # a flush that moved an inlined row is refused by its flush kind
 statement error
@@ -477,7 +477,7 @@ Cannot revert snapshot 18 of branch "main": it holds the change created_tag:"v2"
 statement error
 CALL ducklake_revert('inlining', 19)
 ----
-Cannot revert snapshot 19 of branch "main": it changed the type or a field name of column "i" of table "u", which a
+Cannot revert snapshot 19 of branch "main": it changed the type of column "i" of table "u", which a revert does not
 
 include test/template/branch_lake_state.test_template
 

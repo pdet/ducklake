@@ -257,5 +257,7 @@ CALL ducklake_revert('lake', 15)
 ----
 Constraint Error: NOT NULL constraint failed: t.i
 
+include test/template/branch_revert_sort_key_macro.test_template
+
 statement ok
 DETACH lake

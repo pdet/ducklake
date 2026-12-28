@@ -82,6 +82,41 @@ CALL ducklake_revert('lake', 22, end_snapshot => 24)
 ----
 <REGEX>:.*snapshot 22 of .* snapshot 24 exchanged column names of table "u", which a revert does not undo yet\n
 
+# 26 to 32 rename a field twice, add one that goes again and rename the field of a column that they add
+statement ok
+CREATE TABLE lake.f AS SELECT 1 AS i, {'a': 1, 'b': 2} AS s
+
+statement ok
+ALTER TABLE lake.f RENAME COLUMN s.b TO y
+
+statement ok
+ALTER TABLE lake.f ADD COLUMN s.b INTEGER
+
+statement ok
+UPDATE lake.f SET s = {'a': 0, 'y': 0, 'b': 1}
+
+statement ok
+ALTER TABLE lake.f DROP COLUMN s.b
+
+statement ok
+ALTER TABLE lake.f RENAME COLUMN s.y TO z
+
+statement ok
+ALTER TABLE lake.f ADD COLUMN n STRUCT(u INTEGER)
+
+statement ok
+ALTER TABLE lake.f RENAME COLUMN n.u TO v
+
+query TTIII
+CALL ducklake_revert('lake', 26, end_snapshot => 32)
+----
+main	f	0	1	0
+
+query IT
+SELECT * FROM lake.f
+----
+1	{'a': 1, 'b': 2}
+
 include test/template/branch_stored_files.test_template
 
 include test/template/branch_write_invariants.test_template

@@ -63,5 +63,26 @@ SELECT v FROM lake.x
 ----
 a
 
+# snapshot 10 adds a field, another connection wrote a value into it behind the call that drops it again
+statement ok
+CREATE TABLE lake.s (s STRUCT(a INTEGER))
+
+statement ok
+ALTER TABLE lake.s ADD COLUMN s.b INTEGER
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', 10)
+
+statement ok con2
+INSERT INTO lake.s VALUES ({'a': 1, 'b': 2})
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "3" - but another transaction has inserted into it
+
 statement ok
 DETACH lake

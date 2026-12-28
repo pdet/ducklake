@@ -1,0 +1,126 @@
+# name: test/sql/branches/branch_revert_alter_added_field.test
+# description: a revert drops the fields that a commit added to a column unless a later commit wrote a value into one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, s STRUCT(a INTEGER, l STRUCT(q INTEGER)[]), m MAP(VARCHAR, STRUCT(v INTEGER)))
+
+statement ok
+INSERT INTO lake.t VALUES (1, {'a': 11, 'l': [{'q': 12}]}, MAP {'k': {'v': 13}}), (2, NULL, NULL),
+    (3, {'a': 31, 'l': []}, NULL)
+
+# snapshot 3 adds a field under the old name of another one, in a list and in a map and fills them in the rows it writes
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN s.a TO b
+
+foreach field s.a s.l.element.x m.value.x
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN {field} INTEGER DEFAULT 7
+
+endloop
+
+statement ok
+UPDATE lake.t SET s = {'b': 0, 'l': [{'q': 0, 'x': 1}], 'a': 1}, m = MAP {'k': {'v': 0, 'x': 1}} WHERE i = 1
+
+statement ok
+INSERT INTO lake.t VALUES (4, {'b': 0, 'l': [{'q': 0, 'x': 1}], 'a': 1}, NULL)
+
+statement ok
+COMMIT
+
+# snapshot 4 writes a row without a value in one of them
+statement ok
+INSERT INTO lake.t VALUES (5, {'b': 51, 'l': [{'q': 52}, NULL]}, MAP {'k': {'v': 53}})
+
+# a value that a later commit wrote into one holds it back, in a struct, a list and a map
+statement ok
+INSERT INTO lake.t (i, m) VALUES (6, MAP {'k': {'x': 0}})
+
+statement error
+CALL ducklake_revert('lake', 3)
+----
+it added field "m.value.x" of table "t", which holds a value in a row last written by snapshot 5
+
+statement ok
+INSERT INTO lake.t (i, s) VALUES (6, {'l': [NULL, {'x': 0}]})
+
+statement error
+CALL ducklake_revert('lake', 3)
+----
+it added field "s.l.element.x" of table "t", which holds a value in a row last written by snapshot 6
+
+statement ok
+INSERT INTO lake.t (i, s) VALUES (6, {'a': 0})
+
+statement error
+CALL ducklake_revert('lake', 3)
+----
+it added field "s.a" of table "t", which holds a value in a row last written by snapshot 7
+
+statement ok
+DELETE FROM lake.t WHERE i = 6
+
+# so does the DEFAULT that an older row reads once an UPDATE wrote it out
+statement ok
+UPDATE lake.t SET i = 30 WHERE i = 3
+
+statement error
+CALL ducklake_revert('lake', 3)
+----
+it added field "s.a" of table "t", which holds a value in a row last written by snapshot 9
+
+statement ok
+UPDATE lake.t SET s = struct_update(s, a := NULL) WHERE i = 30
+
+query TTIII
+CALL ducklake_revert('lake', 3)
+----
+main	t	0	1	1
+
+query ITT
+SELECT * FROM lake.t ORDER BY i
+----
+1	{'a': 11, 'l': [{'q': 12}]}	{k={'v': 13}}
+2	NULL	NULL
+5	{'a': 51, 'l': [{'q': 52}, NULL]}	{k={'v': 53}}
+30	{'a': 31, 'l': []}	NULL
+
+query T
+SELECT s FROM lake.t AT (VERSION => 3) WHERE i > 2 ORDER BY i
+----
+{'b': 31, 'l': [], 'a': 7}
+{'b': 0, 'l': [{'q': 0, 'x': 1}], 'a': 1}
+
+# snapshot 13 adds a field to the key of a map, two later keys differ in it alone
+statement ok
+CREATE TABLE lake.k (m MAP(STRUCT(a INTEGER), INTEGER))
+
+statement ok
+ALTER TABLE lake.k ADD COLUMN m.key.x INTEGER
+
+statement ok
+INSERT INTO lake.k VALUES (MAP {{'a': 1, 'x': 1}: 1, {'a': 1, 'x': 2}: 2})
+
+statement error
+CALL ducklake_revert('lake', 13)
+----
+it added field "m.key.x" of table "k", which holds a value in a row last written by snapshot 14
+
+statement ok
+DETACH lake

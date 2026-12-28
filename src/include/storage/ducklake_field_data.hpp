@@ -66,6 +66,12 @@ public:
 	const DuckLakeFieldId &TopLevelField() const {
 		return parent ? parent->TopLevelField() : *this;
 	}
+	//! The names from the column down to this field, as an ALTER takes them
+	vector<Identifier> Path() const {
+		auto path = parent ? parent->Path() : vector<Identifier>();
+		path.push_back(name);
+		return path;
+	}
 	const DuckLakeFieldId &GetChildByIndex(idx_t index) const;
 	optional_ptr<const DuckLakeFieldId> GetChildByName(const Identifier &name) const;
 	unique_ptr<DuckLakeFieldId> Copy() const;
