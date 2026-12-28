@@ -396,12 +396,7 @@ void LocalTableChanges::RecomputeOutdatedStats(ClientContext &context) {
 			continue;
 		}
 		auto &table = *inlined_data->outdated_stats_table;
-		auto column_types = table.GetColumns().GetColumnTypes();
-		if (inlined_data->data->ColumnCount() != column_types.size()) {
-			// rows that do not have the columns of the table keep the stats they came with
-			continue;
-		}
-		CastInlinedData(context, *inlined_data, column_types);
+		CastInlinedData(context, *inlined_data, table.GetColumns().GetColumnTypes());
 		DuckLakeInlineData::RecomputeColumnStats(table, *inlined_data);
 	}
 }

@@ -25,6 +25,7 @@
 #include "common/ducklake_version.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include <algorithm>
+#include "functions/ducklake_compaction_functions.hpp"
 #include "functions/ducklake_table_functions.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
@@ -1404,9 +1405,13 @@ void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 	new_data->data = std::move(parameters.rows.owned_rows);
 	new_data->row_ids = std::move(parameters.row_ids);
 	new_data->column_stats = std::move(parameters.column_stats);
-	auto &latest_table = transaction.GetLatestEntryById(table.GetTableId())->Cast<DuckLakeTableEntry>();
+	auto &latest_table = DuckLakeCompactor::GetLatestTableEntry(transaction, table);
+	auto column_count = latest_table.GetColumns().PhysicalColumnCount();
+	if (new_data->data->ColumnCount() != column_count) {
+		throw InvalidInputException("The rows of insert_rows have %llu columns, the table \"%s\" has %llu",
+		                            new_data->data->ColumnCount(), latest_table.name.GetIdentifierName(), column_count);
+	}
 	if (AddUnknownStats(latest_table.GetFieldData().GetFieldIds(), new_data->column_stats)) {
-		// the commit computes the statistics from the rows
 		new_data->outdated_stats_table = latest_table;
 	}
 	if (table.GetInlinedDataTables().empty() ||
@@ -1425,7 +1430,7 @@ void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
 		mapping.table_id = table.GetTableId();
 		name_map_ids[client_id] = transaction.AddNameMap(DuckLakeNameMap::FromColumnMapping(std::move(mapping)));
 	}
-	auto &latest_table = transaction.GetLatestEntryById(table.GetTableId())->Cast<DuckLakeTableEntry>();
+	auto &latest_table = DuckLakeCompactor::GetLatestTableEntry(transaction, table);
 	for (auto &file : parameters.files) {
 		RemapNameMap(file);
 		RemapPartition(table, file);
