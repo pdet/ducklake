@@ -550,8 +550,9 @@ private:
 	void VerifyAttachedChain(optional_ptr<bool> check_failed = nullptr);
 	unique_ptr<Connection> NewMetadataConnection();
 	void BeginMetadataTransaction();
-	//! The error of a statement that would find another database under the name of its metadata database
-	ErrorData VerifyMetadataDatabase();
+	//! Binds the metadata connection, the error of a statement that would find the database of another DuckLake
+	ErrorData VerifyMetadataDatabase(Connection &metadata_connection, bool must_exist = false);
+	void BindMetadataDatabase(ClientContext &metadata_context, bool must_exist);
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
 	void FlushNameMapCacheInvalidations();
 	//! Puts back the config options this transaction replaced in the catalog

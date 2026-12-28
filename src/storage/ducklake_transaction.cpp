@@ -1077,52 +1077,62 @@ void DuckLakeTransaction::BeginMetadataTransaction() {
 }
 
 void DuckLakeTransaction::UseMetadataDatabase() {
-	GetConnection();
-	auto error = VerifyMetadataDatabase();
+	auto error = VerifyMetadataDatabase(GetConnection(), true);
 	if (error.HasError()) {
 		error.Throw();
 	}
 }
 
-ErrorData DuckLakeTransaction::VerifyMetadataDatabase() {
-	auto &metadata_context = *connection->context;
-	if (!metadata_context.transaction.HasActiveTransaction()) {
-		return ErrorData();
+ErrorData DuckLakeTransaction::VerifyMetadataDatabase(Connection &metadata_connection, bool must_exist) {
+	ErrorData error;
+	auto &metadata_context = *metadata_connection.context;
+	auto bind_database = [&]() {
+		try {
+			BindMetadataDatabase(metadata_context, must_exist);
+		} catch (std::exception &ex) {
+			error = ErrorData(ex);
+		}
+	};
+	// under the lock of the connection, a failed query of another thread can end its transaction
+	metadata_context.RunFunctionInTransaction(bind_database, false);
+	if (error.HasError()) {
+		metadata_database_replaced = true;
+	}
+	return error;
+}
+
+void DuckLakeTransaction::BindMetadataDatabase(ClientContext &metadata_context, bool must_exist) {
+	if (!ducklake_catalog.OwnsMetadataDatabase()) {
+		return;
 	}
 	auto &meta_transaction = MetaTransaction::Get(metadata_context);
 	auto &db_manager = DatabaseManager::Get(metadata_context);
 	auto &metadata_name = ducklake_catalog.MetadataDatabaseName();
+	auto named_database = db_manager.GetDatabase(metadata_name);
 	auto used_database = meta_transaction.GetReferencedDatabase(metadata_name);
-	auto metadata_database = used_database ? used_database->shared_from_this() : db_manager.GetDatabase(metadata_name);
-	if (!metadata_database) {
-		return ErrorData();
-	}
-	auto error = ducklake_catalog.VerifyMetadataDatabase(*metadata_database);
-	if (error.HasError()) {
-		metadata_database_replaced = true;
-		return error;
-	}
-	if (!used_database) {
-		// the next statement finds the database that was checked, only an ATTACH replaces it
-		if (ducklake_catalog.IsInitialized()) {
-			meta_transaction.UseDatabase(metadata_database);
+	if (!used_database && !named_database) {
+		if (must_exist) {
+			throw BinderException("Catalog %s does not exist!", metadata_name);
 		}
-		return ErrorData();
+		return;
 	}
-	if (metadata_manager->CommitsEachStatement() || used_database->GetCatalog().IsDuckCatalog()) {
-		return ErrorData();
+	auto &metadata_database = used_database ? *used_database : *named_database;
+	ducklake_catalog.VerifyMetadataDatabase(metadata_database, &metadata_database == named_database.get());
+	if (!used_database) {
+		if (ducklake_catalog.IsInitialized()) {
+			// the next statement finds the database that was checked, only an ATTACH replaces it
+			meta_transaction.UseDatabase(named_database);
+		}
+		return;
+	}
+	if (metadata_manager->CommitsEachStatement() || metadata_database.GetCatalog().IsDuckCatalog()) {
+		return;
 	}
 	// the scan of a SQLite or Postgres table looks its database up by name and begins a transaction in it
-	auto named_database = db_manager.GetDatabase(used_database->GetName());
-	if (named_database && named_database.get() != used_database.get()) {
-		try {
-			meta_transaction.UseDatabase(named_database);
-		} catch (std::exception &ex) {
-			metadata_database_replaced = true;
-			return ErrorData(ex);
-		}
+	auto scanned_database = db_manager.GetDatabase(metadata_database.GetName());
+	if (scanned_database && scanned_database.get() != used_database.get()) {
+		meta_transaction.UseDatabase(scanned_database);
 	}
-	return ErrorData();
 }
 
 void DuckLakeTransaction::ReleaseMetadataTransaction() {
@@ -3376,7 +3386,7 @@ void DuckLakeTransaction::MarkUnlistedFileDeletions(TableIndex table_id) {
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
 	auto &connection = GetConnection();
-	auto error = VerifyMetadataDatabase();
+	auto error = VerifyMetadataDatabase(connection);
 	if (error.HasError()) {
 		return make_uniq<QueryResult>(std::move(error));
 	}
@@ -3387,29 +3397,36 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
 }
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
-	{
-		lock_guard<mutex> lock(connection_lock);
-		if (!head_connection) {
-			head_connection = NewMetadataConnection();
-		}
+	unique_lock<mutex> lock(connection_lock);
+	if (!head_connection) {
+		head_connection = NewMetadataConnection();
+	}
+	// the read uses the database that was checked, so both share a transaction
+	head_connection->BeginTransaction();
+	auto error = VerifyMetadataDatabase(*head_connection);
+	if (error.HasError()) {
+		head_connection->Rollback();
+		return make_uniq<QueryResult>(std::move(error));
 	}
 	auto start = std::chrono::steady_clock::now();
 	auto result = head_connection->Query(query);
-	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
-	// the query has found the database that has the name of the metadata catalog
-	auto metadata_database = DatabaseManager::Get(db).GetDatabase(ducklake_catalog.MetadataDatabaseName());
-	if (metadata_database) {
-		auto error = ducklake_catalog.VerifyMetadataDatabase(*metadata_database);
-		if (error.HasError()) {
-			return make_uniq<QueryResult>(std::move(error));
+	auto elapsed = std::chrono::steady_clock::now() - start;
+	try {
+		head_connection->Rollback();
+	} catch (std::exception &ex) {
+		// the error of the query comes first
+		if (!result->HasError()) {
+			result = make_uniq<QueryResult>(ErrorData(ex));
 		}
 	}
-	return std::move(result);
+	lock.unlock();
+	ReportMetadataQuery(query, elapsed);
+	return result;
 }
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteStatement(unique_ptr<SQLStatement> statement) {
 	auto &connection = GetConnection();
-	auto error = VerifyMetadataDatabase();
+	auto error = VerifyMetadataDatabase(connection);
 	if (error.HasError()) {
 		return make_uniq<QueryResult>(std::move(error));
 	}

@@ -1,0 +1,87 @@
+# name: test/sql/quack/detached_during_merge.test
+# description: a merge on Quack is refused and removes its file when another connection has detached the DuckLake
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/quack_detached', METADATA_SCHEMA 'quack_detached', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (CASE WHEN write_log('merge writes', return_value := i) IS NOT NULL
+	THEN sleep_ms(1000) IS NULL END)
+
+foreach end detached replaced
+
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement maybe
+CALL ducklake_merge_adjacent_files('dl')
+----
+<REGEX>:.*(Catalog "__ducklake_metadata_dl" does not exist|DuckLake "dl" was detached during the transaction).*
+
+onlyif threadid=1
+query I
+WITH RECURSIVE gate(done, i, z) AS (
+	SELECT false, 0, sleep_ms(0)
+	UNION ALL
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'merge writes'), i + 1, sleep_ms(10)
+	FROM gate
+	WHERE NOT done AND i < 6000
+)
+SELECT count(*) FROM gate WHERE done
+----
+1
+
+onlyif threadid=1
+onlyif end=detached
+statement ok
+DETACH dl
+
+onlyif threadid=1
+onlyif end=replaced
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/quack_detached_other.db' AS dl (DATA_PATH '{TEST_DIR}/quack_detached_other')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'quack_detached', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0
+
+query I
+FROM dl.t ORDER BY i
+----
+1
+2
+
+endloop

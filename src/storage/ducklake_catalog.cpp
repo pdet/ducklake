@@ -2171,27 +2171,27 @@ void DuckLakeCatalog::SetMetadataDatabase(AttachedDatabase &metadata_database, b
 	}
 }
 
-ErrorData DuckLakeCatalog::VerifyMetadataDatabase(const AttachedDatabase &metadata_database) {
-	if (!OwnsMetadataDatabase() || !attached_catalogs) {
-		return ErrorData();
+void DuckLakeCatalog::VerifyMetadataDatabase(const AttachedDatabase &metadata_database, bool has_name) {
+	if (!attached_catalogs) {
+		return;
 	}
 	lock_guard<mutex> guard(attached_catalogs->lock);
 	// a DuckLake that still attaches its metadata database has none yet
 	if (!metadata_database_oid.IsValid() || metadata_database_oid == metadata_database.oid) {
-		return ErrorData();
+		return;
 	}
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
-		const bool attaches_database = other.OwnsMetadataDatabase() && !other.metadata_database_oid.IsValid() &&
+		const bool attaches_database = has_name && other.OwnsMetadataDatabase() &&
+		                               !other.metadata_database_oid.IsValid() &&
 		                               other.MetadataDatabaseName() == MetadataDatabaseName();
 		if ((attaches_database || other.metadata_database_oid == metadata_database.oid) &&
 		    (other.MetadataType() != MetadataType() || other.MetadataPath() != MetadataPath())) {
-			return ErrorData(TransactionException("DuckLake %s was detached during the transaction, its metadata "
-			                                      "catalog %s is that of another DuckLake now",
-			                                      GetName(), MetadataDatabaseName()));
+			throw TransactionException("DuckLake %s was detached during the transaction, its metadata catalog %s is "
+			                           "that of another DuckLake now",
+			                           GetName(), MetadataDatabaseName());
 		}
 	}
-	return ErrorData();
 }
 
 bool DuckLakeCatalog::UnregisterCatalog(bool undo_attach) {
