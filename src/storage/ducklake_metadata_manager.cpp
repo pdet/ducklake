@@ -7763,10 +7763,11 @@ WHERE del.table_id=%d AND del.data_file_id IN (%s) AND {SNAPSHOT_ID} >= del.begi
 	return result;
 }
 
-void DuckLakeMetadataManager::ReadFilePartitions(TableIndex table_id, DuckLakeSnapshot snapshot,
-                                                 vector<DuckLakeFileListEntry> &files) {
-	if (files.empty()) {
-		return;
+bool DuckLakeMetadataManager::ReadFilePartitions(TableIndex table_id, DuckLakeSnapshot snapshot,
+                                                 vector<DuckLakeFileListEntry> &files,
+                                                 optional_ptr<idx_t> next_file_id) {
+	if (files.empty() && !next_file_id) {
+		return false;
 	}
 	unordered_map<idx_t, idx_t> file_positions;
 	for (idx_t i = 0; i < files.size(); i++) {
@@ -7781,9 +7782,41 @@ WHERE data.table_id=%d AND {SNAPSHOT_ID} >= data.begin_snapshot
   AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL)
 ORDER BY data.data_file_id, value.partition_key_index)",
 	                                DataFiles(table_id), table_id.index);
-	auto result = Query(snapshot, query);
-	result->ThrowIfError("Failed to read the partition values of the files from DuckLake: ");
+	if (next_file_id) {
+		// Postgres can scan all the values once for each file if the join also reads which files are visible
+		auto values = StringUtil::Format(R"(
+SELECT value.data_file_id, data.partition_id, value.partition_key_index, value.partition_value
+FROM {METADATA_CATALOG}.ducklake_file_partition_value value
+JOIN {METADATA_CATALOG}.ducklake_data_file data ON data.data_file_id = value.data_file_id
+WHERE value.table_id = %d
+UNION ALL)",
+		                                 table_id.index);
+		// between two statements a merge or a flush could hide a flushed file or the values of a listed one
+		query = StringUtil::Format(R"(%s
+SELECT MAX(file_id), NULL, NULL, NULL
+FROM (
+	SELECT table_id, begin_snapshot, data_file_id AS file_id FROM %s data
+	UNION ALL
+	SELECT table_id, begin_snapshot, delete_file_id AS file_id FROM %s del
+) files
+WHERE table_id = %d AND file_id >= %d AND begin_snapshot <= {SNAPSHOT_ID}
+ORDER BY 1, 3)",
+		                           files.empty() ? "" : values, DataFiles(table_id), DeleteFiles(table_id),
+		                           table_id.index, *next_file_id);
+	}
+	auto result = next_file_id ? QueryInOneStatement(snapshot, query) : Query(snapshot, query);
+	result->ThrowIfError(next_file_id ? "Failed to look for flushed files in DuckLake: "
+	                                  : "Failed to read the partition values of the files from DuckLake: ");
+	bool found = false;
 	for (auto &row : *result) {
+		if (row.IsNull(2)) {
+			// not a partition value but the last file with the next id or a later one
+			if (!row.IsNull(0)) {
+				*next_file_id = row.GetValue<idx_t>(0) + 1;
+				found = true;
+			}
+			continue;
+		}
 		auto position = file_positions.find(row.GetValue<idx_t>(0));
 		if (position == file_positions.end()) {
 			continue;
@@ -7797,6 +7830,7 @@ ORDER BY data.data_file_id, value.partition_key_index)",
 		partition_value.partition_value = row.IsNull(3) ? Value(LogicalType::VARCHAR) : Value(row.GetValue<string>(3));
 		file.partition_values.push_back(std::move(partition_value));
 	}
+	return found;
 }
 
 map<idx_t, set<idx_t>> DuckLakeMetadataManager::ReadInlinedFileDeletions(

@@ -60,6 +60,16 @@ CREATE TABLE dl.trimmed AS SELECT range::INTEGER AS i FROM range(1, 12)
 statement ok
 DELETE FROM dl.trimmed WHERE i > 4
 
+# parted has a file for each of two partition values
+statement ok
+CREATE TABLE dl.parted (i INTEGER)
+
+statement ok
+ALTER TABLE dl.parted SET PARTITIONED BY (i)
+
+statement ok
+INSERT INTO dl.parted SELECT nullif(range % 2, 0) FROM range(20)
+
 statement ok
 SET VARIABLE head = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
 
@@ -353,7 +363,7 @@ trimmed	[1, 2, 3, 4]
 # requests that fail at every attempt leave the pages of another request among the ones that the server keeps
 statement ok
 SET VARIABLE page_token = (SELECT response->>'$.page_tokens[0]'
-    FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/1/scan', '{}'))
+    FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/9/scan', '{}'))
 
 set variable page_token <variable:page_token>
 
@@ -373,8 +383,8 @@ FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/1/scan', '{}') s
 endloop
 
 query II
-SELECT status, json_array_length(response->'$.files')
-FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/1/scan', '{"page_token": "{page_token}"}')
+SELECT status, json_array_length(response->'$.files[0].partition_values')
+FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/9/scan', '{"page_token": "{page_token}"}')
 ----
 200	1
 

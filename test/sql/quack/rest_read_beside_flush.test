@@ -176,11 +176,11 @@ statement ok
 
 endloop
 
-# a file of a later snapshot makes the server read nothing again
+# the server reads the list of the files and their partition values, nothing again for a file of a later snapshot
 onlyif tbl=appended
 statement ok
-INSERT INTO answers SELECT 'mapping reads', count(*)
-FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl' AND contains(query, 'ducklake_name_mapping')
+INSERT INTO answers SELECT 'file reads', count(*)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl' AND contains(query, 'ducklake_data_file')
 
 endloop
 
@@ -282,9 +282,9 @@ conflict	Transaction conflict - the inlined data of table "published" kept movin
 deleted	[1, 2, 3, 4]
 dropped	The branch "dev" that DuckLake "dl_dev" is attached at was dropped
 failed	Failed to get extended data file list from DuckLake: Table with name ducklake_data_file does not exist!
+file reads	2
 inlined reads	1
 inserted	[1, 2, 3, 4]
-mapping reads	1
 published	[1, 1, 0]
 scanned	[1, 2, 3, 4]
 trimmed	[1, 2, 3, 4]

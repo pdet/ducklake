@@ -150,8 +150,6 @@ public:
 	string Add(shared_ptr<DuckLakeRESTPlan> plan);
 	//! The plan with the id, nullptr if it expired
 	shared_ptr<DuckLakeRESTPlan> Get(const string &id);
-	//! Removes the plans of page tokens that reach no client
-	void Remove(vector<string> &page_tokens);
 
 private:
 	mutex lock;

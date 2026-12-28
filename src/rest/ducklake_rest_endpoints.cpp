@@ -98,10 +98,9 @@ static void GetKeyPage(DuckLakeRESTRequest &request, vector<T> &entries, const K
 //! Moves the entries that follow the first page of a scan into a plan, and returns the page tokens of the plan. The
 //! plan is shared by the lists of entries of the scan
 template <class T>
-static void SplitIntoPages(DuckLakeRESTRequest &request, TableIndex table_id, vector<T> &entries,
+static void SplitIntoPages(DuckLakeRESTRequest &request, TableIndex table_id, idx_t page_size, vector<T> &entries,
                            vector<T> DuckLakeRESTPlan::*member, const set<idx_t> &known_mappings,
                            vector<string> &page_tokens) {
-	auto page_size = request.server->FilesPerPage();
 	if (entries.size() <= page_size) {
 		return;
 	}
@@ -124,22 +123,22 @@ static void SplitIntoPages(DuckLakeRESTRequest &request, TableIndex table_id, ve
 }
 
 template <class T>
-static void AddMappingIds(const vector<T> &entries, set<idx_t> &mapping_ids) {
-	for (auto &entry : entries) {
-		if (entry.mapping_id.IsValid()) {
-			mapping_ids.insert(entry.mapping_id.index);
+static void AddMappingIds(const vector<T> &entries, idx_t page_size, set<idx_t> &mapping_ids) {
+	for (idx_t i = 0; i < entries.size() && i < page_size; i++) {
+		if (entries[i].mapping_id.IsValid()) {
+			mapping_ids.insert(entries[i].mapping_id.index);
 		}
 	}
 }
 
-//! The column mappings that the files of two lists refer to, except for the ones that the client has
+//! The column mappings that the first pages of two lists of files refer to, except for the ones that the client has
 template <class FIRST, class SECOND>
-static vector<DuckLakeColumnMappingInfo> GetColumnMappings(DuckLakeRESTRequest &request, const vector<FIRST> &first,
-                                                           const vector<SECOND> &second,
+static vector<DuckLakeColumnMappingInfo> GetColumnMappings(DuckLakeRESTRequest &request, idx_t page_size,
+                                                           const vector<FIRST> &first, const vector<SECOND> &second,
                                                            const set<idx_t> &known_mappings) {
 	set<idx_t> mapping_ids;
-	AddMappingIds(first, mapping_ids);
-	AddMappingIds(second, mapping_ids);
+	AddMappingIds(first, page_size, mapping_ids);
+	AddMappingIds(second, page_size, mapping_ids);
 	for (auto known : known_mappings) {
 		mapping_ids.erase(known);
 	}
@@ -601,34 +600,11 @@ static bool AnswerAggregates(DuckLakeRESTRequest &request, DuckLakeTableEntry &t
 	return all_answered;
 }
 
-//! Whether the snapshot shows a file with the next id or a later one, moves the next id behind it
-static bool FindFlushedFile(DuckLakeMetadataManager &metadata_manager, TableIndex table_id, DuckLakeSnapshot snapshot,
-                            idx_t &next_file_id) {
-	auto query = StringUtil::Format(R"(
-SELECT MAX(file_id)
-FROM (
-	SELECT table_id, begin_snapshot, data_file_id AS file_id FROM %s data
-	UNION ALL
-	SELECT table_id, begin_snapshot, delete_file_id AS file_id FROM %s del
-) files
-WHERE table_id = %d AND file_id >= %d AND begin_snapshot <= {SNAPSHOT_ID})",
-	                                metadata_manager.DataFiles(table_id), metadata_manager.DeleteFiles(table_id),
-	                                table_id.index, next_file_id);
-	// a merge or another flush can replace a flushed file meanwhile, one statement shows one of the two
-	auto result = metadata_manager.QueryInOneStatement(snapshot, query);
-	result->ThrowIfError("Failed to look for flushed files in DuckLake: ");
-	for (auto &row : *result) {
-		if (!row.IsNull(0)) {
-			next_file_id = row.GetValue<idx_t>(0) + 1;
-			return true;
-		}
-	}
-	return false;
-}
-
-//! Reads the files and the inlined rows of a table, and reads them again if a flush moved some of them meanwhile
+//! Reads the files and the inlined rows of a table, and reads them again if a flush moved some of them meanwhile. The
+//! statement that looks for a flushed file reads the partition values of the files too
 static void ReadBesideFlushes(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
-                              const std::function<void()> &read) {
+                              vector<DuckLakeFileListEntry> &files,
+                              const std::function<void(bool read_partitions)> &read) {
 	static constexpr idx_t MAX_ATTEMPTS = 10;
 	auto &metadata_manager = request.GetMetadataManager();
 	auto &transaction = *request.transaction;
@@ -638,21 +614,21 @@ static void ReadBesideFlushes(DuckLakeRESTRequest &request, DuckLakeTableEntry &
 	    (table.GetInlinedDataTables().empty() &&
 	     metadata_manager.GetInlinedDeletionTableName(table_id, snapshot).empty())) {
 		// all statements read the same state, or the table has nothing that a flush moves
-		read();
+		read(true);
 		return;
 	}
 	idx_t next_file_id = 0;
 	if (request.catalog->OnBranch() || request.catalog->CatalogSnapshot()) {
 		// main can have flushed rows since the snapshot that the catalog reads at
-		FindFlushedFile(metadata_manager, table_id, snapshot, next_file_id);
+		metadata_manager.ReadFilePartitions(table_id, snapshot, files, &next_file_id);
 	} else {
 		next_file_id = transaction.GetSnapshot().next_file_id;
 	}
 	auto metadata_oid = transaction.GetMetadataCatalog().GetOid();
 	for (idx_t attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
 		try {
-			read();
-			if (!FindFlushedFile(metadata_manager, table_id, snapshot, next_file_id)) {
+			read(false);
+			if (!metadata_manager.ReadFilePartitions(table_id, snapshot, files, &next_file_id)) {
 				return;
 			}
 		} catch (std::exception &) {
@@ -691,7 +667,8 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 		RESTSelectResponse page;
 		GetPage(plan->files, plan->page_size, page_index, page.files);
 		GetPage(plan->extended_files, plan->page_size, page_index, page.extended_files);
-		page.column_mappings = GetColumnMappings(request, page.files, page.extended_files, plan->known_mappings);
+		page.column_mappings =
+		    GetColumnMappings(request, plan->page_size, page.files, page.extended_files, plan->known_mappings);
 		return page;
 	}
 	auto snapshot = request.GetSnapshot(parameters);
@@ -719,20 +696,18 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 			return result;
 		}
 	}
-	ReadBesideFlushes(request, table, snapshot, [&]() {
-		request.server->Plans().Remove(result.page_tokens);
+	auto page_size = request.server->FilesPerPage();
+	ReadBesideFlushes(request, table, snapshot, result.files, [&](bool read_partitions) {
 		if (parameters.extended) {
 			result.extended_files = metadata_manager.GetExtendedFilesForTable(table, snapshot, filters.get());
 		} else {
 			result.files = metadata_manager.GetFilesForTable(table, snapshot, filters.get());
-			metadata_manager.ReadFilePartitions(table.GetTableId(), snapshot, result.files);
+			if (read_partitions) {
+				metadata_manager.ReadFilePartitions(table.GetTableId(), snapshot, result.files);
+			}
 		}
-		SplitIntoPages(request, table.GetTableId(), result.files, &DuckLakeRESTPlan::files,
-		               parameters.known_column_mappings, result.page_tokens);
-		SplitIntoPages(request, table.GetTableId(), result.extended_files, &DuckLakeRESTPlan::extended_files,
-		               parameters.known_column_mappings, result.page_tokens);
-		result.column_mappings =
-		    GetColumnMappings(request, result.files, result.extended_files, parameters.known_column_mappings);
+		result.column_mappings = GetColumnMappings(request, page_size, result.files, result.extended_files,
+		                                           parameters.known_column_mappings);
 		// the scan of a branch reads the rows without their end
 		result.inlined_data = ReadInlinedRows(
 		    request, table, snapshot,
@@ -741,6 +716,10 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 		    },
 		    parameters.columns, !request.catalog->OnBranch());
 	});
+	SplitIntoPages(request, table.GetTableId(), page_size, result.files, &DuckLakeRESTPlan::files,
+	               parameters.known_column_mappings, result.page_tokens);
+	SplitIntoPages(request, table.GetTableId(), page_size, result.extended_files, &DuckLakeRESTPlan::extended_files,
+	               parameters.known_column_mappings, result.page_tokens);
 	if (result.published_inlined_data && result.inlined_data) {
 		PublishRESTInlinedRows(*request.connection.context, request.inlined_data_path, *result.inlined_data,
 		                       *result.published_inlined_data);
@@ -785,7 +764,8 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 		RESTTableChangesResponse page;
 		GetPage(plan->insertions, plan->page_size, page_index, page.insertions);
 		GetPage(plan->deletions, plan->page_size, page_index, page.deletions);
-		page.column_mappings = GetColumnMappings(request, page.insertions, page.deletions, plan->known_mappings);
+		page.column_mappings =
+		    GetColumnMappings(request, plan->page_size, page.insertions, page.deletions, plan->known_mappings);
 		return page;
 	}
 	if (parameters.changes.empty()) {
@@ -797,19 +777,17 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 	auto &metadata_manager = request.GetMetadataManager();
 	RESTTableChangesResponse result;
 	bool deletions = parameters.changes == "deletions";
-	ReadBesideFlushes(request, table, snapshot, [&]() {
-		request.server->Plans().Remove(result.page_tokens);
+	auto page_size = request.server->FilesPerPage();
+	// the files of a change feed have no partition values
+	vector<DuckLakeFileListEntry> no_files;
+	ReadBesideFlushes(request, table, snapshot, no_files, [&](bool) {
 		if (deletions) {
 			result.deletions = metadata_manager.GetTableDeletions(table, start_snapshot, snapshot);
-			SplitIntoPages(request, table.GetTableId(), result.deletions, &DuckLakeRESTPlan::deletions,
-			               parameters.known_column_mappings, result.page_tokens);
 		} else {
 			result.insertions = metadata_manager.GetTableInsertions(table, start_snapshot, snapshot);
-			SplitIntoPages(request, table.GetTableId(), result.insertions, &DuckLakeRESTPlan::insertions,
-			               parameters.known_column_mappings, result.page_tokens);
 		}
-		result.column_mappings =
-		    GetColumnMappings(request, result.insertions, result.deletions, parameters.known_column_mappings);
+		result.column_mappings = GetColumnMappings(request, page_size, result.insertions, result.deletions,
+		                                           parameters.known_column_mappings);
 		// the insertions of a branch are read without their end
 		result.inlined_data = ReadInlinedRows(
 		    request, table, snapshot,
@@ -823,6 +801,10 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 		    },
 		    parameters.columns, deletions || !request.catalog->OnBranch());
 	});
+	SplitIntoPages(request, table.GetTableId(), page_size, result.insertions, &DuckLakeRESTPlan::insertions,
+	               parameters.known_column_mappings, result.page_tokens);
+	SplitIntoPages(request, table.GetTableId(), page_size, result.deletions, &DuckLakeRESTPlan::deletions,
+	               parameters.known_column_mappings, result.page_tokens);
 	return result;
 }
 
