@@ -214,7 +214,7 @@ void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &t
 			if (PermanentLoadError(error) && !migrating) {
 				error.Throw();
 			}
-			// a migration that fails tells more than the creation that lost
+			// the error of a failed migration replaces that of the lost creation
 			if (!first_error.HasError() || (creation_failed && migrating)) {
 				first_error = error;
 				creation_failed = false;

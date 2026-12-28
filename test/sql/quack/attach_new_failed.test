@@ -12,7 +12,7 @@ require quack
 
 test-env DATA_PATH {TEST_DIR}
 
-# the creation asks for the time of the first snapshot behind all tables
+# the creation asks for the time of the first snapshot after it created all tables
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE MACRO main.now() AS error(''no time'')')
 

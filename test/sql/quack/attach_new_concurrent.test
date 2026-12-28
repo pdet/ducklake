@@ -53,7 +53,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/attach_new_concurrent',
     METADATA_CATALOG 'meta')
 
-# the other client commits after the attach has failed to load the DuckLake once
+# the other client commits when the attach loads the DuckLake for the second time
 onlyif threadid=1
 query I
 WITH RECURSIVE gate(loads, i) AS (
@@ -61,9 +61,9 @@ WITH RECURSIVE gate(loads, i) AS (
 	UNION ALL
 	SELECT (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 		WHERE query LIKE '%SELECT key, value, scope%' AND gate.i >= 0), i + 1
-	FROM gate WHERE loads = 0 AND i < 4000 AND sleep_ms(5) IS NULL
+	FROM gate WHERE loads < 2 AND i < 4000 AND sleep_ms(5) IS NULL
 )
-SELECT max(loads) > 0 FROM gate
+SELECT max(loads) >= 2 FROM gate
 ----
 true
 
