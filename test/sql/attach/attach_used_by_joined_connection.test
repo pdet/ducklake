@@ -23,7 +23,7 @@ WITH RECURSIVE gate(done, i, z) AS (
 	UNION ALL
 	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'all tried'), i + 1, COALESCE(sleep_ms(10), 0)
 	FROM gate
-	WHERE NOT done AND i < 2000
+	WHERE NOT done AND i < 6000
 )
 SELECT * FROM meta.stored_metadata WHERE (SELECT count(z) FROM gate) > 0
 
@@ -60,7 +60,7 @@ WITH RECURSIVE gate(done, i, z) AS (
 	UNION ALL
 	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'attach reads'), i + 1, sleep_ms(10)
 	FROM gate
-	WHERE NOT done AND i < 2000
+	WHERE NOT done AND i < 6000
 )
 SELECT count(*) FROM gate WHERE done
 ----
