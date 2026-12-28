@@ -132,3 +132,55 @@ query II
 SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 10)), (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 11))
 ----
 [1, 2, 3, 6]	[1, 2, 3, 5, 6]
+
+# the branch sets a column NOT NULL, a NULL that main inserts between the call and the commit of the merge refuses it
+statement ok
+CREATE TABLE dl.n (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE dev.n ALTER COLUMN i SET NOT NULL
+
+statement ok
+DETACH dev
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok con2
+INSERT INTO dl.n VALUES (NULL)
+
+statement error con1
+COMMIT
+----
+attempting to set not null on table with index "2" - but another transaction has inserted into it, and data file 8 may hold a NULL in column "i"
+
+# without that row the merge takes a value of main between its call and its commit
+statement ok
+DELETE FROM dl.n
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok con2
+INSERT INTO dl.n VALUES (1)
+
+statement ok con1
+COMMIT
+
+query IT
+SELECT i, (SELECT "null" FROM (DESCRIBE dl.n)) FROM dl.n
+----
+1	NO

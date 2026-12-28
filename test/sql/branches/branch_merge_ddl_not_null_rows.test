@@ -1,0 +1,541 @@
+# name: test/sql/branches/branch_merge_ddl_not_null_rows.test
+# description: a NOT NULL of the branch lands beside inserts of main where none of their rows can hold a NULL in it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 13, the data file of the first one counts a NULL that is gone ahead of the fork
+statement ok
+CREATE TABLE dl.filled AS FROM (VALUES (0, NULL), (1, 10)) rows_of_fork(i, j)
+
+statement ok
+DELETE FROM dl.filled WHERE i = 0
+
+foreach tbl nulls removed adopted added inlined inlined_removed renamed swapped
+
+statement ok
+CREATE TABLE dl.{tbl} AS SELECT 1 AS i, 10 AS j
+
+endloop
+
+# the rows of before read the default of a column added to this one
+statement ok
+CREATE TABLE dl.inlined_null AS SELECT 1 AS i
+
+statement ok
+ALTER TABLE dl.inlined_null ADD COLUMN j INTEGER DEFAULT 10
+
+foreach tbl flushed flushed_null emptied
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER, j INTEGER)
+
+endloop
+
+foreach tbl inlined inlined_null inlined_removed renamed swapped flushed flushed_null
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{tbl}')
+
+endloop
+
+foreach tbl flushed flushed_null
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (1, 10)
+
+endloop
+
+# dev forks at snapshot 17
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# its commits are 18 to 30, one sets two columns, two add a column with and without a default, one swaps two names
+foreach tbl filled removed adopted inlined inlined_null inlined_removed renamed flushed flushed_null
+
+statement ok
+ALTER TABLE dev.{tbl} ALTER COLUMN j SET NOT NULL
+
+endloop
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.nulls ALTER COLUMN j SET NOT NULL
+
+statement ok
+ALTER TABLE dev.nulls ALTER COLUMN i SET NOT NULL
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.added ADD COLUMN k VARCHAR DEFAULT 'NULL'
+
+statement ok
+ALTER TABLE dev.added ALTER COLUMN k SET NOT NULL
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.emptied ADD COLUMN k INTEGER
+
+statement ok
+ALTER TABLE dev.emptied ALTER COLUMN k SET NOT NULL
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.swapped RENAME i TO x
+
+statement ok
+ALTER TABLE dev.swapped RENAME j TO i
+
+statement ok
+ALTER TABLE dev.swapped RENAME x TO j
+
+statement ok
+ALTER TABLE dev.swapped ALTER COLUMN j SET NOT NULL
+
+statement ok
+COMMIT
+
+# main writes from snapshot 19 on, a row with a NULL shares its data file with another one
+foreach tbl filled added emptied inlined renamed flushed
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (2, 20)
+
+endloop
+
+foreach tbl removed inlined_null inlined_removed flushed_null
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (2, 20), (3, NULL)
+
+endloop
+
+foreach tbl removed inlined_removed
+
+statement ok
+DELETE FROM dl.{tbl} WHERE i = 3
+
+endloop
+
+statement ok
+DELETE FROM dl.emptied
+
+statement ok
+INSERT INTO dl.swapped VALUES (2, NULL)
+
+# the first of two data files with a NULL is named
+statement ok
+INSERT INTO dl.nulls VALUES (2, 20), (NULL, NULL), (NULL, NULL)
+
+statement ok
+INSERT INTO dl.nulls VALUES (NULL, 30)
+
+# a data file that begins ahead of the fork holds the rows of behind it too
+foreach tbl flushed flushed_null
+
+query I
+SELECT rows_flushed > 1 FROM ducklake_flush_inlined_data('dl', table_name => '{tbl}')
+----
+true
+
+endloop
+
+# a data file without the column
+statement ok
+COPY (SELECT 2 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_i.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 'adopted', '{DATA_PATH}/{BASE_TEST_NAME}_i.parquet', allow_missing => true)
+
+# a renamed table has an inlined data table for each name, the NULL values stand in the first or in the last one
+foreach tbl inlined_null renamed
+
+statement ok
+ALTER TABLE dl.{tbl} RENAME TO {tbl}_main
+
+endloop
+
+statement ok
+INSERT INTO dl.inlined_null_main VALUES (4, 40)
+
+loop k 0 2
+
+statement ok
+INSERT INTO dl.renamed_main VALUES (3, NULL)
+
+endloop
+
+statement ok
+DETACH dev
+
+# a data file that counts a NULL is refused also where main deleted the row, an inlined row alone while it stands
+foreach way merge rebase
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_{way}_branch('dl', 'dev', dry_run => true)
+----
+18	NULL
+19	snapshot 25 of main - attempting to set not null on table with index "3" - but another transaction has inserted into it, and data file 19 may hold a NULL in column "j"
+20	snapshot 37 of main - attempting to set not null on table with index "4" - but another transaction has inserted into it, and data file 30 may hold a NULL in column "j"
+21	NULL
+22	snapshot 26 of main - attempting to set not null on table with index "10" - but another transaction has inserted into it, and an inlined row of snapshot 26 holds a NULL in column "j"
+23	NULL
+24	snapshot 23 of main - attempting to set not null on table with index "8" - but another transaction has inserted into it, and an inlined row of snapshot 41 holds a NULL in column "j"
+25	NULL
+26	snapshot 28 of main - attempting to set not null on table with index "12" - but another transaction has inserted into it, and data file 28 may hold a NULL in column "j"
+27	snapshot 33 of main - attempting to set not null on table with index "2" - but another transaction has inserted into it, and data file 25 may hold a NULL in column "i"
+28	NULL
+29	NULL
+30	NULL
+
+endloop
+
+# main takes the NULL values out of its live rows and writes the data files again
+foreach tbl nulls inlined_null_main renamed_main
+
+statement ok
+DELETE FROM dl.{tbl} WHERE i IS NULL OR j IS NULL
+
+endloop
+
+statement ok
+UPDATE dl.flushed_null SET j = 30 WHERE j IS NULL
+
+statement ok
+UPDATE dl.adopted SET j = 20 WHERE i = 2
+
+foreach tbl nulls removed flushed_null
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', '{tbl}', delete_threshold => 0)
+
+endloop
+
+query II
+SELECT count(*), count(conflict) FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+13	0
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# the columns are NOT NULL on main and its rows of before stand
+foreach tbl nulls removed adopted inlined inlined_null_main inlined_removed renamed_main swapped flushed flushed_null
+
+statement error
+INSERT INTO dl.{tbl} (i, j) VALUES (9, NULL)
+----
+NOT NULL constraint failed
+
+endloop
+
+foreach tbl added emptied
+
+statement error
+INSERT INTO dl.{tbl} VALUES (9, 90, NULL)
+----
+NOT NULL constraint failed
+
+endloop
+
+foreach tbl filled nulls removed adopted inlined inlined_removed renamed_main flushed
+
+query II
+FROM dl.{tbl} ORDER BY i ASC
+----
+1	10
+2	20
+
+endloop
+
+query II
+FROM dl.inlined_null_main ORDER BY i ASC
+----
+1	10
+2	20
+4	40
+
+query II
+FROM dl.flushed_null ORDER BY i ASC
+----
+1	10
+2	20
+3	30
+
+# the rows of main read the text of the default, which is no NULL
+query III
+SELECT i, j, length(k) FROM dl.added ORDER BY i ASC
+----
+1	10	4
+2	20	4
+
+query II
+FROM dl.swapped ORDER BY j ASC
+----
+1	10
+2	NULL
+
+# a flush writes the inlined row whose NULL main deleted under the columns it was inserted with
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('dl') ORDER BY ALL ASC
+----
+flushed_null	1
+inlined	1
+inlined_null_main	3
+inlined_removed	2
+renamed_main	3
+swapped	1
+
+foreach tbl adopted inlined inlined_removed renamed_main
+
+query II
+FROM dl.{tbl} ORDER BY i ASC
+----
+1	10
+2	20
+
+endloop
+
+# a rebase lands a NOT NULL behind the row of main, the attach of the branch reads that row and the constraint
+statement ok
+CALL ducklake_create_branch('dl', 'next')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS next (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'next', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE next.filled ALTER COLUMN i SET NOT NULL
+
+statement ok
+INSERT INTO dl.filled VALUES (3, 30)
+
+statement ok
+DETACH next
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'next')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS next (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'next', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+FROM next.filled ORDER BY i ASC
+----
+1	10
+2	20
+3	30
+
+statement error
+INSERT INTO next.filled VALUES (NULL, 40)
+----
+NOT NULL constraint failed: filled.i
+
+statement ok
+DETACH next
+
+# late continues from the snapshot ahead of the one in which main writes a NULL into a data file and into inlined rows
+foreach tbl first first_inlined first_flushed flushed_fork default_given default_taken fork_file uncounted
+
+statement ok
+CREATE TABLE dl.{tbl} ("a.b" INTEGER DEFAULT 7)
+
+endloop
+
+statement ok
+CREATE TABLE dl.required (i STRUCT(x INTEGER))
+
+statement ok
+ALTER TABLE dl.required ALTER COLUMN i SET NOT NULL
+
+foreach tbl first_inlined first_flushed flushed_fork
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{tbl}')
+
+endloop
+
+statement ok
+INSERT INTO dl.first_flushed VALUES (1)
+
+statement ok
+INSERT INTO dl.flushed_fork VALUES (NULL)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.flushed_fork
+
+statement ok
+INSERT INTO dl.flushed_fork VALUES (1)
+
+statement ok
+INSERT INTO dl.fork_file VALUES (NULL), (1)
+
+statement ok
+DELETE FROM dl.fork_file WHERE "a.b" IS NULL
+
+statement ok
+COMMIT
+
+statement ok
+SET VARIABLE fork = (SELECT id FROM dl.current_snapshot())
+
+statement ok
+BEGIN
+
+foreach tbl first first_inlined first_flushed
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (NULL)
+
+endloop
+
+statement ok
+COMMIT
+
+# one data file ends with the row of the first snapshot behind the fork, the other one with a row of the fork
+foreach tbl first_flushed flushed_fork
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dl', table_name => '{tbl}')
+----
+2
+
+endloop
+
+foreach tbl flushed_fork default_given default_taken fork_file uncounted
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (2)
+
+endloop
+
+statement ok
+INSERT INTO dl.required VALUES ({'x': 1})
+
+# the statistics of a file that another writer made can lack the NULL count
+statement ok
+UPDATE meta.ducklake_file_column_stats SET null_count = NULL WHERE table_id = 21
+
+statement ok
+CALL ducklake_create_branch('dl', 'late', version => getvariable('fork'))
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+# a column of main that late renames is no added one, its NOT NULL counts also where the next commit drops it
+foreach tbl first first_inlined
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE late.{tbl} RENAME "a.b" TO "n%s"
+
+statement ok
+ALTER TABLE late.{tbl} ALTER COLUMN "n%s" SET NOT NULL
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE late.{tbl} ALTER COLUMN "n%s" DROP NOT NULL
+
+endloop
+
+foreach tbl first_flushed flushed_fork fork_file uncounted
+
+statement ok
+ALTER TABLE late.{tbl} ALTER COLUMN "a.b" SET NOT NULL
+
+endloop
+
+# the rows of main read the default that the column was added with, not the one it has in the end
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE late.default_given ADD COLUMN k INTEGER
+
+statement ok
+ALTER TABLE late.default_given ALTER COLUMN k SET DEFAULT 7
+
+statement ok
+ALTER TABLE late.default_given ALTER COLUMN k SET NOT NULL
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE late.default_taken ADD COLUMN k INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE late.default_taken ALTER COLUMN k DROP DEFAULT
+
+statement ok
+ALTER TABLE late.default_taken ALTER COLUMN k SET NOT NULL
+
+statement ok
+COMMIT
+
+# a rename keeps the NOT NULL that main had set
+statement ok
+ALTER TABLE late.required RENAME i TO s
+
+statement ok
+DETACH late
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'late', dry_run => true)
+----
+82	snapshot 82 of main - attempting to set not null on table with index "14" - but another transaction has inserted into it, and data file 60 may hold a NULL in column "n%s"
+83	NULL
+84	snapshot 82 of main - attempting to set not null on table with index "15" - but another transaction has inserted into it, and an inlined row of snapshot 82 holds a NULL in column "n%s"
+85	NULL
+86	snapshot 82 of main - attempting to set not null on table with index "16" - but another transaction has inserted into it, and data file 63 may hold a NULL in column "a.b"
+87	NULL
+88	NULL
+89	snapshot 89 of main - attempting to set not null on table with index "21" - but another transaction has inserted into it, and data file 70 may hold a NULL in column "a.b"
+90	snapshot 86 of main - attempting to set not null on table with index "18" - but another transaction has inserted into it, and data file 67 may hold a NULL in column "k"
+91	NULL
+92	NULL
+
+include test/template/branch_write_invariants.test_template

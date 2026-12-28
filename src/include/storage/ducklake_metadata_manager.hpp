@@ -1189,10 +1189,16 @@ public:
 	//! The statement that reads the version rows of tables or views a branch wrote, on the target above the fork
 	static string MergedVersionRowsQuery(const string &table, const string &id_column, const DuckLakeBranchChain &rows,
 	                                     idx_t target, idx_t fork);
-	//! The statement that reads the tables in which the branch set a column that allowed NULL to NOT NULL
-	static string MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows);
+	//! The statement that reads the columns the branch set NOT NULL, but none it added with a default other than NULL
+	static string MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows, const DuckLakeBranchChain &target);
 	//! The statement that reads the tables whose inlined rows the branch ended
 	static string MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows);
+	//! The statement that reads a live data file of the target from above the fork that can hold a NULL in a column
+	static string TargetNullFileQuery(TableIndex table_id, FieldIndex column_id, bool counts_nulls,
+	                                  const DuckLakeBranchChain &target, idx_t fork);
+	//! The statement that reads the first snapshot above the fork with a live inlined row that has a NULL in a column
+	static string TargetInlinedNullQuery(const Identifier &table_name, const Identifier &column_name, idx_t target,
+	                                     idx_t fork);
 	//! The statement that reads every schema with its name and the schema it lies in
 	static string SchemaPathsQuery();
 	//! The statement that reads the scalar macros a branch made above a snapshot and the given ones, newest first

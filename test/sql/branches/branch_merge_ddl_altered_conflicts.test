@@ -113,7 +113,7 @@ statement ok
 INSERT INTO dl.at_once VALUES (1, 1)
 
 statement ok
-INSERT INTO dl.checked VALUES (1, 1)
+INSERT INTO dl.checked VALUES (1, NULL)
 
 statement ok
 ALTER TABLE dl.added ADD COLUMN x INTEGER
@@ -176,8 +176,8 @@ include test/template/branch_lake_state.test_template
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-18	34	snapshot 19 of main - attempting to set not null on table with index "1" - but another transaction has inserted into it
-19	35	snapshot 20 of main - attempting to set not null on table with index "2" - but another transaction has inserted into it
+18	34	snapshot 19 of main - attempting to set not null on table with index "1" - but another transaction has inserted into it, and data file 4 may hold a NULL in column "k"
+19	35	snapshot 20 of main - attempting to set not null on table with index "2" - but another transaction has inserted into it, and an inlined row of snapshot 20 holds a NULL in column "j"
 20	36	snapshot 21 of main - attempting to alter table with index "3" - but another transaction has altered it
 21	37	snapshot 21 of main - attempting to insert into table with index "3" - but another transaction has altered it
 22	38	snapshot 22 of main - attempting to alter table with index "4" - but another transaction has altered it

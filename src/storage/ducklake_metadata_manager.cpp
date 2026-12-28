@@ -2164,11 +2164,14 @@ string DuckLakeMetadataManager::MergedVersionRowsQuery(const string &table, cons
 	                          id_column, table, ChainConjunct(rows, "", "begin_snapshot"), target, fork);
 }
 
-string DuckLakeMetadataManager::MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows) {
+string DuckLakeMetadataManager::MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows,
+                                                          const DuckLakeBranchChain &target) {
 	// a new column replaced no version, any other row the one whose end its commit wrote, no field takes NOT NULL
 	return StringUtil::Format(R"(
-SELECT DISTINCT fresh.table_id, fresh.begin_snapshot
+SELECT DISTINCT fresh.table_id, fresh.begin_snapshot, fresh.column_id, fresh.column_name, fresh.column_type
 FROM {METADATA_CATALOG}.ducklake_column fresh
+LEFT JOIN {METADATA_CATALOG}.ducklake_column known
+  ON known.table_id = fresh.table_id AND known.column_id = fresh.column_id AND %s
 LEFT JOIN {METADATA_CATALOG}.ducklake_column_visibility ended
   ON ended.branch_id = fresh.branch_id AND ended.end_snapshot = fresh.begin_snapshot
  AND ended.table_id = fresh.table_id AND ended.column_id = fresh.column_id
@@ -2176,13 +2179,39 @@ LEFT JOIN {METADATA_CATALOG}.ducklake_column replaced
   ON replaced.table_id = ended.table_id AND replaced.column_id = ended.column_id
  AND replaced.branch_id = ended.row_branch_id AND replaced.begin_snapshot = ended.row_snapshot
 WHERE %s AND fresh.parent_column IS NULL
-  AND fresh.nulls_allowed = FALSE AND COALESCE(replaced.nulls_allowed, TRUE);)",
+  AND fresh.nulls_allowed = FALSE AND COALESCE(replaced.nulls_allowed, TRUE)
+  AND (known.column_id IS NOT NULL OR fresh.initial_default IS NULL)
+ORDER BY fresh.column_id ASC;)",
+	                          ChainConjunct(target, "known", "begin_snapshot"),
 	                          ChainConjunct(rows, "fresh", "begin_snapshot"));
 }
 
 string DuckLakeMetadataManager::MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows) {
 	return StringUtil::Format("SELECT DISTINCT table_id, end_snapshot FROM {METADATA_CATALOG}.%s WHERE %s;",
 	                          RowVisibilityTableName("inlined_data"), ChainConjunct(rows, "", "end_snapshot"));
+}
+
+string DuckLakeMetadataManager::TargetNullFileQuery(TableIndex table_id, FieldIndex column_id, bool counts_nulls,
+                                                    const DuckLakeBranchChain &target, idx_t fork) {
+	// a file that a compaction wrote can begin at or below the fork and hold rows from above it
+	return StringUtil::Format(R"(
+SELECT MIN(data.data_file_id)
+FROM %s data
+LEFT JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats
+  ON stats.data_file_id = data.data_file_id AND stats.table_id = data.table_id AND stats.column_id = %d
+WHERE data.table_id = %d AND data.end_snapshot IS NULL
+  AND (data.begin_snapshot > %llu OR data.partial_max > %llu)%s;)",
+	                          DataFileSource(true, target, "{METADATA_CATALOG}", table_id.index), column_id.index,
+	                          table_id.index, fork, fork, counts_nulls ? " AND COALESCE(stats.null_count, 1) > 0" : "");
+}
+
+string DuckLakeMetadataManager::TargetInlinedNullQuery(const Identifier &table_name, const Identifier &column_name,
+                                                       idx_t target, idx_t fork) {
+	DuckLakeInlinedColNames col_names(true);
+	auto null_filter = column_name.empty() ? string() : StringUtil::Format(" AND newer.%s IS NULL", column_name);
+	return StringUtil::Format("SELECT MIN(newer.%s) FROM %s newer WHERE newer.%s > %llu AND newer.%s IS NULL%s;",
+	                          col_names.begin_snapshot, InlinedRowSource(table_name, col_names, true, target),
+	                          col_names.begin_snapshot, fork, col_names.end_snapshot, null_filter);
 }
 
 string DuckLakeMetadataManager::SchemaPathsQuery() {
