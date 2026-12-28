@@ -1,5 +1,5 @@
 # name: test/sql/attach/metadata_database_replaced_in_transaction.test
-# description: a transaction reads a DuckLake again after another connection has attached one with the same metadata catalog
+# description: a transaction reads a DuckLake again after another connection has replaced its metadata database
 # group: [attach]
 
 require ducklake
