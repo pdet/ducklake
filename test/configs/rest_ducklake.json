@@ -1434,7 +1434,10 @@
         "test/sql/branches/branch_born_rows_reset_writer.test",
         "test/sql/branches/branch_drop_born_inlined.test",
         "test/sql/branches/branch_snapshot_tags_inlined.test",
-        "test/sql/branches/branch_superseded_inlined_tables.test"
+        "test/sql/branches/branch_superseded_inlined_tables.test",
+        "test/sql/branches/branch_switch.test",
+        "test/sql/branches/branch_switch_elsewhere.test",
+        "test/sql/branches/branch_switch_transactions.test"
       ]
     },
     {
@@ -1882,7 +1885,8 @@
         "test/sql/branches/branch_merge_resolve_reset_concurrent.test",
         "test/sql/branches/branch_merge_resolve_stats_ended_file.test",
         "test/sql/branches/branch_merge_resolve_stats_expired_inlined.test",
-        "test/sql/branches/branch_merge_resolve_tags.test"
+        "test/sql/branches/branch_merge_resolve_tags.test",
+        "test/sql/branches/branch_merge_replay_delete_file_other_table.test"
       ]
     }
   ]
