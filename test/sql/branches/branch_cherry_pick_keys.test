@@ -151,7 +151,10 @@ SELECT a, c::VARCHAR, typeof(c), d FROM {name}.t ORDER BY a
 
 endloop
 
-query I
-SELECT count(*) FROM meta.ducklake_partition_info WHERE branch_id = 2
+# main ended its partition key and both sort keys, rel never had one
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_partition_visibility WHERE branch_id = 0),
+    (SELECT count(*) FROM meta.ducklake_sort_visibility WHERE branch_id = 0),
+    (SELECT count(*) FROM meta.ducklake_partition_info WHERE branch_id = 2)
 ----
-0
+1	2	0
