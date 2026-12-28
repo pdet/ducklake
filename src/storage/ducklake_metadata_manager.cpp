@@ -2002,7 +2002,7 @@ string DuckLakeMetadataManager::MergedDeleteFilesQuery(const DuckLakeBranchChain
 SELECT own.delete_file_id, own_file.table_id, own_file.data_file_id, own.snapshot_id,
        theirs.delete_file_id, theirs.path, theirs.path_is_relative, theirs.snapshot_id,
        own_file.path, own_file.partial_max, own_file.path_is_relative, own_file.format, own_file.file_size_bytes,
-       own_file.footer_size, own_file.encryption_key, own_data.path, own_data.path_is_relative,
+       own_file.footer_size, own_file.encryption_key, own_data.path, own_data.path_is_relative, own_data.table_id,
        (SELECT MIN(own_end.snapshot_id) FROM {METADATA_CATALOG}.ducklake_delete_file_visibility own_end
         WHERE own_end.delete_file_id = own.delete_file_id AND own_end.is_delete = TRUE)
 FROM {METADATA_CATALOG}.ducklake_delete_file_visibility own
@@ -2053,8 +2053,9 @@ vector<DuckLakeMergedDeleteFile> DuckLakeMetadataManager::ReadMergedDeleteFiles(
 		ReadEncryptionKey(row, 14, file.encryption_key);
 		file.data_file_path = row.GetValue<string>(15);
 		file.data_file_path_is_relative = row.GetValue<bool>(16);
-		if (!row.IsNull(17)) {
-			file.end_snapshot = row.GetValue<idx_t>(17);
+		file.data_file_table_id = TableIndex(row.GetValue<idx_t>(17));
+		if (!row.IsNull(18)) {
+			file.end_snapshot = row.GetValue<idx_t>(18);
 		}
 		files.push_back(std::move(file));
 	}
