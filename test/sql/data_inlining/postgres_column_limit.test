@@ -97,3 +97,51 @@ SELECT count(*), (SELECT count(*) FROM duckdb_columns() WHERE table_name = 'loca
 FROM dl.local
 ----
 0	1597
+
+# a merge lands rows that a branch inlined behind its own change of the columns while the table of both sides fits
+statement ok
+CREATE TABLE dl.both_fit AS
+SELECT * FROM (PIVOT (SELECT 'c' || i AS k, 1 AS v FROM range(1595) r(i)) ON k USING first(v)) LIMIT 0
+
+statement ok
+CREATE TABLE dl.both_wide AS
+SELECT * FROM (PIVOT (SELECT 'c' || i AS k, 1 AS v FROM range(1596) r(i)) ON k USING first(v)) LIMIT 0
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev
+(DATA_PATH '{DATA_PATH}/pg_column_limit', METADATA_SCHEMA 'postgres_column_limit', BRANCH 'dev',
+DATA_INLINING_ROW_LIMIT 10)
+
+foreach name both_fit both_wide
+
+statement ok
+ALTER TABLE dev.{name} ADD COLUMN own INTEGER
+
+statement ok
+INSERT INTO dev.{name} (c0, own) VALUES (1, 2)
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN grown INTEGER DEFAULT 3
+
+endloop
+
+query II
+SELECT DISTINCT table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_name ASC
+----
+both_fit	[main, both]
+both_wide	[main]
+
+statement ok
+SET VARIABLE answers = (SELECT map_from_entries(list((table_id, answers[-1])))
+FROM (SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev')))
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => getvariable('answers'))
+
+query IIII
+SELECT c0, own, grown, (SELECT count(*) FROM ducklake_list_files('dl', 'both_fit')) FROM dl.both_fit
+----
+1	2	3	0

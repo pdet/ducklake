@@ -115,6 +115,8 @@ public:
 	//! Ends the reading. The drop of the table by the branch is no change of its columns
 	void Finish(optional_idx dropped_at, map<idx_t, DuckLakeTableWrites> writes, map<idx_t, string> null_places);
 	DuckLakeTableSettlement Settle(DuckLakeMergeAnswer answer, bool rebase) const;
+	//! The columns the table lands with behind each change of the branch to them
+	map<idx_t, DuckLakeMergedColumns> ChangedColumns(const DuckLakeTableSettlement &settlement) const;
 	//! Hands the version rows that the answer changes to the merge, returns the snapshots of which none lands
 	set<idx_t> Write(TableIndex table_id, const DuckLakeTableSettlement &settlement, DuckLakeBranchMerge &merge) const;
 
@@ -145,6 +147,10 @@ private:
 	optional_idx FindMoved(idx_t index, idx_t key_index, const DuckLakeKeyColumn &taken, idx_t snapshot_id,
 	                       const Settlement &result) const;
 	map<idx_t, idx_t> FindNotNull(const Settlement &result) const;
+	//! A column with its fields as the replay of a snapshot of the branch shows it
+	DuckLakeColumnInfo ColumnAt(idx_t index, idx_t snapshot_id, const Settlement &settlement) const;
+	//! Whether a snapshot shows a column with the fields and types that the rows of the branch have there
+	bool KeepsType(idx_t index, idx_t snapshot_id, const Settlement &settlement) const;
 	//! The first snapshot of the branch from the given one on that can have written rows of before again
 	optional_idx RewrittenSince(idx_t snapshot_id) const;
 	string Describe(idx_t index) const;

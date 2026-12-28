@@ -743,6 +743,12 @@ string DuckLakeAlteredTable::FindLostValues(const Settlement &result) const {
 				    Describe(entry.second), TypeName(main_type), TypeName(type));
 			}
 		}
+		auto writes = own_writes.find(dropped_at.GetIndex());
+		if (writes != own_writes.end() && writes->second.inserted_inlined) {
+			// a transaction inlines its rows at the commit, with the columns that are left then
+			return StringUtil::Format("snapshot %d of the branch dropped %s and inlined rows without it",
+			                          dropped_at.GetIndex(), Describe(entry.second));
+		}
 		auto rewritten = RewrittenSince(dropped_at.GetIndex());
 		if (rewritten.IsValid()) {
 			return StringUtil::Format(
@@ -840,6 +846,85 @@ DuckLakeTableSettlement DuckLakeAlteredTable::Settle(DuckLakeMergeAnswer answer,
 	}
 	if (obstacle.empty()) {
 		result.not_null_until = FindNotNull(result);
+	}
+	return result;
+}
+
+DuckLakeColumnInfo DuckLakeAlteredTable::ColumnAt(idx_t index, idx_t snapshot_id, const Settlement &settlement) const {
+	auto type = ShownAt(index, TYPE, snapshot_id, settlement);
+	DuckLakeColumnInfo result;
+	result.id = FieldIndex(parts[index].column_id.GetIndex());
+	result.name = NameOf(ShownAt(index, NAME, snapshot_id, settlement));
+	result.type = TypeOf(type).ToString();
+	result.initial_default = ValueOf(type, 2);
+	for (auto &field : PartsBelow(index)) {
+		if (parts[field].IsColumn() && ShownAt(field, NAME, snapshot_id, settlement)) {
+			result.children.push_back(ColumnAt(field, snapshot_id, settlement));
+		}
+	}
+	return result;
+}
+
+bool DuckLakeAlteredTable::KeepsType(idx_t index, idx_t snapshot_id, const Settlement &settlement) const {
+	auto own = parts[index].OwnAt(snapshot_id);
+	if (!SameAttribute(own, ShownAt(index, TYPE, snapshot_id, settlement), TYPE)) {
+		return false;
+	}
+	auto &held = PartsBelow(index);
+	return std::all_of(held.begin(), held.end(), [&](idx_t field) {
+		return !parts[field].IsColumn() ||
+		       (SameAttribute(parts[field].OwnAt(snapshot_id), ShownAt(field, NAME, snapshot_id, settlement), NAME) &&
+		        KeepsType(field, snapshot_id, settlement));
+	});
+}
+
+map<idx_t, DuckLakeMergedColumns>
+DuckLakeAlteredTable::ChangedColumns(const DuckLakeTableSettlement &settlement) const {
+	map<idx_t, DuckLakeMergedColumns> result;
+	for (auto &entry : columns) {
+		for (auto &event : parts[entry.second].own_events) {
+			result.emplace(event.first, DuckLakeMergedColumns());
+		}
+	}
+	for (auto &change : result) {
+		auto snapshot_id = change.first;
+		auto &changed = change.second;
+		bool as_at_fork = std::all_of(columns.begin(), columns.end(), [&](const pair<const idx_t, idx_t> &entry) {
+			auto &column = parts[entry.second];
+			auto own = column.OwnAt(snapshot_id);
+			return SameAttribute(own, column.at_fork.get(), NAME) && SameAttribute(own, column.at_fork.get(), TYPE);
+		});
+		if (as_at_fork) {
+			continue;
+		}
+		for (auto &entry : columns) {
+			auto &column = parts[entry.second];
+			if (column.parent.IsValid() || !ShownAt(entry.second, NAME, snapshot_id, settlement)) {
+				continue;
+			}
+			changed.columns.push_back(ColumnAt(entry.second, snapshot_id, settlement));
+			auto &landed = changed.columns.back();
+			auto type = DuckLakeTypes::FromColumnInfo(landed);
+			auto own = column.OwnAt(snapshot_id);
+			if (!own) {
+				// not every metadata database can write the value of a variant
+				if (!landed.initial_default.IsNull() && type.id() == LogicalTypeId::VARIANT) {
+					changed.obstacle = Describe(entry.second) + " has a default of the type VARIANT";
+				}
+				continue;
+			}
+			changed.own_names.emplace(landed.id, NameOf(own));
+			if (KeepsType(entry.second, snapshot_id, settlement)) {
+				continue;
+			}
+			if (DuckLakeTypes::IsNested(type)) {
+				changed.obstacle = Describe(entry.second) + " has other fields";
+			} else if (!type.IsIntegral() || !DuckLakeTypes::FromString(TypeOf(own).ToString()).IsIntegral()) {
+				// every metadata database widens a whole number as DuckDB does
+				changed.obstacle = StringUtil::Format("%s has the type %s and not %s", Describe(entry.second),
+				                                      type.ToString(), TypeName(TypeOf(own)));
+			}
+		}
 	}
 	return result;
 }

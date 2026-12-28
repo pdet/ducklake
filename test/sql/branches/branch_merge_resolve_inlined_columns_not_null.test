@@ -1,0 +1,158 @@
+# name: test/sql/branches/branch_merge_resolve_inlined_columns_not_null.test
+# description: rows inlined behind a change of the columns are searched for a NULL under the names they stand with
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables take the ids 1 to 5
+foreach name filled held defaulted added
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+endloop
+
+statement ok
+CREATE TABLE dl.dropped (i INTEGER, j INTEGER DEFAULT 8)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch gives the name j to the other column
+foreach name filled held
+
+statement ok
+ALTER TABLE dev.{name} RENAME COLUMN j TO k
+
+statement ok
+ALTER TABLE dev.{name} RENAME COLUMN i TO j
+
+endloop
+
+statement ok
+INSERT INTO dev.filled VALUES (NULL, 1), (2, 2)
+
+statement ok
+INSERT INTO dev.held VALUES (1, 1), (2, NULL)
+
+statement ok
+ALTER TABLE dev.dropped DROP COLUMN j
+
+statement ok
+INSERT INTO dev.dropped VALUES (1)
+
+foreach name defaulted added
+
+statement ok
+ALTER TABLE dev.{name} ADD COLUMN k INTEGER
+
+statement ok
+INSERT INTO dev.{name} VALUES (1, 1, 1)
+
+endloop
+
+statement ok
+DETACH dev
+
+foreach name filled held dropped
+
+statement ok
+ALTER TABLE dl.{name} ALTER COLUMN j SET NOT NULL
+
+endloop
+
+statement ok
+ALTER TABLE dl.defaulted ADD COLUMN m INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE dl.added ADD COLUMN m INTEGER
+
+foreach name defaulted added
+
+statement ok
+ALTER TABLE dl.{name} ALTER COLUMN m SET NOT NULL
+
+endloop
+
+query TT
+SELECT DISTINCT table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+added	[main]
+defaulted	[main, both]
+dropped	[main, prefer_main, prefer_branch]
+filled	[main, both]
+held	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'main', 5: 'prefer_main'})
+----
+Cannot merge branch "dev", table 2 cannot take both: main set column "j" NOT NULL since snapshot 5, and an inlined row of the branch holds a NULL in it
+
+# a row of the branch reads a column that main added by the default it was added with, here there is none
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true,
+    resolve_tables => MAP {1: 'both', 2: 'main', 3: 'both', 4: 'both', 5: 'prefer_main'})
+----
+Cannot merge branch "dev", table 4 cannot take both: main set column "m" NOT NULL since snapshot 5, and an inlined row of the branch holds a NULL in it
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'main', 3: 'both', 4: 'main', 5: 'prefer_main'})
+----
+6	14	{tables_altered=[1]}	NULL	{both=[1]}
+7	15	{tables_altered=[1]}	NULL	{both=[1]}
+8	16	{}	NULL	{main=[2]}
+9	17	{}	NULL	{main=[2]}
+10	18	{inlined_insert=[1]}	NULL	{both=[1]}
+11	19	{}	NULL	{main=[2]}
+12	20	{}	NULL	{prefer_main=[5]}
+13	21	{inlined_insert=[5]}	NULL	{prefer_main=[5]}
+14	22	{tables_altered=[3]}	NULL	{both=[3]}
+15	23	{inlined_insert=[3]}	NULL	{both=[3]}
+16	24	{}	NULL	{main=[4]}
+17	25	{}	NULL	{main=[4]}
+
+query TTT
+SELECT column_name, column_type, "null" FROM (DESCRIBE dl.filled)
+----
+j	INTEGER	YES
+k	INTEGER	NO
+
+query II
+SELECT * FROM dl.filled ORDER BY k ASC
+----
+NULL	1
+2	2
+
+query IIII
+SELECT * FROM dl.defaulted
+----
+1	1	1	7
+
+# j is back and the row of the branch reads its default
+query II
+SELECT * FROM dl.dropped
+----
+1	8
+
+query I
+SELECT count(*) FROM dl.held
+----
+0
+
+include test/template/branch_write_invariants.test_template

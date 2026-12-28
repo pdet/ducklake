@@ -1,0 +1,199 @@
+# name: test/sql/branches/branch_merge_resolve_inlined_columns_unfit.test
+# description: an inlined row that the metadata catalog cannot give the columns of an answer is flushed first
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 8
+foreach name fields field_names types flags variants shapes own_fields own_default
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, f BOOLEAN, s STRUCT(n STRUCT(a INTEGER)))
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, true, {'n': {'a': 1}})
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach name fields field_names types flags variants shapes
+
+statement ok
+ALTER TABLE dev.{name} ADD COLUMN b INTEGER DEFAULT 5
+
+statement ok
+INSERT INTO dev.{name} VALUES (2, false, {'n': {'a': 2}}, 6)
+
+endloop
+
+# a field that the branch added is one of the inlined row as well
+statement ok
+ALTER TABLE dev.own_fields ADD COLUMN s.b INTEGER
+
+statement ok
+INSERT INTO dev.own_fields VALUES (2, false, {'n': {'a': 2}, 'b': 3})
+
+# a default leaves the inlined row with the columns of the fork, which main reads with its own change
+statement ok
+ALTER TABLE dev.own_default ALTER COLUMN i SET DEFAULT 5
+
+statement ok
+INSERT INTO dev.own_default VALUES (2, false, {'n': {'a': 2}})
+
+foreach name fields own_default
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN s.n.c INTEGER DEFAULT 3
+
+endloop
+
+statement ok
+ALTER TABLE dl.field_names RENAME COLUMN s.n.a TO z
+
+statement ok
+ALTER TABLE dl.types ALTER COLUMN i TYPE DOUBLE
+
+statement ok
+ALTER TABLE dl.flags ALTER COLUMN f TYPE INTEGER
+
+statement ok
+ALTER TABLE dl.variants ADD COLUMN v VARIANT DEFAULT 1
+
+statement ok
+ALTER TABLE dl.shapes ADD COLUMN g GEOMETRY
+
+statement ok
+ALTER TABLE dl.own_fields ADD COLUMN m INTEGER DEFAULT 7
+
+query ITT
+SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	fields	[main]
+2	field_names	[main]
+3	types	[main]
+4	flags	[main]
+5	variants	[main]
+6	shapes	[main]
+7	own_fields	[main, both]
+8	own_default	[main, both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main', 4: 'main', 5: 'main', 6: 'main', 7: 'main', 8: 'main'})
+----
+Cannot merge branch "dev", table 1 cannot take both: the inlined rows of the branch do not fit there, column "s" has other fields, flush them on the branch first
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'both', 3: 'main', 4: 'main', 5: 'main', 6: 'main', 7: 'main', 8: 'main'})
+----
+Cannot merge branch "dev", table 2 cannot take both: the inlined rows of the branch do not fit there, column "s" has other fields, flush them on the branch first
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'prefer_main', 4: 'main',
+        5: 'main', 6: 'main', 7: 'main', 8: 'main'})
+----
+Cannot merge branch "dev", table 3 cannot take prefer_main: the inlined rows of the branch do not fit there, column "i" has the type DOUBLE and not INTEGER, flush them on the branch first
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'both', 5: 'main', 6: 'main', 7: 'main', 8: 'main'})
+----
+Cannot merge branch "dev", table 4 cannot take both: the inlined rows of the branch do not fit there, column "f" has the type INTEGER and not BOOLEAN, flush them on the branch first
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main',
+        5: 'prefer_branch', 6: 'main', 7: 'main', 8: 'main'})
+----
+Cannot merge branch "dev", table 5 cannot take prefer_branch: the inlined rows of the branch do not fit there, column "v" has a default of the type VARIANT, flush them on the branch first
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main', 4: 'main', 5: 'main', 6: 'both', 7: 'main', 8: 'main'})
+----
+Cannot rebase branch "dev", table 6 cannot take both: the inlined rows of the branch do not fit there, column "g" has type GEOMETRY, which cannot be inlined, flush them on the branch first
+
+# a data file reads each of these columns, the other two tables keep their inlined rows
+foreach name fields field_names types flags variants shapes
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dev', table_name => '{name}')
+----
+1
+
+endloop
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both', 5: 'both', 6: 'both', 7: 'both', 8: 'both'})
+----
+22
+
+query ITTI
+SELECT * FROM dl.fields ORDER BY i ASC
+----
+1	1	{'n': {'a': 1, 'c': 3}}	5
+2	0	{'n': {'a': 2, 'c': 3}}	6
+
+query ITTI
+SELECT * FROM dl.field_names ORDER BY i ASC
+----
+1	1	{'n': {'z': 1}}	5
+2	0	{'n': {'z': 2}}	6
+
+query RTTI
+SELECT * FROM dl.types ORDER BY i ASC
+----
+1.0	1	{'n': {'a': 1}}	5
+2.0	0	{'n': {'a': 2}}	6
+
+query IITI
+SELECT * FROM dl.flags ORDER BY i ASC
+----
+1	1	{'n': {'a': 1}}	5
+2	0	{'n': {'a': 2}}	6
+
+query ITTIT
+SELECT * FROM dl.variants ORDER BY i ASC
+----
+1	1	{'n': {'a': 1}}	5	1
+2	0	{'n': {'a': 2}}	6	1
+
+query ITTIT
+SELECT * FROM dl.shapes ORDER BY i ASC
+----
+1	1	{'n': {'a': 1}}	5	NULL
+2	0	{'n': {'a': 2}}	6	NULL
+
+query ITTI
+SELECT * FROM dl.own_fields ORDER BY i ASC
+----
+1	1	{'n': {'a': 1}, 'b': NULL}	7
+2	0	{'n': {'a': 2}, 'b': 3}	7
+
+query ITT
+SELECT * FROM dl.own_default ORDER BY i ASC
+----
+1	1	{'n': {'a': 1, 'c': 3}}
+2	0	{'n': {'a': 2, 'c': 3}}

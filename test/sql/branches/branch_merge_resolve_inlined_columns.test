@@ -1,0 +1,217 @@
+# name: test/sql/branches/branch_merge_resolve_inlined_columns.test
+# description: rows that a branch inlined behind its own change of the columns land under the columns of the answer
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables take the ids 1 to 3
+foreach name kept_both kept_main kept_dev
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER, k VARCHAR)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 10, 'fork'), (2, 20, 'fork')
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the rows of the branch stand in three inlined data tables, the last one begins with the change of its columns
+foreach name kept_both kept_main kept_dev
+
+statement ok
+INSERT INTO dev.{name} VALUES (3, 30, 'ahead')
+
+statement ok
+ALTER TABLE dev.{name} ALTER COLUMN j TYPE BIGINT
+
+statement ok
+INSERT INTO dev.{name} VALUES (4, 5000000000, 'wide'), (5, 50, 'wide')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.{name} ADD COLUMN b INTEGER DEFAULT 5
+
+statement ok
+ALTER TABLE dev.{name} RENAME COLUMN k TO "dev ""k"""
+
+statement ok
+INSERT INTO dev.{name} VALUES (6, 60, 'dev', 61)
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE dev.{name} SET b = 11 WHERE i = 1
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 5
+
+endloop
+
+statement ok
+DETACH dev
+
+statement ok
+ALTER TABLE dl.kept_both ADD COLUMN m VARCHAR DEFAULT 'm'
+
+# both sides rename one column and add one under the same name
+foreach name kept_main kept_dev
+
+statement ok
+ALTER TABLE dl.{name} RENAME COLUMN k TO "main k"
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN b VARCHAR DEFAULT 'main'
+
+endloop
+
+foreach name kept_both kept_main kept_dev
+
+statement ok
+INSERT INTO dl.{name} VALUES (7, 70, 'seven', '7')
+
+endloop
+
+query ITT
+SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	kept_both	[main, both]
+2	kept_main	[main, prefer_main, prefer_branch]
+3	kept_dev	[main, prefer_main, prefer_branch]
+
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'prefer_main', 3: 'prefer_branch'}) WHERE cardinality(changes) > 0
+----
+7	16	{inlined_insert=[1]}
+8	17	{tables_altered=[1]}
+9	18	{inlined_insert=[1]}
+10	19	{tables_altered=[1], inlined_insert=[1]}
+11	20	{inlined_insert=[1], inlined_delete=[1]}
+12	21	{inlined_delete=[1]}
+13	22	{inlined_insert=[2]}
+14	23	{tables_altered=[2]}
+15	24	{inlined_insert=[2]}
+16	25	{inlined_insert=[2]}
+17	26	{inlined_insert=[2], inlined_delete=[2]}
+18	27	{inlined_delete=[2]}
+19	28	{inlined_insert=[3]}
+20	29	{tables_altered=[3]}
+21	30	{inlined_insert=[3]}
+22	31	{tables_altered=[3], inlined_insert=[3]}
+23	32	{inlined_insert=[3], inlined_delete=[3]}
+24	33	{inlined_delete=[3]}
+
+query TTTT
+SELECT table_name, column_name, data_type, column_default FROM duckdb_columns() WHERE database_name = 'dl'
+ORDER BY table_name ASC, column_index ASC
+----
+kept_both	i	INTEGER	NULL
+kept_both	j	BIGINT	NULL
+kept_both	dev "k"	VARCHAR	NULL
+kept_both	b	INTEGER	5
+kept_both	m	VARCHAR	'm'
+kept_dev	i	INTEGER	NULL
+kept_dev	j	BIGINT	NULL
+kept_dev	dev "k"	VARCHAR	NULL
+kept_dev	b	INTEGER	5
+kept_main	i	INTEGER	NULL
+kept_main	j	BIGINT	NULL
+kept_main	main k	VARCHAR	NULL
+kept_main	b	VARCHAR	'main'
+
+# a flush leaves every row and every change as it is
+foreach flushed 0 1
+
+onlyif flushed=1
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('dl') ORDER BY ALL ASC
+----
+kept_both	8
+kept_dev	8
+kept_main	8
+
+query IITIT
+SELECT * FROM dl.kept_both ORDER BY i ASC
+----
+1	10	fork	11	m
+2	20	fork	5	m
+3	30	ahead	5	m
+4	5000000000	wide	5	m
+6	60	dev	61	m
+7	70	seven	5	7
+
+query IITT
+SELECT * FROM dl.kept_main ORDER BY i ASC
+----
+1	10	fork	main
+2	20	fork	main
+3	30	ahead	main
+4	5000000000	wide	main
+6	60	dev	main
+7	70	seven	7
+
+query IITI
+SELECT * FROM dl.kept_dev ORDER BY i ASC
+----
+1	10	fork	11
+2	20	fork	5
+3	30	ahead	5
+4	5000000000	wide	5
+6	60	dev	61
+7	70	seven	5
+
+# a snapshot of the branch in front of its next change shows the columns that main has then
+query IITT
+SELECT * FROM dl.kept_main AT (VERSION => 24) ORDER BY i ASC
+----
+1	10	fork	main
+2	20	fork	main
+3	30	ahead	main
+4	5000000000	wide	main
+5	50	wide	main
+7	70	seven	7
+
+query IITT
+SELECT * FROM dl.kept_dev AT (VERSION => 30) ORDER BY i ASC
+----
+1	10	fork	main
+2	20	fork	main
+3	30	ahead	main
+4	5000000000	wide	main
+5	50	wide	main
+7	70	seven	7
+
+query IITIIT
+SELECT snapshot_id, rowid, change_type, i, j, b FROM dl.table_changes('kept_main', 22, 27) ORDER BY ALL ASC
+----
+22	2	insert	3	30	main
+24	3	insert	4	5000000000	main
+24	4	insert	5	50	main
+25	5	insert	6	60	main
+26	0	update_postimage	1	10	main
+26	0	update_preimage	1	10	main
+27	4	delete	5	50	main
+
+endloop
+
+include test/template/branch_write_invariants.test_template

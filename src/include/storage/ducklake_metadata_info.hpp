@@ -684,6 +684,16 @@ struct DuckLakeMergedInlinedTable {
 	bool own_schema = false;
 };
 
+//! The columns that a table both sides altered lands with where the branch changed those of the fork
+struct DuckLakeMergedColumns {
+	//! None where the branch has those of the fork again
+	vector<DuckLakeColumnInfo> columns;
+	//! The names of those that a row of the branch holds, it reads any other one by the default
+	map<FieldIndex, Identifier> own_names;
+	//! What keeps an inlined row of the branch from them, empty where nothing does
+	string obstacle;
+};
+
 //! What a merge or a rebase with answers keeps from its call for the attempts of its commit
 struct DuckLakeMergeCall {
 	//! The answers the call applied, by id
@@ -853,6 +863,8 @@ struct DuckLakeBranchMerge {
 	map<DuckLakeDefinitionRow, vector<Value>> merged_columns;
 	//! The columns main has NOT NULL in the tables that both altered, each until which snapshot of the branch it is so
 	map<TableIndex, map<idx_t, idx_t>> not_null_until;
+	//! The columns of these tables as they land, by the snapshot of the branch that changed them
+	map<TableIndex, map<idx_t, DuckLakeMergedColumns>> changed_columns;
 	//! The tables the branch drops as the target has them where the drop lands, by the snapshot of the branch
 	map<idx_t, set<TableIndex>> dropped_again;
 	//! The schemas the branch made that become one with a schema of the target, set by the plan
@@ -937,12 +949,29 @@ struct DuckLakeBranchMerge {
 		return both_altered_tables.find(table_id) != both_altered_tables.end();
 	}
 
-	//! Whether the target altered the table since the branch wrote its inlined rows, also before an earlier rebase
+	//! The columns that an inlined data table lands with which the branch filled behind its own change of them
+	optional_ptr<const DuckLakeMergedColumns> ChangedColumns(const DuckLakeMergedInlinedTable &table) const {
+		auto changes = changed_columns.find(table.table_id);
+		if (changes == changed_columns.end()) {
+			return nullptr;
+		}
+		auto change = changes->second.upper_bound(table.begin_snapshot);
+		if (change == changes->second.begin()) {
+			return nullptr;
+		}
+		--change;
+		return change->second.columns.empty() ? nullptr : &change->second;
+	}
+
+	//! Whether its rows have the columns of an older snapshot of the target, also of one before an earlier rebase
 	bool HasOlderColumns(const DuckLakeMergedInlinedTable &table) const {
+		if (ChangedColumns(table)) {
+			return false;
+		}
 		return TargetAltered(table.table_id) || table.begin_snapshot <= branch.parent_branch_snapshot.GetIndex();
 	}
 
-	//! Whether the target takes an inlined data table of the branch itself and not a copy of its rows
+	//! Whether an inlined data table of the branch becomes one of the target, which else takes its rows alone
 	bool MovesInlinedTable(const DuckLakeMergedInlinedTable &table) const {
 		if (!rebase) {
 			// rows written under a schema of the target go to a table the target has or makes for that schema
@@ -952,7 +981,7 @@ struct DuckLakeBranchMerge {
 		return !LeavesOut(table.table_id) && (table.holds_rows || !BothAltered(table.table_id));
 	}
 
-	//! The snapshot of the target that has the columns of an inlined data table of the branch
+	//! The snapshot of the target whose columns an inlined data table of the branch has or changed
 	DuckLakeSnapshot ColumnsSnapshot(const DuckLakeMergedInlinedTable &table) const {
 		auto fork = branch.parent_branch_snapshot.GetIndex();
 		return table.begin_snapshot <= fork ? DuckLakeSnapshot(table.begin_snapshot, table.schema_version, 0, 0)

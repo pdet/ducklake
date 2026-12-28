@@ -152,7 +152,7 @@ SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl'
 6	later_inlined	[main, prefer_branch]
 7	first_inlined	[main]
 8	dropped	[main, prefer_branch]
-9	behind	[main]
+9	behind	[main, prefer_branch]
 10	renamed	[main, both]
 
 statement error
@@ -175,10 +175,15 @@ CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {8: 'prefer_main'}
 ----
 Cannot merge branch "dev", table 8 cannot take prefer_main: main has column "j" NOT NULL, and an inlined row of the branch holds a NULL in it
 
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {9: 'prefer_main'})
+----
+Cannot merge branch "dev", table 9 cannot take prefer_main: main set column "j" NOT NULL since snapshot 12, and an inlined row of the branch holds a NULL in it
+
 query IITT
 SELECT source_snapshot, snapshot, changes, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
     MAP {1: 'prefer_branch', 2: 'main', 3: 'main', 4: 'main', 5: 'prefer_branch', 6: 'prefer_branch', 7: 'main',
-         8: 'prefer_branch', 9: 'main', 10: 'both'})
+         8: 'prefer_branch', 9: 'prefer_branch', 10: 'both'})
 ----
 13	25	{tables_inserted_into=[1]}	{prefer_branch=[1]}
 14	26	{}	{main=[2]}
@@ -210,8 +215,8 @@ SELECT source_snapshot, snapshot, changes, resolved FROM ducklake_merge_branch('
 40	52	{tables_altered=[8]}	{prefer_branch=[8]}
 41	53	{inlined_insert=[8]}	{prefer_branch=[8]}
 42	54	{tables_altered=[8]}	{prefer_branch=[8]}
-43	55	{}	{main=[9]}
-44	56	{}	{main=[9]}
+43	55	{tables_altered=[9]}	{prefer_branch=[9]}
+44	56	{inlined_insert=[9]}	{prefer_branch=[9]}
 45	57	{tables_altered=[10]}	{both=[10]}
 
 statement ok
@@ -225,7 +230,6 @@ query TTIT
 SELECT table_name, column_name, is_nullable, column_default FROM duckdb_columns()
 WHERE database_name = 'shown' AND column_name NOT IN ('i', 'k') ORDER BY table_name, column_index
 ----
-behind	j	0	NULL
 first_file	j	0	NULL
 first_inlined	j	0	NULL
 later_file	j	1	NULL
@@ -239,8 +243,10 @@ query TIT
 SELECT 'later_file', i, j::VARCHAR FROM shown.later_file
 UNION ALL SELECT 'later_inlined', i, j::VARCHAR FROM shown.later_inlined
 UNION ALL SELECT 'own_not_null', i, j::VARCHAR FROM shown.own_not_null
-UNION ALL SELECT 'dropped', i, NULL FROM shown.dropped ORDER BY ALL ASC
+UNION ALL SELECT 'dropped', i, NULL FROM shown.dropped
+UNION ALL SELECT 'behind', i, NULL FROM shown.behind ORDER BY ALL ASC
 ----
+behind	2	NULL
 dropped	2	NULL
 later_file	2	20
 later_file	3	NULL

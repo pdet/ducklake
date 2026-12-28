@@ -1,0 +1,188 @@
+# name: test/sql/branches/branch_merge_resolve_inlined_columns_types.test
+# description: rows that a branch inlined behind its own change of the columns take scalar defaults and wider integers
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables take the ids 1 and 2
+statement ok
+CREATE TABLE dl.filled AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE dl.widened (i INTEGER)
+
+# a type, a wider one, the limits of the first and the upper limit of the second
+statement ok
+SET VARIABLE widened = [
+    'TINYINT,SMALLINT,-128,127,32767', 'TINYINT,INTEGER,-128,127,2147483647',
+    'TINYINT,BIGINT,-128,127,9223372036854775807', 'TINYINT,HUGEINT,-128,127,170141183460469231731687303715884105727',
+    'SMALLINT,INTEGER,-32768,32767,2147483647', 'SMALLINT,BIGINT,-32768,32767,9223372036854775807',
+    'SMALLINT,HUGEINT,-32768,32767,170141183460469231731687303715884105727',
+    'INTEGER,BIGINT,-2147483648,2147483647,9223372036854775807',
+    'INTEGER,HUGEINT,-2147483648,2147483647,170141183460469231731687303715884105727',
+    'BIGINT,HUGEINT,-9223372036854775808,9223372036854775807,170141183460469231731687303715884105727',
+    'UTINYINT,SMALLINT,0,255,32767', 'UTINYINT,INTEGER,0,255,2147483647', 'UTINYINT,BIGINT,0,255,9223372036854775807',
+    'UTINYINT,HUGEINT,0,255,170141183460469231731687303715884105727', 'UTINYINT,USMALLINT,0,255,65535',
+    'UTINYINT,UINTEGER,0,255,4294967295', 'UTINYINT,UBIGINT,0,255,18446744073709551615',
+    'UTINYINT,UHUGEINT,0,255,340282366920938463463374607431768211455', 'USMALLINT,INTEGER,0,65535,2147483647',
+    'USMALLINT,BIGINT,0,65535,9223372036854775807',
+    'USMALLINT,HUGEINT,0,65535,170141183460469231731687303715884105727', 'USMALLINT,UINTEGER,0,65535,4294967295',
+    'USMALLINT,UBIGINT,0,65535,18446744073709551615',
+    'USMALLINT,UHUGEINT,0,65535,340282366920938463463374607431768211455',
+    'UINTEGER,BIGINT,0,4294967295,9223372036854775807',
+    'UINTEGER,HUGEINT,0,4294967295,170141183460469231731687303715884105727',
+    'UINTEGER,UBIGINT,0,4294967295,18446744073709551615',
+    'UINTEGER,UHUGEINT,0,4294967295,340282366920938463463374607431768211455',
+    'UBIGINT,HUGEINT,0,18446744073709551615,170141183460469231731687303715884105727',
+    'UBIGINT,UHUGEINT,0,18446744073709551615,340282366920938463463374607431768211455']
+
+statement ok
+BEGIN
+
+foreach narrow,wide,low,high,wide_high <variable:widened>
+
+statement ok
+ALTER TABLE dl.widened ADD COLUMN {narrow}_{wide} {narrow}
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach name filled widened
+
+statement ok
+ALTER TABLE dev.{name} ADD COLUMN of_dev INTEGER DEFAULT 5
+
+endloop
+
+statement ok
+INSERT INTO dev.filled VALUES (2, 6)
+
+statement ok
+BEGIN
+
+foreach narrow,wide,low,high,wide_high <variable:widened>
+
+statement ok
+INSERT INTO dev.widened ({narrow}_{wide}) VALUES ({low}), ({high})
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+statement ok
+SET VARIABLE added = [
+    'c1 BOOLEAN DEFAULT true', 'c2 TINYINT DEFAULT -128', 'c3 INTEGER DEFAULT 7',
+    'c4 BIGINT DEFAULT -9223372036854775808', 'c5 HUGEINT DEFAULT -170141183460469231731687303715884105728',
+    'c6 UTINYINT DEFAULT 255', 'c7 UBIGINT DEFAULT 18446744073709551615',
+    'c8 UHUGEINT DEFAULT 340282366920938463463374607431768211455', 'c9 FLOAT DEFAULT 0.1',
+    'c10 FLOAT DEFAULT ''nan''', 'c11 DOUBLE DEFAULT 0.1', 'c12 DOUBLE DEFAULT ''-infinity''',
+    'c13 DECIMAL(4,1) DEFAULT -999.9', 'c14 DECIMAL(38,10) DEFAULT 1234567890123456789012345678.0123456789',
+    'c15 VARCHAR DEFAULT ''''', 'c16 VARCHAR DEFAULT ''it''''s "quoted" \x41''', 'c17 BLOB DEFAULT ''\x00\xFF''',
+    'c18 DATE DEFAULT ''2020-02-29''', 'c19 DATE DEFAULT ''infinity''', 'c20 TIME DEFAULT ''23:59:59.123456''',
+    'c21 TIMETZ DEFAULT ''12:34:56+00''', 'c22 TIMESTAMP DEFAULT ''2020-02-29 12:34:56.123456''',
+    'c23 TIMESTAMP_S DEFAULT ''2020-02-29 12:34:56''', 'c24 TIMESTAMP_MS DEFAULT ''2020-02-29 12:34:56.123''',
+    'c25 TIMESTAMP_NS DEFAULT ''2020-02-29 12:34:56.123456789''',
+    'c26 TIMESTAMPTZ DEFAULT ''2020-02-29 12:34:56+00''', 'c27 INTERVAL DEFAULT ''1 year 2 days 3 hours''',
+    'c28 UUID DEFAULT ''00112233-4455-6677-8899-aabbccddeeff''', 'c29 VARCHAR', 'c30 INTEGER DEFAULT NULL',
+    'c31 STRUCT(a INTEGER, b VARCHAR)', 'c32 INTEGER[]', 'c33 MAP(VARCHAR, INTEGER)', 'c34 VARIANT']
+
+statement ok
+BEGIN
+
+foreach added <variable:added>
+
+statement ok
+ALTER TABLE dl.filled ADD COLUMN {added}
+
+endloop
+
+foreach narrow,wide,low,high,wide_high <variable:widened>
+
+statement ok
+ALTER TABLE dl.widened ALTER COLUMN {narrow}_{wide} TYPE {wide}
+
+endloop
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) > 0 FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+true
+
+# main writes on into the inlined data tables of the branch
+statement ok
+INSERT INTO dl.filled (i) VALUES (3)
+
+statement ok
+BEGIN
+
+foreach narrow,wide,low,high,wide_high <variable:widened>
+
+statement ok
+INSERT INTO dl.widened ({narrow}_{wide}) VALUES ({wide_high})
+
+endloop
+
+statement ok
+COMMIT
+
+foreach flushed 0 1
+
+onlyif flushed=1
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('dl') ORDER BY ALL ASC
+----
+filled	3
+widened	90
+
+# the row of the branch reads each default as the rows of main do
+query T
+SELECT DISTINCT added::VARCHAR FROM (
+    SELECT * EXCLUDE (i, of_dev) REPLACE (epoch_us(c26) AS c26) FROM dl.filled) added
+----
+{'c1': true, 'c2': -128, 'c3': 7, 'c4': -9223372036854775808, 'c5': -170141183460469231731687303715884105728, 'c6': 255, 'c7': 18446744073709551615, 'c8': 340282366920938463463374607431768211455, 'c9': 0.1, 'c10': nan, 'c11': 0.1, 'c12': -inf, 'c13': -999.9, 'c14': 1234567890123456789012345678.0123456789, 'c15': '', 'c16': 'it\'s "quoted" \\x41', 'c17': '\\x00\\xFF', 'c18': 2020-02-29, 'c19': infinity, 'c20': '23:59:59.123456', 'c21': '12:34:56+00', 'c22': '2020-02-29 12:34:56.123456', 'c23': '2020-02-29 12:34:56', 'c24': '2020-02-29 12:34:56.123', 'c25': '2020-02-29 12:34:56.123456789', 'c26': 1582979696000000, 'c27': '1 year 2 days 03:00:00', 'c28': 00112233-4455-6677-8899-aabbccddeeff, 'c29': NULL, 'c30': NULL, 'c31': NULL, 'c32': NULL, 'c33': NULL, 'c34': NULL}
+
+query II
+SELECT i, of_dev FROM dl.filled ORDER BY i ASC
+----
+1	5
+2	6
+3	5
+
+foreach narrow,wide,low,high,wide_high <variable:widened>
+
+query II
+SELECT bool_and(typeof({narrow}_{wide}) = '{wide}'),
+    string_agg({narrow}_{wide}::VARCHAR, ' ' ORDER BY {narrow}_{wide} ASC) = '{low} {high} {wide_high}'
+FROM dl.widened WHERE {narrow}_{wide} IS NOT NULL
+----
+true	true
+
+endloop
+
+endloop

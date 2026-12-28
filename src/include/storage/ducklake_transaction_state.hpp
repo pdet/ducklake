@@ -19,6 +19,8 @@ class MacroCatalogEntry;
 
 //! Says why a drop of the named macros is refused for a table of the branch or of main, empty if it calls none of them
 using describe_macro_call_t = std::function<string(TableIndex, const identifier_set_t &, bool of_branch)>;
+//! Why no inlined data table can have the columns, empty where one can
+using inlining_obstacle_t = std::function<string(const ColumnList &)>;
 
 struct DuckLakeColumnSchemaEntry {
 	FieldIndex field_index;
@@ -46,6 +48,7 @@ struct DuckLakeCommitContext {
 	std::function<Identifier(const DuckLakeSnapshot &, TableIndex, idx_t, string &)> inlined_table_at_snapshot;
 	//! The statements that move the inlined data tables of a rebased branch
 	std::function<string(const DuckLakeBranchMerge &)> move_inlined_tables;
+	inlining_obstacle_t inlining_obstacle;
 	//! The files that only the given branches name by an event, a branch drop removes them
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &, const map<idx_t, idx_t> &)> list_branch_files;
 	//! Deletes the child rows, options and name maps under the ids that only the given branches name
@@ -439,6 +442,7 @@ public:
 	                const std::function<DuckLakeStoredRows(TableIndex, const DuckLakeRewriteFile &, bool)> &read_rows,
 	                const std::function<optional_idx(idx_t, idx_t)> &first_deletion_after,
 	                const std::function<map<idx_t, idx_t>(idx_t, DataFileIndex)> &deleted_positions,
+	                const inlining_obstacle_t &inlining_obstacle,
 	                const describe_macro_call_t &describe_macro_call = nullptr);
 	//! The path a reader takes for a file of a table, from the path its row stores
 	static string StoredFilePath(TableIndex table_id, const DuckLakePath &path,
@@ -449,10 +453,11 @@ public:
 	static void ReadMergedInlinedTables(DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables,
 	                                    const std::function<bool(const Identifier &)> &table_exists,
 	                                    const std::function<unique_ptr<QueryResult>(string)> &executor);
-	//! Refuses an attempt where a table main altered cannot take the inlined rows of the branch: it holds other columns
-	//! than theirs or allows no NULL that one of them holds
+	//! Refuses an attempt where a table main altered cannot take the inlined rows of the branch: they do not fit its
+	//! columns or one of them holds a NULL that it does not allow
 	static void CheckMergedInlinedRows(const DuckLakeBranchMerge &merge, idx_t target_head,
-	                                   const std::function<unique_ptr<QueryResult>(string)> &executor);
+	                                   const std::function<unique_ptr<QueryResult>(string)> &executor,
+	                                   const inlining_obstacle_t &inlining_obstacle);
 	//! Fails on the first snapshot of a merge or a rebase that meets a conflict on main
 	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
 	//! Whether the rows without a name under a branch hold commits a reset kept for it alone, down to main

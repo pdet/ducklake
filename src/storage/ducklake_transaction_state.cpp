@@ -1190,7 +1190,8 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(const Duc
 		}
 		// the plan reads the deletion tables, delete files of a side and the row ids a rewritten data file stores
 		PlanBranchMerge(merge, target_head, context.list_inlined_tables, context.conflict_query_executor,
-		                read_delete_file, read_rows, first_deletion_after, deleted_positions);
+		                read_delete_file, read_rows, first_deletion_after, deleted_positions,
+		                context.inlining_obstacle);
 		ThrowMergeConflict(merge);
 		merges.push_back(std::move(merge));
 	};
@@ -2141,8 +2142,7 @@ struct MergeBothObstacle {
 	//! What main holds on the file: a delete file or the end of the file, an inlined deletion, no row any more, a
 	//! deletion of a row the branch deleted as well, rows it added behind the fork to a file the branch ended, a
 	//! column set NOT NULL, for SHARED_ROW a deletion of an inlined row the branch deleted as well, for
-	//! RETURNED_ROW a row that answers brought back on both sides, changes of the table that contradict each other, or
-	//! inlined rows of the branch behind its own change of the columns, which no snapshot of main has
+	//! RETURNED_ROW a row that answers brought back on both sides, or changes of the table that contradict each other
 	enum class Kind : uint8_t {
 		NONE,
 		FILE_CHANGE,
@@ -2153,8 +2153,7 @@ struct MergeBothObstacle {
 		SHARED_ROW,
 		RETURNED_ROW,
 		NULL_VALUE,
-		CONTRADICTION,
-		INLINED_COLUMNS
+		CONTRADICTION
 	};
 	Kind kind = Kind::NONE;
 	//! Why the changes of main and of the branch to the table contradict each other
@@ -2178,7 +2177,7 @@ struct MergeBothObstacle {
 
 	//! Whether it keeps both from the table whatever its data files hold
 	bool OfTable() const {
-		return kind == Kind::CONTRADICTION || kind == Kind::INLINED_COLUMNS;
+		return kind == Kind::CONTRADICTION;
 	}
 };
 
@@ -2225,9 +2224,6 @@ string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ende
 	}
 	if (obstacle.kind == MergeBothObstacle::Kind::CONTRADICTION) {
 		return obstacle.contradiction;
-	}
-	if (obstacle.kind == MergeBothObstacle::Kind::INLINED_COLUMNS) {
-		return "the branch wrote inlined rows behind its own change of the columns, flush them on the branch first";
 	}
 	if (obstacle.kind == MergeBothObstacle::Kind::NULL_VALUE) {
 		auto holder = obstacle.data_file_id.IsValid()
@@ -3575,30 +3571,28 @@ static map<TableIndex, set<Identifier>> InlinedTablesByTable(const vector<Identi
 	return result;
 }
 
-//! Whether the inlined rows of the branch in a table have the columns the table had at the fork
-static bool InlinedRowsHaveForkColumns(const DuckLakeBranchMerge &merge, TableIndex table_id,
-                                       const std::function<unique_ptr<QueryResult>(string)> &executor) {
-	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
-	// the columns by id, name, type and parent, a nested column counts with every field
-	auto columns_at = [&](idx_t snapshot_id) {
-		auto query = DuckLakeMetadataManager::GetTableColumnSchemaSql(table_id, true, merge.chain);
-		auto rows = executor(DuckLakeUtil::ReplacePlaceholders(query, {{"{SNAPSHOT_ID}", to_string(snapshot_id)}}));
-		rows->ThrowIfError("Failed to read the columns of a table for a merge from DuckLake: ");
-		set<string> columns;
-		for (const auto &row : *rows) {
-			columns.insert(StringUtil::Format("%d %s %s %s", row.GetValue<idx_t>(0), row.GetValue<string>(1),
-			                                  row.GetValue<string>(2), row.IsNull(3) ? "" : row.GetValue<string>(3)));
-		}
-		return columns;
-	};
+//! What keeps the inlined rows that the branch wrote behind its own change of the columns from those that land
+static string ChangedColumnsObstacle(const DuckLakeBranchMerge &merge, TableIndex table_id,
+                                     const inlining_obstacle_t &inlining_obstacle) {
 	for (const auto &table : merge.inlined_tables) {
-		// a table was bound at the snapshot of its registration, one at or below the fork is a snapshot of main
-		bool bound_behind = table.table_id == table_id && table.holds_rows && table.begin_snapshot > fork;
-		if (bound_behind && columns_at(table.begin_snapshot) != columns_at(fork)) {
-			return false;
+		auto changed = table.table_id == table_id && table.holds_rows ? merge.ChangedColumns(table) : nullptr;
+		if (!changed) {
+			continue;
+		}
+		auto obstacle = changed->obstacle;
+		if (obstacle.empty()) {
+			ColumnList columns;
+			for (auto &col : changed->columns) {
+				columns.AddColumn(ColumnDefinition(col.name, DuckLakeTypes::FromColumnInfo(col)));
+			}
+			obstacle = inlining_obstacle(columns);
+		}
+		if (!obstacle.empty()) {
+			return StringUtil::Format(
+			    "the inlined rows of the branch do not fit there, %s, flush them on the branch first", obstacle);
 		}
 	}
-	return true;
+	return string();
 }
 
 //! Whether a snapshot of the branch that shows a column NOT NULL holds the NULL, a NOT NULL that goes asks for none
@@ -3616,17 +3610,16 @@ static void FindInlinedNulls(const DuckLakeBranchMerge &merge, TableIndex table_
 		if (table.table_id != table_id || !table.holds_rows) {
 			continue;
 		}
-		auto columns = executor(DuckLakeMetadataManager::TargetNotNullNamesQuery(
-		    table_id, target, merge.ColumnsSnapshot(table).snapshot_id, target_head, merge.BothAltered(table_id)));
+		auto columns = executor(DuckLakeMetadataManager::TargetNotNullNamesQuery(merge, table, target, target_head));
 		columns->ThrowIfError("Failed to read the columns main set NOT NULL for a merge from DuckLake: ");
 		for (auto &column : *columns) {
-			Identifier fork_name;
+			Identifier own_name;
 			if (!column.IsNull(2)) {
-				fork_name = column.GetValue<Identifier>(2);
+				own_name = column.GetValue<Identifier>(2);
 			}
-			// no row of the branch has a value for a column main added since without a default
+			// every row reads a NULL in a column without a default that its table lacks
 			auto nulls = executor(
-			    DuckLakeMetadataManager::InlinedNullProbe(table.table_name, column.IsNull(2) ? nullptr : &fork_name));
+			    DuckLakeMetadataManager::InlinedNullProbe(table.table_name, column.IsNull(2) ? nullptr : &own_name));
 			nulls->ThrowIfError("Failed to read the inlined rows of a merged branch from DuckLake: ");
 			for (auto &row : *nulls) {
 				if (row.IsNull(0)) {
@@ -3652,7 +3645,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
     const std::function<DuckLakeStoredRows(TableIndex, const DuckLakeRewriteFile &, bool)> &read_rows,
     const std::function<optional_idx(idx_t, idx_t)> &first_deletion_after,
     const std::function<map<idx_t, idx_t>(idx_t, DataFileIndex)> &deleted_positions,
-    const describe_macro_call_t &describe_macro_call) {
+    const inlining_obstacle_t &inlining_obstacle, const describe_macro_call_t &describe_macro_call) {
 	auto &source = merge.source;
 	auto target = merge.branch.parent_id.GetIndex();
 	auto target_rows = DuckLakeBranchChain::OfBranch(target);
@@ -5540,10 +5533,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			found.on_fork = row.GetValue<bool>(7);
 			nulls.push_back(std::move(found));
 		}
-		// the table that holds rows inlined behind a change of the columns keeps every answer but main out
-		if (!merge.BothAltered(table_id) || InlinedRowsHaveForkColumns(merge, table_id, executor)) {
-			FindInlinedNulls(merge, table_id, target_head.snapshot_id, executor, nulls);
-		}
+		FindInlinedNulls(merge, table_id, target_head.snapshot_id, executor, nulls);
 		return nulls;
 	};
 	// settles the alterations of a table as its answer says, a list tries every answer, and returns what keeps them all
@@ -5565,6 +5555,10 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				if (settlement.obstacle.empty() && MeetsNotNull(found, settlement.not_null_until)) {
 					settlement.obstacle = BothObstacleText(found, fork, false);
 				}
+			}
+			if (settlement.obstacle.empty() && merge.BothAltered(table_id)) {
+				merge.changed_columns[table_id] = altered.ChangedColumns(settlement);
+				settlement.obstacle = ChangedColumnsObstacle(merge, table_id, inlining_obstacle);
 			}
 			return settlement;
 		};
@@ -5613,10 +5607,6 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		}
 		if (!obstacle.contradiction.empty()) {
 			obstacle.kind = MergeBothObstacle::Kind::CONTRADICTION;
-			return obstacle;
-		}
-		if (merge.BothAltered(table_id) && !InlinedRowsHaveForkColumns(merge, table_id, executor)) {
-			obstacle.kind = MergeBothObstacle::Kind::INLINED_COLUMNS;
 			return obstacle;
 		}
 		// an answer that prefers a side takes the rows in doubt, kept here by the data file that held them at the fork
@@ -6813,11 +6803,13 @@ void DuckLakeTransactionState::ReadMergedInlinedTables(DuckLakeBranchMerge &merg
 }
 
 void DuckLakeTransactionState::CheckMergedInlinedRows(const DuckLakeBranchMerge &merge, idx_t target_head,
-                                                      const std::function<unique_ptr<QueryResult>(string)> &executor) {
+                                                      const std::function<unique_ptr<QueryResult>(string)> &executor,
+                                                      const inlining_obstacle_t &inlining_obstacle) {
 	for (const auto &altered : merge.target_altered_tables) {
 		MergeBothObstacle obstacle;
-		if (merge.BothAltered(altered.first) && !InlinedRowsHaveForkColumns(merge, altered.first, executor)) {
-			obstacle.kind = MergeBothObstacle::Kind::INLINED_COLUMNS;
+		obstacle.contradiction = ChangedColumnsObstacle(merge, altered.first, inlining_obstacle);
+		if (!obstacle.contradiction.empty()) {
+			obstacle.kind = MergeBothObstacle::Kind::CONTRADICTION;
 		} else {
 			vector<MergeBothObstacle> nulls;
 			FindInlinedNulls(merge, altered.first, target_head, executor, nulls);
@@ -8452,8 +8444,13 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 	}
 	auto table_ids = altered_tables;
 	for (auto &inlined_table : merge.inlined_tables) {
-		if (merge.MovesInlinedRows(inlined_table)) {
-			table_ids.insert(inlined_table.table_id);
+		if (!merge.MovesInlinedRows(inlined_table)) {
+			continue;
+		}
+		table_ids.insert(inlined_table.table_id);
+		if (merge.ChangedColumns(inlined_table)) {
+			// its rows have other columns than at the fork, also where nothing of the change lands
+			altered_tables.insert(inlined_table.table_id);
 		}
 	}
 	auto &left_out = merge.left_out_tables;
@@ -9890,7 +9887,8 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			ReadMergedInlinedTables(merge, inlined_tables, context.registered_inlined_table_exists,
 			                        context.conflict_query_executor);
 			// the plan of an attempt comes before the inlined tables of the branch are read
-			CheckMergedInlinedRows(merge, commit_state.commit_snapshot.snapshot_id, context.conflict_query_executor);
+			CheckMergedInlinedRows(merge, commit_state.commit_snapshot.snapshot_id, context.conflict_query_executor,
+			                       context.inlining_obstacle);
 		} catch (const std::exception &ex) {
 			ErrorData error(ex);
 			// a refusal of the tables and a severe error are not retried by their text, another error keeps the

@@ -1,0 +1,238 @@
+# name: test/sql/branches/branch_rebase_resolve_inlined_columns.test
+# description: a rebase takes the rows along that the branch inlined behind its own change of the columns
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables take the ids 1 to 3
+foreach name kept_both kept_main kept_dev
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER, k VARCHAR)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 10, 'fork')
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach name kept_both kept_main kept_dev
+
+statement ok
+INSERT INTO dev.{name} VALUES (2, 20, 'ahead')
+
+statement ok
+ALTER TABLE dev.{name} RENAME COLUMN k TO k_dev
+
+statement ok
+INSERT INTO dev.{name} VALUES (3, 30, 'dev')
+
+statement ok
+ALTER TABLE dev.{name} ALTER COLUMN j TYPE BIGINT
+
+statement ok
+INSERT INTO dev.{name} VALUES (4, 5000000000, 'later')
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 3
+
+endloop
+
+statement ok
+DETACH dev
+
+statement ok
+ALTER TABLE dl.kept_both ADD COLUMN m VARCHAR DEFAULT 'm'
+
+foreach name kept_main kept_dev
+
+statement ok
+ALTER TABLE dl.{name} RENAME COLUMN k TO k_main
+
+endloop
+
+query ITT
+SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	kept_both	[main, both]
+2	kept_main	[main, prefer_main, prefer_branch]
+3	kept_dev	[main, prefer_main, prefer_branch]
+
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'prefer_main', 3: 'prefer_branch'}) WHERE cardinality(changes) > 0
+----
+7	11	{inlined_insert=[1]}
+8	12	{tables_altered=[1]}
+9	13	{inlined_insert=[1]}
+10	14	{tables_altered=[1]}
+11	15	{inlined_insert=[1]}
+12	16	{inlined_delete=[1]}
+13	17	{inlined_insert=[2]}
+15	19	{inlined_insert=[2]}
+16	20	{tables_altered=[2]}
+17	21	{inlined_insert=[2]}
+18	22	{inlined_delete=[2]}
+19	23	{inlined_insert=[3]}
+20	24	{tables_altered=[3]}
+21	25	{inlined_insert=[3]}
+22	26	{tables_altered=[3]}
+23	27	{inlined_insert=[3]}
+24	28	{inlined_delete=[3]}
+
+# the old inlined data tables of the branch are gone
+foreach table 1_5 1_7 2_10 2_12 3_15 3_17
+
+statement error
+SELECT count(*) FROM meta.ducklake_inlined_data_{table}_1
+----
+does not exist
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query IITT
+SELECT * FROM dev.kept_both ORDER BY i ASC
+----
+1	10	fork	m
+2	20	ahead	m
+4	5000000000	later	m
+
+query IIT
+SELECT * FROM dev.kept_main ORDER BY i ASC
+----
+1	10	fork
+2	20	ahead
+4	5000000000	later
+
+query IIT
+SELECT * FROM dev.kept_dev ORDER BY i ASC
+----
+1	10	fork
+2	20	ahead
+4	5000000000	later
+
+# the branch goes on from the moved rows
+foreach name kept_both kept_main kept_dev
+
+statement ok
+INSERT INTO dev.{name} (i, j) VALUES (5, 50)
+
+statement ok
+UPDATE dev.{name} SET j = 41 WHERE i = 4
+
+statement ok
+ALTER TABLE dev.{name} ADD COLUMN b INTEGER DEFAULT 6
+
+statement ok
+INSERT INTO dev.{name} (i, b) VALUES (6, 60)
+
+endloop
+
+# a flush on the branch reads the moved inlined data tables
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('dev', table_name => 'kept_main')
+----
+kept_main	6
+
+statement ok
+DETACH dev
+
+# main changes the tables again, so the rows move to other columns a second time
+foreach name kept_both kept_main kept_dev
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN n INTEGER DEFAULT 9
+
+endloop
+
+query IIT
+SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both'}) WHERE cardinality(changes) > 0
+----
+11	15	{inlined_insert=[1]}
+12	16	{tables_altered=[1]}
+13	17	{inlined_insert=[1]}
+14	18	{tables_altered=[1]}
+15	19	{inlined_insert=[1]}
+16	20	{inlined_delete=[1]}
+17	21	{inlined_insert=[2]}
+19	23	{inlined_insert=[2]}
+20	24	{tables_altered=[2]}
+21	25	{inlined_insert=[2]}
+22	26	{inlined_delete=[2]}
+23	27	{inlined_insert=[3]}
+24	28	{tables_altered=[3]}
+25	29	{inlined_insert=[3]}
+26	30	{tables_altered=[3]}
+27	31	{inlined_insert=[3]}
+28	32	{inlined_delete=[3]}
+29	33	{inlined_insert=[1]}
+30	34	{inlined_insert=[1], inlined_delete=[1]}
+31	35	{tables_altered=[1]}
+32	36	{inlined_insert=[1]}
+33	37	{inlined_insert=[2]}
+34	38	{inlined_insert=[2], inlined_delete=[2]}
+35	39	{tables_altered=[2]}
+36	40	{inlined_insert=[2]}
+37	41	{inlined_insert=[3]}
+38	42	{inlined_insert=[3], inlined_delete=[3]}
+39	43	{tables_altered=[3]}
+40	44	{inlined_insert=[3]}
+41	45	{flushed_inlined=[2]}
+
+query TT
+SELECT table_name, string_agg(column_name, ' ' ORDER BY column_index ASC) FROM duckdb_columns()
+WHERE database_name = 'dl' GROUP BY ALL ORDER BY ALL ASC
+----
+kept_both	i j k_dev m b n
+kept_dev	i j k_dev b n
+kept_main	i j k_main b n
+
+query IITTII
+SELECT * FROM dl.kept_both ORDER BY i ASC
+----
+1	10	fork	m	6	9
+2	20	ahead	m	6	9
+4	41	later	m	6	9
+5	50	NULL	m	6	9
+6	NULL	NULL	m	60	9
+
+query IITII
+SELECT * FROM dl.kept_main ORDER BY i ASC
+----
+1	10	fork	6	9
+2	20	ahead	6	9
+4	41	later	6	9
+5	50	NULL	6	9
+6	NULL	NULL	60	9
+
+query IITII
+SELECT * FROM dl.kept_dev ORDER BY i ASC
+----
+1	10	fork	6	9
+2	20	ahead	6	9
+4	41	later	6	9
+5	50	NULL	6	9
+6	NULL	NULL	60	9
+
+include test/template/branch_write_invariants.test_template

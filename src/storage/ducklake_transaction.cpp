@@ -1883,6 +1883,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.move_inlined_tables = [&](const DuckLakeBranchMerge &merge) {
 		return metadata_manager->MoveInlinedTablesSql(merge, context.bounded_lock_wait_sql);
 	};
+	context.inlining_obstacle = [&](const ColumnList &columns) {
+		return metadata_manager->GetInliningObstacle(columns);
+	};
 	context.list_inlined_tables = [&](const vector<idx_t> &branch_ids) {
 		return metadata_manager->ListInlinedTables(branch_ids);
 	};
@@ -2936,6 +2939,7 @@ DuckLakeTransaction::ReplayCommittedBranch(ClientContext &context, const vector<
 		    };
 		    return DeletedPositions(context, target_head, query, branch_id, data_file_id);
 	    },
+	    [&](const ColumnList &columns) { return GetMetadataManager().GetInliningObstacle(columns); },
 	    [&](TableIndex table_id, const identifier_set_t &macro_names, bool of_branch) {
 		    if (of_branch && !branch_entries) {
 			    // the schema cache of the attach holds the entries of main alone

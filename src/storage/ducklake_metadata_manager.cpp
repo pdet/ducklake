@@ -2315,11 +2315,11 @@ string DuckLakeMetadataManager::NotNullColumnsSince(TableIndex table_id, const D
                                                     idx_t head, bool both_altered) {
 	// a row of before reads a column that main added behind the fork by its initial default
 	return StringUtil::Format(R"(
-SELECT col.table_id, col.column_id, col.column_order, col.column_name, col.column_type, forked.column_name AS fork_name,
+SELECT col.table_id, col.column_id, col.column_order, col.column_name, col.column_type,
        CASE WHEN forked.nulls_allowed = FALSE THEN 1 ELSE 0 END AS on_fork
 FROM {METADATA_CATALOG}.ducklake_column col
 LEFT JOIN (
-	SELECT col.column_id, col.column_name, col.nulls_allowed FROM {METADATA_CATALOG}.ducklake_column col
+	SELECT col.column_id, col.nulls_allowed FROM {METADATA_CATALOG}.ducklake_column col
 	WHERE col.table_id = %d AND %s
 ) forked ON forked.column_id = col.column_id
 WHERE col.table_id = %d AND col.parent_column IS NULL AND col.nulls_allowed = FALSE AND %s
@@ -2347,11 +2347,20 @@ ORDER BY col.column_order ASC;)",
 	                          ChainConjunct(source, "added", "snapshot_id"));
 }
 
-string DuckLakeMetadataManager::TargetNotNullNamesQuery(TableIndex table_id, const DuckLakeBranchChain &target,
-                                                        idx_t fork, idx_t head, bool both_altered) {
+string DuckLakeMetadataManager::TargetNotNullNamesQuery(const DuckLakeBranchMerge &merge,
+                                                        const DuckLakeMergedInlinedTable &table,
+                                                        const DuckLakeBranchChain &target, idx_t head) {
 	return StringUtil::Format(
-	    "SELECT column_id, column_name, fork_name, on_fork FROM (%s) col ORDER BY column_order ASC;",
-	    NotNullColumnsSince(table_id, target, fork, head, both_altered));
+	    R"(
+SELECT col.column_id, col.column_name, held.column_name, col.on_fork
+FROM (%s) col
+LEFT JOIN (
+	SELECT col.column_id, col.column_name FROM {METADATA_CATALOG}.ducklake_column col WHERE col.table_id = %d AND %s
+) held ON held.column_id = col.column_id
+ORDER BY col.column_order ASC;)",
+	    NotNullColumnsSince(table.table_id, target, merge.ColumnsSnapshot(table).snapshot_id, head,
+	                        merge.BothAltered(table.table_id)),
+	    table.table_id.index, RowVisibility(merge.chain, "col", RowKind("column"), to_string(table.begin_snapshot)));
 }
 
 string DuckLakeMetadataManager::BothAlteredRowsQuery(const set<TableIndex> &tables, const DuckLakeBranchChain &source,
@@ -8096,8 +8105,10 @@ DuckLakeMetadataManager::MoveInlinedTablesSql(const DuckLakeBranchMerge &merge,
 		auto moved_begin = merge.HasOlderColumns(table)
 		                       ? StringUtil::Format(", begin_snapshot = %llu", merge.ColumnsSnapshot(table).snapshot_id)
 		                       : MovedSnapshotColumn("begin_snapshot", merge);
-		renames +=
-		    StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.%s RENAME TO %s;\n", table.table_name, table_name);
+		auto changed = merge.ChangedColumns(table);
+		renames += changed ? ReplaceInlinedTableSql(table.table_name, table_name, *changed)
+		                   : StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.%s RENAME TO %s;\n", table.table_name,
+		                                        table_name);
 		updates += StringUtil::Format("UPDATE {METADATA_CATALOG}.%s SET %s = %llu%s;\n", table_name,
 		                              col_names.branch_id, merge.moved_to,
 		                              MovedSnapshotColumn(col_names.begin_snapshot.GetIdentifierName(), merge));
@@ -8112,6 +8123,32 @@ DuckLakeMetadataManager::MoveInlinedTablesSql(const DuckLakeBranchMerge &merge,
 	}
 	MarkPendingCacheClear();
 	return bounded_lock_wait_sql(renames) + updates;
+}
+
+string DuckLakeMetadataManager::ReplaceInlinedTableSql(const Identifier &table_name, const Identifier &new_table_name,
+                                                       const DuckLakeMergedColumns &changed) {
+	DuckLakeInlinedColNames col_names(true);
+	DuckLakeTableInfo table;
+	table.columns = changed.columns;
+	string names;
+	string values;
+	for (auto &col : changed.columns) {
+		names += StringUtil::Format("%s, ", col.name);
+		auto held = changed.own_names.find(col.id);
+		if (held != changed.own_names.end()) {
+			values += StringUtil::Format("%s, ", held->second);
+			continue;
+		}
+		// a row from before the column reads the default it was added with
+		auto initial_default = col.initial_default.DefaultCastAs(DuckLakeTypes::FromColumnInfo(col));
+		values += DuckLakeUtil::ValueToSQL(*this, *transaction.GetConnection().context, initial_default) + ", ";
+	}
+	return GetInlinedTableQuery(table, new_table_name) +
+	       StringUtil::Format("\nINSERT INTO {METADATA_CATALOG}.%s (%s, %s, %s%s) SELECT %s, %s, %s%s FROM "
+	                          "{METADATA_CATALOG}.%s;\nDROP TABLE {METADATA_CATALOG}.%s;\n",
+	                          new_table_name, col_names.row_id, col_names.begin_snapshot, names, col_names.branch_id,
+	                          col_names.row_id, col_names.begin_snapshot, values, col_names.branch_id, table_name,
+	                          table_name);
 }
 
 string DuckLakeMetadataManager::LatestInlinedTableQuery(idx_t table_id, bool row_visibility, idx_t branch_id) {

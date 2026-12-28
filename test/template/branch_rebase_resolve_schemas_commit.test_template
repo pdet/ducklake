@@ -48,9 +48,12 @@ CREATE TABLE one.s.a (i INTEGER)
 statement ok
 INSERT INTO one.s.a VALUES (10)
 
-# the second and the third change a table, the third writes a row behind it
+# the second and the third change a table and write a row behind it
 statement ok
 ALTER TABLE two.t RENAME COLUMN s TO of_two
+
+statement ok
+INSERT INTO two.t VALUES (4, 'two')
 
 statement ok
 ALTER TABLE three.u RENAME COLUMN s TO of_three
@@ -131,7 +134,7 @@ main again	10	20	[1, 3]
 statement ok
 DETACH one
 
-# main alters a table behind the call that the branch altered too, the inlined rows stand in front of its change
+# main alters a table behind the call that the branch altered too, its inlined rows stand on both sides of its change
 statement ok con1
 BEGIN
 
@@ -142,6 +145,7 @@ FROM ducklake_rebase_branch('dl', 'two', resolve_tables => MAP {1: 'both', 2: 'b
 6	18	{both=[1]}
 7	19	{both=[2]}
 8	20	{both=[1]}
+9	21	{both=[1]}
 
 statement ok con2
 ALTER TABLE dl.t ADD COLUMN m INTEGER DEFAULT 7
@@ -158,11 +162,12 @@ SELECT i, of_two, m FROM two.t ORDER BY i
 ----
 1	fork	7
 3	two	7
+4	two	7
 
 statement ok
 DETACH two
 
-# here a row stands behind the change of the branch, so the table cannot keep both any more
+# here main adds a column that no inlined data table can hold, so the table cannot keep both any more
 statement ok con1
 BEGIN
 
@@ -176,12 +181,12 @@ FROM ducklake_rebase_branch('dl', 'three', resolve_tables => MAP {1: 'both', 2: 
 9	23	{both=[2]}
 
 statement ok con2
-ALTER TABLE dl.u ADD COLUMN m INTEGER DEFAULT 7
+ALTER TABLE dl.u ADD COLUMN shape GEOMETRY
 
 statement error con1
 COMMIT
 ----
-attempting to rebase branch "three" with answers - but table 2 cannot take both any more: the branch wrote inlined rows behind its own change of the columns, flush them on the branch first. Run the dry run again, in a new transaction
+attempting to rebase branch "three" with answers - but table 2 cannot take both any more: the inlined rows of the branch do not fit there, column "shape" has type GEOMETRY, which cannot be inlined, flush them on the branch first. Run the dry run again, in a new transaction
 
 # main makes a view under the name of one that had no conflict at the call
 statement ok con1

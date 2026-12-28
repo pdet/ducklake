@@ -1271,9 +1271,10 @@ public:
 	static string TargetNotNullColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &source,
 	                                        const DuckLakeBranchChain &target, idx_t fork, idx_t head,
 	                                        bool both_altered);
-	//! These columns with their names now and at the fork, and whether the fork has them NOT NULL
-	static string TargetNotNullNamesQuery(TableIndex table_id, const DuckLakeBranchChain &target, idx_t fork,
-	                                      idx_t head, bool both_altered);
+	//! These columns with their names now and in an inlined data table of the branch, and whether the fork has them
+	//! NOT NULL
+	static string TargetNotNullNamesQuery(const DuckLakeBranchMerge &merge, const DuckLakeMergedInlinedTable &table,
+	                                      const DuckLakeBranchChain &target, idx_t head);
 	//! The version rows of the columns, comments and keys of tables, with what the source and the target did to each
 	static string BothAlteredRowsQuery(const set<TableIndex> &tables, const DuckLakeBranchChain &source,
 	                                   const DuckLakeBranchChain &target, idx_t fork, idx_t head);
@@ -1645,6 +1646,9 @@ public:
 
 protected:
 	vector<DuckLakeColumnMappingInfo> GetColumnMappingsWhere(const string &filter);
+	//! The statements that put the rows of an inlined data table into a new one with other columns
+	string ReplaceInlinedTableSql(const Identifier &table_name, const Identifier &new_table_name,
+	                              const DuckLakeMergedColumns &changed);
 	string GetInlinedTableQuery(const DuckLakeTableInfo &table, const Identifier &table_name);
 	bool CanInlineColumn(const Identifier &name, const LogicalType &type);
 	string GetInliningObstacle(const Identifier &name, const LogicalType &type);

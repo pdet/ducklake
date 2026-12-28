@@ -78,7 +78,7 @@ ALTER TABLE dl.{name} ALTER COLUMN j SET NOT NULL
 
 endloop
 
-# a row written for the columns of the branch does not fit those of main
+# a row that stands under a name of the branch reads under the name of the answer
 statement ok
 ALTER TABLE dev.behind RENAME COLUMN i TO i_dev
 
@@ -88,7 +88,7 @@ INSERT INTO dev.behind VALUES (2, 20)
 statement ok
 ALTER TABLE dl.behind RENAME COLUMN i TO i_dl
 
-# the flush writes a row of the commit that dropped the column without it
+# a commit inlines its rows at its end, so this one without the column that it drops
 statement ok
 BEGIN
 
@@ -120,7 +120,7 @@ SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl'
 3	noted	[main, prefer_main, prefer_branch]
 4	nulls	[main]
 5	ahead	[main]
-6	behind	[main]
+6	behind	[main, prefer_main, prefer_branch]
 7	flushed	[main, prefer_branch]
 
 statement error
@@ -134,18 +134,13 @@ CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'prefer_branch
 table 5 cannot take prefer_branch: main set column "j" NOT NULL since snapshot 14, and an inlined row of the branch holds a NULL in it
 
 statement error
-CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {6: 'prefer_branch'})
-----
-Cannot merge branch "dev" yet, table 6 cannot take prefer_branch: the branch wrote inlined rows behind its own change of the columns, flush them on the branch first
-
-statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {7: 'prefer_main'})
 ----
-table 7 cannot take prefer_main: snapshot 29 of the branch dropped column "j", and snapshot 30 wrote rows again without it
+table 7 cannot take prefer_main: snapshot 29 of the branch dropped column "j" and inlined rows without it
 
 query IITTT
 SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
-    MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'prefer_branch', 4: 'main', 5: 'main', 6: 'main',
+    MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'prefer_branch', 4: 'main', 5: 'main', 6: 'prefer_main',
          7: 'prefer_branch'})
 ----
 15	30	{inlined_insert=[1]}	NULL	{prefer_main=[1]}
@@ -160,8 +155,8 @@ SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merg
 24	39	{}	NULL	{main=[4]}
 25	40	{}	NULL	{main=[5]}
 26	41	{}	NULL	{main=[5]}
-27	42	{}	NULL	{main=[6]}
-28	43	{}	NULL	{main=[6]}
+27	42	{}	NULL	{prefer_main=[6]}
+28	43	{inlined_insert=[6]}	NULL	{prefer_main=[6]}
 29	44	{tables_altered=[7], inlined_insert=[7]}	NULL	{prefer_branch=[7]}
 30	45	{flushed_inlined=[7]}	NULL	{prefer_branch=[7]}
 
@@ -199,6 +194,7 @@ ORDER BY ALL ASC
 ----
 ahead	1	10
 behind	1	10
+behind	2	20
 flushed	1	NULL
 flushed	2	NULL
 kept_dev	1	10
