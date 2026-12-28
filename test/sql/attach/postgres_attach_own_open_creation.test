@@ -119,6 +119,11 @@ FROM shared_metadata.own_open_other_created.t
 statement ok other
 CALL postgres_execute('shared_metadata', 'DROP SCHEMA own_open_dropped')
 
+query I
+FROM postgres_query('shared_metadata', 'SELECT count(*) FROM pg_namespace WHERE nspname = ''own_open_dropped''')
+----
+1
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake_dropped (DATA_PATH '{DATA_PATH}/own_open_dropped',
     METADATA_SCHEMA 'own_open_dropped', METADATA_CATALOG 'shared_metadata')
