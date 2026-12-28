@@ -1265,7 +1265,7 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 		std::swap(tables_from, tables_to);
 	}
 	string refusal;
-	// an ALTER of any table that the call does not take is told ahead of how the attached branch stands
+	// a kind of ALTER that the call does not take is told for every table ahead of how the attached branch stands
 	map<string, pair<const_reference<DuckLakeTableEntry>, vector<unique_ptr<AlterInfo>>>> table_alters;
 	// the name of each of these tables ahead of its ALTERs and behind them
 	vector<pair<QualifiedName, QualifiedName>> names;
@@ -1371,6 +1371,22 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 					if (open_table->StartsPartitionSpec()) {
 						// the ALTER numbers the buckets of the new type anew, the files of the call go into none
 						open_table->SetPartitionData(nullptr);
+					}
+				}
+				if (change_type) {
+					// a sort key can bind for the old type alone, so the rows are written in the order they come
+					open_table->SetSortData(nullptr);
+					auto &to = tables_to->GetEntryById(table.GetTableId())->Cast<DuckLakeTableEntry>();
+					for (auto &field : open_table->GetChangedFields().new_fields) {
+						auto field_id = field.column_info.id;
+						// an initial default that came by way of another type can differ from one that is cast once
+						if (!Value::NotDistinctFrom(open_table->GetFieldId(field_id)->GetColumnData().initial_default,
+						                            to.GetFieldId(field_id)->GetColumnData().initial_default)) {
+							DuckLakeTransaction::ThrowCannotCherryPick(
+							    commit, StringUtil::Format("%s changed the type of column %s of table %s by way of "
+							                               "another one, which a cherry pick does not take yet",
+							                               CommitText(commit), alter->GetColumnName(), from.name));
+						}
 					}
 				}
 			}
@@ -1534,6 +1550,10 @@ static unique_ptr<LogicalOperator> BindPick(ClientContext &context, TableFunctio
 		child = PlanPickedCommit(context, *input.binder, transaction, commit, end_snapshot_id);
 	} catch (InvalidInputException &) {
 		// a refusal rests on rows read behind the source, a drop, a reset, a merge or an expiry since is told first
+		transaction.CheckPickedSource(*commit);
+		throw;
+	} catch (CatalogException &) {
+		// so does a type that the copy of a table does not take
 		transaction.CheckPickedSource(*commit);
 		throw;
 	}

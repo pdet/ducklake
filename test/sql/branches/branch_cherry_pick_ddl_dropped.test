@@ -139,6 +139,11 @@ CALL ducklake_cherry_pick('dl', 'dev', 13)
 ----
 Cannot cherry pick snapshot 13 of branch "dev": table 7 does not exist on the attached branch
 
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 10, end_snapshot => 11)
+----
+of branch "dev": its range to snapshot 11 created table "t", which a cherry pick does not take yet
+
 query I
 SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 0
 ----

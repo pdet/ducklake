@@ -89,7 +89,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 6)
 the columns, keys or comments of table "u" on the attached branch are not those it had before that snapshot
 
 # so does each other part of the table that main changed
-foreach own name null comment key type column
+foreach own name null comment key sort type column
 
 statement ok
 BEGIN
@@ -109,6 +109,10 @@ COMMENT ON COLUMN lake.u.i IS 'own'
 onlyif own=key
 statement ok
 ALTER TABLE lake.u SET PARTITIONED BY (i)
+
+onlyif own=sort
+statement ok
+ALTER TABLE lake.u SET SORTED BY (i)
 
 onlyif own=type
 statement ok
@@ -199,12 +203,9 @@ CALL ducklake_cherry_pick('lake', 'dev', 9)
 ----
 of branch "dev": it renamed a field of column "s" of table "u", which a cherry pick does not take yet
 
-# 11 renames the column of the sort key and 12 the table, in case alone, which another writer can list as an ALTER
+# 11 renames the column of the sort key and 12 the table, in case alone
 statement ok
 ALTER TABLE dev.u RENAME TO "U"
-
-statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:3' WHERE snapshot_id = 12
 
 # main lacks the column of 7, so none of the later ALTERs of the table lands
 foreach commit 11 12

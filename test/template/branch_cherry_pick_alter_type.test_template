@@ -4,21 +4,23 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TE
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-CREATE TABLE lake.t (i INTEGER, a INTEGER NOT NULL, s STRUCT(p STRUCT(x INTEGER), y VARCHAR), l INTEGER[])
+CREATE TABLE lake.t (i INTEGER DEFAULT 16777217, a INTEGER NOT NULL, s STRUCT(p STRUCT(x INTEGER), y VARCHAR),
+    l INTEGER[])
 
 statement ok
 INSERT INTO lake.t VALUES (1, 10, {'p': {'x': 1}, 'y': 'a'}, [1]), (2, 20, NULL, [2, NULL]),
     (3, 30, {'p': {'x': 3}, 'y': 'c'}, NULL)
 
-statement ok
-CREATE TABLE lake.b (k UINTEGER, v INTEGER)
-
 # the hash of a bucket is another one for the type that k takes
 statement ok
-ALTER TABLE lake.b SET PARTITIONED BY (bucket(4, k))
+CREATE TABLE lake.b (k UINTEGER, v INTEGER NOT NULL, r STRUCT(p STRUCT(x INTEGER), y INTEGER))
+    PARTITIONED BY (bucket(4, k))
 
 statement ok
-INSERT INTO lake.b SELECT range, range FROM range(8)
+INSERT INTO lake.b SELECT range, range, {'p': {'x': range}, 'y': range} FROM range(8)
+
+statement ok
+ALTER TABLE lake.b ADD COLUMN r.p.f INTEGER DEFAULT 16777217
 
 statement ok
 DETACH lake
@@ -59,9 +61,12 @@ DELETE FROM dev.t WHERE i = 2
 statement ok
 COMMIT
 
-# 7 does the same below a column, in a field and in the element of a list, and sets a sort key ahead of the rows
+# 7 does the same below a column, in a field and in the element of a list, and sets both keys ahead of the rows
 statement ok
 BEGIN
+
+statement ok
+ALTER TABLE dev.t ALTER a DROP NOT NULL
 
 statement ok
 ALTER TABLE dev.t ALTER s TYPE STRUCT(p STRUCT(x BIGINT), y VARCHAR)
@@ -73,7 +78,10 @@ statement ok
 ALTER TABLE dev.t SET SORTED BY (i)
 
 statement ok
-UPDATE dev.t SET s = {'p': {'x': 7000000000}, 'y': 'd'}, l = [8000000000, NULL] WHERE i = 3
+ALTER TABLE dev.t SET PARTITIONED BY (i)
+
+statement ok
+UPDATE dev.t SET a = NULL, s = {'p': {'x': 7000000000}, 'y': 'd'}, l = [8000000000, NULL] WHERE i = 3
 
 statement ok
 COMMIT
@@ -86,7 +94,10 @@ statement ok
 ALTER TABLE dev.b ALTER k TYPE BIGINT
 
 statement ok
-INSERT INTO dev.b VALUES (-9000000000, 8), (3, 9)
+ALTER TABLE dev.b ALTER v DROP NOT NULL
+
+statement ok
+INSERT INTO dev.b (k, v) VALUES (-9000000000, NULL), (3, 9)
 
 statement ok
 COMMIT
@@ -136,7 +147,7 @@ statement ok
 BEGIN
 
 statement ok
-INSERT INTO lake.b VALUES (8, 10)
+INSERT INTO lake.b (k, v) VALUES (8, 10)
 
 query TTIII rowsort
 CALL ducklake_cherry_pick('lake', 'dev', 8)
@@ -166,7 +177,7 @@ query IITT
 SELECT i, a, s, l FROM {name}.t ORDER BY i
 ----
 1	6000000000	{'p': {'x': 1}, 'y': a}	[1]
-3	30	{'p': {'x': 7000000000}, 'y': d}	[8000000000, NULL]
+3	NULL	{'p': {'x': 7000000000}, 'y': d}	[8000000000, NULL]
 4	5000000000	NULL	[4]
 5	4000000000	NULL	NULL
 
@@ -182,21 +193,22 @@ a	BIGINT
 i	INTEGER
 k	BIGINT
 l	BIGINT[]
+r	STRUCT(p STRUCT(x INTEGER, f INTEGER), y INTEGER)
 s	STRUCT(p STRUCT(x BIGINT), y VARCHAR)
 v	INTEGER
 
 foreach snapshot 9 10
 
 statement error
-CALL ducklake_cherry_pick('{name}', 'dev', {snapshot})
+CALL ducklake_cherry_pick('{name}', 'dev', {snapshot}, end_snapshot => 10)
 ----
-of branch "dev": it renamed a field of column "s" of table "t", which a cherry pick does not take yet
+renamed a field of column "s" of table "t", which a cherry pick does not take yet
 
 endloop
 
 # a typed row lands behind the picks as behind the typed ALTERs
 statement ok
-INSERT INTO {name}.b VALUES (9000000000, 10)
+INSERT INTO {name}.b (k, v) VALUES (9000000000, 10)
 
 query I
 SELECT v FROM {name}.b WHERE k = 9000000000
@@ -210,3 +222,52 @@ query TI
 SELECT any_value(typeof(a)), count(*) FROM lake.t AT (VERSION => 5)
 ----
 INTEGER	3
+
+# the snapshots 13 to 15 of main widen the field that has a default
+foreach type BIGINT FLOAT DOUBLE
+
+statement ok
+ALTER TABLE lake.b ALTER r TYPE STRUCT(p STRUCT(x BIGINT, f {type}), y BIGINT)
+
+endloop
+
+# 16 gives a column with that default both types in one commit
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t ALTER i TYPE FLOAT
+
+statement ok
+ALTER TABLE lake.t ALTER i TYPE DOUBLE
+
+statement ok
+COMMIT
+
+# by way of FLOAT the default is another DOUBLE than at once, by way of BIGINT it is the same FLOAT
+statement error
+CALL ducklake_cherry_pick('rel', 'main', 16)
+----
+it changed the type of column "i" of table "t" by way of another one, which a cherry pick does not take yet
+
+statement error
+CALL ducklake_cherry_pick('rel', 'main', 13, end_snapshot => 15)
+----
+its range to snapshot 15 changed the type of column "r" of table "b" by way of another one, which a cherry pick does not take yet
+
+query TTIII
+CALL ducklake_cherry_pick('rel', 'main', 13, end_snapshot => 14)
+----
+main	b	0	0	0
+
+query T
+SELECT max(r.p.f)::VARCHAR FROM rel.b
+----
+16777216.0
+
+# rel has the keys of 7 and the one that 8 began
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_sort_info WHERE branch_id = 2),
+    (SELECT count(*) FROM meta.ducklake_partition_info WHERE branch_id = 2)
+----
+1	2
