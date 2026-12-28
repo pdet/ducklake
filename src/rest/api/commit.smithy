@@ -247,6 +247,7 @@ structure InsertRowsRequest {
     table_id: Long
 
     /// The rows to insert: a table with the columns of the table. `<n>` is the position of the request in `requests`.
+    /// The columns are matched by position, their names are not read.
     @required
     @arrowOnly("rows.<n>")
     rows: Rows
