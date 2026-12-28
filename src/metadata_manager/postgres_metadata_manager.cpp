@@ -363,6 +363,10 @@ string PostgresMetadataManager::GetColumnTypeInternal(const LogicalType &column_
 }
 
 bool PostgresMetadataManager::IsRetryableCommitError(const string &message) const {
+	// a migration from 1.0 to 2.0 renames the snapshots first, the retry then names the migration
+	if (SharedWithV1_0() && StringUtil::Contains(message, "ducklake_snapshot\" does not exist")) {
+		return true;
+	}
 	// constraint names are not translated, so a conflict on a metadata primary key is found in any language
 	for (auto end = message.find("_pkey"); end != string::npos; end = message.find("_pkey", end + 1)) {
 		auto start = end;
@@ -372,10 +376,6 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 		if (StringUtil::StartsWith(message.substr(start, end - start), "ducklake_")) {
 			return true;
 		}
-	}
-	// a migration from 1.0 to 2.0 renames the snapshots first, the retry then names the migration
-	if (SharedWithV1_0() && StringUtil::Contains(message, "ducklake_snapshot\" does not exist")) {
-		return true;
 	}
 	return false;
 }
