@@ -1,0 +1,67 @@
+# name: test/sql/concurrent/postgres_concurrent_attach_or_replace.test
+# description: connections that attach one Postgres catalog by ATTACH OR REPLACE at the same moment all read the lake
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS concurrent_attach_or_replace CASCADE')
+
+statement ok
+DETACH pg
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/concurrent_attach_or_replace',
+    METADATA_SCHEMA 'concurrent_attach_or_replace')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 42 AS i
+
+loop round 0 20
+
+# no database of the server is attached when the connections start
+statement ok
+DETACH lake
+
+concurrentloop i 0 4
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/concurrent_attach_or_replace',
+    METADATA_SCHEMA 'concurrent_attach_or_replace')
+
+query I
+FROM lake.t
+----
+42
+
+endloop
+
+endloop
+
+# one metadata database is left and goes with the lake
+statement ok
+DETACH lake
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = '__ducklake_metadata_lake'
+----
+0
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA concurrent_attach_or_replace CASCADE')

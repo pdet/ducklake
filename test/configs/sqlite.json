@@ -147,6 +147,7 @@
         "test/sql/concurrent/postgres_concurrent_attach_new.test",
         "test/sql/concurrent/postgres_concurrent_attach_other_catalogs.test",
         "test/sql/concurrent/postgres_concurrent_attach_new_shared_metadata.test",
+        "test/sql/concurrent/postgres_concurrent_attach_or_replace.test",
         "test/sql/concurrent/postgres_attach_beside_open_creation.test",
         "test/sql/concurrent/postgres_new_lake_beside_older_transaction.test",
         "test/sql/concurrent/postgres_attach_layout_beside_older_transaction.test",
