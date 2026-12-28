@@ -721,6 +721,8 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 	SplitIntoPages(request, table.GetTableId(), page_size, result.extended_files, &DuckLakeRESTPlan::extended_files,
 	               parameters.known_column_mappings, result.page_tokens);
 	if (result.published_inlined_data && result.inlined_data) {
+		// the rows of a branch that was dropped or reset are not published
+		request.VerifyAttachedBranch();
 		PublishRESTInlinedRows(*request.connection.context, request.inlined_data_path, *result.inlined_data,
 		                       *result.published_inlined_data);
 		result.inlined_data.reset();
