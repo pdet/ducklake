@@ -369,7 +369,7 @@ static void ThrowIfNegativeInterval(Vector &input_vec, idx_t row_count) {
 	}
 }
 
-//! A VARIANT or GEOMETRY has no bounds, only its null count is collected
+//! Only the null count of a VARIANT or GEOMETRY is collected, its other statistics stay unknown
 static DuckLakeColumnStats GetNullCountStats(Vector &input_vec, idx_t row_count) {
 	UnifiedVectorFormat format;
 	input_vec.ToUnifiedFormat(format);

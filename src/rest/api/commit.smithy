@@ -256,7 +256,7 @@ structure InsertRowsRequest {
 
     /// The statistics of the rows per column.
     /// A nested column has an entry for each of its leaf fields. If an entry is missing, the server computes the
-    /// statistics from the rows.
+    /// statistics of all columns from the rows, except for the extent of a `GEOMETRY`.
     @cppType("map<FieldIndex, DuckLakeColumnStats>")
     @cppMap(keyField: "column_id", value: ColumnStats)
     column_stats: ColumnStatsEntryList = []
