@@ -1068,8 +1068,8 @@ void DuckLakeTransaction::BeginMetadataTransaction() {
 	connection->BeginTransaction();
 	connection->context->transaction.SetInvalidationPolicy(
 	    TransactionInvalidationPolicy::SYNTACTIC_ERRORS_DO_NOT_INVALIDATE);
-	metadata_transaction_released = false;
 	metadata_database_replaced = false;
+	metadata_transaction_released = false;
 }
 
 ErrorData DuckLakeTransaction::VerifyMetadataDatabase() {

@@ -648,10 +648,10 @@ private:
 	//! The query the starting connection is running, else the one of its base client, if any
 	transaction_t GetActiveQuery() const;
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;
-	mutex connection_lock;
-	bool metadata_transaction_released = false;
 	//! Whether another database has taken the name of the metadata database under the metadata transaction
 	atomic<bool> metadata_database_replaced {false};
+	mutex connection_lock;
+	bool metadata_transaction_released = false;
 	unique_ptr<Connection> connection;
 	//! Reads at the head of the catalog, it holds no transaction between two statements
 	unique_ptr<Connection> head_connection;
