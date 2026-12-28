@@ -2979,7 +2979,7 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 	//    current_stats.column_stats.
 	for (auto &col : columns) {
 		if (new_stats.column_stats.find(col.field_index) == new_stats.column_stats.end()) {
-			new_stats.column_stats.insert(make_pair(col.field_index, DuckLakeColumnStats(col.column_type)));
+			new_stats.column_stats.insert(make_pair(col.field_index, DuckLakeColumnStats::Unknown(col.column_type)));
 		}
 	}
 

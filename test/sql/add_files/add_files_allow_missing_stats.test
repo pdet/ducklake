@@ -90,6 +90,24 @@ SELECT vertex_extract(geom, 'x') FROM ducklake.g
 ----
 1.0
 
+# also for a file that is older than the column, once an update empties a file and the statistics are computed again
+statement ok
+CREATE TABLE ducklake.h AS SELECT 100 AS id;
+
+statement ok
+ALTER TABLE ducklake.h ADD COLUMN geom GEOMETRY DEFAULT 'POINT(1 2)'::GEOMETRY;
+
+statement ok
+INSERT INTO ducklake.h VALUES (0, 'POINT(5 5)');
+
+statement ok
+UPDATE ducklake.h SET id = 1 WHERE id = 0;
+
+query I
+SELECT count(*) FROM ducklake.h WHERE geom && 'POINT(1 2)'::GEOMETRY
+----
+1
+
 # a missing field inside a list does not have one value per row
 statement ok
 CREATE TABLE ducklake.l(l STRUCT(a INTEGER, b INTEGER)[]);
