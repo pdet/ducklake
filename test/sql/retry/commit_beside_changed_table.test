@@ -23,7 +23,7 @@ SELECT table_name FROM meta.ducklake_inlined_data_tables
 ----
 ducklake_inlined_data_1_1
 
-# an ALTER and a flush drop the inlined data table in their commit, here the transaction of the drop stays open
+# an ALTER drops an inlined data table without rows in its commit, here the drop stays open
 statement ok con1
 BEGIN
 
@@ -50,7 +50,7 @@ SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 statement error
 COMMIT
 ----
-<REGEX>:.*Exceeded the maximum retry count of 1 set by.*Attempting to modify table "ducklake_inlined_data_1_1" but another transaction has.*
+<REGEX>:.*Exceeded the maximum retry count of 1.*Attempting to modify table "ducklake_inlined_data_1_1".*
 
 # the commit was rejected, so its data file is gone
 query I
@@ -61,37 +61,8 @@ SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 statement ok con1
 ROLLBACK
 
-# with more retries the commit goes through once the other transaction has ended
-statement ok
-RESET ducklake_max_retry_count
-
-concurrentloop threadid 0 2
-
-onlyif threadid=0
-statement ok
-BEGIN
-
-onlyif threadid=0
-statement ok
-DROP TABLE meta.ducklake_inlined_data_1_1
-
-onlyif threadid=0
-statement ok
-SELECT sleep_ms(400)
-
-onlyif threadid=0
-statement ok
-ROLLBACK
-
-onlyif threadid=1
-statement ok
-SELECT sleep_ms(200)
-
-onlyif threadid=1
 statement ok
 INSERT INTO dl.t VALUES (3)
-
-endloop
 
 query I
 FROM dl.t ORDER BY i

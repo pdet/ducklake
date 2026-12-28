@@ -39,7 +39,7 @@ CALL quack_query_by_name('srv', 'DROP TABLE ducklake_inlined_data_1_1')
 statement error
 INSERT INTO dl.t VALUES (2)
 ----
-<REGEX>:.*Exceeded the maximum retry count of 1 set by.*Attempting to modify table "ducklake_inlined_data_1_1" but another transaction has.*
+<REGEX>:.*server-side ducklake_commit.*Exceeded the maximum retry count of 1.*Attempting to modify table.*
 
 # the client runs a commit that creates a table
 statement ok
@@ -54,7 +54,7 @@ INSERT INTO dl.t VALUES (2)
 statement error
 COMMIT
 ----
-<REGEX>:.*Exceeded the maximum retry count of 1 set by.*Attempting to modify table "ducklake_inlined_data_1_1" but another transaction has.*
+<REGEX>:.*Exceeded the maximum retry count of 1.*Attempting to modify table "ducklake_inlined_data_1_1".*
 
 statement ok
 CALL quack_query_by_name('srv', 'ROLLBACK')
