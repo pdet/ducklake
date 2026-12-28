@@ -2058,8 +2058,11 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 			if (!replace) {
 				throw BinderException("Failed to attach database: database with name %s already exists", name);
 			}
-			if (other.initialized) {
-				// only a DuckLake that has been loaded is replaced
+			auto canonical_path = [&](const DuckLakeCatalog &ducklake) {
+				return LocalFileSystem().CanonicalizePath(GetDatabase().GetContext(), ducklake.MetadataPath());
+			};
+			if (other.initialized || canonical_path(other) == canonical_path(*this)) {
+				// another DuckLake is not replaced while it is being attached
 				continue;
 			}
 		}
