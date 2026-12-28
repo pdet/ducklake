@@ -1,0 +1,51 @@
+# name: test/sql/attach/data_path_of_lost_creation.test
+# description: An ATTACH without DATA_PATH that another one overtakes in creating the DuckLake takes the stored path
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+# a later start in each round, so that some of the DuckLakes are committed between the look for one and its creation
+loop i 0 48
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_{i}.db' AS meta
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement maybe
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{i}.db' AS named (
+    METADATA_CATALOG 'meta', DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}')
+----
+<REGEX>:.*(write-write conflict|does not match existing data path).*
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms({i} % 12)
+
+onlyif threadid=1
+statement maybe
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{i}.db' AS unnamed (METADATA_CATALOG 'meta')
+----
+write-write conflict
+
+endloop
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name IN ('named', 'unnamed')
+    AND tags['data_path'] <> (SELECT value FROM meta.ducklake_metadata WHERE key = 'data_path')
+----
+0
+
+statement ok
+DETACH DATABASE IF EXISTS named
+
+statement ok
+DETACH DATABASE IF EXISTS unnamed
+
+statement ok
+DETACH DATABASE IF EXISTS meta
+
+endloop

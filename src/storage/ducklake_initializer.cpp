@@ -232,6 +232,10 @@ void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &t
 
 void DuckLakeInitializer::RestartMetadataTransaction(DuckLakeTransaction &transaction) {
 	transaction.Rollback();
+	if (!has_data_path) {
+		// a creation that failed has chosen the default path
+		options.data_path.clear();
+	}
 	AttachMetadata(transaction);
 }
 
