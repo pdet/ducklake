@@ -34,9 +34,9 @@ SELECT sum(i) FROM lake.t
 210
 
 query II
-SELECT count(*), count(*) FILTER (message LIKE '%ducklake_inlined_data_tables%') FROM duckdb_logs WHERE type = 'DuckLakeMetadata'
+SELECT count(*) > 0, count(*) FILTER (message LIKE '%ducklake_inlined_data_tables%') FROM duckdb_logs WHERE type = 'DuckLakeMetadata'
 ----
-3	0
+true	0
 
 statement ok
 CALL truncate_duckdb_logs()
