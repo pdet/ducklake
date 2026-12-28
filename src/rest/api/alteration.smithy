@@ -163,7 +163,7 @@ structure ChangeColumnType {
     @required
     column_type: LogicalType
 
-    /// The `USING` expression that converts the old values.
+    /// The `USING` expression, which can only be the cast of the column to its new type.
     expression: String
 }
 

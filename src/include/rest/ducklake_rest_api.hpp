@@ -747,7 +747,7 @@ struct RESTChangeColumnType : public RESTAlteration {
 	vector<string> column_path;
 	//! The new type.
 	LogicalType column_type;
-	//! The `USING` expression that converts the old values.
+	//! The `USING` expression, which can only be the cast of the column to its new type.
 	string expression;
 };
 

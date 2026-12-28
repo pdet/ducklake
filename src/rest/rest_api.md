@@ -927,7 +927,7 @@ The catalog at a snapshot.
 |-------|------|-------------|
 | `column_path` | list of `string` | The path of the column. |
 | `column_type` | `logical_type` | The new type. |
-| `expression` | `string` (optional) | The `USING` expression that converts the old values. |
+| `expression` | `string` (optional) | The `USING` expression, which can only be the cast of the column to its new type. |
 
 ### `ColumnDefinition`
 
