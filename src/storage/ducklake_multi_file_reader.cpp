@@ -390,15 +390,16 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 	if (!file_list.IsDeleteScan()) {
 		// regular scan - read the deletes from the delete file (if any) and apply the max row count
 		if (file_entry.data_type != DuckLakeDataType::DATA_FILE) {
-			// the source query of a flush excludes the rows itself
-			if (read_info.include_local_changes && read_info.scan_type != DuckLakeScanType::SCAN_FOR_FLUSH) {
-				auto deleted_row_ids = file_list.GetLocalChanges(*read_info.GetTransaction())
-				                           .GetInlinedDeletes(read_info.table_id, Identifier(file_entry.file.path));
-				if (!deleted_row_ids.empty()) {
-					auto delete_filter = make_uniq<DuckLakeDeleteFilter>();
-					delete_filter->delete_data->deleted_rows = std::move(deleted_row_ids);
-					reader.deletion_filter = std::move(delete_filter);
-				}
+			vector<idx_t> inlined_deletes;
+			if (read_info.include_local_changes) {
+				inlined_deletes = file_list.GetLocalChanges(*read_info.GetTransaction())
+				                      .GetInlinedDeletes(read_info.table_id, Identifier(file_entry.file.path));
+			}
+			// the flush source query already excludes these rows
+			if (!inlined_deletes.empty() && read_info.scan_type != DuckLakeScanType::SCAN_FOR_FLUSH) {
+				auto delete_filter = make_uniq<DuckLakeDeleteFilter>();
+				delete_filter->delete_data->deleted_rows = std::move(inlined_deletes);
+				reader.deletion_filter = std::move(delete_filter);
 			}
 		} else if (!file_entry.delete_file.path.empty() || !file_entry.inlined_file_deletions.empty()) {
 			auto delete_filter = make_uniq<DuckLakeDeleteFilter>();

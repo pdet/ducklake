@@ -57,7 +57,7 @@ public:
 	bool ReadsPlannedChange() const {
 		return changes_ahead > 0;
 	}
-	//! Called for a scan below a change, which has read its rows before it registers
+	//! Called for a scan below a change, which registers when it needs no more rows of the scan
 	void SetChangeInput() {
 		change_input = true;
 	}

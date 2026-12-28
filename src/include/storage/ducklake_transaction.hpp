@@ -238,7 +238,7 @@ struct DuckLakePlannedChanges {
 	//! The operators that change the table, and how many of them registered their changes
 	idx_t planned = 0;
 	idx_t ended = 0;
-	//! The scans of the running statement
+	//! The planned scans whose plans still live
 	vector<weak_ptr<DuckLakeMultiFileList>> scans;
 };
 
