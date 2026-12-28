@@ -33,10 +33,11 @@ BEGIN
     RETURN;
 END $f$')
 
-# a scan of the view calls the function once, also while the table holds no row
+# a scan of the view calls the function once, also while the table holds no row, the look for lost tables does not
 statement ok
 CALL postgres_execute('pg', 'CREATE VIEW ducklake_inlined_data_tables AS
-    SELECT * FROM ducklake_inlined_data_tables_rows UNION ALL SELECT * FROM hold_read()')
+    SELECT * FROM ducklake_inlined_data_tables_rows UNION ALL SELECT * FROM hold_read()
+    WHERE (SELECT current_query() NOT LIKE ''%pg_class lost%'')')
 
 # the read that waits is the one the loop variable read counts to from the arming
 statement ok

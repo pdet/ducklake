@@ -1827,8 +1827,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	idx_t schema_version_floor = 0;
 	context.remove_lost_inlined_rows = [&]() {
-		schema_version_floor = known_schema_version_floor.IsValid() ? known_schema_version_floor.GetIndex()
-		                                                            : metadata_manager->RemoveLostInlinedRows();
+		schema_version_floor = known_schema_version_floor.IsValid()
+		                           ? known_schema_version_floor.GetIndex()
+		                           : metadata_manager->RemoveLostInlinedRows(transaction_snapshot.snapshot_id);
 		return schema_version_floor;
 	};
 	vector<DuckLakeSnapshotInfo> committed_expiry;

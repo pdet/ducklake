@@ -21,6 +21,8 @@ include test/template/postgres_restore_over_catalog.test_template
 
 foreach version 1.0 1.1 2.0-dev1
 
+foreach way clean data_only table_by_table in_groups
+
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS "restored lake", restored_lake_backup CASCADE')
 
@@ -28,7 +30,7 @@ statement ok
 CALL postgres_execute('pg', 'CREATE SCHEMA restored_lake_backup')
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{version}',
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{version}_{way}',
     METADATA_SCHEMA 'restored lake', DUCKLAKE_VERSION '{version}')
 
 statement ok
@@ -49,6 +51,11 @@ INSERT INTO lake.changed VALUES (3), (4)
 
 statement ok
 DELETE FROM lake.changed WHERE i = 4
+
+# one backup is taken after an expiry, up to version 1.1 it holds one snapshot
+onlyif way=data_only
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
 
 statement ok
 CALL postgres_execute('pg', 'CALL put_tables(''restored lake'', ''restored_lake_backup'')')
@@ -82,7 +89,7 @@ statement ok
 DETACH lake
 
 statement ok
-CALL postgres_execute('pg', 'CALL put_tables(''restored_lake_backup'', ''restored lake'')')
+CALL postgres_execute('pg', 'CALL put_tables(''restored_lake_backup'', ''restored lake'', ''{way}'')', use_transaction = false)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'restored lake')
@@ -90,6 +97,11 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'restored lake'
 # another attach keeps the columns of the tables that the restore left
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_SCHEMA 'restored lake', METADATA_CATALOG 'other_meta')
+
+# an expiry removes the older snapshots before it looks for what the restore left
+onlyif way=in_groups
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
 
 # a commit that fails removes nothing, so the next one looks for the rows again
 statement ok
@@ -213,6 +225,8 @@ foreach reader lake other fresh late
 
 statement ok
 DETACH {reader}
+
+endloop
 
 endloop
 

@@ -19,6 +19,8 @@ ATTACH '{DUCKLAKE_CONNECTION}' AS pg
 
 include test/template/postgres_restore_over_catalog.test_template
 
+foreach way clean data_only table_by_table row_by_row resumed
+
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS restored_commits, restored_commits_backup CASCADE')
 
@@ -26,7 +28,7 @@ statement ok
 CALL postgres_execute('pg', 'CREATE SCHEMA restored_commits_backup')
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{way}',
     METADATA_SCHEMA 'restored_commits')
 
 statement ok
@@ -83,7 +85,7 @@ statement ok
 DETACH lake
 
 statement ok
-CALL postgres_execute('pg', 'CALL put_tables(''restored_commits_backup'', ''restored_commits'')')
+CALL postgres_execute('pg', 'CALL put_tables(''restored_commits_backup'', ''restored_commits'', ''{way}'')', use_transaction = false)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'restored_commits')
@@ -120,7 +122,13 @@ endloop
 statement ok
 DETACH second
 
-# the version that the first inlined rows of d raise names no table that the restore left
+statement ok
+DETACH lake
+
+# the first inlined rows of d do not take the table that the restore left either, in an attach after these commits
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'restored_commits')
+
 statement ok
 INSERT INTO lake.d VALUES (2.5)
 
@@ -129,8 +137,9 @@ SELECT v FROM lake.d
 ----
 2.5
 
-# the second commit of an attach does not look for tables that a restore left, the first removes rows only where it finds one
-foreach schema,removals restored_commits,1 restored_commits_backup,0
+# only the first commit of an attach looks for tables that a restore left, the registered one of other is none of them
+# the one with the deletions of t is looked into each time if the restore created the others anew, else until two commits
+foreach schema,ways,rows restored_commits,clean,99 restored_commits_backup,none,100
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fresh (METADATA_SCHEMA '{schema}', METADATA_CATALOG 'fresh_meta')
@@ -138,29 +147,35 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fresh (METADATA_SCHEMA '{schema}', ME
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
+statement ok
+CALL truncate_duckdb_logs()
+
 loop commit 0 2
 
 statement ok
 INSERT INTO fresh.other VALUES (2)
 
-query II
+query III
 SELECT count(*) FILTER (query LIKE '%pg_catalog.pg_class lost%'),
-    count(*) FILTER (query LIKE '%DELETE FROM%WHERE NOT EXISTS%') = {removals}
+    count(*) FILTER (query LIKE '%DELETE FROM%ducklake_inlined_delete_%WHERE NOT EXISTS%') = ('{way}' LIKE '{ways}')::INTEGER,
+    count(*) FILTER (query LIKE '%DELETE FROM%ducklake_inlined_data_2_%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1	true
+1	true	0
 
 endloop
 
 query I
-SELECT count(DISTINCT i) = 99 + (1 - {removals}) FROM fresh.t
+SELECT count(DISTINCT i) = {rows} FROM fresh.t
 ----
 true
 
 statement ok
-CALL truncate_duckdb_logs()
+DETACH fresh
+
+endloop
 
 statement ok
-DETACH fresh
+DETACH lake
 
 endloop
