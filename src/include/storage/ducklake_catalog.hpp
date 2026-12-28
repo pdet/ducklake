@@ -523,6 +523,17 @@ public:
 		return commit_attempt_lock;
 	}
 
+	//! The lowest version when a commit raises the schema version, see RemoveLostInlinedRows
+	//! Invalid until this attach committed a snapshot
+	optional_idx SchemaVersionFloor() const {
+		lock_guard<mutex> guard(commit_lock);
+		return schema_version_floor;
+	}
+	void SetSchemaVersionFloor(idx_t schema_version) {
+		lock_guard<mutex> guard(commit_lock);
+		schema_version_floor = schema_version;
+	}
+
 	//! Connects to the REST server that serves the metadata, for REST catalogs
 	void ConnectREST();
 	//! Whether the metadata is served by a REST server
@@ -747,6 +758,8 @@ private:
 	std::recursive_mutex metadata_query_lock;
 	//! Shared by the attempts of commits, the retry of an expiry holds it alone
 	StorageLock commit_attempt_lock;
+	//! See SchemaVersionFloor, guarded by commit_lock
+	optional_idx schema_version_floor;
 	//! Optional callback for instrumenting metadata queries
 	QueryCallback query_callback;
 	//! Set once this DuckLake is registered

@@ -1,0 +1,219 @@
+# name: test/sql/metadata/postgres_restore_over_catalog.test
+# description: a restore over a PostgreSQL catalog undoes the inlined deletions and rows that its backup does not hold
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/postgres_restore_over_catalog.test_template
+
+foreach version 1.0 1.1 2.0-dev1
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS "restored lake", restored_lake_backup CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA restored_lake_backup')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{version}',
+    METADATA_SCHEMA 'restored lake', DUCKLAKE_VERSION '{version}')
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(100)
+
+statement ok
+CREATE TABLE lake.other (i INTEGER)
+
+statement ok
+CREATE TABLE lake.changed AS SELECT range AS i FROM range(1, 12)
+
+# the backup holds inlined deletions and rows of its own
+statement ok
+DELETE FROM lake.changed WHERE i > 2
+
+statement ok
+INSERT INTO lake.changed VALUES (3), (4)
+
+statement ok
+DELETE FROM lake.changed WHERE i = 4
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored lake'', ''restored_lake_backup'')')
+
+# none of what follows is in the backup
+statement ok
+DELETE FROM lake.t WHERE i < 5
+
+statement ok
+DELETE FROM lake.changed WHERE i = 2
+
+statement ok
+ALTER TABLE lake.changed ADD COLUMN price INTEGER
+
+statement ok
+INSERT INTO lake.changed VALUES (5, 20)
+
+statement ok
+CREATE TABLE lake.n (v INTEGER)
+
+statement ok
+INSERT INTO lake.n VALUES (1)
+
+statement ok
+CREATE TABLE lake.big AS SELECT range AS i FROM range(100)
+
+statement ok
+DELETE FROM lake.big WHERE i < 5
+
+statement ok
+DETACH lake
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_lake_backup'', ''restored lake'')')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'restored lake')
+
+# another attach keeps the columns of the tables that the restore left
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_SCHEMA 'restored lake', METADATA_CATALOG 'other_meta')
+
+# a commit that fails removes nothing, so the next one looks for the rows again
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE "restored lake".ducklake_snapshot
+    ADD CONSTRAINT no_commit CHECK (snapshot_id < 0) NOT VALID')
+
+statement error
+INSERT INTO lake.other VALUES (0)
+----
+violates check constraint
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE "restored lake".ducklake_snapshot DROP CONSTRAINT no_commit')
+
+# another commit can remove the same rows, the server names that error in its own language
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE "restored lake".removals;
+CREATE FUNCTION "restored lake".fail_twice() RETURNS trigger LANGUAGE plpgsql AS $f$
+DECLARE
+    removal INTEGER := nextval(''"restored lake".removals'');
+BEGIN
+    IF removal < 3 THEN
+        RAISE EXCEPTION ''Zugriff nicht serialisierbar'' USING ERRCODE = (ARRAY[''40001'', ''40P01''])[removal];
+    END IF;
+    RETURN OLD;
+END $f$;
+CREATE TRIGGER fail_twice BEFORE DELETE ON "restored lake".ducklake_inlined_delete_1
+    FOR EACH ROW EXECUTE FUNCTION "restored lake".fail_twice()', prepare = false)
+
+# the commits behind the restore take the numbers of the lost ones
+loop i 0 7
+
+statement ok
+INSERT INTO lake.other VALUES ({i})
+
+query II
+SELECT (SELECT count(DISTINCT i) FROM lake.t), (SELECT list(i ORDER BY i) FROM lake.changed)
+----
+100	[1, 2, 3]
+
+endloop
+
+# no table that the restore left holds rows any more
+query I
+FROM postgres_query('pg', 'SELECT count(*) FROM pg_tables WHERE schemaname = ''restored lake''
+    AND tablename ~ ''^ducklake_inlined_data_[0-9]''
+    AND tablename NOT IN (SELECT table_name FROM "restored lake".ducklake_inlined_data_tables)
+    AND query_to_xml(format(''TABLE %I.%I'', schemaname, tablename), false, true, '''')::text <> ''''')
+----
+0
+
+statement ok
+ALTER TABLE lake.changed ADD COLUMN price DOUBLE
+
+statement ok
+INSERT INTO other.changed VALUES (6, 2.5)
+
+statement ok
+CREATE TABLE lake.n (v DOUBLE)
+
+statement ok
+INSERT INTO other.n VALUES (2.5)
+
+statement ok
+CREATE TABLE lake.big AS SELECT range AS i FROM range(100)
+
+foreach reader lake other fresh
+
+# a fresh attach reads the rows that a flush wrote into files
+onlyif reader=fresh
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+onlyif reader=fresh
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fresh (METADATA_SCHEMA 'restored lake', METADATA_CATALOG 'fresh_meta')
+
+query II
+SELECT * FROM {reader}.changed ORDER BY i
+----
+1	NULL
+2	NULL
+3	NULL
+6	2.5
+
+query IIII
+SELECT (SELECT count(DISTINCT i) FROM {reader}.t), (SELECT list(v) FROM {reader}.n),
+    (SELECT count(DISTINCT i) FROM {reader}.big), (SELECT sum(i) FROM {reader}.other)
+----
+100	[2.5]	100	21
+
+endloop
+
+# an inlined table counts as left where ducklake_column is younger, the rows that the catalog knows stay
+statement ok
+INSERT INTO lake.other VALUES (7)
+
+statement ok
+DELETE FROM lake.big WHERE i = 99
+
+statement ok
+CALL postgres_execute('pg', 'DO $p$ BEGIN
+    CREATE TABLE "restored lake".made_anew (LIKE "restored lake".ducklake_column INCLUDING ALL);
+    INSERT INTO "restored lake".made_anew SELECT * FROM "restored lake".ducklake_column;
+    DROP TABLE "restored lake".ducklake_column;
+    ALTER TABLE "restored lake".made_anew RENAME TO ducklake_column;
+END $p$')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (METADATA_SCHEMA 'restored lake', METADATA_CATALOG 'late_meta')
+
+statement ok
+INSERT INTO late.other VALUES (8)
+
+query II
+SELECT (SELECT sum(i) FROM late.other), (SELECT count(DISTINCT i) FROM late.big)
+----
+36	99
+
+foreach reader lake other fresh late
+
+statement ok
+DETACH {reader}
+
+endloop
+
+endloop

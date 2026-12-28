@@ -1,0 +1,154 @@
+# name: test/sql/rest/rest_commit_restored_catalog_postgres.test
+# description: a commit over REST that began ahead of the first commit behind a restore over its PostgreSQL catalog
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+foreach postgres pg meta
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS {postgres}
+
+endloop
+
+include test/template/postgres_restore_over_catalog.test_template
+
+include test/template/postgres_wait_for.test_template
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS restored_rest, restored_rest_backup CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA restored_rest_backup')
+
+foreach event client_deleted locked
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE restored_rest_backup.{event}')
+
+endloop
+
+foreach lake writer served
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {lake} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'restored_rest', METADATA_CATALOG '{lake}_meta')
+
+endloop
+
+statement ok
+CREATE TABLE writer.t AS SELECT range AS i FROM range(100)
+
+statement ok
+CREATE TABLE writer.other (i INTEGER)
+
+statement ok
+INSERT INTO writer.t VALUES (100)
+
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('served'))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS client (DATA_INLINING_ROW_LIMIT 0)
+
+concurrentloop threadid 0 3
+
+# the client starts ahead of the backup, so its commit asks what others deleted since
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+DELETE FROM client.t WHERE i = 50
+
+onlyif threadid=0
+statement ok
+FROM postgres_query('meta', 'SELECT nextval(''restored_rest_backup.client_deleted'')', use_transaction = false)
+
+onlyif threadid=0
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''restored_rest_backup.locked WHERE is_called'')',
+                    use_transaction = false)
+----
+true
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''restored_rest_backup.client_deleted WHERE is_called'')',
+                    use_transaction = false)
+----
+true
+
+onlyif threadid=1
+statement ok
+DELETE FROM writer.t WHERE i = 100
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_rest'', ''restored_rest_backup'')')
+
+# the backup does not hold this deletion
+onlyif threadid=1
+statement ok
+DELETE FROM writer.t WHERE i < 5
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_rest_backup'', ''restored_rest'')')
+
+# the server reads this table for the commit of the client, which waits until another commit removed the deletion
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'LOCK TABLE restored_rest.ducklake_delete_file')
+
+onlyif threadid=1
+statement ok
+FROM postgres_query('meta', 'SELECT nextval(''restored_rest_backup.locked'')', use_transaction = false)
+
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''restored_rest.ducklake_snapshot WHERE snapshot_id = 5'')',
+                    use_transaction = false)
+----
+true
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+onlyif threadid=2
+query I
+FROM postgres_query('meta', 'SELECT wait_for(''pg_locks
+    WHERE relation = ''''restored_rest.ducklake_delete_file''''::regclass AND NOT granted'')', use_transaction = false)
+----
+true
+
+onlyif threadid=2
+statement ok
+INSERT INTO served.other VALUES (1)
+
+endloop
+
+query II
+SELECT count(*), min(i) FROM client.t
+----
+99	0
