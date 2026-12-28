@@ -3402,18 +3402,25 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
 	if (!head_connection) {
 		head_connection = NewMetadataConnection();
 	}
-	// the read uses the database that was checked, so both share a transaction
-	head_connection->BeginTransaction();
+	// the read uses the database that was checked, so both share a transaction, also one that the caller sends
+	const bool begin = !head_connection->HasActiveTransaction() && !StringUtil::StartsWith(query, "BEGIN");
+	if (begin) {
+		head_connection->BeginTransaction();
+	}
 	auto error = VerifyMetadataDatabase(*head_connection);
 	if (error.HasError()) {
-		head_connection->Rollback();
+		if (head_connection->HasActiveTransaction()) {
+			head_connection->Rollback();
+		}
 		return make_uniq<QueryResult>(std::move(error));
 	}
 	auto start = std::chrono::steady_clock::now();
 	auto result = head_connection->Query(query);
 	auto elapsed = std::chrono::steady_clock::now() - start;
 	try {
-		head_connection->Rollback();
+		if (begin) {
+			head_connection->Rollback();
+		}
 	} catch (std::exception &ex) {
 		// the error of the query comes first
 		if (!result->HasError()) {
