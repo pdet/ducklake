@@ -1,0 +1,84 @@
+# name: test/sql/quack/branch_cherry_pick_alter_held_read.test
+# description: on Quack a pick behind a new type that main holds is told of a reset between two of its reads
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (a INTEGER, b INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'dev_meta', BRANCH 'dev')
+
+# main holds the type of 2 as well, 3 sets a default
+foreach catalog dev lake
+
+statement ok
+ALTER TABLE {catalog}.t ALTER a TYPE BIGINT
+
+endloop
+
+statement ok
+ALTER TABLE dev.t ALTER b SET DEFAULT 6
+
+statement ok
+DETACH dev
+
+include test/template/branch_cherry_pick_quack_read_gate.test_template
+
+set variable held ducklake_table
+
+set variable read 2
+
+include test/template/branch_revert_held_read_round.test_template
+
+concurrentloop threadid 0 2
+
+# the call reads the table at 2, the branch is reset to its fork, the call reads the table at 3 as it was at the fork
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+<REGEX>:.*cherry pick snapshot 3 of branch dev - but another transaction has dropped, reset or merged the branch\n
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_table'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_reset_branch('other', 'dev', version => 1)
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query TT
+SELECT column_name, data_type FROM duckdb_columns() WHERE database_name = 'lake' AND table_name = 't'
+----
+a	BIGINT
+b	INTEGER

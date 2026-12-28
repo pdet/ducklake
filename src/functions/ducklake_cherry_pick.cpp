@@ -1346,6 +1346,10 @@ static unique_ptr<LogicalOperator> BindPick(ClientContext &context, TableFunctio
 		// a refusal rests on rows read behind the source, a drop, a reset, a merge or an expiry since is told first
 		transaction.CheckPickedSource(*commit);
 		throw;
+	} catch (CatalogException &) {
+		// so does a type that the copy of a table does not take
+		transaction.CheckPickedSource(*commit);
+		throw;
 	}
 	return_names = {"schema_name", "table_name", "rows_inserted", "rows_updated", "rows_deleted"};
 	auto pick = make_uniq<DuckLakeLogicalCherryPick>(bind_index, catalog, std::move(commit));
