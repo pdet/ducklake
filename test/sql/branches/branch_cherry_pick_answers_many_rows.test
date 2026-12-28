@@ -1,0 +1,115 @@
+# name: test/sql/branches/branch_cherry_pick_answers_many_rows.test
+# description: the answers of a cherry pick hold for more rows than a vector holds, in several files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO lake.t SELECT i, i FROM range(6000) r(i)
+
+statement ok
+INSERT INTO lake.t SELECT i, i FROM range(6000, 12000) r(i)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 4 of dev updates every second row, deletes every seventh and inserts rows
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET a = a + 100000 WHERE id % 2 = 0
+
+statement ok
+DELETE FROM dev.t WHERE id % 7 = 3
+
+statement ok
+INSERT INTO dev.t SELECT i, i FROM range(20000, 23000) r(i)
+
+statement ok
+COMMIT
+
+# main updates every third row and deletes some of those that the commit deletes
+statement ok
+UPDATE lake.t SET a = a + 1000000 WHERE id % 3 = 0
+
+statement ok
+DELETE FROM lake.t WHERE id % 35 = 3
+
+statement ok
+CREATE TABLE before AS SELECT rowid AS row_id, id, a FROM lake.t
+
+# of each row the commit changed the version of the commit counts, of each other row the one of main
+statement ok
+CREATE TABLE commit_wins AS
+    SELECT rowid AS row_id, id, a FROM dev.t WHERE id % 2 = 0 AND id < 20000
+    UNION ALL SELECT * FROM before WHERE id % 2 = 1 AND id % 7 <> 3
+
+# a row that main changed counts as main left it, whatever the commit did to it
+statement ok
+CREATE TABLE main_wins AS
+    SELECT * FROM before WHERE id % 3 = 0 OR id % 2 = 1 AND id % 7 <> 3
+    UNION ALL SELECT rowid, id, a FROM dev.t WHERE id % 2 = 0 AND id % 3 <> 0 AND id < 20000
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	3000	5143	1371
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM lake.t
+----
+13286	13286
+
+query III
+SELECT (SELECT count(*) FROM (SELECT rowid, id, a FROM lake.t WHERE id < 20000 EXCEPT ALL FROM commit_wins)),
+    (SELECT count(*) FROM (FROM commit_wins EXCEPT ALL SELECT rowid, id, a FROM lake.t)),
+    (SELECT count(*) FILTER (WHERE id = a) FROM lake.t WHERE id >= 20000)
+----
+0	0	3000
+
+statement ok
+ROLLBACK
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_attached'})
+----
+main	t	3000	3429	914
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM lake.t
+----
+13743	13743
+
+query III
+SELECT (SELECT count(*) FROM (SELECT rowid, id, a FROM lake.t WHERE id < 20000 EXCEPT ALL FROM main_wins)),
+    (SELECT count(*) FROM (FROM main_wins EXCEPT ALL SELECT rowid, id, a FROM lake.t)),
+    (SELECT count(*) FILTER (WHERE id = a) FROM lake.t WHERE id >= 20000)
+----
+0	0	3000
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

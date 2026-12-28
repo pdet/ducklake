@@ -15,6 +15,8 @@ enum class ChangeType {
 	INSERTED_INTO_TABLE,
 	DELETED_FROM_TABLE,
 	DELETE_ATTEMPTED_ON_TABLE,
+	RESOLVED_PREFER_COMMIT,
+	RESOLVED_PREFER_ATTACHED,
 	INSERTED_INTO_TABLE_INLINED,
 	DELETED_FROM_TABLE_INLINED,
 	FLUSHED_INLINE_DATA_FOR_TABLE,
@@ -51,6 +53,8 @@ constexpr StringUtil::EnumStringLiteral CHANGE_TYPE_NAMES[] = {
     {static_cast<uint32_t>(ChangeType::ALTERED_VIEW), "altered_view"},
     {static_cast<uint32_t>(ChangeType::DELETED_FROM_TABLE), "deleted_from_table"},
     {static_cast<uint32_t>(ChangeType::DELETE_ATTEMPTED_ON_TABLE), "delete_attempted_on_table"},
+    {static_cast<uint32_t>(ChangeType::RESOLVED_PREFER_COMMIT), "resolved_prefer_commit"},
+    {static_cast<uint32_t>(ChangeType::RESOLVED_PREFER_ATTACHED), "resolved_prefer_attached"},
     {static_cast<uint32_t>(ChangeType::COMPACTED_TABLE), "compacted_table"},
     {static_cast<uint32_t>(ChangeType::MERGE_ADJACENT), "merge_adjacent"},
     {static_cast<uint32_t>(ChangeType::REWRITE_DELETE), "rewrite_delete"},
@@ -77,6 +81,8 @@ constexpr TableChange TABLE_CHANGES[] = {
     {ChangeType::INSERTED_INTO_TABLE, &SnapshotChangeInformation::inserted_tables},
     {ChangeType::DELETED_FROM_TABLE, &SnapshotChangeInformation::tables_deleted_from},
     {ChangeType::DELETE_ATTEMPTED_ON_TABLE, &SnapshotChangeInformation::tables_delete_attempted},
+    {ChangeType::RESOLVED_PREFER_COMMIT, &SnapshotChangeInformation::tables_resolved_prefer_commit},
+    {ChangeType::RESOLVED_PREFER_ATTACHED, &SnapshotChangeInformation::tables_resolved_prefer_attached},
     {ChangeType::ALTERED_TABLE, &SnapshotChangeInformation::altered_tables},
     {ChangeType::ALTERED_VIEW, &SnapshotChangeInformation::altered_views},
     {ChangeType::COMPACTED_TABLE, &SnapshotChangeInformation::tables_compacted},
@@ -176,6 +182,8 @@ bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, 
 		    !StringUtil::StartsWith(entry, "deleted_from_table:") &&
 		    !StringUtil::StartsWith(entry, "delete_attempted_on_table:") &&
 		    !StringUtil::StartsWith(entry, "altered_table:") &&
+		    !StringUtil::StartsWith(entry, "resolved_prefer_commit:") &&
+		    !StringUtil::StartsWith(entry, "resolved_prefer_attached:") &&
 		    !(inlined_rows &&
 		      (StringUtil::StartsWith(entry, "inlined_insert:") || StringUtil::StartsWith(entry, "inlined_delete:")))) {
 			return true;

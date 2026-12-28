@@ -1,0 +1,116 @@
+# name: test/sql/branches/branch_cherry_pick_answers_twice.test
+# description: an answer that keeps a picked row lands no second copy of it from a commit that picks it once more
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT i AS id, i AS a FROM range(2) r(i)
+
+statement ok
+CALL ducklake_create_branch('lake', 'source')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS source (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'source', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO source.t VALUES (2, 2)
+
+# snapshot 3 of main inserts the row, dev continues from the snapshot behind it
+query TTIII
+CALL ducklake_cherry_pick('lake', 'source', 2)
+----
+main	t	1	0	0
+
+statement ok
+UPDATE lake.t SET a = 10 WHERE id = 0
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 5 of dev deletes the row and inserts it again by a pick
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE id = 2
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'source', 2)
+----
+main	t	1	0	0
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE lake.t SET a = 20 WHERE id = 2
+
+# main would keep the row that the commit deletes and get the one that it inserts
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: 'prefer_attached'})
+----
+Cannot cherry pick snapshot 5 of branch "dev": the attached branch holds it already by snapshot 3
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	1	0	1
+
+query II
+SELECT id, a FROM lake.t ORDER BY id
+----
+0	10
+1	1
+2	2
+
+statement ok
+ROLLBACK
+
+# no row of an expired snapshot is known, so no answer lands the commit
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [3])
+
+foreach answer prefer_commit prefer_attached
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: '{answer}'})
+----
+Cannot cherry pick snapshot 5 of branch "dev": the attached branch may hold it already by snapshot 3, which was expired
+
+endloop
+
+query II
+SELECT id, a FROM lake.t ORDER BY id
+----
+0	10
+1	1
+2	20
+
+foreach name dev source
+
+statement ok
+DETACH {name}
+
+endloop
+
+statement ok
+DETACH lake

@@ -1,0 +1,192 @@
+# name: test/sql/branches/branch_cherry_pick_answers_refused.test
+# description: a cherry pick refuses answers it cannot read or does not need, and what no answer resolves
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name t u v
+
+statement ok
+CREATE TABLE lake.{name} AS SELECT i AS id, i AS a FROM range(3) r(i)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 4 of dev updates a row of t and of u and inserts into v, 5 updates another row of t and of u
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET a = 10 WHERE id = 1
+
+statement ok
+UPDATE dev.u SET a = 10 WHERE id = 1
+
+statement ok
+INSERT INTO dev.v VALUES (3, 3)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET a = NULL WHERE id = 2
+
+statement ok
+UPDATE dev.u SET a = 10 WHERE id = 2
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE lake.t SET a = 20 WHERE id IN (1, 2)
+
+# the keys are table ids and the words those of a pick
+foreach answers {1:'main'} {1:'prefer_branch'} {1:'prefer_commits'} {1:NULL} {-1:'prefer_commit'}
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {answers})
+----
+The resolve_tables option of a cherry pick must map table ids to 'prefer_commit' or 'prefer_attached'
+
+endloop
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => NULL)
+----
+The resolve_tables option must be a non-null map.
+
+# an answer resolves the rows of one commit, not those of a range
+foreach end_snapshot 4 5
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, end_snapshot => {end_snapshot}, resolve_tables => MAP {1: 'prefer_commit'})
+----
+ducklake_cherry_pick: specify either resolve_tables or end_snapshot, not both
+
+endloop
+
+# snapshot 4 only inserted into v, and the other two tables do not exist
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_commit', 3: 'prefer_commit'})
+----
+Cannot cherry pick snapshot 4 of branch "dev": resolve_tables has an answer for table 3, of which it updates and deletes no row
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_commit', 7: 'prefer_commit'})
+----
+Cannot cherry pick snapshot 4 of branch "dev": resolve_tables has an answer for table 7, of which it updates and deletes no row
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_commit', 4294967297: 'prefer_commit'})
+----
+Cannot cherry pick snapshot 4 of branch "dev": resolve_tables has an answer for table 4294967297, of which it updates and deletes no row
+
+# main holds the row of u as the commit found it
+foreach answer prefer_commit prefer_attached
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_commit', 2: '{answer}'})
+----
+resolve_tables has an answer for table "u", which needs none, the attached branch holds the rows it updates and deletes as the commit found them
+
+endloop
+
+# an answer holds for its table alone
+statement ok
+UPDATE lake.u SET a = 20 WHERE id IN (1, 2)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_commit'})
+----
+Cannot cherry pick snapshot 4 of branch "dev": it updates row 1 of table "u", which the attached branch holds with other values
+
+# an empty map answers for no table
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {})
+----
+Cannot cherry pick snapshot 4 of branch "dev": it updates row 1 of table "t", which the attached branch holds with other values
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 5, resolve_tables => MAP {})
+----
+Cannot cherry pick snapshot 5 of branch "dev": it updates row 2 of table "t", which the attached branch holds with other values
+
+# nothing of the refused calls is left
+query II
+SELECT (SELECT count(*) FROM lake.snapshots()), (SELECT list(a ORDER BY id) FROM lake.t)
+----
+7	[0, 20, 20]
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_commit', 2: 'prefer_attached'})
+----
+main	t	0	1	0
+main	u	0	0	0
+main	v	1	0	0
+
+query III
+SELECT (SELECT list(a ORDER BY id) FROM lake.t), (SELECT list(a ORDER BY id) FROM lake.u),
+    (SELECT list(a ORDER BY id) FROM lake.v)
+----
+[0, 10, 20]	[0, 20, 20]	[0, 1, 2, 3]
+
+# the snapshot names the answer for u too, of which it changed no row
+query T
+SELECT changes FROM lake.snapshots() ORDER BY snapshot_id DESC LIMIT 1
+----
+{tables_inserted_into=[1, 3], tables_deleted_from=[1], tables_resolved_prefer_commit=[1], tables_resolved_prefer_attached=[2]}
+
+# no answer lands the row of v once more
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_commit', 2: 'prefer_commit'})
+----
+Cannot cherry pick snapshot 4 of branch "dev": the attached branch holds it already by snapshot 7
+
+# main changed every row that snapshot 5 changes
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: 'prefer_attached', 2: 'prefer_attached'})
+----
+Cannot cherry pick snapshot 5 of branch "dev": the answers in resolve_tables leave none of its changes
+
+# a constraint that main added since holds for the version of the commit too
+statement ok
+ALTER TABLE lake.t ALTER COLUMN a SET NOT NULL
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: 'prefer_commit', 2: 'prefer_commit'})
+----
+NOT NULL constraint failed: t.a
+
+# no answer lands a commit on a table with other columns
+statement ok
+ALTER TABLE lake.t ADD COLUMN b INTEGER
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: 'prefer_attached'})
+----
+Cannot cherry pick snapshot 5 of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

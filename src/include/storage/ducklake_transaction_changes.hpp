@@ -122,6 +122,9 @@ struct SnapshotChangeInformation {
 	set<idx_t> expired_snapshots;
 	//! The tables a commit names with a cherry picked snapshot, by branch and id, or with a reverted one behind a minus
 	map<string, set<TableIndex>> picked_snapshots;
+	//! The tables a cherry pick had an answer for, which no conflict check reads
+	set<TableIndex> tables_resolved_prefer_commit;
+	set<TableIndex> tables_resolved_prefer_attached;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
 	//! Finds the first entry a pick or a revert does not take, the flag lets those of inlined rows pass
 	static bool FindChangeNotPicked(const string &changes_made, bool inlined_rows, string &entry);

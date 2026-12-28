@@ -1,0 +1,183 @@
+# name: test/sql/branches/branch_cherry_pick_answers_alters.test
+# description: a cherry pick with an answer runs the ALTERs of its commit behind the rows that land
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT i AS id, nullif(i, 3) AS a FROM range(4) r(i)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 2 of dev updates two rows, inserts one and renames the column
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET a = a + 10 WHERE id IN (0, 1)
+
+statement ok
+INSERT INTO dev.t VALUES (4, 14)
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN a TO b
+
+statement ok
+COMMIT
+
+# snapshot 3 of dev fills the NULL and takes no further one
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET b = 13 WHERE id = 3
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN b SET NOT NULL
+
+statement ok
+COMMIT
+
+# snapshot 4 of dev updates a row and gives the column a default
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET b = 12 WHERE id = 2
+
+statement ok
+ALTER TABLE dev.t ALTER COLUMN b SET DEFAULT 7
+
+statement ok
+COMMIT
+
+# snapshot 5 of dev writes no row
+statement ok
+ALTER TABLE dev.t ALTER COLUMN b SET DEFAULT 8
+
+# main holds the rows of snapshot 2 as the commit found them
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 2, resolve_tables => MAP {1: 'prefer_commit'})
+----
+resolve_tables has an answer for table "t", which needs none
+
+# main changes a row that each of the snapshots 2 to 4 updates, one of them keeps its NULL
+statement ok
+UPDATE lake.t SET a = a + 100 WHERE id IN (1, 2)
+
+statement ok
+UPDATE lake.t SET id = 103 WHERE id = 3
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 2, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	1	2	0
+
+query II
+SELECT id, b FROM lake.t ORDER BY id
+----
+0	10
+1	11
+2	102
+4	14
+103	NULL
+
+statement ok
+ROLLBACK
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 2, resolve_tables => MAP {1: 'prefer_attached'})
+----
+main	t	1	1	0
+
+query II
+SELECT id, b FROM lake.t ORDER BY id
+----
+0	10
+1	101
+2	102
+4	14
+103	NULL
+
+# the answer keeps the row whose NULL the constraint of the commit refuses
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3, resolve_tables => MAP {1: 'prefer_attached'})
+----
+Cannot SET NOT NULL on column "b" - the column has NULL values
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	0	1	0
+
+# an answer does not let the default land without the version of a row that is gone
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE id = 2
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_commit'})
+----
+it updates row 2 of table "t", which the attached branch does not hold and prefer_commit does not bring back
+
+statement ok
+ROLLBACK
+
+# main keeps the only row of the commit, its default lands
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_attached'})
+----
+main	t	0	0	0
+
+statement ok
+INSERT INTO lake.t (id) VALUES (5)
+
+query II
+SELECT id, b FROM lake.t ORDER BY id
+----
+0	10
+1	101
+2	102
+3	13
+4	14
+5	7
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id IN (5, 6, 7)
+    ORDER BY snapshot_id
+----
+5	inserted_into_table:1,deleted_from_table:1,altered_table:1,inserted_into_table:1:1.2,deleted_from_table:1:1.2,altered_table:1:1.2,resolved_prefer_attached:1
+6	inserted_into_table:1,deleted_from_table:1,altered_table:1,inserted_into_table:1:1.3,deleted_from_table:1:1.3,altered_table:1:1.3,resolved_prefer_commit:1
+7	altered_table:1,altered_table:1:1.4,resolved_prefer_attached:1
+
+# an ALTER needs no answer
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: 'prefer_commit'})
+----
+resolve_tables has an answer for table 1, of which it updates and deletes no row
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

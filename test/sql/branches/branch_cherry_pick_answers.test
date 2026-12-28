@@ -1,0 +1,183 @@
+# name: test/sql/branches/branch_cherry_pick_answers.test
+# description: resolve_tables of a cherry pick takes the rows that both sides changed from the commit or keeps them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the row ids of both tables are the values of id
+statement ok
+CREATE TABLE lake.t AS SELECT i AS id, i * 10 AS a, 'found' AS b FROM range(8) r(i)
+
+statement ok
+CREATE TABLE lake.u AS SELECT i AS id, i AS x FROM range(3) r(i)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 3 of dev updates and deletes rows of t, inserts one and updates a row of u
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'Ann', 'change t and u')
+
+statement ok
+UPDATE dev.t SET b = 'dev' WHERE id IN (0, 1)
+
+statement ok
+DELETE FROM dev.t WHERE id IN (3, 4, 5)
+
+statement ok
+INSERT INTO dev.t VALUES (100, 1000, 'dev')
+
+statement ok
+UPDATE dev.u SET x = 10 WHERE id = 1
+
+statement ok
+COMMIT
+
+# main changes a row that the commit updates and one that it deletes, and deletes a third one itself
+statement ok
+UPDATE lake.t SET a = a + 1 WHERE id IN (1, 4)
+
+statement ok
+DELETE FROM lake.t WHERE id = 5
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+Cannot cherry pick snapshot 3 of branch "dev": it updates row 1 of table "t", which the attached branch holds with other values
+
+# the version of the commit stands under the row id with all of its columns, the changed row that it deletes is gone
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	1	2	2
+main	u	0	1	0
+
+query IIT
+SELECT id, a, b FROM lake.t ORDER BY id
+----
+0	0	dev
+1	10	dev
+2	20	found
+6	60	found
+7	70	found
+100	1000	dev
+
+query II
+SELECT id, x FROM lake.u ORDER BY id
+----
+0	0
+1	10
+2	2
+
+statement ok
+COMMIT
+
+query III
+SELECT rowid, id, a FROM lake.t WHERE id < 100 ORDER BY rowid
+----
+0	0	0
+1	1	10
+2	2	20
+6	6	60
+7	7	70
+
+query IITIIT
+SELECT snapshot_id, rowid, change_type, id, a, b FROM lake.table_changes('t', 6, 6) ORDER BY ALL
+----
+6	0	update_postimage	0	0	dev
+6	0	update_preimage	0	0	found
+6	1	update_postimage	1	10	dev
+6	1	update_preimage	1	11	found
+6	3	delete	3	30	found
+6	4	delete	4	41	found
+6	15	insert	100	1000	dev
+
+query ITTT
+SELECT snapshot_id, author, commit_message, changes FROM lake.snapshots() WHERE snapshot_id = 6
+----
+6	Ann	change t and u	{tables_inserted_into=[1, 2], tables_deleted_from=[1, 2], tables_resolved_prefer_commit=[1]}
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 6
+----
+inserted_into_table:1,inserted_into_table:2,deleted_from_table:1,deleted_from_table:2,inserted_into_table:1:1.3,inserted_into_table:2:1.3,deleted_from_table:1:1.3,deleted_from_table:2:1.3,resolved_prefer_commit:1
+
+# on a branch of main below the pick the other answer keeps what the branch holds
+statement ok
+CALL ducklake_create_branch('lake', 'other', version => 5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)
+
+query TTIII
+CALL ducklake_cherry_pick('other', 'dev', 3, resolve_tables => MAP {1: 'PREFER_ATTACHED'})
+----
+main	t	1	1	1
+main	u	0	1	0
+
+query IIT
+SELECT id, a, b FROM other.t ORDER BY id
+----
+0	0	dev
+1	11	found
+2	20	found
+4	41	found
+6	60	found
+7	70	found
+100	1000	dev
+
+query II
+SELECT id, x FROM other.u ORDER BY id
+----
+0	0
+1	10
+2	2
+
+query IITIIT
+SELECT snapshot_id, rowid, change_type, id, a, b FROM other.table_changes('t', 6, 6) ORDER BY ALL
+----
+6	0	update_postimage	0	0	dev
+6	0	update_preimage	0	0	found
+6	3	delete	3	30	found
+6	17	insert	100	1000	dev
+
+query ITTT
+SELECT snapshot_id, author, commit_message, changes FROM other.snapshots() WHERE snapshot_id = 6
+----
+6	Ann	change t and u	{tables_inserted_into=[1, 2], tables_deleted_from=[1, 2], tables_resolved_prefer_attached=[1]}
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2 AND snapshot_id = 6
+----
+inserted_into_table:1,inserted_into_table:2,deleted_from_table:1,deleted_from_table:2,inserted_into_table:1:1.3,inserted_into_table:2:1.3,deleted_from_table:1:1.3,deleted_from_table:2:1.3,resolved_prefer_attached:1
+
+foreach name dev other
+
+statement ok
+DETACH {name}
+
+endloop
+
+statement ok
+DETACH lake

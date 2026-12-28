@@ -1,0 +1,93 @@
+# name: test/sql/quack/branch_cherry_pick_answers_held_read.test
+# description: on Quack a pick with an answer is told that its branch was dropped in the call, not that no row needs it
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT i AS id, i AS a FROM range(2) r(i)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'dev_meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE dev.t SET a = 10 WHERE id = 0
+
+statement ok
+DETACH dev
+
+# lake holds the row that the pick updates with another value
+statement ok
+UPDATE lake.t SET a = 20 WHERE id = 0
+
+# the lake loads its catalog ahead of the call, which then reads the columns of the picked commit alone
+query I
+SELECT count(*) FROM lake.t
+----
+2
+
+# other is a second attach of main, the gate holds an armed read of a table in the server until its release
+include test/template/branch_cherry_pick_quack_read_gate.test_template
+
+# that read waits while the branch of the call is dropped
+statement ok
+FROM on_server(hold_reads('ducklake_column'))
+
+statement ok
+FROM on_server(arm_read(1))
+
+concurrentloop threadid 0 2
+
+# the listings behind it name no file, so the check meets no row, it lists the branches again and is told of the drop
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 2, resolve_tables => MAP {1: 'prefer_commit'})
+----
+<REGEX>:.*cherry pick snapshot 2 of branch dev - but another transaction has dropped, reset or merged the branch\n
+
+onlyif threadid=1
+statement ok
+{paused}
+
+# a drop deletes column rows, so their table goes back under its name while the read waits
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_column'))
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'dev')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query II
+SELECT id, a FROM lake.t ORDER BY id ASC
+----
+0	20
+1	1
+
+statement ok
+DETACH other
+
+statement ok
+DETACH lake

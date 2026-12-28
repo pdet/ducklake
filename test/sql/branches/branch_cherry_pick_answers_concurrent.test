@@ -1,0 +1,13 @@
+# name: test/sql/branches/branch_cherry_pick_answers_concurrent.test
+# description: a cherry pick with an answer beside commits of another connection to its tables and to another one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_cherry_pick_answers_concurrent.test_template

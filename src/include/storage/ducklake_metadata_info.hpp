@@ -865,6 +865,13 @@ struct DuckLakeSnapshotCommit {
 	bool is_commit_info_set = false;
 };
 
+//! Whose version of a row a cherry pick leaves where the attached branch does not hold it as the commit found it
+enum class DuckLakePickAnswer : uint8_t { PREFER_COMMIT, PREFER_ATTACHED };
+
+inline const char *PickAnswerName(DuckLakePickAnswer answer) {
+	return answer == DuckLakePickAnswer::PREFER_COMMIT ? "prefer_commit" : "prefer_attached";
+}
+
 //! A commit as a cherry pick reads it in the lineage of a named branch or a revert in the lineage of its attach
 struct DuckLakePickedCommit {
 	//! Whether the commit is undone on the lineage that holds it, a cherry pick writes it to another one
@@ -893,6 +900,8 @@ struct DuckLakePickedCommit {
 	vector<DuckLakePickedCommit> range;
 	//! The tables the call inserted rows into, set once it ran
 	set<TableIndex> inserted_tables;
+	//! The answers of the resolve_tables option by table
+	map<TableIndex, DuckLakePickAnswer> answers;
 
 	//! The last commit of the call
 	const DuckLakePickedCommit &Last() const {

@@ -2608,11 +2608,18 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	AddChangeInfo(commit_state, changes_made, changes.tables_inserted_inlined, "inlined_insert");
 	AddChangeInfo(commit_state, changes_made, changes.tables_deleted_inlined, "inlined_delete");
 	AddChangeInfo(commit_state, changes_made, changes.tables_flushed_inlined, "inline_flush");
+	map<DuckLakePickAnswer, set<TableIndex>> pick_answers;
 	for (auto &commit : picked_commits) {
 		AddPickedChangeInfo(changes_made, commit, changes);
 		for (auto &later : commit.range) {
 			AddPickedChangeInfo(changes_made, later, changes);
 		}
+		for (auto &answer : commit.answers) {
+			pick_answers[answer.second].insert(answer.first);
+		}
+	}
+	for (auto &answer : pick_answers) {
+		AddChangeInfo(commit_state, changes_made, answer.second, string("resolved_") + PickAnswerName(answer.first));
 	}
 	bool has_compaction = !changes.tables_merge_adjacent.empty() || !changes.tables_rewrite_delete.empty();
 	if (has_compaction && !changes_made.empty()) {

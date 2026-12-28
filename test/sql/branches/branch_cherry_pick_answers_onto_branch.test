@@ -1,0 +1,133 @@
+# name: test/sql/branches/branch_cherry_pick_answers_onto_branch.test
+# description: a cherry pick with an answer onto a branch, over partitions, both kinds of delete files and a compaction
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT i AS id, i % 2 AS k, i AS a FROM range(6) r(i)
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (k)
+
+# snapshot 3 of main updates three rows, moves one of them to the other partition, deletes two and inserts one
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET a = a + 10, k = CASE WHEN id = 2 THEN 1 ELSE k END WHERE id IN (0, 1, 2)
+
+statement ok
+DELETE FROM lake.t WHERE id IN (3, 4)
+
+statement ok
+INSERT INTO lake.t VALUES (20, 0, 20)
+
+statement ok
+COMMIT
+
+foreach deletion_vectors false true
+
+statement ok
+SET ducklake_write_deletion_vectors = {deletion_vectors}
+
+# each branch changes two rows that the commit updates and the two that it deletes, one of them by a delete
+foreach name rel keep
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE {name}.t SET a = a + 100 WHERE id IN (1, 2, 3)
+
+statement ok
+DELETE FROM {name}.t WHERE id = 4
+
+statement error
+CALL ducklake_cherry_pick('{name}', 'main', 3)
+----
+Cannot cherry pick snapshot 3 of branch "main": it updates row 1 of table "t", which the attached branch holds with other values
+
+endloop
+
+query TTIII
+CALL ducklake_cherry_pick('rel', 'main', 3, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	1	3	1
+
+query TTIII
+CALL ducklake_cherry_pick('keep', 'main', 3, resolve_tables => MAP {1: 'prefer_attached'})
+----
+main	t	1	1	0
+
+query IIII
+SELECT rowid = id, id, k, a FROM rel.t ORDER BY id
+----
+1	0	0	10
+1	1	1	11
+1	2	1	12
+1	5	1	5
+0	20	0	20
+
+query IIII
+SELECT rowid = id, id, k, a FROM keep.t ORDER BY id
+----
+1	0	0	10
+1	1	1	101
+1	2	0	102
+1	3	1	103
+1	5	1	5
+0	20	0	20
+
+# a compaction changes no row, the next answer finds the rows in the new files
+query I
+SELECT sum(files_processed) > 1 FROM ducklake_merge_adjacent_files('keep')
+----
+1
+
+statement ok
+UPDATE rel.t SET a = a + 1000 WHERE id IN (1, 5)
+
+query TTIII
+CALL ducklake_cherry_pick('keep', 'rel', 6, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	0	2	0
+
+query IIII
+SELECT rowid = id, id, k, a FROM keep.t ORDER BY id
+----
+1	0	0	10
+1	1	1	1011
+1	2	0	102
+1	3	1	103
+1	5	1	1005
+0	20	0	20
+
+foreach name rel keep
+
+statement ok
+DETACH {name}
+
+statement ok
+CALL ducklake_drop_branch('lake', '{name}')
+
+endloop
+
+endloop
+
+statement ok
+DETACH lake

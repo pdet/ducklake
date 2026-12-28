@@ -1,0 +1,155 @@
+# name: test/sql/branches/branch_cherry_pick_answers_transaction.test
+# description: the answers of a cherry pick compare with the rows that its own transaction left, a rollback keeps none
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT i AS id, i AS a FROM range(6) r(i)
+
+statement ok
+CREATE TABLE lake.u AS SELECT i AS id, i AS a FROM range(3) r(i)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 3 of dev updates rows of t and 4 updates rows of both tables
+statement ok
+UPDATE dev.t SET a = a + 10 WHERE id IN (0, 1)
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET a = a + 10 WHERE id IN (2, 3)
+
+statement ok
+UPDATE dev.u SET a = a + 10 WHERE id = 1
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE lake.t SET a = 100 WHERE id = 1
+
+statement ok
+UPDATE lake.u SET a = 100 WHERE id = 1
+
+# prepared, the pick reads the rows anew each time it is executed
+statement ok
+PREPARE pick AS SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3, resolve_tables => MAP {1: 'prefer_attached'})
+
+statement ok
+BEGIN
+
+query TTIII
+EXECUTE pick
+----
+main	t	0	1	0
+
+query II
+SELECT id, a FROM lake.t ORDER BY id
+----
+0	10
+1	100
+2	2
+3	3
+4	4
+5	5
+
+statement ok
+ROLLBACK
+
+query II
+SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(a ORDER BY id) FROM lake.t)
+----
+5	[0, 100, 2, 3, 4, 5]
+
+# the transaction took the value of row 1 back that the commit found and changed row 0 itself
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET a = 1 WHERE id = 1
+
+statement ok
+UPDATE lake.t SET a = 200 WHERE id = 0
+
+query TTIII
+EXECUTE pick
+----
+main	t	0	1	0
+
+query II
+SELECT id, a FROM lake.t ORDER BY id
+----
+0	200
+1	11
+2	2
+3	3
+4	4
+5	5
+
+statement ok
+ROLLBACK
+
+statement ok
+DEALLOCATE pick
+
+# two picks of one transaction, each with an answer of its own, beside a change of the same table
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET a = 300 WHERE id = 2
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, resolve_tables => MAP {1: 'prefer_attached'})
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_commit', 2: 'prefer_commit'})
+----
+main	t	0	2	0
+main	u	0	1	0
+
+statement ok
+DELETE FROM lake.t WHERE id = 3
+
+statement ok
+COMMIT
+
+query II
+SELECT id, a FROM lake.t ORDER BY id
+----
+0	10
+1	100
+2	12
+4	4
+5	5
+
+query T
+SELECT changes FROM lake.snapshots() ORDER BY snapshot_id DESC LIMIT 1
+----
+{tables_inserted_into=[1, 2], tables_deleted_from=[1, 2], tables_resolved_prefer_commit=[1, 2], tables_resolved_prefer_attached=[1]}
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

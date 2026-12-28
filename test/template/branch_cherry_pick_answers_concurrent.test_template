@@ -1,0 +1,153 @@
+# What a cherry pick with an answer does at its commit when another connection committed since the call
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT i AS id, i AS a FROM range(4) r(i)
+
+statement ok
+CREATE TABLE lake.u (id INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the commits 3 and 4 of dev update a row that main holds as they found it and one that main changed
+statement ok
+UPDATE dev.t SET a = a + 10 WHERE id IN (0, 1)
+
+statement ok
+UPDATE dev.t SET a = a + 10 WHERE id IN (2, 3)
+
+# 5 and 6 update the row that main changed once more and insert into u
+foreach id 5 6
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET a = a + 10 WHERE id = 1
+
+statement ok
+INSERT INTO dev.u VALUES ({id})
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+UPDATE lake.t SET a = a + 100 WHERE id = 1
+
+statement ok
+UPDATE lake.t SET a = a + 100 WHERE id = 3
+
+# the commit of the pick meets a snapshot of another connection and is tried again
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 3, resolve_tables => MAP {1: 'prefer_attached'})
+----
+main	t	0	1	0
+
+statement ok con2
+INSERT INTO lake.u VALUES (1)
+
+statement ok con1
+COMMIT
+
+query IT
+SELECT snapshot_id, changes FROM lake.snapshots() ORDER BY snapshot_id DESC LIMIT 2
+----
+7	{tables_inserted_into=[1], tables_deleted_from=[1], tables_resolved_prefer_attached=[1]}
+6	{tables_inserted_into=[2]}
+
+# an update of a row that the pick does not touch ends it too
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	0	2	0
+
+statement ok con2
+UPDATE lake.t SET a = a + 1000 WHERE id = 0
+
+statement error con1
+COMMIT
+----
+attempting to insert into table with index "1" - but another transaction has deleted from it
+
+query II
+SELECT id, a FROM lake.t ORDER BY id
+----
+0	1010
+1	101
+2	2
+3	103
+
+# called again it lands
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	0	2	0
+
+query II
+SELECT id, a FROM lake.t ORDER BY id
+----
+0	1010
+1	101
+2	12
+3	13
+
+# where the answer leaves nothing of t, a delete from t lands beside the pick
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: 'prefer_attached'})
+----
+main	t	0	0	0
+main	u	1	0	0
+
+statement ok con2
+DELETE FROM lake.t WHERE id = 1
+
+statement ok con1
+COMMIT
+
+# an insert into t ends the pick, as it ends a delete that met no row
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 6, resolve_tables => MAP {1: 'prefer_attached'})
+----
+main	t	0	0	0
+main	u	1	0	0
+
+statement ok con2
+INSERT INTO lake.t VALUES (4, 4)
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "1" - but another transaction has inserted into it
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT list(id ORDER BY id) FROM lake.u)
+----
+[0, 2, 3, 4]	[1, 5]
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake
