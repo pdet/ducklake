@@ -79,6 +79,7 @@ CALL disable_logging()
 
 query TT
 SELECT column_name, data_type FROM duckdb_columns() WHERE database_name = 'lake' AND table_name = 't'
+ORDER BY column_index
 ----
 a	BIGINT
 b	INTEGER

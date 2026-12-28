@@ -4,7 +4,8 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TE
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-CREATE TABLE lake.t (i INTEGER, a INTEGER NOT NULL, s STRUCT(p STRUCT(x INTEGER), y VARCHAR), l INTEGER[])
+CREATE TABLE lake.t (i INTEGER DEFAULT 16777217, a INTEGER NOT NULL, s STRUCT(p STRUCT(x INTEGER), y VARCHAR),
+    l INTEGER[])
 
 statement ok
 INSERT INTO lake.t VALUES (1, 10, {'p': {'x': 1}, 'y': 'a'}, [1]), (2, 20, NULL, [2, NULL]),
@@ -199,9 +200,9 @@ v	INTEGER
 foreach snapshot 9 10
 
 statement error
-CALL ducklake_cherry_pick('{name}', 'dev', {snapshot})
+CALL ducklake_cherry_pick('{name}', 'dev', {snapshot}, end_snapshot => 10)
 ----
-of branch "dev": it renamed a field of column "s" of table "t", which a cherry pick does not take yet
+renamed a field of column "s" of table "t", which a cherry pick does not take yet
 
 endloop
 
@@ -230,7 +231,25 @@ ALTER TABLE lake.b ALTER r TYPE STRUCT(p STRUCT(x BIGINT, f {type}), y BIGINT)
 
 endloop
 
+# 16 gives a column with that default both types in one commit
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t ALTER i TYPE FLOAT
+
+statement ok
+ALTER TABLE lake.t ALTER i TYPE DOUBLE
+
+statement ok
+COMMIT
+
 # by way of FLOAT the default is another DOUBLE than at once, by way of BIGINT it is the same FLOAT
+statement error
+CALL ducklake_cherry_pick('rel', 'main', 16)
+----
+it changed the type of column "i" of table "t" by way of another one, which a cherry pick does not take yet
+
 statement error
 CALL ducklake_cherry_pick('rel', 'main', 13, end_snapshot => 15)
 ----

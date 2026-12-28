@@ -142,17 +142,17 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (METADATA_CATALOG 'meta', BRANCH 'own', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-ALTER TABLE own.t RENAME TO s
+ALTER TABLE own.t RENAME TO "T"
 
 statement error
 CALL ducklake_cherry_pick('own', 'dev', 4)
 ----
-of branch "dev": table "t" has the name "s" on the attached branch
+of branch "dev": table "t" has the name "T" on the attached branch
 
 statement error
 CALL ducklake_cherry_pick('own', 'dev', 4, end_snapshot => 5)
 ----
-of branch "dev": table "t" has the name "s" on the attached branch
+of branch "dev": table "t" has the name "T" on the attached branch
 
 statement error
 CALL ducklake_cherry_pick('own', 'dev', 8)

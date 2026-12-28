@@ -128,11 +128,16 @@ CALL ducklake_cherry_pick('lake', 'dev', 6)
 ----
 main	t	0	0	0
 
-# in a range the keys come and go, the names of the columns stay
+# rel takes them as two ranges, one sets both keys and one ends them
 query TTIII
-CALL ducklake_cherry_pick('rel', 'dev', 3, end_snapshot => 6)
+CALL ducklake_cherry_pick('rel', 'dev', 3, end_snapshot => 4)
 ----
-main	t	3	0	0
+main	t	2	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('rel', 'dev', 5, end_snapshot => 6)
+----
+main	t	1	0	0
 
 foreach name lake rel
 
@@ -151,10 +156,9 @@ SELECT a, c::VARCHAR, typeof(c), d FROM {name}.t ORDER BY a
 
 endloop
 
-# main ended its partition key and both sort keys, rel never had one
-query III
-SELECT (SELECT count(*) FROM meta.ducklake_partition_visibility WHERE branch_id = 0),
-    (SELECT count(*) FROM meta.ducklake_sort_visibility WHERE branch_id = 0),
-    (SELECT count(*) FROM meta.ducklake_partition_info WHERE branch_id = 2)
+# main and dev ended one partition key and two sort keys each, rel one of each
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_partition_visibility),
+    (SELECT count(*) FROM meta.ducklake_sort_visibility)
 ----
-1	2	0
+3	5

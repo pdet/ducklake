@@ -24,6 +24,9 @@ statement ok
 BEGIN
 
 statement ok
+ALTER TABLE lake.t SET SORTED BY (j DESC)
+
+statement ok
 CREATE SCHEMA lake.s
 
 statement ok
@@ -154,7 +157,7 @@ the columns, keys or comments of table "u" on the attached branch are not those 
 statement ok
 ROLLBACK
 
-# the rows of a range are written to the table without the NOT NULL that its last commit drops
+# the rows of a range are written sorted to the table without the NOT NULL that its last commit drops
 statement ok
 BEGIN
 
@@ -165,11 +168,11 @@ main	moved	2	1	1
 s	u	1	0	0
 
 query II
-SELECT i, k FROM {name}.moved ORDER BY i
+SELECT i, k FROM {name}.moved ORDER BY rowid
 ----
 1	NULL
-3	300
 5	NULL
+3	300
 
 statement ok
 ROLLBACK
