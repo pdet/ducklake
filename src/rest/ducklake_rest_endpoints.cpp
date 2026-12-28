@@ -1353,7 +1353,8 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 
 void DuckLakeRESTCommit::RegisterPartition(DuckLakeTableEntry &table, optional_idx client_partition_id) {
 	auto partition_data = table.GetPartitionData();
-	if (!client_partition_id.IsValid() || !partition_data) {
+	// a reset has no fields, files do not refer to it
+	if (!client_partition_id.IsValid() || !partition_data || partition_data->fields.empty()) {
 		return;
 	}
 	partition_ids[table.GetTableId()][client_partition_id.GetIndex()] = partition_data->partition_id;
@@ -1382,9 +1383,9 @@ void DuckLakeRESTCommit::RemapPartition(DuckLakeTableEntry &table, DuckLakeDataF
 		if (partition_data && partition_data->partition_id == partition_id) {
 			return true;
 		}
-		// the entry of a table does not have its earlier partitionings
+		// the entry of a table does not have its earlier partitionings, a stored reset has no columns
 		auto result = transaction.GetMetadataManager().Query(StringUtil::Format(
-		    "SELECT 1 FROM {METADATA_CATALOG}.ducklake_partition_info WHERE partition_id = %d AND table_id = %d",
+		    "SELECT 1 FROM {METADATA_CATALOG}.ducklake_partition_column WHERE partition_id = %d AND table_id = %d",
 		    partition_id, table.GetTableId().index));
 		result->ThrowIfError("Failed to find the partitioning of a file: ");
 		return result->RowCount() > 0;
