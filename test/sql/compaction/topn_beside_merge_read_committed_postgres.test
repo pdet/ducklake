@@ -34,7 +34,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_held_files',
     METADATA_SCHEMA 'topn_held', META_ISOLATION_LEVEL 'READ COMMITTED')
 
-foreach table a b
+foreach table a b c
 
 statement ok
 CREATE TABLE held.{table} (i INTEGER, w VARCHAR)
@@ -49,6 +49,10 @@ endloop
 
 endloop
 
+# the flush drops the inlined table of the columns before
+statement ok
+ALTER TABLE held.c ADD COLUMN x INTEGER
+
 statement ok
 DELETE FROM held.a WHERE i IN (7, 41)
 
@@ -60,7 +64,7 @@ statement ok
 INSERT INTO held.a VALUES (50, 'own')
 
 query I
-SELECT w FROM ducklake_table_deletions('held', 'main', 'a', 7, 7) ORDER BY i DESC LIMIT 2
+SELECT w FROM ducklake_table_deletions('held', 'main', 'a', 11, 11) ORDER BY i DESC LIMIT 2
 ----
 w41
 w7
@@ -81,25 +85,30 @@ set variable gated ducklake_data_file
 
 include test/template/branch_read_gate.test_template
 
-# the gate holds a read of the inlined rows of one table too
-statement ok
-CALL postgres_execute('pg', 'ALTER TABLE topn_held.ducklake_inlined_data_1_1 RENAME TO ducklake_inlined_data_1_1_rows')
-
-statement ok
-CALL postgres_execute('pg', 'CREATE VIEW topn_held.ducklake_inlined_data_1_1 AS
-    SELECT * FROM topn_held.ducklake_inlined_data_1_1_rows WHERE topn_held.hold_first_read()')
-
 statement ok
 SELECT write_log('ready')
 
-# main flushes while the server holds the inlined rows that both scans share, then the new list of a scan of a branch
-foreach table,reads,ahead a,held,armed_a b,held_dev,ready
+# main flushes while the server holds the shared inlined rows, the new list of a scan of a branch or the file counter
+foreach table,reads,ahead,gate a,held,armed_a,inlined_data_1_1 b,held_dev,ready,inlined_data_2_2 c,held,armed_c,snapshot
+
+# the gate holds the first read of this table too
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE topn_held.ducklake_{gate} RENAME TO ducklake_{gate}_rows')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW topn_held.ducklake_{gate} AS
+    SELECT * FROM topn_held.ducklake_{gate}_rows WHERE topn_held.hold_first_read()')
 
 concurrentloop threadid 0 2
 
 onlyif threadid=0
+statement ok
+BEGIN
+
+# the transaction takes its snapshot ahead of the wait
+onlyif threadid=0
 query I
-SELECT wait_for('{ahead}')
+SELECT wait_for('{ahead}') FROM {reads}.current_snapshot()
 ----
 true
 
@@ -110,6 +119,10 @@ SELECT w FROM {reads}.{table} ORDER BY i DESC LIMIT 2
 ----
 w44
 w43
+
+onlyif threadid=0
+statement ok
+ROLLBACK
 
 onlyif threadid=1
 query I

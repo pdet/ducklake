@@ -770,8 +770,9 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 	static constexpr idx_t MAX_ATTEMPTS = 10;
 	auto &metadata_manager = transaction.GetMetadataManager();
 	bool commits_each_statement = metadata_manager.CommitsEachStatement();
-	// at READ COMMITTED a list for two scans keeps its inlined rows, any other scan reads them when it gets to them
-	bool keeps_rows = commits_each_statement || (shares_files && metadata_manager.MetadataCatalogIsReadCommitted());
+	// a scan with a planned list takes the rows from there, at READ COMMITTED only a list for two scans keeps its rows
+	bool keeps_rows = !planned_list &&
+	                  (commits_each_statement || (shares_files && metadata_manager.MetadataCatalogIsReadCommitted()));
 	// a remote metadata manager reads the files and the inlined rows of the same snapshot
 	if (!keeps_rows || metadata_manager.IsRemote() || inlined_data_tables.empty()) {
 		return metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
@@ -781,14 +782,14 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 	for (idx_t attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
 		optional_idx next_file_id;
 		inlined_rows.clear();
-		if (attempt > 0) {
-			// the flush can have dropped an inlined table it emptied
-			inlined_data_tables =
-			    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
-		}
 		if (!commits_each_statement) {
 			// a query can read the rows ahead of the counter that it returns with them, so the counter is read first
 			next_file_id = metadata_manager.GetHeadSnapshot(DuckLakeBranchChain::Main())->next_file_id;
+		}
+		if (attempt > 0 || !commits_each_statement) {
+			// a flush can have dropped an inlined table that it emptied since the names were read
+			inlined_data_tables =
+			    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
 		}
 		for (auto &table : inlined_data_tables) {
 			vector<MultiFileColumnDefinition> columns;
