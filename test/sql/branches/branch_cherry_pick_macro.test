@@ -246,11 +246,14 @@ CALL ducklake_cherry_pick('lake', 'dev', 9)
 ----
 of branch "dev": macro "other" has an implementation that DuckDB cannot call
 
-# 10 to 12 create macros whose text each pick writes otherwise, 13 replaces one of them and 14 drops one
+# 10 to 12 create macros whose text each pick writes otherwise, a list of fourteen names comes in another order with
+# each copy, 13 replaces one of them and 14 drops one
 foreach macro a b c
 
 statement ok
-CREATE MACRO dev.{macro}() AS TABLE SELECT * REPLACE (i + 1 AS i, j + 1 AS j) FROM (VALUES (1, 2)) t(i, j)
+CREATE MACRO dev.{macro}() AS TABLE SELECT * REPLACE (0 AS c0, 0 AS c1, 0 AS c2, 0 AS c3, 0 AS c4, 0 AS c5, 0 AS c6,
+    0 AS c7, 0 AS c8, 0 AS c9, 0 AS c10, 0 AS c11, 0 AS c12, 0 AS c13)
+FROM (VALUES (1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1)) t(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13)
 
 endloop
 
@@ -286,3 +289,28 @@ query I
 FROM dev.c()
 ----
 3
+
+# one transaction picks such a macro, which snapshot 16 of dev creates, and its drop
+statement ok
+CREATE MACRO dev.d() AS TABLE SELECT * REPLACE (0 AS c0, 0 AS c1, 0 AS c2, 0 AS c3, 0 AS c4, 0 AS c5, 0 AS c6,
+    0 AS c7, 0 AS c8, 0 AS c9, 0 AS c10, 0 AS c11, 0 AS c12, 0 AS c13)
+FROM (SELECT 1 AS c0, 1 AS c1, 1 AS c2, 1 AS c3, 1 AS c4, 1 AS c5, 1 AS c6, 1 AS c7, 1 AS c8, 1 AS c9, 1 AS c10,
+    1 AS c11, 1 AS c12, 1 AS c13)
+
+statement ok
+DROP MACRO TABLE dev.d
+
+statement ok
+BEGIN
+
+foreach snapshot 16 17
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', {snapshot})
+----
+main	d	0	0	0
+
+endloop
+
+statement ok
+COMMIT

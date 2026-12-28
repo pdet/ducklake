@@ -252,12 +252,16 @@ CALL ducklake_revert('lake', 34)
 ----
 macro function "mixed" was altered, replaced or dropped since, another entry has its name
 
-# snapshots 36 and 37 are taken back one after the other, the text of a star with two replaced columns turns each time
+# snapshots 36 and 37 are taken back one after the other, in one transaction and each in its own
 statement ok
-CREATE MACRO lake.starred() AS TABLE SELECT * REPLACE (i + 1 AS i, j + 1 AS j) FROM (SELECT 1 AS i, 2 AS j)
+CREATE MACRO lake.starred() AS TABLE SELECT * EXCLUDE (m, n) REPLACE (i + 1 AS i, j + 1 AS j)
+    FROM (SELECT 1 AS i, 2 AS j, 3 AS m, 4 AS n)
 
 statement ok
 CREATE OR REPLACE MACRO lake.starred() AS TABLE SELECT 1 AS i
+
+statement ok
+BEGIN
 
 foreach snapshot 37 36
 
@@ -267,6 +271,41 @@ CALL ducklake_revert('lake', {snapshot})
 main	starred	0	0	0
 
 endloop
+
+statement ok
+ROLLBACK
+
+foreach snapshot 37 36
+
+query TTIII
+CALL ducklake_revert('lake', {snapshot})
+----
+main	starred	0	0	0
+
+endloop
+
+# snapshot 40 creates it again, one that the transaction of the call typed anew alike is that one
+statement ok
+CREATE MACRO lake.starred() AS TABLE SELECT * EXCLUDE (m, n) REPLACE (i + 1 AS i, j + 1 AS j)
+    FROM (SELECT 1 AS i, 2 AS j, 3 AS m, 4 AS n)
+
+statement ok
+BEGIN
+
+statement ok
+DROP MACRO TABLE lake.starred
+
+statement ok
+CREATE MACRO lake.starred() AS TABLE SELECT * EXCLUDE (m, n) REPLACE (i + 1 AS i, j + 1 AS j)
+    FROM (SELECT 1 AS i, 2 AS j, 3 AS m, 4 AS n)
+
+query TTIII
+CALL ducklake_revert('lake', 40)
+----
+main	starred	0	0	0
+
+statement ok
+COMMIT
 
 statement ok
 DETACH lake

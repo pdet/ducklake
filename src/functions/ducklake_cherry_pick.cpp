@@ -1119,14 +1119,15 @@ static bool IsSameMacro(ClientContext &context, const CatalogEntry &entry, optio
 	auto stored = [](const MacroCatalogEntry &source) {
 		return DuckLakeMetadataManager::WriteNewMacros({DuckLakeTransactionState::GetMacroInfo(source)}, true);
 	};
-	auto stored_again = [&](const MacroCatalogEntry &source) {
+	auto stored_again = [&](const MacroCatalogEntry &source, bool typed = false) {
 		auto info = DuckLakeTransactionState::GetMacroInfo(source);
-		// a call stores a copy, which turns the REPLACE list of a star around
-		auto read = CreateMacroInfoFromDucklake(context, info, macro->schema.name)->Copy();
+		unique_ptr<CreateInfo> read = CreateMacroInfoFromDucklake(context, info, macro->schema.name);
+		// a call stores the copy of a copy, a typed statement none, a copy can turn the list of a star around
+		read = typed ? std::move(read) : read->Copy()->Copy();
 		return stored(*MacroCatalogEntry::Create(macro->catalog, macro->schema, read->Cast<CreateMacroInfo>()));
 	};
 	return stored(*other) == stored(*macro) || stored(*other) == stored_again(*macro) ||
-	       stored_again(*other) == stored(*macro);
+	       stored_again(*other) == stored(*macro) || stored(*other) == stored_again(*macro, true);
 }
 
 //! Drops an entry of the state the call begins with, fails unless the attached branch holds it as it was there
@@ -1186,7 +1187,7 @@ static void PlanEntryCreates(Binder &binder, DuckLakePickedCommit &commit, const
 		}
 		auto type = LogicalOperatorType::LOGICAL_CREATE_MACRO;
 		auto view = dynamic_cast<DuckLakeViewEntry *>(&before);
-		auto info = view ? view->CopyUnbound()->GetInfo() : before.GetInfo();
+		auto info = view ? view->CopyUnbound()->GetInfo() : before.GetInfo()->Copy();
 		if (!commit.revert && before.type != CatalogType::SCHEMA_ENTRY && !entries.GetEntryById(entry.first)) {
 			commit.new_entries.push_back(info->Copy());
 		}

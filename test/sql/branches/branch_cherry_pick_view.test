@@ -109,7 +109,7 @@ COMMIT
 statement ok
 COMMENT ON VIEW dev.u IS 'reads o'
 
-# 10 creates a table, 11 a macro and a view that reads the table, 12 drops a view
+# 10 creates a table, 11 a macro and two views, one of them reads the table, 12 drops a view
 statement ok
 CREATE TABLE dev.n (i INTEGER)
 
@@ -118,6 +118,9 @@ BEGIN
 
 statement ok
 CREATE MACRO dev.m() AS 1
+
+statement ok
+CREATE VIEW dev.k AS SELECT 1 AS i
 
 statement ok
 CREATE VIEW dev.y AS SELECT i FROM dev.n
@@ -189,6 +192,7 @@ query T rowsort
 SELECT view_name FROM duckdb_views() WHERE database_name IN ('dev', '{name}') AND NOT internal
 GROUP BY view_name, comment, sql, list_sort(map_entries(tags)) HAVING count(*) = 1
 ----
+k
 u
 y
 
