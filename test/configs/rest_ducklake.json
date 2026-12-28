@@ -895,6 +895,7 @@
         "test/sql/tags/postgres_tags_read_committed.test",
         "test/sql/stats/table_stats_statements_postgres.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
+        "test/sql/table_changes/postgres_table_changes_read_committed.test",
         "test/sql/table_changes/postgres_table_deletions_during_deletion_flush_read_committed.test",
         "test/sql/table_changes/postgres_table_deletions_read_committed.test",
         "test/sql/compaction/postgres_compaction_beside_alter_read_committed.test",

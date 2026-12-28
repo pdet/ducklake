@@ -37,7 +37,7 @@ include test/template/branch_cherry_pick_held_read.test_template
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_cherry_pick_held_rc CASCADE')
 
-# main is attached at READ COMMITTED too, where a listing of a commit is several statements and a pick is refused
+# main is attached at READ COMMITTED too, where the read of a commit is several statements and a pick is refused
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_read_committed_files',
     METADATA_SCHEMA 'branch_cherry_pick_held_rc', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
