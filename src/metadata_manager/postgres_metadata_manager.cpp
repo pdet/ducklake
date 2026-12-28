@@ -577,6 +577,28 @@ static string PostgresQuery(const string &remote_query) {
 	                          SQLString(remote_query));
 }
 
+bool PostgresMetadataManager::ServerHasRows(const string &remote_query) {
+	// the connections of a process share the cache of the scanner, which lists what another one creates or rolled back
+	auto query = PostgresQuery(remote_query);
+	auto result = Query(query);
+	result->ThrowIfError("Failed to probe DuckLake metadata: ");
+	return result->RowCount() > 0;
+}
+
+bool PostgresMetadataManager::MetadataExists() {
+	auto schema = SQLString::ToString(transaction.GetCatalog().MetadataSchemaName().GetIdentifierName());
+	return ServerHasRows(StringUtil::Format("SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n "
+	                                        "ON n.oid = c.relnamespace WHERE n.nspname = %s AND c.relname = "
+	                                        "'ducklake_metadata'",
+	                                        schema));
+}
+
+bool PostgresMetadataManager::MetadataSchemaExists() {
+	// CREATE SCHEMA IF NOT EXISTS asks for the right to create a schema also where it exists
+	auto schema = SQLString::ToString(transaction.GetCatalog().MetadataSchemaName().GetIdentifierName());
+	return ServerHasRows(StringUtil::Format("SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = %s", schema));
+}
+
 bool PostgresMetadataManager::ProbeMetadataColumns() {
 	// the scanner lists the tables it cached, so the server is asked for the ones a commit created since
 	auto schema = SQLString::ToString(transaction.GetCatalog().MetadataSchemaName().GetIdentifierName());

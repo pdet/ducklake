@@ -36,6 +36,8 @@ private:
 	bool IsMetadataDatabase(DuckLakeTransaction &transaction, AttachedDatabase &database);
 	void RestartMetadataTransaction(DuckLakeTransaction &transaction);
 	bool DuckLakeIsInitialized(DuckLakeTransaction &transaction);
+	//! Reads the metadata of an existing DuckLake
+	DuckLakeMetadata LoadMetadata(DuckLakeMetadataManager &metadata_manager);
 	void InitializeDataPath();
 	//! Throws unless the attach may create or migrate the DuckLake, which an attach at a branch never does
 	void VerifyCanChangeLayout() const;
@@ -51,6 +53,8 @@ private:
 	bool migrating = false;
 	//! Whether creation or migration requires clearing the metadata cache.
 	bool metadata_cache_stale = false;
+	//! Whether the metadata database was attached before this attach
+	bool metadata_attached_before = false;
 };
 
 } // namespace duckdb

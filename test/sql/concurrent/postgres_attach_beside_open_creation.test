@@ -1,0 +1,103 @@
+# name: test/sql/concurrent/postgres_attach_beside_open_creation.test
+# description: an attach waits for the transaction of another connection that creates the same Postgres catalog
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+include test/template/postgres_wait_for.test_template
+
+foreach attached_by ducklake client
+
+foreach ending commit rollback
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE created')
+
+onlyif attached_by=client
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS new_meta
+
+concurrentloop threadid 0 2
+
+onlyif threadid=1
+statement ok
+FROM postgres_query('meta', 'SELECT wait_for(''created WHERE is_called'')', use_transaction = false)
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_{threadid} (DATA_PATH '{DATA_PATH}/attach_beside_open_creation',
+    METADATA_SCHEMA 'attach_beside_open_creation', METADATA_CATALOG 'new_meta')
+
+onlyif threadid=0
+statement ok
+FROM postgres_query('meta', 'SELECT nextval(''created'')', use_transaction = false)
+
+onlyif threadid=0
+statement ok
+FROM postgres_query('meta', 'SELECT wait_for(''pg_locks WHERE NOT granted AND pid IN (
+    SELECT pid FROM pg_locks WHERE relation = ''''pg_namespace''''::regclass)'')', use_transaction = false)
+
+# the transaction goes on beside the attach that waits
+onlyif threadid=0
+statement ok
+CREATE TABLE dl_0.t AS SELECT 42 AS i
+
+onlyif threadid=0
+statement ok
+{ending}
+
+endloop
+
+onlyif ending=commit
+query I
+FROM dl_0.t UNION ALL FROM dl_1.t
+----
+42
+42
+
+onlyif ending=commit
+statement ok
+DETACH dl_0
+
+# the attach that waited has created the catalog
+onlyif ending=rollback
+statement ok
+CREATE TABLE dl_1.t AS SELECT 43 AS i
+
+onlyif ending=rollback
+query I
+FROM dl_1.t
+----
+43
+
+statement ok
+DETACH dl_1
+
+statement ok
+CALL postgres_execute('meta', 'DROP SCHEMA attach_beside_open_creation CASCADE')
+
+statement ok
+CALL postgres_execute('meta', 'DROP SEQUENCE created')
+
+endloop
+
+endloop
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION wait_for(VARCHAR)')

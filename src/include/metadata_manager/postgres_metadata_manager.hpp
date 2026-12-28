@@ -62,6 +62,8 @@ public:
 	unique_ptr<QueryResult> ExecuteDropInTransaction(string &query) override;
 	unique_ptr<QueryResult> AttachMetadata(const string &attach_query) override;
 
+	bool MetadataExists() override;
+	bool MetadataSchemaExists() override;
 	void ClearCache() override;
 	//! postgres_scanner looks up a table it has not cached
 	bool NewTablesRequireCacheClear() const override {
@@ -84,6 +86,10 @@ protected:
 	bool MaterializeStatsCTEs() const override;
 	string CastValueToTarget(const Value &value, const LogicalType &type) override;
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
+
+private:
+	//! Whether a query that the server runs returns a row
+	bool ServerHasRows(const string &remote_query);
 };
 
 } // namespace duckdb

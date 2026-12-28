@@ -394,6 +394,11 @@ public:
 
 	virtual string MetadataExistsQuery() const;
 
+	//! Whether the schema of the metadata exists already, a manager that does not know it answers false
+	virtual bool MetadataSchemaExists() {
+		return false;
+	}
+
 	//! Initialize a new DuckLake
 	virtual void InitializeDuckLake(bool has_explicit_schema, DuckLakeEncryption encryption);
 	//! Get the statements that create and seed all metadata tables

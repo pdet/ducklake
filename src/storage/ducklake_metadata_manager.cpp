@@ -346,7 +346,7 @@ bool DuckLakeMetadataManager::MetadataExists() {
 
 void DuckLakeMetadataManager::InitializeDuckLake(bool has_explicit_schema, DuckLakeEncryption encryption) {
 	string initialize_query;
-	if (has_explicit_schema) {
+	if (has_explicit_schema && !MetadataSchemaExists()) {
 		// if the schema is user provided create it
 		initialize_query += "CREATE SCHEMA IF NOT EXISTS {METADATA_CATALOG};\n";
 	}
@@ -385,7 +385,7 @@ INSERT INTO {METADATA_CATALOG}.ducklake_schema (schema_id, schema_uuid, begin_sn
 INSERT INTO {METADATA_CATALOG}.ducklake_schema (schema_id, schema_uuid, begin_snapshot, end_snapshot, schema_name, path, path_is_relative) VALUES (0, '%s'::UUID, 0, NULL, 'main', 'main/', true);
 	)",
 	                                       initial_schema_uuid);
-	auto result = Execute(initialize_query);
+	auto result = Execute(DuckLakeSnapshot(), initialize_query);
 	result->ThrowIfError("Failed to initialize DuckLake: ");
 }
 
