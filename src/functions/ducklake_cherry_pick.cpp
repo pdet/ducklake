@@ -933,6 +933,16 @@ static bool OrderRenames(vector<pair<QualifiedName, QualifiedName>> &renames) {
 	return true;
 }
 
+//! The type of each column and field by its name, a version that DuckDB 1.3 wrote can hold one under each name it had
+static map<FieldIndex, map<string, string>> GetFieldNames(const vector<unique_ptr<DuckLakeFieldId>> &fields) {
+	map<FieldIndex, map<string, string>> names;
+	for (auto &field : fields) {
+		names.merge(GetFieldNames(field->Children()));
+		names[field->GetFieldIndex()][field->Name().GetIdentifierName()] = field->Type().ToString();
+	}
+	return names;
+}
+
 //! The ALTERs from one state of a table to another, its name aside, or none and the refusal of what they do not cover
 static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commit, const DuckLakeTableEntry &from,
                                                const DuckLakeTableEntry &to, string &refusal) {
@@ -970,33 +980,26 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 	vector<pair<QualifiedName, QualifiedName>> renames;
 	vector<pair<QualifiedName, QualifiedName>> field_renames;
 	// names, types and defaults are compared as they are written, equal ones can differ in the case of a name
-	for (auto &new_column : to.GetColumns().Logical()) {
-		auto &column = from.GetColumnByFieldId(to.GetFieldId(new_column.Physical()).GetFieldIndex());
-		auto &new_name = new_column.Name();
-		if (column.Type().ToString() != new_column.Type().ToString()) {
-			// the column on both sides and every field below it, an inner one is renamed first, under the names of now
-			vector<const_reference<DuckLakeFieldId>> fields {to.GetFieldId(new_column.Physical()),
-			                                                 from.GetFieldId(column.Physical())};
-			for (idx_t i = 0; i < fields.size(); i++) {
-				auto &new_field = fields[i].get();
-				for (auto &child : new_field.Children()) {
-					fields.push_back(*child);
-				}
-				auto &field = *from.GetFieldId(new_field.GetFieldIndex());
-				if (&new_field != &field && &new_field != to.GetFieldId(new_field.GetFieldIndex()).get()) {
-					// an older version that DuckDB 1.3 wrote can hold a field under each name it had
-					return refuse(StringUtil::Format("changed the type or a field name of column %s", column.Name()),
-					              "", ", ALTER TABLE .. RENAME COLUMN does for a field");
-				}
-				if (!field.HasChildren() && field.Type().ToString() != new_field.Type().ToString()) {
-					return refuse("changed the type of " + FieldText(field), "");
-				}
-				if (i > 0 && field.Name().GetIdentifierName() != new_field.Name().GetIdentifierName()) {
-					auto name = QualifiedName::FromPath(field.Path());
-					field_renames.emplace(field_renames.begin(), name, name.WithName(new_field.Name()));
-				}
-			}
+	auto from_names = GetFieldNames(from.GetFieldData().GetFieldIds());
+	// a field has a higher id than the one that holds it, an inner one is renamed first, under the names of now
+	for (auto &new_names : GetFieldNames(to.GetFieldData().GetFieldIds())) {
+		auto &names = from_names[new_names.first];
+		auto &field = *from.GetFieldId(new_names.first);
+		if (names != new_names.second && names.size() + new_names.second.size() > 2) {
+			return refuse("altered " + FieldText(field), "", ", ALTER TABLE .. RENAME COLUMN does for its name");
 		}
+		if (!field.HasChildren() && names.begin()->second != new_names.second.begin()->second) {
+			return refuse("changed the type of " + FieldText(field), "");
+		}
+		if (names.begin()->first != new_names.second.begin()->first && &field != &field.TopLevelField()) {
+			auto name = QualifiedName::FromPath(field.Path());
+			field_renames.emplace(field_renames.begin(), name, name.WithName(to.GetFieldId(new_names.first)->Name()));
+		}
+	}
+	for (auto &new_column : to.GetColumns().Logical()) {
+		auto &names = from_names[to.GetFieldId(new_column.Physical()).GetFieldIndex()];
+		auto &new_name = new_column.Name();
+		auto &column = from.GetColumn(names.size() > 1 ? new_name : Identifier(names.begin()->first));
 		if (column.Name().GetIdentifierName() != new_name.GetIdentifierName()) {
 			renames.emplace_back(column.Name(), new_name);
 		}
