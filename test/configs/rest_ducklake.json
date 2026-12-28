@@ -102,6 +102,7 @@
         "test/sql/issues/issue_2025_expire_beside_prepared_insert.test",
         "test/sql/remove_orphans/concurrent_insert_orphan_cleanup.test",
         "test/sql/remove_orphans/mixed_paths.test",
+        "test/sql/remove_orphans/double_slash_path.test",
         "test/sql/remove_orphans/non_canonical_data_path.test",
         "test/sql/remove_orphans/orphan_cleanup_during_delete.test",
         "test/sql/remove_orphans/orphan_cleanup_during_flush.test",

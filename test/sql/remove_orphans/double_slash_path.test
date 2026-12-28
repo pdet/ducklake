@@ -1,0 +1,88 @@
+# name: test/sql/remove_orphans/double_slash_path.test
+# description: the cleanups keep a file that a table names by a path with a double slash
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files/',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE ducklake.dropped (i INTEGER)
+
+# some object stores read both paths as one file, others keep two files
+foreach slash / //
+
+statement ok
+COPY (SELECT 2 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files{slash}added.parquet'
+
+endloop
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files//added.parquet')
+
+statement ok
+COPY (SELECT 3 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/orphan.parquet'
+
+query T
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('ducklake', cleanup_all => true)
+----
+orphan.parquet
+
+query I
+SELECT i FROM ducklake.t ORDER BY i
+----
+1
+2
+
+# the other path of the file belongs to a table that is dropped
+statement ok
+CALL ducklake_add_data_files('ducklake', 'dropped', '{DATA_PATH}/{BASE_TEST_NAME}_files/added.parquet')
+
+statement ok
+DROP TABLE ducklake.dropped
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now())
+
+query T
+SELECT parse_filename(path) FROM __ducklake_metadata_ducklake.ducklake_files_scheduled_for_deletion
+----
+added.parquet
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('ducklake', cleanup_all => true)
+----
+0
+
+query I
+SELECT i FROM ducklake.t ORDER BY i
+----
+1
+2
+
+# the data path may have the double slash, with files stored relative to it
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_metadata
+SET value = regexp_replace(value, '(://[^/]+)/', '\1//') WHERE key = 'data_path'
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', cleanup_all => true)
+----
+0

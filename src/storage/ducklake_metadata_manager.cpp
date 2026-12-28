@@ -10499,7 +10499,8 @@ string DuckLakeMetadataManager::CanonicalFilePath(const string &path,
 	auto path_start = parsed.GetScheme().size();
 	auto query_start = normalized.find('?', path_start);
 	auto path_end = query_start == string::npos ? normalized.size() : query_start;
-	return normalized.substr(path_start, path_end - path_start);
+	// some object stores read repeated slashes as one
+	return Path::Normalize(normalized.substr(0, path_end)).substr(path_start);
 }
 
 unordered_set<string> DuckLakeMetadataManager::GetKnownFiles(CleanupType type, const string &older_than,
