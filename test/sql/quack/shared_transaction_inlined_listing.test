@@ -1,0 +1,117 @@
+# name: test/sql/quack/shared_transaction_inlined_listing.test
+# description: On Quack a joined connection reads the inlined rows that another client flushed since the snapshot
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.first (i INTEGER)
+
+statement ok
+INSERT INTO lake.first VALUES (0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3)
+
+statement ok
+CREATE SEQUENCE steps
+
+statement ok
+CREATE MACRO wait_for_step(first, last) AS (
+	WITH RECURSIVE gate(step, i, z) AS (
+		SELECT first, 0, sleep_ms(0)
+		UNION ALL
+		SELECT currval('steps'), i + 1, sleep_ms(10) FROM gate WHERE step < last AND i < 2000
+	)
+	SELECT max(step) FROM gate
+)
+
+statement ok
+SELECT nextval('steps')
+
+statement ok
+BEGIN
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 3
+
+skipif threadid=2
+statement ok
+JOIN TRANSACTION '{txid}'
+
+# the statement that reads the snapshot of the transaction runs until the joined connection has read
+onlyif threadid=0
+query II
+SELECT i, wait_for_step(nextval('steps'), 4) FROM lake.first
+----
+0	4
+
+onlyif threadid=2
+query I
+SELECT wait_for_step(currval('steps'), 2)
+----
+2
+
+onlyif threadid=2
+statement ok
+ALTER TABLE lake.t ADD COLUMN c INTEGER
+
+onlyif threadid=2
+statement ok
+INSERT INTO lake.t VALUES (4, 4)
+
+onlyif threadid=2
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+onlyif threadid=2
+statement ok
+SELECT nextval('steps')
+
+onlyif threadid=1
+query I
+SELECT wait_for_step(currval('steps'), 3)
+----
+3
+
+onlyif threadid=1
+query I
+SELECT i FROM lake.t ORDER BY i
+----
+1
+2
+3
+
+onlyif threadid=1
+statement ok
+SELECT nextval('steps')
+
+skipif threadid=2
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+statement ok
+COMMIT

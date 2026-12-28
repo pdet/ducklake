@@ -3374,6 +3374,11 @@ Identifier DuckLakeTransaction::GetDefaultSchemaName() {
 }
 
 bool DuckLakeTransaction::SnapshotReadByQuery() {
+	auto client = starting_context.lock();
+	if (client && client->transaction.IsInSharedTransaction()) {
+		// a connection that joined runs a query of its own
+		return false;
+	}
 	lock_guard<mutex> guard(snapshot_lock);
 	return snapshot && snapshot_query != MAXIMUM_QUERY_ID && snapshot_query == GetActiveQuery();
 }
