@@ -1078,12 +1078,19 @@ void DuckLakeTransaction::BeginMetadataTransaction() {
 
 ErrorData DuckLakeTransaction::VerifyMetadataDatabase() {
 	auto &metadata_context = *connection->context;
-	if (metadata_manager->CommitsEachStatement() || !metadata_context.transaction.HasActiveTransaction()) {
+	if (!metadata_context.transaction.HasActiveTransaction()) {
 		return ErrorData();
 	}
 	auto &meta_transaction = MetaTransaction::Get(metadata_context);
 	auto used_database = meta_transaction.GetReferencedDatabase(ducklake_catalog.MetadataDatabaseName());
-	if (!used_database || used_database->GetCatalog().IsDuckCatalog()) {
+	if (!used_database) {
+		auto error = ducklake_catalog.VerifyMetadataDatabase();
+		if (error.HasError()) {
+			metadata_database_replaced = true;
+		}
+		return error;
+	}
+	if (metadata_manager->CommitsEachStatement() || used_database->GetCatalog().IsDuckCatalog()) {
 		return ErrorData();
 	}
 	// the scan of a SQLite or Postgres table looks its database up by name and begins a transaction in it
@@ -3366,6 +3373,10 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
 		if (!head_connection) {
 			head_connection = NewMetadataConnection();
 		}
+	}
+	auto error = ducklake_catalog.VerifyMetadataDatabase();
+	if (error.HasError()) {
+		return make_uniq<QueryResult>(std::move(error));
 	}
 	auto start = std::chrono::steady_clock::now();
 	auto result = head_connection->Query(query);

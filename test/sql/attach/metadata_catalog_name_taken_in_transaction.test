@@ -1,0 +1,134 @@
+# name: test/sql/attach/metadata_catalog_name_taken_in_transaction.test
+# description: an open transaction does not go on in another DuckLake that has taken the name of its metadata catalog
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+foreach lake first second
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{lake}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{lake}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT '{lake}' AS lake
+
+statement ok
+DETACH dl
+
+endloop
+
+foreach end undone detached replaced
+
+onlyif end=undone
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_first.db' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+# this commit is tried again behind the insert
+statement ok writer
+BEGIN
+
+statement ok writer
+CREATE TABLE dl.fresh AS SELECT 42 AS i
+
+statement ok other
+INSERT INTO dl.t VALUES ('{end}')
+
+statement ok cleaner
+BEGIN
+
+query I cleaner
+SELECT count(*) > 1 FROM dl.t
+----
+true
+
+# a transaction that has not read its DuckLake yet
+statement ok reader
+BEGIN
+
+statement ok reader
+CALL ducklake_set_commit_message('dl', 'reader', 'nothing')
+
+onlyif end=undone
+statement ok
+ROLLBACK
+
+onlyif end=detached
+statement ok
+DETACH dl
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_second.db' AS dl
+
+statement error writer
+COMMIT
+----
+DuckLake "dl" was detached during the transaction
+
+statement error cleaner
+CALL ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+DuckLake "dl" was detached during the transaction
+
+statement ok cleaner
+ROLLBACK
+
+statement error reader
+FROM dl.t
+----
+DuckLake "dl" was detached during the transaction
+
+statement ok reader
+ROLLBACK
+
+query I
+FROM dl.t
+----
+second
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl'
+----
+t
+
+statement ok
+DETACH dl
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_first.db' AS dl
+
+query I
+FROM dl.t ORDER BY lake
+----
+detached
+first
+replaced
+undone
+
+# a transaction goes on in the same DuckLake that was attached again
+statement ok writer
+BEGIN
+
+statement ok writer
+CREATE TABLE dl.fresh AS SELECT 42 AS i
+
+statement ok other
+INSERT INTO dl.t VALUES ('attached again')
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_first.db' AS dl
+
+statement ok writer
+COMMIT
+
+query I
+FROM dl.fresh
+----
+42
