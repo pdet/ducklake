@@ -507,7 +507,7 @@ structure ColumnStats {
     /// The number of `NULL` values.
     null_count: UInt64
 
-    /// The number of values.
+    /// The number of values, including `NULL` values.
     value_count: UInt64
 
     /// The size of the column.
@@ -766,6 +766,8 @@ structure DataFile {
     mapping_id: UInt64
 
     /// The statistics of the columns of the file.
+    /// A nested column has an entry for each of its leaf fields. The statistics of a column without an entry are
+    /// unknown.
     @cppMap(keyField: "column_id", value: ColumnStats)
     column_stats: ColumnStatsEntryList = []
 

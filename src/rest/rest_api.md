@@ -735,7 +735,7 @@ Request:
 | `table_id` | `int64` | The table. |
 | `rows` | Arrow table | Sent as the Arrow IPC stream of the part `rows.<n>`, see [Arrow](#arrow). The rows to insert: a table with the columns of the table. `<n>` is the position of the request in `requests`. |
 | `row_ids` | list of `int64` (default `[]`) | The row ids of the rows (for updates that keep the row ids of the updated rows). |
-| `column_stats` | list of [`ColumnStats`](#columnstats) (default `[]`) | Each entry has an additional field `column_id`. The statistics of the rows per column. |
+| `column_stats` | list of [`ColumnStats`](#columnstats) (default `[]`) | Each entry has an additional field `column_id`. The statistics of the rows per column. A nested column has an entry for each of its leaf fields. If an entry is missing, the server computes the statistics from the rows. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
 
@@ -982,7 +982,7 @@ The statistics of a column of a file or of inserted rows.
 | `min_value` | `string` (optional) | The minimum value. |
 | `max_value` | `string` (optional) | The maximum value. |
 | `null_count` | `uint64` (optional) | The number of `NULL` values. |
-| `value_count` | `uint64` (optional) | The number of values. |
+| `value_count` | `uint64` (optional) | The number of values, including `NULL` values. |
 | `column_size_bytes` | `uint64` (default `0`) | The size of the column. |
 | `contains_nan` | `bool` (optional) | Whether the column contains `NaN` values. |
 | `any_valid` | `bool` (default `true`) | Whether the column contains any value that is not `NULL`. |
@@ -1071,7 +1071,7 @@ read it.
 | `partition_id` | `uint64` (optional) | The partitioning the file was written for. Partitionings set in the transaction are referred to by the `partition_id` of their request. |
 | `encryption_key` | `base64` (default `""`) | The key the file is encrypted with, if any. |
 | `mapping_id` | `uint64` (optional) | The name map of the file. Name maps created in the transaction are referred to by the `mapping_id` of their request. |
-| `column_stats` | list of [`ColumnStats`](#columnstats) (default `[]`) | Each entry has an additional field `column_id`. The statistics of the columns of the file. |
+| `column_stats` | list of [`ColumnStats`](#columnstats) (default `[]`) | Each entry has an additional field `column_id`. The statistics of the columns of the file. A nested column has an entry for each of its leaf fields. The statistics of a column without an entry are unknown. |
 | `partition_values` | list of [`FilePartitionValue`](#filepartitionvalue) (default `[]`) | The values of the partition keys. |
 | `delete_files` | list of [`DeleteFile`](#deletefile) (default `[]`) | Delete files for the rows of the file. |
 
