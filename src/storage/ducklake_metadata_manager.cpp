@@ -2033,7 +2033,7 @@ static string MainDeleteFilesSelect() {
 	return R"(
 SELECT file.delete_file_id, file.table_id, file.data_file_id, event.snapshot_id, NULL, NULL, NULL, NULL,
        file.path, file.partial_max, file.path_is_relative, file.format, file.file_size_bytes, file.footer_size,
-       file.encryption_key, data.path, data.path_is_relative, NULL
+       file.encryption_key, data.path, data.path_is_relative, data.table_id, NULL
 FROM {METADATA_CATALOG}.ducklake_delete_file file
 JOIN {METADATA_CATALOG}.ducklake_delete_file_visibility event
   ON event.delete_file_id = file.delete_file_id AND event.is_delete = FALSE
