@@ -125,7 +125,7 @@ DETACH migrated
 statement ok
 DETACH lake
 
-# a refused attach that looks for a migration, a transaction from before the changes reads on behind it
+# refused attaches that look for a migration, a transaction from before the changes reads on behind them
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
 
@@ -157,6 +157,12 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/open_cha
     METADATA_SCHEMA 'open_changes', METADATA_CATALOG 'shared_metadata', AUTOMATIC_MIGRATION TRUE)
 ----
 does not match existing data path
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (ENCRYPTED TRUE, METADATA_SCHEMA 'open_changes',
+    METADATA_CATALOG 'shared_metadata', AUTOMATIC_MIGRATION TRUE)
+----
+the database is not encrypted
 
 query I older
 SELECT i FROM shared_metadata.open_changes_client.other

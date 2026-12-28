@@ -36,3 +36,22 @@ ATTACH 'ducklake:{TEST_DIR}/some.db' AS other_ducklake (DATA_PATH '{TEST_DIR}/ot
 statement error
 FROM other_ducklake.t;
 ----
+
+# a data path that is stored without its trailing separator is still the one of the catalog
+statement ok
+DETACH other_ducklake
+
+statement ok
+ATTACH '{TEST_DIR}/some.db' AS meta
+
+statement ok
+CREATE OR REPLACE TABLE meta.ducklake_metadata AS
+SELECT * REPLACE (rtrim(value, '/') AS value) FROM meta.ducklake_metadata ORDER BY key
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/some.db' AS a_ducklake (METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT count(*) FROM a_ducklake.t
+----
+10
