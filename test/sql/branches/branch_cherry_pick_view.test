@@ -109,12 +109,21 @@ COMMIT
 statement ok
 COMMENT ON VIEW dev.u IS 'reads o'
 
-# 10 creates a table and 11 a view that reads it, 12 drops a view
+# 10 creates a table, 11 a macro and a view that reads the table, 12 drops a view
 statement ok
 CREATE TABLE dev.n (i INTEGER)
 
 statement ok
+BEGIN
+
+statement ok
+CREATE MACRO dev.m() AS 1
+
+statement ok
 CREATE VIEW dev.y AS SELECT i FROM dev.n
+
+statement ok
+COMMIT
 
 statement ok
 DROP VIEW dev.u

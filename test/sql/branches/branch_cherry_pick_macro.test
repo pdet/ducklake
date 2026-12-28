@@ -149,6 +149,11 @@ CALL ducklake_cherry_pick('lake', 'dev', 5)
 ----
 of branch "dev": it dropped schema "s", which holds table "own" on the attached branch
 
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6)
+----
+of branch "dev": its range to snapshot 6 dropped schema "s", which holds table "own" on the attached branch
+
 statement ok
 DROP TABLE lake.s.own
 
