@@ -1,0 +1,103 @@
+# name: test/sql/metadata/postgres_attach_beside_open_changes.test
+# description: an attach does not hide what open transactions have changed in the Postgres database that it shares
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
+
+statement ok
+CALL postgres_execute('shared_metadata',
+    'DROP SCHEMA IF EXISTS open_changes, open_changes_old, open_changes_client CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/open_changes', METADATA_SCHEMA 'open_changes')
+
+statement ok
+DETACH lake
+
+# a migration to 2.0 refuses a lake with inlined rows
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/open_changes_old',
+    METADATA_SCHEMA 'open_changes_old', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+DETACH lake
+
+# a schema that the client created itself
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA shared_metadata.open_changes_client
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'open_changes', METADATA_CATALOG 'shared_metadata')
+
+statement ok
+CREATE TABLE shared_metadata.open_changes_client.t AS SELECT 2 AS i
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM shared_metadata.open_changes_client.t
+----
+2
+
+statement ok
+DETACH lake
+
+# a migration of another connection, the detach has taken the metadata catalog along
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
+
+statement ok migrating
+BEGIN
+
+statement ok migrating
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS migrated (METADATA_SCHEMA 'open_changes_old',
+    METADATA_CATALOG 'shared_metadata', AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'open_changes', METADATA_CATALOG 'shared_metadata')
+
+query I migrating
+SELECT i FROM migrated.t
+----
+1
+
+statement ok migrating
+COMMIT
+
+query I migrating
+SELECT i FROM migrated.t
+----
+1
+
+statement ok
+DETACH migrated
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
+
+statement ok
+CALL postgres_execute('shared_metadata',
+    'DROP SCHEMA open_changes, open_changes_old, open_changes_client CASCADE')
