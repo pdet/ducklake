@@ -1021,6 +1021,10 @@ static bool OrderRenames(vector<pair<QualifiedName, QualifiedName>> &renames) {
 
 //! Whether a field below this one has another name in the other state, ALTER COLUMN TYPE matches fields by name
 static bool RenamesField(const DuckLakeFieldId &field, const DuckLakeTableEntry &other) {
+	// a version that DuckDB 1.3 wrote can hold a field under each name it had
+	if (field.Children().size() != other.GetFieldId(field.GetFieldIndex())->Children().size()) {
+		return true;
+	}
 	return std::any_of(field.Children().begin(), field.Children().end(), [&](const auto &child) {
 		auto &name = other.GetFieldId(child->GetFieldIndex())->Name();
 		return child->Name().GetIdentifierName() != name.GetIdentifierName() || RenamesField(*child, other);
@@ -1147,6 +1151,20 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 	if (!Value::NotDistinctFrom(from.comment, to.comment)) {
 		alters.push_back(
 		    make_uniq<SetCommentInfo>(CatalogType::TABLE_ENTRY, entry.qualified_name, to.comment, entry.if_not_found));
+	}
+	// a version that DuckDB 1.3 or 1.4 wrote can hold a column under each name it had
+	auto count_names = [](const DuckLakeTableEntry &table, const DuckLakeTableEntry &other) {
+		idx_t count = 0;
+		for (auto &field : table.GetFieldData().GetFieldIds()) {
+			count += other.GetFieldId(field->GetFieldIndex()) ? 1 : 0;
+		}
+		return count;
+	};
+	auto from_count = count_names(from, to);
+	auto to_count = count_names(to, from);
+	// a pick takes the first rename of a column, which adds a name to the version behind it
+	if (from_count > to_count || (commit.revert && from_count < to_count)) {
+		return refuse("altered a column with several names", ", ALTER TABLE does");
 	}
 	return alters;
 }
