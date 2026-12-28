@@ -645,6 +645,7 @@ bool RESTMetadataManager::InlinedRowsFlushedAfterSnapshot(TableIndex table_id, D
 	RESTSelectRequest request;
 	request.snapshot = snapshot;
 	request.table_id = table_id.index;
+	request.columns = RESTOptional<vector<RESTColumnIdentifier>>(vector<RESTColumnIdentifier>());
 	auto inlined_data = GetClient().Select(request).inlined_data;
 	if (inlined_data) {
 		for (auto &row : inlined_data->rows.rows->Rows()) {
