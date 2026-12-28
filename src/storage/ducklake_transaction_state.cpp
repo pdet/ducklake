@@ -1255,6 +1255,19 @@ DuckLakeTransactionState::ReadMergedDeleteFiles(const DuckLakeBranchMerge &merge
 	return files;
 }
 
+void DuckLakeTransactionState::CheckMergedDeleteFileTables(const DuckLakeBranchMerge &merge,
+                                                           const vector<DuckLakeMergedDeleteFile> &files) {
+	for (const auto &file : files) {
+		if (file.table_id.index == file.data_file_table_id.index) {
+			continue;
+		}
+		throw InvalidInputException("Cannot %s branch \"%s\", its delete file %s is registered for table %d "
+		                            "and its data file for table %d",
+		                            merge.Verb(), merge.branch.name, file.path, file.table_id.index,
+		                            file.data_file_table_id.index);
+	}
+}
+
 void DuckLakeTransactionState::GetWrittenFiles(vector<string> &result, bool include_added_files) const {
 	local_changes.GetWrittenFiles(result, include_added_files);
 	lock_guard<mutex> guard(merged_files_lock);
@@ -1510,7 +1523,7 @@ string DuckLakeTransactionState::MergedDataFilesSql(const DuckLakeBranchMerge &m
 
 string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge &merge,
                                                       const DuckLakeCommitContext &context,
-                                                      DuckLakeCommitState &commit_state) const {
+                                                      DuckLakeCommitState &commit_state) {
 	if (merge.rebase && merge.snapshot_offset == 0) {
 		// a rebase that moves no snapshot writes no file again and leaves the delete files of main alone
 		return {};
@@ -1520,6 +1533,12 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 	auto files = merge.snapshot_offset > 0 ? merge.delete_files
 	                                       : ReadMergedDeleteFiles(merge, context.inlined_file_deletion_table_exists,
 	                                                               context.conflict_query_executor);
+	if (merge.snapshot_offset == 0) {
+		// the text of the refusal holds a path
+		merge_refused = true;
+		CheckMergedDeleteFileTables(merge, files);
+		merge_refused = false;
+	}
 	// the path of a delete file is stored against its table, a scheduled deletion against the data path
 	set<TableIndex> tables;
 	for (const auto &file : files) {
@@ -3864,6 +3883,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	if (!left_out.empty()) {
 		LeaveOutFiles(merge.delete_files, left_out);
 	}
+	CheckMergedDeleteFileTables(merge, merge.delete_files);
 	// the delete file the branch holds on a data file, none where it holds more than one
 	map<DataFileIndex, optional_idx> own_delete_files;
 	for (idx_t i = 0; i < merge.delete_files.size(); i++) {
