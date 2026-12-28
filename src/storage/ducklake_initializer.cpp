@@ -132,11 +132,11 @@ void DuckLakeInitializer::Initialize() {
 			// another attach may create the same DuckLake at the same time, a conflict tells that it is not done yet
 			ErrorData error(ex);
 			RestartMetadataTransaction(transaction);
-			if (!transaction.GetMetadataManager().MetadataExists() &&
-			    !DuckLakeTransaction::RetryOnError(error.RawMessage())) {
+			const bool exists = transaction.GetMetadataManager().MetadataExists();
+			if (!exists && !DuckLakeTransaction::RetryOnError(error.RawMessage())) {
 				error.Throw();
 			}
-			LoadExistingDuckLakeWithRetries(transaction, std::move(error));
+			LoadExistingDuckLakeWithRetries(transaction, exists ? ErrorData() : error);
 		}
 	}
 	auto &current_metadata_manager = transaction.GetMetadataManager();
@@ -500,7 +500,7 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 	if (resolved_version == DuckLakeVersion::UNSET) {
 		// a client that creates the catalog statement by statement stores the version behind the tables
 		throw TransactionException("The creation of the DuckLake at metadata catalog \"%s\" has not finished, it has "
-		                           "no version yet. Wait for the client that creates it, or drop its metadata tables "
+		                           "no version yet. Wait for the client that creates it, or drop the metadata tables "
 		                           "if that client has stopped.",
 		                           options.metadata_path);
 	}
