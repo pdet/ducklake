@@ -472,6 +472,12 @@ string DuckLakeCatalog::GeneratePathFromName(const string &parent_path, const st
 	return parent_path + (CanGeneratePathFromName(name) ? name : uuid) + PathSeparator(parent_path);
 }
 
+void DuckLakeCatalog::VerifyInitialized() const {
+	if (!initialized) {
+		throw BinderException("DuckLake %s is not yet initialized", GetName());
+	}
+}
+
 optional_ptr<CatalogEntry> DuckLakeCatalog::CreateSchema(CatalogTransaction transaction, CreateSchemaInfo &info) {
 	return CreateSchemaExtended(transaction, info, string(), string());
 }
@@ -535,12 +541,13 @@ void DuckLakeCatalog::DropSchema(ClientContext &context, DropInfo &info) {
 }
 
 void DuckLakeCatalog::ScanSchemas(ClientContext &context, std::function<void(SchemaCatalogEntry &)> callback) {
-	if (!initialized) {
+	if (!initialized && GetAttached().IsInitialDatabase()) {
 		// only reached when a lake opens as the main database, see pdet/ducklake_internal#115
 		// LCOV_EXCL_START
 		return;
 		// LCOV_EXCL_STOP
 	}
+	VerifyInitialized();
 	auto transaction = GetCatalogTransaction(context);
 	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
 	auto set = duck_transaction.GetTransactionLocalSchemas();
@@ -1431,6 +1438,7 @@ void DuckLakeCatalog::OnDetach(ClientContext &context) {
 }
 
 optional_idx DuckLakeCatalog::GetCatalogVersion(ClientContext &context) {
+	VerifyInitialized();
 	return DuckLakeTransaction::Get(context, *this).GetCatalogVersion();
 }
 
@@ -2030,12 +2038,10 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 		throw BinderException("Failed to attach database: database with name %s already exists", name);
 	}
 	// no attach while the transaction holds writes of a DuckLake it first used under the name or that carries it now
-	for (auto &db : MetaTransaction::Get(context).OpenedTransactions()) {
-		if (db.get().GetCatalog().GetCatalogType() != "ducklake") {
-			continue;
-		}
-		auto &transaction = Transaction::TryGet(context, db)->Cast<DuckLakeTransaction>();
-		if ((transaction.GetNameAtStart() == name || db.get().GetName() == name) && transaction.HasPendingWrites()) {
+	auto &manager = GetAttached().GetTransactionManager().Cast<DuckLakeTransactionManager>();
+	for (auto &transaction : manager.GetTransactionsOf(MetaTransaction::Get(context))) {
+		auto &current_name = transaction->GetCatalog().GetName();
+		if ((transaction->GetNameAtStart() == name || current_name == name) && transaction->HasPendingWrites()) {
 			throw TransactionException(
 			    "Database name %s was already used by a different database in this transaction - commit or "
 			    "roll back the transaction before using the name for another database",

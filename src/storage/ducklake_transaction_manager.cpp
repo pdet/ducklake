@@ -100,21 +100,37 @@ ErrorData DuckLakeTransactionManager::CommitTransaction(ClientContext &context, 
 	return error;
 }
 
-void DuckLakeTransactionManager::GetWrittenFiles(vector<string> &result) {
-	vector<shared_ptr<DuckLakeOpenTransactions>> all_transactions;
-	{
-		lock_guard<mutex> guard(instance_transactions->lock);
-		for (auto &entry : instance_transactions->open_transactions) {
-			auto transactions = entry.lock();
-			if (transactions) {
-				all_transactions.push_back(std::move(transactions));
+vector<shared_ptr<DuckLakeOpenTransactions>> DuckLakeTransactionManager::GetOpenTransactions() {
+	vector<shared_ptr<DuckLakeOpenTransactions>> result;
+	lock_guard<mutex> guard(instance_transactions->lock);
+	for (auto &entry : instance_transactions->open_transactions) {
+		auto transactions = entry.lock();
+		if (transactions) {
+			result.push_back(std::move(transactions));
+		}
+	}
+	return result;
+}
+
+vector<shared_ptr<DuckLakeTransaction>>
+DuckLakeTransactionManager::GetTransactionsOf(const MetaTransaction &meta_transaction) {
+	vector<shared_ptr<DuckLakeTransaction>> result;
+	for (auto &transactions : GetOpenTransactions()) {
+		lock_guard<mutex> l(transactions->lock);
+		for (auto &entry : transactions->transactions) {
+			if (entry.second->BelongsTo(meta_transaction)) {
+				result.push_back(entry.second);
 			}
 		}
 	}
+	return result;
+}
+
+void DuckLakeTransactionManager::GetWrittenFiles(vector<string> &result) {
 	// read outside every lock, a transaction can wait for its manager while it holds its local changes
 	vector<shared_ptr<AttachedDatabase>> databases;
 	vector<shared_ptr<DuckLakeTransaction>> open;
-	for (auto &transactions : all_transactions) {
+	for (auto &transactions : GetOpenTransactions()) {
 		lock_guard<mutex> l(transactions->lock);
 		for (auto &entry : transactions->transactions) {
 			databases.push_back(entry.second->manager.GetDB().shared_from_this());

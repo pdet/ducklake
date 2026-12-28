@@ -386,6 +386,8 @@ public:
 	const Identifier &GetNameAtStart() const {
 		return name_at_start;
 	}
+	//! Whether the transaction is part of the transaction of a client
+	bool BelongsTo(const MetaTransaction &meta_transaction) const;
 	//! Whether the DuckLake supports branches, a REST catalog can hold a stale version, so its server answers
 	bool SupportsBranches() const;
 	//! Whether an attach at a branch can write, a catalog that shows concurrent commits must commit each statement
@@ -650,6 +652,7 @@ private:
 	DatabaseInstance &db;
 	const Identifier name_at_start;
 	bool attaches_catalog = false;
+	transaction_t global_transaction_id;
 	//! Settings of the creating connection that are copied to the metadata connection
 	vector<pair<idx_t, Value>> extension_settings;
 	//! The connection that started the transaction, its metadata queries are logged against it

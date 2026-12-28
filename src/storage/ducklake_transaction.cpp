@@ -847,6 +847,7 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
       local_catalog_id(DuckLakeConstants::TRANSACTION_LOCAL_ID_START), catalog_version(0) {
 	metadata_manager = DuckLakeMetadataManager::Create(*this);
 	attaches_catalog = !ducklake_catalog.IsInitialized();
+	global_transaction_id = meta_transaction.global_transaction_id;
 	schema_pins = make_uniq<DuckLakeSchemaPinState>();
 	state = make_uniq<DuckLakeTransactionState>(db, ducklake_catalog.IsCommitInfoRequired(), new_name_maps,
 	                                            ducklake_catalog.DataPath(), ducklake_catalog.Separator());
@@ -3298,6 +3299,10 @@ void DuckLakeTransaction::MarkMetadataWritten() {
 
 bool DuckLakeTransaction::AttachesCatalog() const {
 	return attaches_catalog;
+}
+
+bool DuckLakeTransaction::BelongsTo(const MetaTransaction &meta_transaction) const {
+	return global_transaction_id == meta_transaction.global_transaction_id;
 }
 
 bool DuckLakeTransaction::CreatedCatalog() const {

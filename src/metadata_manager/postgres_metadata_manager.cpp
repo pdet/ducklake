@@ -5,6 +5,7 @@
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
+#include "storage/ducklake_transaction_manager.hpp"
 #include "storage/ducklake_metadata_info.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "common/ducklake_types.hpp"
@@ -654,18 +655,16 @@ void PostgresMetadataManager::VerifyCreation(ClientContext &client, bool has_exp
 	auto &catalog = transaction.GetCatalog();
 	auto &schema = catalog.MetadataSchemaName();
 	auto &client_transaction = MetaTransaction::Get(client);
-	for (auto &db : client_transaction.OpenedTransactions()) {
-		if (db.get().GetCatalog().GetCatalogType() != "ducklake") {
-			continue;
-		}
-		auto &other = db.get().GetCatalog().Cast<DuckLakeCatalog>();
-		if (client_transaction.TryGetTransaction(db)->Cast<DuckLakeTransaction>().CreatedCatalog() &&
-		    other.MetadataType() == catalog.MetadataType() && other.MetadataPath() == catalog.MetadataPath() &&
+	auto &manager = catalog.GetAttached().GetTransactionManager().Cast<DuckLakeTransactionManager>();
+	for (auto &opened : manager.GetTransactionsOf(client_transaction)) {
+		auto &other = opened->GetCatalog();
+		if (opened->CreatedCatalog() && other.MetadataType() == catalog.MetadataType() &&
+		    other.MetadataPath() == catalog.MetadataPath() &&
 		    other.MetadataSchemaName().GetIdentifierName() == schema.GetIdentifierName() &&
 		    other.MetadataParameters() == catalog.MetadataParameters()) {
 			throw BinderException("The open transaction has created this DuckLake as %s: commit the transaction before "
 			                      "attaching the DuckLake again",
-			                      db.get().GetName());
+			                      other.GetName());
 		}
 	}
 	auto &metadata_database = transaction.GetMetadataCatalog().GetAttached();

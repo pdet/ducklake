@@ -260,6 +260,8 @@ public:
 	void SetMetadataDatabase(AttachedDatabase &metadata_database, bool attached_by_ducklake);
 	//! Returns whether no other DuckLake uses the metadata database, which an undone attach then detaches
 	bool UnregisterCatalog(bool undo_attach);
+	//! Throws until the ATTACH has loaded the DuckLake, a connection that joined its transaction finds it before
+	void VerifyInitialized() const;
 	bool IsInitialized() const {
 		return initialized;
 	}
@@ -686,7 +688,7 @@ private:
 	//! The catalog and stats loads in progress by key
 	unordered_map<string, shared_ptr<SharedLoad>> shared_loads;
 	//! Whether or not the catalog is initialized
-	bool initialized = false;
+	atomic<bool> initialized {false};
 	//! Whether or not the metadata server can execute the commit retry loop server-side.
 	bool retrials_server_side = false;
 	atomic<bool> scoped_cache_clear {true};

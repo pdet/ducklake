@@ -823,6 +823,7 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 		if (catalog.GetCatalogType() != "ducklake") {
 			throw BinderException("ducklake_rest_serve: catalog \"%s\" is not a DuckLake catalog", target_str);
 		}
+		catalog.Cast<DuckLakeCatalog>().VerifyInitialized();
 		RefuseServedBranch(catalog);
 		branch_id = catalog.Cast<DuckLakeCatalog>().AttachedBranchId();
 	}

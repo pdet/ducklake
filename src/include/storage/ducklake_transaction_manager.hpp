@@ -49,10 +49,14 @@ public:
 	void Checkpoint(ClientContext &context, bool force = false) override;
 	//! Collects the files the open transactions of every DuckLake of the instance wrote
 	void GetWrittenFiles(vector<string> &result);
+	//! The transactions of the DuckLakes of the instance that are part of the transaction of a client
+	vector<shared_ptr<DuckLakeTransaction>> GetTransactionsOf(const MetaTransaction &meta_transaction);
 
 private:
 	//! Takes the transaction out, it is destroyed after the lock as its metadata connection can end one of ours
 	shared_ptr<DuckLakeTransaction> RemoveTransaction(Transaction &transaction);
+	//! The open transactions of every DuckLake of the instance
+	vector<shared_ptr<DuckLakeOpenTransactions>> GetOpenTransactions();
 
 	DuckLakeCatalog &ducklake_catalog;
 	shared_ptr<DuckLakeOpenTransactions> open_transactions;

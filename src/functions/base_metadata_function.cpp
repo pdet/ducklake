@@ -265,6 +265,7 @@ DuckLakeCatalog &DuckLakeBaseMetadataFunction::GetCatalog(ClientContext &context
 		throw BinderException("Attached database \"%s\" does not refer to a DuckLake database", db_name);
 	}
 	auto &ducklake_catalog = catalog.Cast<DuckLakeCatalog>();
+	ducklake_catalog.VerifyInitialized();
 	ducklake_catalog.VerifyCheckpointStep(context);
 	return ducklake_catalog;
 }
