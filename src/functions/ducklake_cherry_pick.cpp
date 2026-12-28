@@ -833,7 +833,7 @@ static string FieldText(const DuckLakeFieldId &field) {
 	return StringUtil::Format(path.size() > 1 ? "field %s" : "column %s", Identifier(StringUtil::Join(path, ".")));
 }
 
-//! The step ahead of a drop, it checks that the created table or the added column or field holds nothing written since
+//! The step that checks a drop, the created table or the added column or field holds nothing written since
 static unique_ptr<LogicalOperator> PlanDropCheck(ClientContext &context, Binder &binder,
                                                  DuckLakeTransaction &transaction,
                                                  const shared_ptr<DuckLakePickedCommit> &commit,
@@ -1406,7 +1406,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	// what the commit did beside its rows is told ahead of what holds them back
 	vector<unique_ptr<LogicalOperator>> alter_steps;
 	vector<unique_ptr<LogicalOperator>> steps;
-	// each added column with its table, a created table without one
+	// each added column or field with its table, a created table without one
 	vector<pair<TableIndex, FieldIndex>> drops;
 	string other_change;
 	bool alters = SnapshotChangeInformation::FindChangeNotPicked(commit->changes_made, true, false, other_change);
