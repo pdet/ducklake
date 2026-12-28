@@ -123,7 +123,7 @@ regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regex
     replace(query, name, 'NAME'),
     '''[0-9]{4}-[0-9]{2}-[0-9]{2} [^'']*''', 'TIME'),
     'snapshot_id >= ' || greatest(head - 17, 0) || ';', 'snapshot_id >= BEFORE;'),
-    'c\.snapshot_id > ' || head || '\b', 'c.snapshot_id > HEAD'),
+    'snapshot_id (>=?) ' || head || '\b', 'snapshot_id \1 HEAD'),
     'snapshot_id = ' || fork || '\)', 'snapshot_id = FORK)'),
     'VALUES \(' || (head + 1) || ', ', 'VALUES (NEXT, ', 'g'),
     'VALUES \(' || branch || ', ''?''NAME''?'', 0, ' || fork || '\)', 'VALUES (BRANCH, NAME, 0, FORK)'),

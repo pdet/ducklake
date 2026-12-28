@@ -149,6 +149,12 @@
       ]
     },
     {
+      "reason": "Postgres shows a dropped table to no transaction, so one that began before a flush cannot read the inlined data table that the flush dropped",
+      "paths": [
+        "test/sql/data_inlining/superseded_inlined_table_older_reader.test"
+      ]
+    },
+    {
       "reason": "Current transaction is aborted",
       "paths": [
         "test/sql/deletion_inlining/test_deletion_inlining_concurrent.test"

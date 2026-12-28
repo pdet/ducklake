@@ -1,0 +1,17 @@
+# name: test/sql/data_inlining/superseded_inlined_table_older_reader.test
+# description: A transaction reads the inlined rows that it began with, also when the attach loaded the schema later
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+include test/template/superseded_inlined_table_older_reader.test_template

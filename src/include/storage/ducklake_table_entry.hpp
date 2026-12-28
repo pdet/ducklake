@@ -117,6 +117,13 @@ public:
 	vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                                      bool include_local_changes = true) const;
 	const ColumnDefinition &GetColumnByFieldId(FieldIndex field_index) const;
+	//! The newest snapshot of the state that listed the inlined data tables, a flush drops tables of older states
+	idx_t InlinedTablesSnapshotId() const {
+		return inlined_tables_snapshot_id;
+	}
+	void SetInlinedTablesSnapshotId(idx_t snapshot_id) {
+		inlined_tables_snapshot_id = snapshot_id;
+	}
 	//! Returns the root field id of a column
 	const DuckLakeFieldId &GetFieldId(PhysicalIndex column_index) const;
 	//! Returns the field id of a column by a column path.
@@ -269,6 +276,7 @@ private:
 	shared_ptr<DuckLakeFieldData> field_data;
 	optional_idx next_column_id;
 	vector<DuckLakeInlinedTableInfo> inlined_data_tables;
+	idx_t inlined_tables_snapshot_id = 0;
 	LocalChange local_change;
 	unique_ptr<DuckLakePartition> partition_data;
 	bool starts_partition_spec = false;

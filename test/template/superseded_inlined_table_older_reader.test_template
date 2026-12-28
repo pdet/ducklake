@@ -1,0 +1,131 @@
+# name: test/template/superseded_inlined_table_older_reader.test_template
+# description: Reads an inlined data table that a flush or a schema change dropped after the transaction began, needs dl
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (2, 20)
+
+statement ok
+CREATE TABLE dl.numbers AS SELECT range AS i FROM range(100)
+
+# these transactions read the catalog from before the flush
+statement ok con1
+BEGIN
+
+query I con1
+FROM ducklake_current_snapshot('dl')
+----
+5
+
+statement ok con2
+BEGIN
+
+query I con2
+FROM ducklake_current_snapshot('dl')
+----
+5
+
+# the flush drops the inlined data table from before the schema change
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+# the attach loads the schema again for this statement
+query II
+FROM dl.t ORDER BY i
+----
+1	NULL
+2	20
+
+query II con1
+FROM dl.t ORDER BY i
+----
+1	NULL
+2	20
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+2
+
+statement ok con1
+DELETE FROM dl.numbers WHERE i NOT IN (SELECT i FROM dl.t)
+
+statement ok con1
+COMMIT
+
+query I
+FROM dl.numbers ORDER BY i
+----
+1
+2
+
+statement ok con2
+ALTER TABLE dl.t ADD COLUMN k INTEGER
+
+query III con2
+FROM dl.t ORDER BY i
+----
+1	NULL	NULL
+2	20	NULL
+
+statement ok con2
+ROLLBACK
+
+# a schema change drops an inlined data table that a flush left empty
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1), (2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS reader (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con1
+BEGIN
+
+query I con1
+FROM ducklake_current_snapshot('reader')
+----
+9
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'u')
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN j INTEGER
+
+# the attach loads the older schema version from the newer state
+query I
+FROM reader.u AT (VERSION => 9) ORDER BY i
+----
+1
+2
+
+query I con1
+FROM reader.u ORDER BY i
+----
+1
+2
+
+query I con1
+SELECT count(*) FROM reader.u
+----
+2
+
+statement ok con1
+COMMIT
+
+query II
+FROM reader.u ORDER BY i
+----
+1	NULL
+2	NULL

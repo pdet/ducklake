@@ -1,0 +1,164 @@
+# name: test/sql/concurrent/head_read_in_flight_postgres.test
+# description: A transaction that began after a restore does not take the inlined data tables of an older read that still runs
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+CALL postgres_execute('meta', 'DROP SCHEMA IF EXISTS head_in_flight CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'head_in_flight', METADATA_CATALOG 'meta_other', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE other.t AS SELECT 1 AS i
+
+statement ok
+ALTER TABLE other.t ADD COLUMN j INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO other.t VALUES (2, 20)
+
+include test/template/postgres_wait_for.test_template
+
+foreach name read_armed read_began read_released schema_loaded
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE head_in_flight.{name}')
+
+endloop
+
+# the first read of the snapshots behind read_armed waits in the server until it is released
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION head_in_flight.hold_armed_read() RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+    IF (SELECT is_called FROM head_in_flight.read_armed) AND nextval(''head_in_flight.read_began'') = 1 THEN
+        PERFORM wait_for(''head_in_flight.read_released WHERE is_called'');
+    END IF;
+    RETURN true;
+END $f$')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE head_in_flight.ducklake_snapshot RENAME TO held_rows')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW head_in_flight.ducklake_snapshot AS
+    SELECT *, xmin FROM head_in_flight.held_rows WHERE head_in_flight.hold_armed_read()')
+
+statement ok
+CALL postgres_execute('meta', 'DO $b$
+DECLARE
+    name TEXT;
+BEGIN
+    DROP SCHEMA IF EXISTS head_in_flight_backup CASCADE;
+    CREATE SCHEMA head_in_flight_backup;
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_in_flight'' LOOP
+        EXECUTE format(''CREATE TABLE head_in_flight_backup.%I AS TABLE head_in_flight.%I'', name, name);
+    END LOOP;
+END $b$')
+
+# puts the rows back, with the inlined data table that a flush dropped
+statement ok
+CALL postgres_execute('meta', 'CREATE PROCEDURE head_in_flight_backup.put_back()
+LANGUAGE plpgsql AS $p$
+DECLARE
+    name TEXT;
+BEGIN
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_in_flight_backup'' LOOP
+        EXECUTE format(''CREATE TABLE IF NOT EXISTS head_in_flight.%I (LIKE head_in_flight_backup.%I)'', name, name);
+        EXECUTE format(''DELETE FROM head_in_flight.%I'', name);
+        EXECUTE format(''INSERT INTO head_in_flight.%I TABLE head_in_flight_backup.%I'', name, name);
+    END LOOP;
+END $p$')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'head_in_flight', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+FROM ducklake_current_snapshot('dl')
+
+# the catalog loses this commit, which drops an inlined data table
+statement ok
+CALL ducklake_flush_inlined_data('other')
+
+statement ok
+CALL postgres_execute('meta', 'SELECT nextval(''head_in_flight.read_armed'')')
+
+concurrentloop threadid 0 2
+
+# this head read waits in the server while the catalog is put back
+onlyif threadid=0
+query II
+FROM dl.t ORDER BY i
+----
+1	7
+2	20
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'SELECT nextval(''head_in_flight.schema_loaded'')')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT wait_for(''head_in_flight.read_began WHERE is_called'')')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'CALL head_in_flight_backup.put_back()')
+
+# this transaction begins behind the loss, its head read ends first
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+FROM ducklake_current_snapshot('dl')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT nextval(''head_in_flight.read_released'')')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT wait_for(''head_in_flight.schema_loaded WHERE is_called'')')
+
+onlyif threadid=1
+query II
+FROM dl.t ORDER BY i
+----
+1	7
+2	20
+
+onlyif threadid=1
+query I
+SELECT count(*) FROM dl.t
+----
+2
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+endloop
+
+query II
+FROM dl.t ORDER BY i
+----
+1	7
+2	20

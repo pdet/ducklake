@@ -3854,9 +3854,10 @@ string DuckLakeMetadataManager::GetInlinedTableNamesSql(TableIndex table_id, boo
                                                         const DuckLakeBranchChain &chain) {
 	if (!row_visibility || !chain.OnBranch()) {
 		return StringUtil::Format(R"(
-SELECT DISTINCT table_name
+SELECT DISTINCT table_name, schema_version
 FROM {METADATA_CATALOG}.ducklake_inlined_data_tables
-WHERE table_id = %d)",
+WHERE table_id = %d
+ORDER BY schema_version)",
 		                          table_id.index);
 	}
 	// the registrations of the lineage form a derived table, read through its alias
@@ -3937,8 +3938,9 @@ void DuckLakeMetadataManager::VerifyInlinedTableName(const Identifier &inlined_t
 
 vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetInlinedDataTables(const DuckLakeTableEntry &table,
                                                                                DuckLakeSnapshot snapshot) {
-	if (transaction.GetCatalog().OnBranch()) {
-		// a flush of main drops tables of the list, and the catalog can lose the flush while it keeps the branch
+	if (transaction.GetCatalog().OnBranch() ||
+	    transaction.GetNewestVisibleSnapshotId() < table.InlinedTablesSnapshotId()) {
+		// a flush of main drops tables of the list, which a branch or a transaction from before the flush still reads
 		return GetRegisteredInlinedTables(table.GetTableId());
 	}
 	auto &inlined_data_tables = table.GetInlinedDataTables();
