@@ -18,6 +18,8 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/test_rewrite_beside_alter',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
+foreach change column name
+
 statement ok
 CREATE TABLE lake.t (i INTEGER)
 
@@ -29,7 +31,8 @@ DELETE FROM lake.t WHERE i > 1
 
 # the sort of the rewrite says in the log that it has begun, then each row sleeps for a second
 statement ok
-ALTER TABLE lake.t SET SORTED BY (CASE WHEN write_log('rewrite begun', return_value := true) THEN COALESCE(sleep_ms(1000), i) END)
+ALTER TABLE lake.t SET SORTED BY (CASE WHEN write_log('rewrite begun {change}', return_value := true)
+    THEN COALESCE(sleep_ms(1000), i) END)
 
 statement ok
 CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
@@ -47,7 +50,7 @@ query I
 WITH RECURSIVE gate(done, i, z) AS (
 	SELECT false, 0, sleep_ms(0)
 	UNION ALL
-	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'rewrite begun'), i + 1, sleep_ms(10)
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'rewrite begun {change}'), i + 1, sleep_ms(10)
 	FROM gate
 	WHERE NOT done AND i < 2000
 )
@@ -56,8 +59,14 @@ SELECT count(*) FROM gate WHERE done
 1
 
 onlyif threadid=1
+onlyif change=column
 statement ok
 ALTER TABLE other.t ADD COLUMN c INTEGER DEFAULT 5
+
+onlyif threadid=1
+onlyif change=name
+statement ok
+ALTER TABLE other.t RENAME TO u
 
 # where the ALTER keeps the empty inlined data table of the old schema version, the flush drops it
 onlyif threadid=1
@@ -69,14 +78,30 @@ endloop
 statement ok
 CALL disable_logging()
 
+onlyif change=column
 query II
 SELECT i, c FROM lake.t ORDER BY i
 ----
 0	5
 1	5
 
+onlyif change=column
+statement ok
+ALTER TABLE lake.t RENAME TO u
+
+query I
+SELECT i FROM lake.u ORDER BY i
+----
+0
+1
+
 # the rewrite left one file without deletes
 query II
-SELECT count(*), count(delete_file) FROM ducklake_list_files('lake', 't')
+SELECT count(*), count(delete_file) FROM ducklake_list_files('lake', 'u')
 ----
 1	0
+
+statement ok
+DROP TABLE lake.u
+
+endloop

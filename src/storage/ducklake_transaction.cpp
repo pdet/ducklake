@@ -1720,6 +1720,10 @@ bool DuckLakeTransaction::FilesOwnedByClient() const {
 	return state->files_owned_by_client;
 }
 
+bool DuckLakeTransaction::CommitsFromOlderSnapshot() const {
+	return commits_from_older_snapshot;
+}
+
 DuckLakeCommitOutcome DuckLakeTransaction::GetCommitOutcome() const {
 	return state->commit_outcome;
 }
@@ -1807,6 +1811,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	vector<unique_ptr<SQLStatement>> inlined_inserts;
 	// another client can have created an inlined deletion table since the plan of a merge listed them
 	metadata_manager->ClearListedInlinedDeletionTables();
+	commits_from_older_snapshot = state->files_owned_by_client || state->released_metadata_transaction;
 	DuckLakeCommitContext context;
 	context.conflict_query_executor = [&](string q) -> unique_ptr<QueryResult> {
 		auto result = metadata_manager->Query(transaction_snapshot, q);

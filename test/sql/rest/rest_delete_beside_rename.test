@@ -1,0 +1,45 @@
+# name: test/sql/rest/rest_delete_beside_rename.test
+# description: A REST client drops a whole file beside a rename that drops the empty inlined data table
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+# an attach of its own, the attach that renames forgets the schemas it has loaded
+statement ok rest_db:other_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS other (METADATA_CATALOG '__ducklake_metadata_rest_lake')
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t(id INTEGER)
+
+statement ok
+INSERT INTO dl.t FROM range(20)
+
+statement ok
+INSERT INTO dl.t FROM range(20, 40)
+
+# the flush leaves an empty inlined data table
+statement ok
+INSERT INTO dl.t VALUES (100)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.t WHERE id < 20
+
+statement ok rest_db:other_con
+ALTER TABLE other.t RENAME TO u
+
+statement ok con1
+COMMIT
+
+query III
+SELECT count(*), min(id), max(id) FROM dl.u
+----
+21	20	100
