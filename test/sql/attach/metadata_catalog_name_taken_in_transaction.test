@@ -244,3 +244,31 @@ query I
 SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
 ----
 0
+
+# a DuckLake whose metadata are tables of this one has the same path
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_outer.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_outer',
+    DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE dl.ducklake_metadata AS FROM __ducklake_metadata_dl.ducklake_metadata
+
+statement ok reader
+BEGIN
+
+statement ok reader
+CALL ducklake_set_commit_message('dl', 'reader', 'nothing')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:ducklake:{TEST_DIR}/{BASE_TEST_NAME}_outer.db' AS dl (META_METADATA_CATALOG 'outer_meta')
+
+statement error reader
+FROM ducklake_metadata_table('dl', 'ducklake_metadata')
+----
+DuckLake "dl" was detached during the transaction
+
+statement ok reader
+ROLLBACK

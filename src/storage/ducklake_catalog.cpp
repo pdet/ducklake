@@ -2059,7 +2059,7 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 				throw BinderException("Failed to attach database: database with name %s already exists", name);
 			}
 			if (other.initialized) {
-				// only a DuckLake whose ATTACH has ended is replaced
+				// only a DuckLake that has been loaded is replaced
 				continue;
 			}
 		}
@@ -2184,9 +2184,10 @@ void DuckLakeCatalog::VerifyMetadataDatabase(AttachedDatabase &metadata_database
 		return;
 	}
 	// its own file is attached again, the ATTACH can spell the path in another way
-	auto path = metadata_database.GetCatalog().GetDBPath();
-	if (!metadata_target.empty() &&
-	    metadata_target[1] == LocalFileSystem().CanonicalizePath(GetDatabase().GetContext(), path)) {
+	auto &metadata_catalog = metadata_database.GetCatalog();
+	auto path = LocalFileSystem().CanonicalizePath(GetDatabase().GetContext(), metadata_catalog.GetDBPath());
+	auto type = ExtensionHelper::ApplyExtensionAlias(metadata_catalog.GetCatalogType());
+	if (!metadata_target.empty() && metadata_target[1] == path && metadata_target[3] == type) {
 		return;
 	}
 	for (auto &entry : attached_catalogs->catalogs) {
