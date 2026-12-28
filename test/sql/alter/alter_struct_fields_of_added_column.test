@@ -81,9 +81,12 @@ SELECT id, s, r, n, c FROM ducklake.t ORDER BY id
 0	{'a': 1}	{'x': 2, 'z': 3}	{'p': {'qq': 4}, 'v': 5}	{'q': {'a': 6, 'b': 7}, 'm': [8]}
 1	{'a': 1}	{'x': 2, 'z': 3}	{'p': {'qq': 4}, 'v': 5}	{'q': {'a': 6, 'b': 7}, 'm': [8]}
 
-# a field that a type change adds keeps the values of its children when it is renamed
+# a field that a type change adds keeps its own fields and their values when it is renamed, in each of two tables
 statement ok
 CREATE TABLE ducklake.f (s STRUCT(a INTEGER))
+
+statement ok
+CREATE TABLE ducklake.g (s STRUCT(a INTEGER))
 
 statement ok
 CALL ducklake.set_option('data_inlining_row_limit', 0, table_name => 'f')
@@ -104,27 +107,6 @@ statement ok
 ALTER TABLE ducklake.f RENAME COLUMN s.d TO e
 
 statement ok
-COMMIT
-
-statement ok
-DETACH ducklake
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/alter_struct_fields_of_added_column')
-
-query I
-SELECT s FROM ducklake.f
-----
-{'a': 1, 'e': {'b': 2, 'c': NULL}}
-
-# also the entries of a map and the elements of a list
-statement ok
-CREATE TABLE ducklake.g (s STRUCT(a INTEGER))
-
-statement ok
-BEGIN
-
-statement ok
 ALTER TABLE ducklake.g ALTER s TYPE STRUCT(a INTEGER, m MAP(VARCHAR, INTEGER), n INTEGER[])
 
 statement ok
@@ -134,18 +116,12 @@ statement ok
 ALTER TABLE ducklake.g RENAME COLUMN s.n TO p
 
 statement ok
-INSERT INTO ducklake.g VALUES ({'a': 1, 'o': MAP {'k': 2}, 'p': [3]})
+INSERT INTO ducklake.g VALUES ({'a': 3, 'o': MAP {'k': 4}, 'p': [5]})
 
 statement ok
 COMMIT
 
-statement ok
-DETACH ducklake
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/alter_struct_fields_of_added_column')
-
-query I
-SELECT s FROM ducklake.g
+query II
+SELECT f.s, g.s FROM ducklake.f, ducklake.g
 ----
-{'a': 1, 'o': {k=2}, 'p': [3]}
+{'a': 1, 'e': {'b': 2, 'c': NULL}}	{'a': 3, 'o': {k=4}, 'p': [5]}
