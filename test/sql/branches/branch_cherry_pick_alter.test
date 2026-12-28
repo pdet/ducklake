@@ -106,6 +106,52 @@ ORDER BY snapshot_id
 5	altered_table:1,altered_table:1:1.3
 6	inserted_into_table:1,deleted_from_table:1,altered_table:1,inserted_into_table:1:1.4,deleted_from_table:1:1.4,altered_table:1:1.4
 
+# 10 comments on the table and on a column beside a rename, 11 and 12 are two of a range
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN i TO j
+
+statement ok
+COMMENT ON TABLE dev.t IS 'beside'
+
+statement ok
+COMMENT ON COLUMN dev.t.k IS 'beside'
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+
+query TTT
+SELECT t.comment, column_name, c.comment
+FROM duckdb_tables() t JOIN duckdb_columns() c USING (database_name, table_oid) WHERE database_name = 'lake'
+ORDER BY column_index
+----
+beside	j	NULL
+beside	cents	in cents
+beside	k	beside
+
+statement ok
+COMMENT ON TABLE dev.t IS 'ranged'
+
+statement ok
+COMMENT ON COLUMN dev.t.k IS 'ranged'
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 12)
+
+query TTT
+SELECT t.comment, column_name, c.comment
+FROM duckdb_tables() t JOIN duckdb_columns() c USING (database_name, table_oid) WHERE database_name = 'lake'
+ORDER BY column_index
+----
+ranged	j	NULL
+ranged	cents	in cents
+ranged	k	ranged
+
 foreach name rel dev lake
 
 statement ok

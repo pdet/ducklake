@@ -445,6 +445,8 @@ struct DuckLakeMergedDeleteFile {
 	string encryption_key;
 	string data_file_path;
 	bool data_file_path_is_relative = false;
+	//! The table the row of the data file names
+	TableIndex data_file_table_id;
 	//! The delete file of the target that the file of the branch stands in for
 	DuckLakeOverwrittenDeleteFile replaced;
 	bool replaced_path_is_relative = false;
@@ -1001,6 +1003,8 @@ struct DuckLakeColumnRow {
 	optional_idx parent_column;
 	//! The value a scan fills in for the rows of a file that does not hold it
 	Value initial_default;
+	//! The place among the rows in the order of the catalog, which can differ from the one of the ids
+	idx_t place = 0;
 };
 
 struct DuckLakeConfigOption {

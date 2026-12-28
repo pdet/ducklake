@@ -509,8 +509,8 @@ string PostgresMetadataManager::ConfigOptionLockSql() const {
 }
 
 string PostgresMetadataManager::BoundedLockWaitSql(const string &statements) const {
-	// DROP TABLE waits for every open transaction that read the table, so it gives up instead and the commit fails
-	return "SET LOCAL lock_timeout = 1;\n" + statements + "SET LOCAL lock_timeout TO DEFAULT;\n";
+	// a DROP TABLE behind an open reader of the table gives up, the wait outlasts a vacuum of the system tables
+	return "SET LOCAL lock_timeout = 100;\n" + statements + "SET LOCAL lock_timeout TO DEFAULT;\n";
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
@@ -554,6 +554,11 @@ unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapsh
 		});
 	}
 	return result;
+}
+
+unique_ptr<QueryResult> PostgresMetadataManager::ExecuteWithoutWaiting(DuckLakeSnapshot snapshot, string &query) {
+	query = "SET LOCAL lock_timeout = 1;" + query;
+	return Execute(snapshot, query);
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string &query) {
@@ -705,7 +710,7 @@ string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnaps
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::QueryInOneStatement(DuckLakeSnapshot snapshot, string &query) {
-	if (!ShowsConcurrentCommits()) {
+	if (!MetadataCatalogIsReadCommitted()) {
 		return DuckLakeMetadataManager::QueryInOneStatement(snapshot, query);
 	}
 	// the scanner reads each table with a statement of its own, the server reads all of them in one
