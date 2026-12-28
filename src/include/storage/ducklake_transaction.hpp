@@ -352,6 +352,8 @@ public:
 	//! Whether statements of this transaction wrote to its metadata transaction
 	bool WroteMetadata();
 	void MarkMetadataWritten();
+	//! Whether this transaction attaches the DuckLake
+	bool AttachesCatalog() const;
 	//! Whether this transaction created the DuckLake, which no other transaction writes before it commits
 	bool CreatedCatalog() const;
 	void MarkCatalogCreated();
@@ -667,6 +669,7 @@ private:
 	bool metadata_written = false;
 	//! Whether statements removed files scheduled for deletion, also on a catalog that commits each statement
 	bool removed_scheduled_files = false;
+	bool attaches_catalog;
 	bool catalog_created = false;
 	bool catalog_migrated = false;
 	bool snapshots_expired = false;

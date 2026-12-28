@@ -34,6 +34,60 @@ DETACH dl
 
 endloop
 
+# another connection still reads the DuckLake
+foreach ending rollback commit
+
+statement ok
+BEGIN
+
+# the list of databases commits behind the DuckLake, whose failure undoes the ATTACH
+statement ok
+FROM duckdb_databases()
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (META_SCHEMA 'attach_failed_a')
+
+statement ok
+CREATE TABLE dl.u(i INTEGER)
+
+statement ok reader
+BEGIN
+
+query I reader
+FROM dl.t
+----
+attach_failed_a
+
+onlyif ending=rollback
+statement ok
+ROLLBACK
+
+onlyif ending=commit
+statement ok other
+CREATE TABLE dl.u(j INTEGER)
+
+onlyif ending=commit
+statement error
+COMMIT
+----
+has been created by another transaction already
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (META_SCHEMA 'attach_failed_b')
+
+query I
+FROM dl.t
+----
+attach_failed_b
+
+statement ok
+DETACH dl
+
+statement ok reader
+COMMIT
+
+endloop
+
 statement ok
 SET ducklake_max_retry_count = 0
 

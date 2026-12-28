@@ -255,6 +255,8 @@ public:
 	unique_lock<std::recursive_mutex> LockMetadataAttach();
 	//! Called with the metadata database once it is attached, an undone attach detaches one that DuckLakes attached
 	void SetMetadataDatabase(AttachedDatabase &metadata_database, bool attached_by_ducklake);
+	//! Returns whether no other DuckLake uses the metadata database, which an undone attach then detaches
+	bool UnregisterCatalog(bool undo_attach);
 	bool IsInitialized() const {
 		return initialized;
 	}
@@ -624,8 +626,6 @@ private:
 	void EvictCacheEntries();
 	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
 	void RegisterCatalog(ClientContext &context);
-	//! Returns whether no other DuckLake uses the metadata database, which an undone attach then detaches
-	bool UnregisterCatalog(bool undo_attach);
 	//! Gives an entry loaded from the catalog the oid of its id, so it keeps its oid across snapshots
 	void AssignStableOid(CatalogEntry &entry, idx_t id);
 
