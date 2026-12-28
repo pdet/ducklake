@@ -535,6 +535,8 @@ private:
 	void VerifyAttachedChain(optional_ptr<bool> check_failed = nullptr);
 	unique_ptr<Connection> NewMetadataConnection();
 	void BeginMetadataTransaction();
+	//! The error of a statement that would find another database under the name of its metadata database
+	ErrorData VerifyMetadataDatabase();
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
 	void FlushNameMapCacheInvalidations();
 	//! Puts back the config options this transaction replaced in the catalog

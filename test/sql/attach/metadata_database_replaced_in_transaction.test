@@ -1,0 +1,74 @@
+# name: test/sql/attach/metadata_database_replaced_in_transaction.test
+# description: a transaction reads a DuckLake again after another connection has attached one with the same metadata catalog
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/metadata_database_replaced',
+    METADATA_CATALOG 'dl_meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+DETACH dl
+
+foreach first detached rolled_back
+
+foreach end COMMIT ROLLBACK
+
+onlyif first=rolled_back
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'dl_meta')
+
+statement ok reader
+BEGIN
+
+query I reader
+FROM dl.t
+----
+42
+
+onlyif first=rolled_back
+statement ok
+ROLLBACK
+
+onlyif first=detached
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'dl_meta')
+
+statement error reader
+FROM dl.t
+----
+Database name "dl_meta" was already used by a different database in this transaction
+
+statement ok
+DETACH dl
+
+# DuckDB ends no transaction in the metadata database that was detached
+statement ok reader
+{end}
+
+query I
+SELECT 42
+----
+42
+
+endloop
+
+endloop

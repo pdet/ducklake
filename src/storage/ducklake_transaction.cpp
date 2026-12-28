@@ -3306,8 +3306,34 @@ bool DuckLakeTransaction::InlinedFileDeletionsFlushed(TableIndex table_id) {
 	return state->flushed_inlined_file_deletions.count(table_id) > 0;
 }
 
+ErrorData DuckLakeTransaction::VerifyMetadataDatabase() {
+	auto &metadata_context = *connection->context;
+	if (metadata_manager->CommitsEachStatement() || !metadata_context.transaction.HasActiveTransaction()) {
+		return ErrorData();
+	}
+	auto &meta_transaction = MetaTransaction::Get(metadata_context);
+	auto used_database = meta_transaction.GetReferencedDatabase(ducklake_catalog.MetadataDatabaseName());
+	if (!used_database || used_database->GetCatalog().IsDuckCatalog()) {
+		return ErrorData();
+	}
+	// the scan of a SQLite or Postgres table looks its database up by name and begins a transaction in it
+	auto named_database = DatabaseManager::Get(metadata_context).GetDatabase(ducklake_catalog.MetadataDatabaseName());
+	if (named_database && named_database.get() != used_database.get()) {
+		try {
+			meta_transaction.UseDatabase(named_database);
+		} catch (std::exception &ex) {
+			return ErrorData(ex);
+		}
+	}
+	return ErrorData();
+}
+
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
 	auto &connection = GetConnection();
+	auto error = VerifyMetadataDatabase();
+	if (error.HasError()) {
+		return make_uniq<QueryResult>(std::move(error));
+	}
 	auto start = std::chrono::steady_clock::now();
 	auto result = connection.Query(query);
 	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
@@ -3329,6 +3355,10 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteStatement(unique_ptr<SQLStatement> statement) {
 	auto &connection = GetConnection();
+	auto error = VerifyMetadataDatabase();
+	if (error.HasError()) {
+		return make_uniq<QueryResult>(std::move(error));
+	}
 	auto query = statement->query;
 	auto start = std::chrono::steady_clock::now();
 	auto result = connection.Query(std::move(statement));
