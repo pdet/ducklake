@@ -818,11 +818,6 @@
         "test/sql/branches/branch_stale_tag.test",
         "test/sql/branches/branch_stale_tag_same_transaction.test",
         "test/sql/branches/branch_statement_texts.test",
-        "test/sql/branches/branch_switch.test",
-        "test/sql/branches/branch_switch_elsewhere.test",
-        "test/sql/branches/branch_switch_elsewhere_sqlite.test",
-        "test/sql/branches/branch_switch_options.test",
-        "test/sql/branches/branch_switch_transactions.test",
         "test/sql/branches/branch_tag_rows.test",
         "test/sql/branches/branch_write_defining.test",
         "test/sql/branches/branch_write_names.test",
@@ -1049,7 +1044,6 @@
         "test/sql/branches/branch_snapshot_tags_maintenance_transaction.test",
         "test/sql/branches/branch_snapshot_tags_expiry_concurrent.test",
         "test/sql/branches/sqlite_wal_branch_snapshot_tags_expiry_concurrent.test",
-        "test/sql/branches/branch_merge_replay_delete_file_other_table.test",
         "test/sql/branches/branch_drop_inlined_tables.test",
         "test/sql/branches/branch_drop_inlined_tables_postgres.test",
         "test/sql/branches/branch_drop_beside_expiry_postgres.test",
@@ -1274,7 +1268,13 @@
         "test/sql/branches/branch_merge_resolve_reset_concurrent.test",
         "test/sql/branches/branch_merge_resolve_stats_ended_file.test",
         "test/sql/branches/branch_merge_resolve_stats_expired_inlined.test",
-        "test/sql/branches/branch_merge_resolve_tags.test"
+        "test/sql/branches/branch_merge_resolve_tags.test",
+        "test/sql/branches/branch_switch.test",
+        "test/sql/branches/branch_switch_elsewhere.test",
+        "test/sql/branches/branch_switch_elsewhere_sqlite.test",
+        "test/sql/branches/branch_switch_options.test",
+        "test/sql/branches/branch_switch_transactions.test",
+        "test/sql/branches/branch_merge_replay_delete_file_other_table.test"
       ]
     }
   ]
