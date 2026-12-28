@@ -261,7 +261,7 @@ public:
 	//! Called with the metadata database once it is attached, an undone attach detaches one that DuckLakes attached
 	void SetMetadataDatabase(AttachedDatabase &metadata_database, bool attached_by_ducklake);
 	//! Throws when the database is that of another DuckLake, has_name is whether the metadata name leads to it now
-	void VerifyMetadataDatabase(const AttachedDatabase &metadata_database, bool has_name);
+	void VerifyMetadataDatabase(AttachedDatabase &metadata_database, bool has_name);
 	//! Returns whether no other DuckLake uses the metadata database, which an undone attach then detaches
 	bool UnregisterCatalog(bool undo_attach);
 	//! Throws until the ATTACH has loaded the DuckLake, a connection that joined its transaction finds it before

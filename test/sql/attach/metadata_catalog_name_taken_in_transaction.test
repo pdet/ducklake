@@ -127,7 +127,7 @@ replaced
 undone
 
 # a transaction goes on where the name leads to its own metadata catalog again
-foreach back ducklake metadata_catalog
+foreach back ducklake other_spelling metadata_catalog
 
 statement ok reader
 BEGIN
@@ -141,6 +141,10 @@ DETACH dl
 onlyif back=ducklake
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_first.db' AS dl
+
+onlyif back=other_spelling
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/./{BASE_TEST_NAME}_first.db' AS dl
 
 onlyif back=metadata_catalog
 statement ok

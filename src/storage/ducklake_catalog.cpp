@@ -2174,13 +2174,19 @@ void DuckLakeCatalog::SetMetadataDatabase(AttachedDatabase &metadata_database, b
 	}
 }
 
-void DuckLakeCatalog::VerifyMetadataDatabase(const AttachedDatabase &metadata_database, bool has_name) {
+void DuckLakeCatalog::VerifyMetadataDatabase(AttachedDatabase &metadata_database, bool has_name) {
 	if (!attached_catalogs) {
 		return;
 	}
 	lock_guard<mutex> guard(attached_catalogs->lock);
 	// a DuckLake that still attaches its metadata database has none yet
 	if (!metadata_database_oid.IsValid() || metadata_database_oid == metadata_database.oid) {
+		return;
+	}
+	// its own file is attached again, the ATTACH can spell the path in another way
+	auto path = metadata_database.GetCatalog().GetDBPath();
+	if (!metadata_target.empty() &&
+	    metadata_target[1] == LocalFileSystem().CanonicalizePath(GetDatabase().GetContext(), path)) {
 		return;
 	}
 	for (auto &entry : attached_catalogs->catalogs) {
