@@ -2061,7 +2061,8 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 			auto canonical_path = [&](const DuckLakeCatalog &ducklake) {
 				return LocalFileSystem().CanonicalizePath(GetDatabase().GetContext(), ducklake.MetadataPath());
 			};
-			if (other.initialized || canonical_path(other) == canonical_path(*this)) {
+			if (other.initialized ||
+			    (other.MetadataType() == MetadataType() && canonical_path(other) == canonical_path(*this))) {
 				// another DuckLake is not replaced while it is being attached
 				continue;
 			}
