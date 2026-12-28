@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_null_type_column.test
-# description: Inlined rows of a column of the NULL type of a DuckLake served by a REST server
+# description: Inlined rows and a type change of a column of the NULL type of a DuckLake served by a REST server
 # group: [rest]
 
 include test/template/rest_setup.test_template
@@ -14,6 +14,14 @@ query I
 SELECT x FROM dl.n
 ----
 NULL
+
+# the server does not know every type of a client
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 1, "alter": {"change_column_type": {"column_path": ["x"],
+  "column_type": {"id": "geometry", "crs": "EPSG:4326"}, "expression": "CAST(x AS GEOMETRY(''EPSG:4326''))"}}}}]}')
+----
+200
 
 statement ok
 DETACH dl

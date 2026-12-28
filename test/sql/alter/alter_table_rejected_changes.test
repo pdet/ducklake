@@ -14,7 +14,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/alter_table_rejected_changes', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
-CREATE TABLE ducklake.a(i INTEGER, s STRUCT(x INTEGER))
+CREATE TABLE ducklake.a(i INTEGER, s STRUCT(x INTEGER, i INTEGER))
 
 statement ok
 CREATE TABLE ducklake.b(i INTEGER)
@@ -45,21 +45,29 @@ ALTER TABLE ducklake.a ALTER i TYPE BIGINT USING (i + 1)::BIGINT
 Column type cannot be modified using an expression
 
 # another column, a field, another table, a missing column and another type
-statement ok
-CREATE TABLE ducklake.c(i INTEGER, j INTEGER, s STRUCT(i INTEGER))
-
-foreach expression j::BIGINT s.i::BIGINT memory.main.c.i::BIGINT missing::BIGINT i::SMALLINT
+foreach expression s::BIGINT s.i::BIGINT other.a.i::BIGINT memory.main.a.i::BIGINT missing::BIGINT i::SMALLINT
 
 statement error
-ALTER TABLE ducklake.c ALTER i TYPE BIGINT USING {expression}
+ALTER TABLE ducklake.a ALTER i TYPE BIGINT USING {expression}
 ----
 Column type cannot be modified using an expression
 
 endloop
 
+statement error
+ALTER TABLE ducklake.a ALTER i TYPE BIGINT USING i::missing
+----
+Type with name missing does not exist
+
+# the cast has another field
+statement error
+ALTER TABLE ducklake.a ALTER s TYPE STRUCT(x BIGINT, i BIGINT) USING CAST(s AS STRUCT(x BIGINT, j BIGINT))
+----
+Column type cannot be modified using an expression
+
 # TRY_CAST makes the values NULL that do not convert
 statement error
-ALTER TABLE ducklake.c ALTER i TYPE BIGINT USING TRY_CAST(i AS BIGINT)
+ALTER TABLE ducklake.a ALTER i TYPE BIGINT USING TRY_CAST(i AS BIGINT)
 ----
 Column type cannot be modified using an expression
 
@@ -67,10 +75,10 @@ Column type cannot be modified using an expression
 statement ok
 CREATE TYPE big AS BIGINT
 
-foreach expression i::BIGINT C."I"::INT8 main.c.i::big ducklake.c.i::BIGINT ducklake.main.c.i::BIGINT
+foreach expression i::BIGINT A."I"::INT8 main.a.i::big ducklake.a.i::BIGINT ducklake.main.a.i::BIGINT
 
 statement ok
-ALTER TABLE ducklake.c ALTER i TYPE BIGINT USING {expression}
+ALTER TABLE ducklake.a ALTER i TYPE BIGINT USING {expression}
 
 endloop
 
@@ -87,12 +95,8 @@ Column type cannot be modified using an expression
 
 endloop
 
-foreach table c ducklake
-
 statement ok
-DROP TABLE ducklake.{table}
-
-endloop
+DROP TABLE ducklake.ducklake
 
 # dropping a field of a column that does not exist is a no-op with IF EXISTS
 statement ok

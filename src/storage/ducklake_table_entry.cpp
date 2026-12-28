@@ -1042,12 +1042,12 @@ static bool FindMergingKeyPromotion(const LogicalType &source, const LogicalType
 	return false;
 }
 
-//! Whether a column reference is the column of the table, which the path of the table can qualify
+//! Whether a column reference, qualified or not, is the column of the table
 static bool RefersToColumn(const TableCatalogEntry &table, const ColumnRefExpression &colref,
                            const Identifier &column) {
 	auto names = colref.ColumnNames();
 	if (names.size() > 2) {
-		// DuckDB reads longer names as the fields of a column if the table has it
+		// DuckDB reads a longer name that begins with a column as a field of it
 		if (table.ColumnExists(names[names[0] == table.name ? 1 : 0])) {
 			return false;
 		}
@@ -1073,7 +1073,17 @@ static bool IsSimpleCast(ClientContext &context, const TableCatalogEntry &table,
 	if (!RefersToColumn(table, cast.Child().Cast<ColumnRefExpression>(), info.column_path[0])) {
 		return false;
 	}
-	return Binder::CreateBinder(context)->BindLogicalType(cast.TargetType()) == info.target_type;
+	auto &type = cast.TargetType();
+	try {
+		return Binder::CreateBinder(context)->BindLogicalType(type) == info.target_type;
+	} catch (std::exception &) {
+		// a REST server does not know every type of its client
+		if (TypeExpression::CanRepresent(info.target_type) &&
+		    type.ToString() == TypeExpression::FromLogicalType(info.target_type)->ToString()) {
+			return true;
+		}
+		throw;
+	}
 }
 
 unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::GetNestedEvolution(const DuckLakeFieldId &source_id,
