@@ -97,14 +97,14 @@ CALL disable_logging()
 query I rest_db:rest_server_con
 SELECT regexp_extract(query, '\.(ducklake_[a-z_]+)', 1) FROM duckdb_logs_parsed('DuckLakeMetadata') ORDER BY timestamp
 ----
-ducklake_snapshot
+ducklake_metadata
 ducklake_branch
 ducklake_snapshot_changes
 ducklake_branch
 ducklake_id_counter
 ducklake_table_stats
 ducklake_snapshot
-ducklake_snapshot
+ducklake_metadata
 ducklake_branch
 
 # both clients and the attachment of the server read the row, it is a snapshot of the branch and main is what it was
