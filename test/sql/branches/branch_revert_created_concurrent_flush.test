@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_created_concurrent_flush.test
-# description: a revert drops no column and no table whose values a flush moved out of the sight of its transaction
+# description: a revert or a pick drops no column and no table whose values a flush moved out of the sight of its transaction
 # group: [branches]
 
 require ducklake
@@ -102,6 +102,49 @@ query TTIII
 CALL ducklake_revert('lake', 11)
 ----
 main	d	0	0	1
+
+# a pick drops no table either, the ALTERs leave main's own row in an inlined data table that the flush drops
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+DROP TABLE dev.c
+
+statement ok
+INSERT INTO lake.c VALUES (2)
+
+statement ok
+ALTER TABLE lake.c ALTER i SET NOT NULL
+
+statement ok
+ALTER TABLE lake.c ALTER i DROP NOT NULL
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT id FROM lake.current_snapshot()
+----
+18
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query I
+SELECT count(*) FROM lake.c
+----
+2
+
+statement error con1
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+another transaction has dropped an inlined data table of table "c", call it again in a new transaction
+
+statement ok con1
+ROLLBACK
 
 statement ok
 DETACH lake
