@@ -678,7 +678,9 @@ void DuckLakeMultiFileList::VerifyLocalChanges(DuckLakeTransaction &transaction)
 	if (!read_info.include_local_changes) {
 		return;
 	}
-	auto branch_id = transaction.GetCatalog().AttachedBranchId();
+	auto &metadata_manager = transaction.GetMetadataManager();
+	// a remote metadata manager lists files without the branch that wrote them
+	idx_t branch_id = metadata_manager.IsRemote() ? 0 : transaction.GetCatalog().AttachedBranchId();
 	// a file with rows of the snapshot that was written after it comes from a flush or a merge
 	bool rows_moved = std::any_of(files.begin(), files.end(), [&](const DuckLakeFileListEntry &entry) {
 		return entry.file_id.IsValid() && entry.snapshot_branch_id == branch_id &&
@@ -687,7 +689,6 @@ void DuckLakeMultiFileList::VerifyLocalChanges(DuckLakeTransaction &transaction)
 	if (!rows_moved) {
 		return;
 	}
-	auto &metadata_manager = transaction.GetMetadataManager();
 	auto table_id = read_info.table_id;
 	auto missing_files = transaction.GetFilesDeletedFrom(table_id);
 	auto remove_listed = [&](const vector<DuckLakeFileListEntry> &listed_files) {
