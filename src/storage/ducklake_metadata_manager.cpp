@@ -5708,21 +5708,14 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 
 	auto &catalog = transaction.GetCatalog();
 	auto &chain = catalog.AttachedChain();
-	map<idx_t, set<idx_t>> inlined_deletions;
 	map<idx_t, unordered_map<idx_t, idx_t>> inherited_deletions;
-	if (catalog.OnBranch()) {
-		// read before the files, a flush of an ancestor in between then leaves its deletions in both reads
-		inlined_deletions = ReadInlinedFileDeletions(table_id, snapshot, include_local_changes, &inherited_deletions);
-	}
+	// read before the files, a flush in between then leaves its deletions in both reads
+	auto inlined_deletions = ReadInlinedFileDeletions(table_id, snapshot, include_local_changes,
+	                                                  catalog.OnBranch() ? &inherited_deletions : nullptr);
 
 	auto query = GenerateFileListQuery(table, snapshot, filter_info, file_order, runtime_filter_stats_columns);
 	auto result = Query(snapshot, query);
 	result->ThrowIfError("Failed to get data file list from DuckLake: ");
-
-	if (!catalog.OnBranch()) {
-		// Query inlined file deletions for this table
-		inlined_deletions = ReadInlinedFileDeletions(table_id, snapshot, include_local_changes);
-	}
 
 	vector<DuckLakeFileListEntry> files;
 	for (auto &row : *result) {

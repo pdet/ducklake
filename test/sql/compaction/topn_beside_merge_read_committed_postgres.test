@@ -34,7 +34,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_held_files',
     METADATA_SCHEMA 'topn_held', META_ISOLATION_LEVEL 'READ COMMITTED')
 
-foreach table a b c
+foreach table a b c d
 
 statement ok
 CREATE TABLE held.{table} (i INTEGER, w VARCHAR)
@@ -56,6 +56,13 @@ ALTER TABLE held.c ADD COLUMN x INTEGER
 statement ok
 DELETE FROM held.a WHERE i IN (7, 41)
 
+# the deletion of the highest row of a file is inlined
+statement ok
+INSERT INTO held.d SELECT range, 'gone' FROM range(-15, 46, 5)
+
+statement ok
+DELETE FROM held.d WHERE i = 45
+
 # a row of the transaction makes the optimizer list the files of a change feed, both scans read that list
 statement ok
 BEGIN
@@ -64,7 +71,7 @@ statement ok
 INSERT INTO held.a VALUES (50, 'own')
 
 query I
-SELECT w FROM ducklake_table_deletions('held', 'main', 'a', 11, 11) ORDER BY i DESC LIMIT 2
+SELECT w FROM ducklake_table_deletions('held', 'main', 'a', 14, 14) ORDER BY i DESC LIMIT 2
 ----
 w41
 w7
@@ -88,8 +95,8 @@ include test/template/branch_read_gate.test_template
 statement ok
 SELECT write_log('ready')
 
-# main flushes while the server holds the shared inlined rows, the new list of a scan of a branch or the file counter
-foreach table,reads,ahead,gate a,held,armed_a,inlined_data_1_1 b,held_dev,ready,inlined_data_2_2 c,held,armed_c,snapshot
+# main flushes while the server holds the shared inlined rows, the new list of a scan or the file counter
+foreach table,reads,ahead,gate a,held,armed_a,inlined_data_1_1 b,held_dev,ready,inlined_data_2_2 c,held,armed_c,snapshot d,held,ready,inlined_data_4_4
 
 # the gate holds the first read of this table too
 statement ok
