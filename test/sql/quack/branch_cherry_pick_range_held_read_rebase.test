@@ -362,7 +362,7 @@ onlyif round=2
 query TT
 FROM beside_rebase('r2')
 ----
-branch rows 18	[moves, head, snapshot rows, branch rows]
+branch rows 18	[head, snapshot rows, branch rows]
 
 onlyif round=3
 query TT
