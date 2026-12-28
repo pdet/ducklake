@@ -167,6 +167,33 @@ endloop
 statement ok
 DETACH dl
 
+# two DuckLakes in memory have the same path
+statement ok
+ATTACH 'ducklake::memory:' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_memory')
+
+statement ok reader
+BEGIN
+
+statement ok reader
+CALL ducklake_set_commit_message('dl', 'reader', 'nothing')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake::memory:' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_memory')
+
+statement error reader
+CREATE TABLE dl.t (i INTEGER)
+----
+DuckLake "dl" was detached during the transaction
+
+statement ok reader
+ROLLBACK
+
+statement ok
+DETACH dl
+
 # a merge gives its metadata transaction back while it writes, and begins another one to commit
 foreach lake first second
 

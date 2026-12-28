@@ -2057,6 +2057,7 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	}
 	attached_catalogs =
 	    GetObjectCacheInstance().GetOrCreate<DuckLakeAttachedCatalogs>(DuckLakeAttachedCatalogs::ObjectType());
+	registered_metadata_path = ResolveMetadataPath();
 	lock_guard<mutex> guard(attached_catalogs->lock);
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
@@ -2065,8 +2066,8 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 			if (!replace) {
 				throw BinderException("Failed to attach database: database with name %s already exists", name);
 			}
-			if (other.initialized ||
-			    (other.MetadataType() == MetadataType() && other.ResolveMetadataPath() == ResolveMetadataPath())) {
+			if (other.initialized || (other.MetadataType() == MetadataType() &&
+			                          other.registered_metadata_path == registered_metadata_path)) {
 				// another DuckLake is not replaced while it is being attached
 				continue;
 			}
@@ -2198,13 +2199,15 @@ void DuckLakeCatalog::VerifyMetadataDatabase(AttachedDatabase &metadata_database
 	if (!metadata_target.empty() && metadata_target[1] == path && metadata_target[3] == type) {
 		return;
 	}
+	// databases in memory have no path that tells them apart
+	const bool in_memory = metadata_catalog.InMemory();
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		const bool attaches_database = has_name && other.OwnsMetadataDatabase() &&
 		                               !other.metadata_database_oid.IsValid() &&
 		                               other.MetadataDatabaseName() == MetadataDatabaseName();
 		if ((attaches_database || other.metadata_database_oid == metadata_database.oid) &&
-		    (other.MetadataType() != MetadataType() || other.MetadataPath() != MetadataPath())) {
+		    (in_memory || other.MetadataType() != MetadataType() || other.MetadataPath() != MetadataPath())) {
 			throw TransactionException("DuckLake %s was detached during the transaction, its metadata catalog %s is "
 			                           "that of another DuckLake now",
 			                           GetName(), MetadataDatabaseName());
