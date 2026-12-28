@@ -362,13 +362,13 @@ static void RemoveUnreadFields(Vector &column, idx_t count, const DuckLakeFieldI
 }
 
 //! Joins the identifiers that name the same field, an identifier without children stands for the whole field
-static vector<RESTColumnIdentifier> JoinIdentifiers(const vector<RESTColumnIdentifier> &identifiers) {
+static vector<RESTColumnIdentifier> JoinIdentifiers(vector<RESTColumnIdentifier> identifiers) {
 	vector<RESTColumnIdentifier> result;
 	unordered_map<idx_t, idx_t> positions;
 	for (auto &identifier : identifiers) {
 		auto position = positions.emplace(identifier.field_id, result.size());
 		if (position.second) {
-			result.push_back(identifier);
+			result.push_back(std::move(identifier));
 			continue;
 		}
 		auto &children = result[position.first->second].children;
@@ -376,10 +376,12 @@ static vector<RESTColumnIdentifier> JoinIdentifiers(const vector<RESTColumnIdent
 			children.clear();
 			continue;
 		}
-		children.insert(children.end(), identifier.children.begin(), identifier.children.end());
+		for (auto &child : identifier.children) {
+			children.push_back(std::move(child));
+		}
 	}
 	for (auto &identifier : result) {
-		identifier.children = JoinIdentifiers(identifier.children);
+		identifier.children = JoinIdentifiers(std::move(identifier.children));
 	}
 	return result;
 }
@@ -885,7 +887,7 @@ private:
 	void AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids);
 	//! Maps the id of a partitioning that the client set to the id of the partitioning of the table
 	void RegisterPartition(DuckLakeTableEntry &table, optional_idx client_partition_id);
-	//! Maps an id of a file to the id that the transaction has for it, keeps a stored id of the table
+	//! Maps an id of a file to the id that the transaction has for it, returns false if the table has no such id
 	bool RemapId(map<idx_t, idx_t> &ids, idx_t &id, const std::function<bool()> &is_stored);
 	//! Files written for a partitioning that the transaction set refer to the partitioning of the client
 	void RemapPartition(DuckLakeTableEntry &table, DuckLakeDataFile &file);
@@ -923,9 +925,9 @@ private:
 	map<int64_t, vector<string>> schema_paths;
 	//! The names of the entries that the requests refer to, by their ids
 	map<int64_t, RESTEntryName> entry_names;
-	//! The name maps of the client transaction, by their id in the client transaction
+	//! The ids of the name maps that files refer to, by their table and their id in the request
 	map<TableIndex, map<idx_t, idx_t>> name_map_ids;
-	//! The partitionings set by the client transaction, by their id in the client transaction
+	//! The ids of the partitionings that files refer to, by their table and their id in the request
 	map<TableIndex, map<idx_t, idx_t>> partition_ids;
 	//! The placeholder ids of the created entries, by the oid of the entry
 	map<idx_t, int64_t> entry_placeholders;
