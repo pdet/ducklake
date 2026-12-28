@@ -1355,7 +1355,13 @@
         "test/sql/branches/postgres_branch_merge_past_parent_held.test",
         "test/sql/branches/sqlite_wal_branch_merge_past_parent_retried.test",
         "test/sql/branches/branch_merge_past_parent_later.test",
-        "test/sql/branches/branch_merge_past_parent_tag_names.test"
+        "test/sql/branches/branch_merge_past_parent_tag_names.test",
+        "test/sql/branches/branch_switch.test",
+        "test/sql/branches/branch_switch_elsewhere.test",
+        "test/sql/branches/branch_switch_elsewhere_sqlite.test",
+        "test/sql/branches/branch_switch_options.test",
+        "test/sql/branches/branch_switch_transactions.test",
+        "test/sql/branches/branch_merge_replay_delete_file_other_table.test"
       ]
     }
   ]
