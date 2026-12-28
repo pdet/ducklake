@@ -292,5 +292,32 @@ CALL ducklake_revert('lake', 31)
 ----
 <REGEX>:.*it changed the type of field "l.element" of table "c", which a revert does not undo\n.*
 
+# snapshot 33 drops a field of a renamed struct and hands the old name on, the text has its path of now and the one of before
+statement ok
+CREATE TABLE lake.h (s STRUCT(n STRUCT(k INTEGER, m INTEGER)), x STRUCT(n STRUCT(m INTEGER)))
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.h RENAME COLUMN s.n TO r
+
+statement ok
+ALTER TABLE lake.h RENAME COLUMN s TO old
+
+statement ok
+ALTER TABLE lake.h DROP COLUMN old.r.k
+
+statement ok
+ALTER TABLE lake.h RENAME COLUMN x TO s
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_revert('lake', 33)
+----
+<REGEX>:.*it dropped field "old.r.k" of table "h", .* from field "s.n.k" of table "h" AT \(VERSION => 32\) write it again\n.*
+
 statement ok
 DETACH lake
