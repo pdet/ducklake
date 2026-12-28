@@ -1077,8 +1077,7 @@ static bool IsSimpleCast(ClientContext &context, const DuckLakeTransaction &tran
 	auto &type = cast.TargetType();
 	// a cast that DuckDB or a REST client generated names the new type, which this session can hide or not know
 	const bool generated = !cast.HasQueryLocation() || transaction.FilesOwnedByClient();
-	if (generated && TypeExpression::CanRepresent(info.target_type) &&
-	    type.ToString() == TypeExpression::FromLogicalType(info.target_type)->ToString()) {
+	if (generated && type.ToString() == TypeExpression::FromLogicalType(info.target_type)->ToString()) {
 		return true;
 	}
 	return Binder::CreateBinder(context)->BindLogicalType(type) == info.target_type;

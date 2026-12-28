@@ -55,11 +55,15 @@ SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_se
 400	Placeholder id -7 does not refer to an entry created in this transaction
 
 # a type change only casts the column to its new type
-query II
-SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-'{"requests": [{"alter": {"entry_id": 1, "alter": {"change_column_type": {"column_path": ["i"], "column_type": {"id": "int64"}, "expression": "CAST(j AS BIGINT)"}}}}]}')
+foreach expression,status j::BIGINT,501 i::SMALLINT,501 i::INT8,200
+
+query I
+SELECT status = {status} FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 1, "alter": {"change_column_type": {"column_path": ["i"], "column_type": {"id": "int64"}, "expression": "{expression}"}}}}]}')
 ----
-501	Column type cannot be modified using an expression
+true
+
+endloop
 
 # tables that do not exist
 query II

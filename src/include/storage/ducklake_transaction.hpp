@@ -390,7 +390,7 @@ public:
 	bool SupportsBranchWrites() const;
 	//! Refuses the writes of an attach at a branch that cannot write
 	[[noreturn]] void ThrowUnsupportedBranchWrites() const;
-	//! The files of the transaction were written by a client of a REST server, which cleans them up itself
+	//! The transaction replays the commit of a REST client, which wrote its files and cleans them up itself
 	void SetFilesOwnedByClient();
 	bool FilesOwnedByClient() const;
 	//! What is known about the publication of the commit, also after it failed
