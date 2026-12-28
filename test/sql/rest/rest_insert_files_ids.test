@@ -1,0 +1,140 @@
+# name: test/sql/rest/rest_insert_files_ids.test
+# description: A file refers to a partitioning or a name map of its commit or to a stored one of its table
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+COPY (SELECT 1 AS i, 20 AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}.parquet' (FIELD_IDS {i: 1, j: 2})
+
+# $file in a request stands for the path and the size of the file
+statement ok
+SET VARIABLE file = (SELECT trim(json_object('path', filename, 'record_count', 1, 'file_size_bytes', size)::VARCHAR, '{}')
+FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}.parquet'))
+
+statement ok
+CREATE MACRO commit_request(server, request) AS TABLE
+SELECT status, response->>'$.error.message' AS message
+FROM ducklake_rest_request(server, 'POST', '/v1/transactions/commit', replace(request, '$file', getvariable('file')))
+
+# t has the id 1, its partitioning has 2, a has 3 and b has 4
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t(i INTEGER, j INTEGER);
+ALTER TABLE rest_lake.t SET PARTITIONED BY (i);
+CREATE TABLE rest_lake.a(j INTEGER, i INTEGER);
+CREATE TABLE rest_lake.b(i INTEGER, j INTEGER);
+
+# the client calls its partitioning 6, the lake gives it the id 5 and the next one the id 6
+query II
+FROM commit_request('{rest_server}', '{"requests": [
+{"alter": {"entry_id": 1, "partition_id": 6, "alter": {"set_partitioned_by": {"partitioned_by": ["bucket(4, i)"]}}}},
+{"insert_files": {"table_id": 1, "files": [
+  {$file, "partition_id": 6, "partition_values": [{"partition_key_index": 0, "partition_value": "0"}]}]}}]}')
+----
+200	NULL
+
+statement ok rest_db:rest_server_con
+ALTER TABLE rest_lake.t SET PARTITIONED BY (bucket(4, j))
+
+query II rest_db:rest_server_con
+SELECT i, j FROM rest_lake.t WHERE j = 20
+----
+1	20
+
+# the client calls the partitionings of two tables 2, the first partitioning of t has that id
+query II
+FROM commit_request('{rest_server}', '{"requests": [
+{"alter": {"entry_id": 1, "partition_id": 2, "alter": {"set_partitioned_by": {"partitioned_by": ["j"]}}}},
+{"alter": {"entry_id": 4, "partition_id": 2, "alter": {"set_partitioned_by": {"partitioned_by": ["j"]}}}},
+{"insert_files": {"table_id": 1, "files": [
+  {$file, "partition_id": 2, "partition_values": [{"partition_key_index": 0, "partition_value": "20"}]}]}}]}')
+----
+200	NULL
+
+query III rest_db:rest_server_con
+SELECT data_file_id, column_id, transform FROM __ducklake_metadata_rest_lake.ducklake_data_file
+JOIN __ducklake_metadata_rest_lake.ducklake_partition_column USING (table_id, partition_id) ORDER BY data_file_id
+----
+0	1	bucket(4)
+1	2	identity
+
+# the client calls the name maps of two tables 1
+query II
+FROM commit_request('{rest_server}', '{"requests": [
+{"insert_files": {"table_id": 3, "files": [{$file, "mapping_id": 1}], "name_maps": [{"mapping_id": 1, "columns": [
+  {"column_id": 0, "source_name": "j", "target_field_id": 1}, {"column_id": 1, "source_name": "i", "target_field_id": 2}]}]}},
+{"insert_files": {"table_id": 4, "files": [{$file, "mapping_id": 1}], "name_maps": [{"mapping_id": 1, "columns": [
+  {"column_id": 0, "source_name": "i", "target_field_id": 1}, {"column_id": 1, "source_name": "j", "target_field_id": 2}]}]}},
+{"insert_files": {"table_id": 3, "files": [{$file, "mapping_id": 1}]}}]}')
+----
+200	NULL
+
+query II rest_db:rest_server_con
+SELECT i, j FROM rest_lake.a
+----
+1	20
+1	20
+
+# files of the first partitioning of t and of the name map of b, which is newer than the snapshot of the commit
+query II
+FROM commit_request('{rest_server}', '{"snapshot_id": 7, "requests": [
+{"insert_files": {"table_id": 1, "files": [
+  {$file, "partition_id": 2, "partition_values": [{"partition_key_index": 0, "partition_value": "1"}]}]}},
+{"insert_files": {"table_id": 4, "files": [{$file, "mapping_id": 3}]}}]}')
+----
+200	NULL
+
+# 2 is a partitioning of t and the name map of a, 99 is neither
+foreach id 2 99
+
+query II
+SELECT status, message LIKE 'File % refers to a partitioning that was not set in this transaction'
+FROM commit_request('{rest_server}', '{"requests": [{"insert_files": {"table_id": 4, "files": [
+  {$file, "partition_id": {id}, "partition_values": [{"partition_key_index": 0, "partition_value": "20"}]}]}}]}')
+----
+400	true
+
+query II
+SELECT status, message = 'Name map {id} does not refer to a name map created in this transaction'
+FROM commit_request('{rest_server}', '{"requests": [{"insert_files": {"table_id": 4, "files": [{$file, "mapping_id": {id}}]}}]}')
+----
+400	true
+
+endloop
+
+# a server that relays the commit leaves the ids to the server that has the metadata
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+query II
+FROM commit_request('{relay_server}', '{"requests": [{"insert_files": {"table_id": 4, "files": [{$file, "mapping_id": 3}]}}]}')
+----
+200	NULL
+
+query II
+FROM commit_request('{relay_server}', '{"requests": [{"insert_files": {"table_id": 4, "files": [{$file, "mapping_id": 2}]}}]}')
+----
+409	Failed to commit: Name map 2 does not refer to a name map created in this transaction
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+# the refused commits stored nothing
+query II rest_db:rest_server_con
+SELECT i, j FROM rest_lake.b
+----
+1	20
+1	20
+1	20
+
+include test/template/rest_teardown.test_template

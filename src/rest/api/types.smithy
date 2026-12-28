@@ -755,14 +755,14 @@ structure DataFile {
     row_group_count: UInt64
 
     /// The partitioning the file was written for. Partitionings set in the transaction are referred to by the
-    /// `partition_id` of their request.
+    /// `partition_id` of their request, the other ones of the table by their id. Any other id is rejected.
     partition_id: UInt64
 
     /// The key the file is encrypted with, if any.
     encryption_key: Base64Binary = ""
 
     /// The name map of the file. Name maps created in the transaction are referred to by the `mapping_id` of their
-    /// request.
+    /// request, the other ones of the table by their id. Any other id is rejected.
     mapping_id: UInt64
 
     /// The statistics of the columns of the file.

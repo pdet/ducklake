@@ -856,11 +856,13 @@ protected:
 private:
 	//! Checks the version, the writable attach and the name as the branch binds do, returns the name
 	string VerifyBranchChange(const string &branch_name);
-	void RemapNameMap(DuckLakeDataFile &file);
+	void RemapNameMap(DuckLakeTableEntry &table, DuckLakeDataFile &file);
 	//! Deletes inlined rows, which are in the inlined data of any schema version of the table
 	void AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids);
 	//! Maps the id of a partitioning that the client set to the id of the partitioning of the table
 	void RegisterPartition(DuckLakeTableEntry &table, optional_idx client_partition_id);
+	//! Maps an id of a file to the id that the transaction has for it, keeps a stored id of the table
+	bool RemapId(map<idx_t, idx_t> &ids, idx_t &id, const std::function<bool()> &is_stored);
 	//! Files written for a partitioning that the transaction set refer to the partitioning of the client
 	void RemapPartition(DuckLakeTableEntry &table, DuckLakeDataFile &file);
 
@@ -898,9 +900,9 @@ private:
 	//! The names of the entries that the requests refer to, by their ids
 	map<int64_t, RESTEntryName> entry_names;
 	//! The name maps of the client transaction, by their id in the client transaction
-	map<idx_t, MappingIndex> name_map_ids;
+	map<TableIndex, map<idx_t, idx_t>> name_map_ids;
 	//! The partitionings set by the client transaction, by their id in the client transaction
-	map<idx_t, idx_t> partition_ids;
+	map<TableIndex, map<idx_t, idx_t>> partition_ids;
 	//! The placeholder ids of the created entries, by the oid of the entry
 	map<idx_t, int64_t> entry_placeholders;
 };
@@ -1330,19 +1332,44 @@ void DuckLakeRESTCommit::RegisterPartition(DuckLakeTableEntry &table, optional_i
 	if (!client_partition_id.IsValid() || !partition_data) {
 		return;
 	}
-	partition_ids[client_partition_id.GetIndex()] = partition_data->partition_id;
+	partition_ids[table.GetTableId()][client_partition_id.GetIndex()] = partition_data->partition_id;
+}
+
+bool DuckLakeRESTCommit::RemapId(map<idx_t, idx_t> &ids, idx_t &id, const std::function<bool()> &is_stored) {
+	auto entry = ids.find(id);
+	if (entry == ids.end()) {
+		// a server that passes the commit on leaves the lookup to the server that has the metadata
+		if (DuckLakeTransaction::IsTransactionLocal(id) || (!catalog.IsREST() && !is_stored())) {
+			return false;
+		}
+		entry = ids.emplace(id, id).first;
+	}
+	id = entry->second;
+	return true;
 }
 
 void DuckLakeRESTCommit::RemapPartition(DuckLakeTableEntry &table, DuckLakeDataFile &file) {
-	if (!file.partition_id.IsValid() || !DuckLakeTransaction::IsTransactionLocal(file.partition_id.GetIndex())) {
+	if (!file.partition_id.IsValid()) {
 		return;
 	}
-	auto entry = partition_ids.find(file.partition_id.GetIndex());
-	if (entry == partition_ids.end()) {
+	auto partition_id = file.partition_id.GetIndex();
+	auto is_stored = [&]() {
+		auto partition_data = table.GetPartitionData();
+		if (partition_data && partition_data->partition_id == partition_id) {
+			return true;
+		}
+		// the entry of a table does not have its earlier partitionings
+		auto result = transaction.GetMetadataManager().Query(StringUtil::Format(
+		    "SELECT 1 FROM {METADATA_CATALOG}.ducklake_partition_info WHERE partition_id = %d AND table_id = %d",
+		    partition_id, table.GetTableId().index));
+		result->ThrowIfError("Failed to find the partitioning of a file: ");
+		return result->RowCount() > 0;
+	};
+	if (!RemapId(partition_ids[table.GetTableId()], partition_id, is_stored)) {
 		throw InvalidInputException("File \"%s\" refers to a partitioning that was not set in this transaction",
 		                            file.file_name);
 	}
-	file.partition_id = entry->second;
+	file.partition_id = partition_id;
 }
 
 void DuckLakeRESTCommit::SetOption(RESTSetOptionRequest &parameters) {
@@ -1368,14 +1395,15 @@ void DuckLakeRESTCommit::SetOption(RESTSetOptionRequest &parameters) {
 	}
 }
 
-void DuckLakeRESTCommit::RemapNameMap(DuckLakeDataFile &file) {
+void DuckLakeRESTCommit::RemapNameMap(DuckLakeTableEntry &table, DuckLakeDataFile &file) {
 	if (!file.mapping_id.IsValid()) {
 		return;
 	}
-	auto entry = name_map_ids.find(file.mapping_id.index);
-	if (entry != name_map_ids.end()) {
-		file.mapping_id = entry->second;
-	} else if (DuckLakeTransaction::IsTransactionLocal(file.mapping_id.index)) {
+	auto is_stored = [&]() {
+		auto mappings = transaction.GetMetadataManager().GetColumnMappings(set<idx_t> {file.mapping_id.index});
+		return !mappings.empty() && mappings[0].table_id == table.GetTableId();
+	};
+	if (!RemapId(name_map_ids[table.GetTableId()], file.mapping_id.index, is_stored)) {
 		throw InvalidInputException("Name map %llu does not refer to a name map created in this transaction",
 		                            file.mapping_id.index);
 	}
@@ -1403,10 +1431,11 @@ void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
 	for (auto &mapping : parameters.name_maps) {
 		auto client_id = mapping.mapping_id.index;
 		mapping.table_id = table.GetTableId();
-		name_map_ids[client_id] = transaction.AddNameMap(DuckLakeNameMap::FromColumnMapping(std::move(mapping)));
+		auto mapping_id = transaction.AddNameMap(DuckLakeNameMap::FromColumnMapping(std::move(mapping)));
+		name_map_ids[table.GetTableId()][client_id] = mapping_id.index;
 	}
 	for (auto &file : parameters.files) {
-		RemapNameMap(file);
+		RemapNameMap(table, file);
 		RemapPartition(table, file);
 	}
 	transaction.AppendFiles(table.GetTableId(), std::move(parameters.files));
