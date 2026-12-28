@@ -1791,7 +1791,16 @@ void DuckLakeTransaction::DeleteUnreachableInlinedRowsAfterCommit() {
 }
 
 void DuckLakeTransaction::ReportPostCommitError(const string &message) {
-	DUCKDB_LOG_WARNING(db, StringUtil::Format("DuckLake post-commit cleanup failed: %s", message));
+	auto report = StringUtil::Format("DuckLake post-commit cleanup failed: %s", message);
+	// the transaction is committed, logging this must not fail it
+	try {
+		if (Settings::Get<WarningsAsErrorsSetting>(db)) {
+			DUCKDB_LOG_ERROR(db, report);
+		} else {
+			DUCKDB_LOG_WARNING(db, report);
+		}
+	} catch (std::exception &) { // NOLINT
+	}
 }
 
 //! What a commit attempt holds of the commit attempt lock of its catalog

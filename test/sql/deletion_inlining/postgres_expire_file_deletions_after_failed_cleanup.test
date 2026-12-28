@@ -78,3 +78,31 @@ query II
 SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.u)
 ----
 99	1
+
+# where warnings are errors the expiry is still reported as committed
+statement ok
+INSERT INTO dl.u VALUES (3)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging(level => 'warning')
+
+statement ok
+SET warnings_as_errors = true
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+SET warnings_as_errors = false
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT (SELECT count(*) FROM ducklake_snapshots('dl')), log_level
+FROM duckdb_logs WHERE message LIKE 'DuckLake post-commit cleanup failed%refused%'
+----
+1	ERROR
