@@ -366,6 +366,10 @@ public:
 		pending_cache_clear = false;
 		return pending;
 	}
+	//! Whether this transaction has cleared the cached table definitions, so that its own reads list them again
+	bool HasClearedCache() const {
+		return cleared_cache;
+	}
 	//! Maximum identifier length in bytes supported by this backend
 	virtual idx_t MaxIdentifierLength() const {
 		return NumericLimits<idx_t>::Maximum();
@@ -1594,6 +1598,7 @@ protected:
 	mutex paths_lock;
 	map<TableIndex, string> table_paths;
 	bool pending_cache_clear = false;
+	bool cleared_cache = false;
 	//! The columns of the metadata tables probed in the current pass, a missing table has none
 	unordered_map<string, vector<Identifier>> probed_columns;
 	//! Whether the pass scanned the metadata schema, a scan that listed no tables leaves the probes in the memo

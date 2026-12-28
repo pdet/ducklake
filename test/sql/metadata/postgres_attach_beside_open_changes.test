@@ -18,8 +18,8 @@ statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
 
 statement ok
-CALL postgres_execute('shared_metadata',
-    'DROP SCHEMA IF EXISTS open_changes, open_changes_old, open_changes_client, open_changes_writer CASCADE')
+CALL postgres_execute('shared_metadata', 'DROP SCHEMA IF EXISTS
+    open_changes, open_changes_old, open_changes_legacy, open_changes_client, open_changes_writer CASCADE')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/open_changes', METADATA_SCHEMA 'open_changes')
@@ -160,14 +160,31 @@ No snapshot found at version 100
 statement ok writer
 INSERT INTO shared_metadata.open_changes_client.t VALUES (7, 8)
 
+# one whose catalog lacks columns that later versions have
+statement ok
+CALL postgres_execute('shared_metadata', '
+    CREATE SCHEMA open_changes_legacy;
+    CREATE TABLE open_changes_legacy.ducklake_metadata (key TEXT, value TEXT);
+    INSERT INTO open_changes_legacy.ducklake_metadata VALUES (''version'', ''0.1'')', prepare=FALSE)
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'open_changes_legacy',
+    METADATA_CATALOG 'shared_metadata')
+----
+catalog version is 0.1
+
+statement ok writer
+INSERT INTO shared_metadata.open_changes_client.t VALUES (9, 10)
+
 statement ok writer
 COMMIT
 
 query III
-SELECT w.i, c.i, c.j FROM shared_metadata.open_changes_writer.t w, shared_metadata.open_changes_client.t c
+SELECT w.i, c.i, c.j FROM shared_metadata.open_changes_writer.t w, shared_metadata.open_changes_client.t c ORDER BY ALL
 ----
 6	7	8
+6	9	10
 
 statement ok
 CALL postgres_execute('shared_metadata',
-    'DROP SCHEMA open_changes, open_changes_old, open_changes_client, open_changes_writer CASCADE')
+    'DROP SCHEMA open_changes, open_changes_old, open_changes_legacy, open_changes_client, open_changes_writer CASCADE')

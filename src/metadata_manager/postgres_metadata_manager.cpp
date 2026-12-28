@@ -592,6 +592,7 @@ unique_ptr<QueryResult> PostgresMetadataManager::AttachMetadata(const string &at
 }
 
 void PostgresMetadataManager::ClearCache() {
+	cleared_cache = true;
 	// clear the cache of the metadata catalog alone, a global clear breaks queries running in other Postgres catalogs
 	auto &catalog = transaction.GetCatalog();
 	if (catalog.ScopedCacheClear()) {
