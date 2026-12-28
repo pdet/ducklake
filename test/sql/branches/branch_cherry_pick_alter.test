@@ -177,6 +177,10 @@ COMMIT
 statement ok
 UPDATE meta.ducklake_column_visibility SET end_snapshot = 17 WHERE branch_id = 0 AND end_snapshot = 16
 
+# the older name loads first
+statement ok
+UPDATE meta.ducklake_column SET column_order = begin_snapshot WHERE begin_snapshot > 13
+
 foreach name rel dev lake
 
 statement ok
@@ -192,7 +196,7 @@ CALL ducklake_cherry_pick('old', 'main', 16)
 ----
 main	o	0	0	0
 
-# the branch took the name over that snapshot 17 takes back
+# the branch took over the name that snapshot 17 takes back
 statement error
 CALL ducklake_cherry_pick('old', 'main', 17)
 ----
