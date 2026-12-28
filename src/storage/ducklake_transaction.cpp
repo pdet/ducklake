@@ -1103,7 +1103,7 @@ ErrorData DuckLakeTransaction::VerifyMetadataDatabase() {
 		return ErrorData();
 	}
 	// the scan of a SQLite or Postgres table looks its database up by name and begins a transaction in it
-	auto named_database = DatabaseManager::Get(metadata_context).GetDatabase(ducklake_catalog.MetadataDatabaseName());
+	auto named_database = DatabaseManager::Get(metadata_context).GetDatabase(used_database->GetName());
 	if (named_database && named_database.get() != used_database.get()) {
 		try {
 			meta_transaction.UseDatabase(named_database);

@@ -73,6 +73,32 @@ endloop
 
 endloop
 
+# a transaction goes on in its metadata database that has got another name
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'dl_meta')
+
+statement ok reader
+BEGIN
+
+query I reader
+FROM dl.t
+----
+42
+
+statement ok
+ALTER DATABASE dl_meta SET ALIAS TO renamed_meta
+
+statement ok
+ATTACH ':memory:' AS dl_meta
+
+query I reader
+SELECT count(*) FROM ducklake_table_info('dl')
+----
+1
+
+statement ok reader
+COMMIT
+
 # the error names the database, and this name holds a word for which a commit is tried again
 statement ok
 ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS conflicts (
