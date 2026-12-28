@@ -23,11 +23,11 @@ ATTACH 'ducklake:ducklake:ducklake:{TEST_DIR}/nested_three.db' AS outer_lake (
 ----
 is already used by database
 
-# the innermost DuckLake has the name of the outermost one and does not wait for it, the middle one fails later
+# the innermost DuckLake has the name of the outermost one and does not wait for it
 statement error
 ATTACH 'ducklake:ducklake:ducklake:{TEST_DIR}/nested_cycle.db' AS g (
 	METADATA_CATALOG 'mg', META_METADATA_CATALOG 'g', META_META_METADATA_CATALOG 'mg',
 	DATA_PATH '{TEST_DIR}/nested_cycle_outer/', META_DATA_PATH '{TEST_DIR}/nested_cycle_middle/',
 	META_META_DATA_PATH '{TEST_DIR}/nested_cycle_inner/')
 ----
-constraints are not supported in DuckLake
+is already used by database
