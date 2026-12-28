@@ -3406,7 +3406,7 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
 	if (begin) {
 		head->BeginTransaction();
 	}
-	auto error = VerifyMetadataDatabase(*head);
+	auto error = VerifyMetadataDatabase(*head, true);
 	if (error.HasError()) {
 		return make_uniq<QueryResult>(std::move(error));
 	}
