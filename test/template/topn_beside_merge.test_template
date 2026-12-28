@@ -178,26 +178,32 @@ endloop
 
 # a filter that waits until the sequence moves and is false after a minute, a wait in a subquery would be a join
 statement ok
-CREATE SEQUENCE merges
+CREATE SEQUENCE steps
 
 statement ok
-SELECT nextval('merges')
+SELECT nextval('steps')
 
 statement ok
-CREATE MACRO hold_scan() AS write_log('a scan waits') IS NULL AND list_reduce(range(6000), lambda held, tick:
-    CASE WHEN currval('merges') > 1 THEN -1 ELSE coalesce(sleep_ms(10)::INTEGER, tick) END) = -1
+CREATE MACRO hold_scan(step) AS write_log('a scan waits in step ' || step) IS NULL AND list_reduce(range(6000),
+    lambda held, tick: CASE WHEN currval('steps') > step THEN -1 ELSE coalesce(sleep_ms(10)::INTEGER, tick) END) = -1
+
+# the scans of a window over a window share one new list after the update, moves between them change none of it
+foreach step,first,key 1,flush_inlined_data,96 2,merge_adjacent_files,60
 
 statement ok
-CREATE OR REPLACE TABLE lake.m (i INTEGER, v INTEGER, w VARCHAR)
+CREATE OR REPLACE TABLE lake.m (g INTEGER, i INTEGER, v INTEGER, w VARCHAR)
 
-foreach first,last 0,40 40,80 90,100
+foreach low,high 0,40 40,80 90,100
 
 statement ok
-INSERT INTO lake.m SELECT range, range, range FROM range({first}, {last})
+INSERT INTO lake.m SELECT range % 2, range, range, range FROM range({low}, {high})
 
 endloop
 
-# a deletion from the file of the flush makes both scans read a new list, a merge between them changes none of it
+# the flush drops the inlined table of the columns before
+statement ok
+ALTER TABLE lake.m ADD COLUMN x INTEGER
+
 concurrentloop threadid 0 2
 
 onlyif threadid=0
@@ -206,11 +212,12 @@ BEGIN
 
 onlyif threadid=0
 query I
-WITH gone AS (DELETE FROM lake.m WHERE i = 96 AND (SELECT wait_for('flushed ahead of the scans')))
-SELECT string_agg(w, '_' ORDER BY i DESC) FROM (SELECT * FROM lake.m
-    WHERE CASE WHEN i = 98 THEN hold_scan() ELSE true END ORDER BY v DESC LIMIT 4)
+WITH moved AS (UPDATE lake.m SET v = 100, w = 'n' WHERE i = {key} AND (SELECT wait_for('{first} in step {step}')))
+SELECT string_agg(w || v, '_' ORDER BY i DESC) FROM (SELECT * FROM (SELECT * FROM lake.m
+    WHERE CASE WHEN i = 98 THEN hold_scan({step}) ELSE true END
+    QUALIFY row_number() OVER (PARTITION BY g ORDER BY v DESC) <= 2) QUALIFY row_number() OVER (ORDER BY v DESC) <= 3)
 ----
-99_98_97_95
+9999_9898_n100
 
 onlyif threadid=0
 statement ok
@@ -218,9 +225,27 @@ ROLLBACK
 
 onlyif threadid=1
 query I
-SELECT wait_for('waits for flushed ahead of the scans')
+SELECT wait_for('waits for {first} in step {step}')
 ----
 true
+
+onlyif threadid=1
+statement ok
+CALL ducklake_{first}('lake')
+
+onlyif threadid=1
+statement ok
+SELECT write_log('{first} in step {step}')
+
+onlyif threadid=1
+query I
+SELECT wait_for('a scan waits in step {step}')
+----
+true
+
+onlyif threadid=1
+statement ok
+INSERT INTO lake.m SELECT 0, range, range, range, NULL FROM range(200, 240)
 
 onlyif threadid=1
 statement ok
@@ -228,21 +253,13 @@ CALL ducklake_flush_inlined_data('lake')
 
 onlyif threadid=1
 statement ok
-SELECT write_log('flushed ahead of the scans')
-
-onlyif threadid=1
-query I
-SELECT wait_for('a scan waits')
-----
-true
-
-onlyif threadid=1
-statement ok
 CALL ducklake_merge_adjacent_files('lake')
 
 onlyif threadid=1
 statement ok
-SELECT nextval('merges')
+SELECT nextval('steps')
+
+endloop
 
 endloop
 
