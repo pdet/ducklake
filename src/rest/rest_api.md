@@ -223,7 +223,8 @@ tables is a `multipart/mixed` message, in a response or in a request:
 - the other parts are the tables, each an [Arrow IPC stream](https://arrow.apache.org/docs/format/Columnar.html#ipc-streaming-format)
   (`application/vnd.apache.arrow.stream`). The parts of a response are named after the member of the response: `files`,
   `extended_files`, `insertions`, `deletions`, and `inlined_data` for the inlined rows. The rows of an `insert_rows`
-  request of a commit are the part `rows.<n>`, where `<n>` is the position of the request in `requests`.
+  request of a commit are the part `rows.<n>`, where `<n>` is the position of the request in `requests`. Their columns
+  are matched by position, the names are not read.
 
 Responses without tables (e.g. only `aggregate_results` or `page_tokens`) are JSON. A request that only accepts JSON
 (`Accept: application/json`) gets the lists of files in JSON, and no inlined rows, which is meant for exploring the API.
@@ -252,8 +253,6 @@ end snapshot is `NULL`. Types that Arrow does not have are
 [extension types](https://arrow.apache.org/docs/format/Columnar.html#extension-types) of the Arrow implementation of
 DuckDB (e.g. `uuid`, `int128`, `timetz`, `geometry`, `variant`). The table is part of the response if the table has
 inlined data, also if it has no rows. The table of an `insert_rows` request has the columns of the table.
-
-The columns of an `insert_rows` table are matched by position, their names are not read.
 
 ## Specification
 

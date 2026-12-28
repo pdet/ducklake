@@ -71,12 +71,6 @@ FROM commit_request('{rest_server}', '{"requests": [
 ----
 200	NULL
 
-query II rest_db:rest_server_con
-SELECT i, j FROM rest_lake.a
-----
-1	20
-1	20
-
 # files of the first partitioning of t and of the name map of b, which is newer than the snapshot of the commit
 query II
 FROM commit_request('{rest_server}', '{"snapshot_id": 7, "requests": [
@@ -85,6 +79,13 @@ FROM commit_request('{rest_server}', '{"snapshot_id": 7, "requests": [
 {"insert_files": {"table_id": 4, "files": [{$file, "mapping_id": 3}]}}]}')
 ----
 200	NULL
+
+# both files of a are read with the name map of a
+query II rest_db:rest_server_con
+SELECT i, j FROM rest_lake.a
+----
+1	20
+1	20
 
 # 2 is a partitioning of t and the name map of a, 99 is neither
 foreach id 2 99
