@@ -725,11 +725,11 @@ set<DataFileIndex> LocalTableChanges::GetFilesDeletedFrom(TableIndex table_id) c
 	if (!table_changes) {
 		return result;
 	}
-	for (auto &entry : table_changes->new_delete_files) {
-		for (auto &file : entry.second) {
+	ForEachDeleteFile(*table_changes, [&](const DuckLakeDeleteFile &file) {
+		if (file.data_file_id.IsValid()) {
 			result.insert(file.data_file_id);
 		}
-	}
+	});
 	if (table_changes->new_inlined_file_deletes) {
 		for (auto &entry : table_changes->new_inlined_file_deletes->file_deletes) {
 			result.insert(DataFileIndex(entry.first));
