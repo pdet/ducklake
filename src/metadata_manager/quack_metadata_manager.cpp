@@ -157,6 +157,8 @@ void QuackMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLa
 		transaction.GetCatalog().EnsureCommitInfoProvided(flush_transaction.GetCommitInfo());
 		DuckLakeStagedCommit staged;
 		batch = staged.Build(context, flush_transaction, transaction_snapshot, retry_config);
+		// throws when another DuckLake has taken the metadata catalog
+		transaction.GetConnection();
 	} catch (std::exception &) {
 		// the server never sees this commit, so its files are only removed here
 		try {

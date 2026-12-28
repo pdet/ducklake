@@ -917,7 +917,7 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 		    "Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back");
 	}
 	if (connection) {
-		GetConnection();
+		OpenConnection();
 	}
 	if (!expiry_filters.empty() && !ExpiresSnapshotsOnCommit()) {
 		try {
@@ -1058,6 +1058,15 @@ unique_ptr<Connection> DuckLakeTransaction::NewMetadataConnection() {
 }
 
 Connection &DuckLakeTransaction::GetConnection() {
+	auto &metadata_connection = OpenConnection();
+	auto error = VerifyMetadataDatabase();
+	if (error.HasError()) {
+		error.Throw();
+	}
+	return metadata_connection;
+}
+
+Connection &DuckLakeTransaction::OpenConnection() {
 	lock_guard<mutex> lock(connection_lock);
 	if (!connection) {
 		connection = NewMetadataConnection();
@@ -3356,7 +3365,7 @@ void DuckLakeTransaction::MarkUnlistedFileDeletions(TableIndex table_id) {
 }
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
-	auto &connection = GetConnection();
+	auto &connection = OpenConnection();
 	auto error = VerifyMetadataDatabase();
 	if (error.HasError()) {
 		return make_uniq<QueryResult>(std::move(error));
@@ -3385,7 +3394,7 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
 }
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteStatement(unique_ptr<SQLStatement> statement) {
-	auto &connection = GetConnection();
+	auto &connection = OpenConnection();
 	auto error = VerifyMetadataDatabase();
 	if (error.HasError()) {
 		return make_uniq<QueryResult>(std::move(error));

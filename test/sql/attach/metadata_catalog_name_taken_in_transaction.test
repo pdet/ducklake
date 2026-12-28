@@ -47,12 +47,18 @@ SELECT count(*) > 1 FROM dl.t
 ----
 true
 
-# a transaction that has not read its DuckLake yet
+# transactions that have not read their DuckLake yet
 statement ok reader
 BEGIN
 
 statement ok reader
 CALL ducklake_set_commit_message('dl', 'reader', 'nothing')
+
+statement ok lister
+BEGIN
+
+statement ok lister
+CALL ducklake_set_commit_message('dl', 'lister', 'nothing')
 
 onlyif end=undone
 statement ok
@@ -86,6 +92,14 @@ DuckLake "dl" was detached during the transaction
 statement ok reader
 ROLLBACK
 
+statement error lister
+FROM ducklake_metadata_table('dl', 'ducklake_metadata')
+----
+DuckLake "dl" was detached during the transaction
+
+statement ok lister
+ROLLBACK
+
 query I
 FROM dl.t
 ----
@@ -112,23 +126,108 @@ first
 replaced
 undone
 
-# a transaction goes on in the same DuckLake that was attached again
-statement ok writer
+# a transaction goes on where the name leads to its own metadata catalog again
+foreach back ducklake metadata_catalog
+
+statement ok reader
 BEGIN
 
-statement ok writer
-CREATE TABLE dl.fresh AS SELECT 42 AS i
-
-statement ok other
-INSERT INTO dl.t VALUES ('attached again')
+statement ok reader
+CALL ducklake_set_commit_message('dl', 'reader', 'nothing')
 
 statement ok
-ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_first.db' AS dl
+DETACH dl
 
-statement ok writer
+onlyif back=ducklake
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_first.db' AS dl
+
+onlyif back=metadata_catalog
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_second.db' AS dl
+
+onlyif back=metadata_catalog
+statement ok
+ATTACH OR REPLACE '{TEST_DIR}/{BASE_TEST_NAME}_first.db' AS __ducklake_metadata_dl
+
+query I reader
+SELECT count(*) FROM dl.t
+----
+4
+
+statement ok reader
 COMMIT
 
-query I
-FROM dl.fresh
+endloop
+
+statement ok
+DETACH dl
+
+# a merge gives its metadata transaction back while it writes, and begins another one to commit
+foreach lake first second
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_merge_{lake}.db' AS dl (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_merge_{lake}', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t AS SELECT '{lake}' AS lake
+
+statement ok
+INSERT INTO dl.t VALUES ('{lake}')
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (CASE WHEN write_log('merge writes', return_value := lake) IS NULL THEN lake
+    ELSE COALESCE(sleep_ms(1000)::VARCHAR, lake) END)
+
+statement ok
+DETACH dl
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_merge_first.db' AS dl
+
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement maybe
+CALL ducklake_merge_adjacent_files('dl')
 ----
-42
+DuckLake "dl" was detached during the transaction
+
+onlyif threadid=1
+query I
+WITH RECURSIVE gate(done, i, z) AS (
+	SELECT false, 0, sleep_ms(0)
+	UNION ALL
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'merge writes'), i + 1, sleep_ms(10)
+	FROM gate
+	WHERE NOT done AND i < 6000
+)
+SELECT count(*) FROM gate WHERE done
+----
+1
+
+onlyif threadid=1
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_merge_second.db' AS dl
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query I
+FROM dl.t
+----
+second
+second
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+2
