@@ -41,7 +41,9 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLak
 
 template <>
 DuckLakeColumnStats DuckLakeRESTSerializer::Read(RESTJsonIn in) {
-	DuckLakeColumnStats result(RESTJson::TypeFromJson(in.Get("type")));
+	auto type = RESTJson::TypeFromJson(in.Get("type"));
+	auto extra_stats = in.TryGet("extra_stats");
+	auto result = extra_stats.IsNull() ? DuckLakeColumnStats::Unknown(type) : DuckLakeColumnStats(type);
 	auto min_val = in.TryGet("min_value");
 	result.has_min = !min_val.IsNull();
 	result.min = result.has_min ? min_val.Str() : string();
@@ -62,7 +64,6 @@ DuckLakeColumnStats DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	result.bounds_unknown = in.Bool("bounds_unknown", false);
 	result.min_is_exact = in.Bool("min_is_exact", false);
 	result.max_is_exact = in.Bool("max_is_exact", false);
-	auto extra_stats = in.TryGet("extra_stats");
 	if (!extra_stats.IsNull() && result.extra_stats) {
 		result.extra_stats->Deserialize(extra_stats.Str());
 	}

@@ -201,3 +201,20 @@ query I
 SELECT count(*) FROM lake.t9 WHERE g && 'POINT (10 10)'::GEOMETRY
 ----
 2
+
+# statistics that do not name the extent
+statement ok
+CREATE TABLE lake.t10 (g GEOMETRY)
+
+statement ok
+INSERT INTO lake.t10 VALUES ('POINT (5 5)')
+
+query I
+FROM send('{"insert_rows": {"table_id": 10, "column_stats": [{"column_id": 1, "type": {"id": "geometry"}}]}}')
+----
+200
+
+query I
+SELECT count(*) FROM lake.t10 WHERE g && 'POINT (10 10)'::GEOMETRY
+----
+1
