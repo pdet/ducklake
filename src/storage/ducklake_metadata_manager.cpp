@@ -130,6 +130,10 @@ bool DuckLakeMetadataManager::MetadataCatalogIsReadCommitted() const {
 	return isolation_level && IsReadCommitted(*isolation_level);
 }
 
+bool DuckLakeMetadataManager::ReadsOneState() const {
+	return !CommitsEachStatement() && !MetadataCatalogIsReadCommitted();
+}
+
 bool DuckLakeMetadataManager::DroppedTablesStayReadable() const {
 	return GetMetadataProfile().dropped_tables_stay_readable;
 }
@@ -674,15 +678,16 @@ string DuckLakeMetadataManager::RowVisibility(const string &alias, const RowVisi
 }
 
 string DuckLakeMetadataManager::RowVisibility(const DuckLakeBranchChain &chain, const string &alias,
-                                              const RowVisibilityKind &kind, const string &read_snapshot) {
+                                              const RowVisibilityKind &kind, const string &read_snapshot,
+                                              const string &end_filter) {
 	// the row is born in the view of the chain at or before the read and no end of the view closes it
 	// an empty read snapshot reads the latest state
 	return StringUtil::Format("%s AND NOT EXISTS (SELECT 1 FROM "
 	                          "{METADATA_CATALOG}.ducklake_%s_visibility vis WHERE %s AND vis.row_branch_id = "
-	                          "%s.%s AND vis.row_snapshot = %s.%s AND %s)",
+	                          "%s.%s AND vis.row_snapshot = %s.%s AND %s%s)",
 	                          ChainView(chain, alias, kind.begin_column, read_snapshot, kind.branch_column), kind.kind,
 	                          KeyMatches(kind, "vis", alias), alias, kind.branch_column, alias, kind.begin_column,
-	                          ChainView(chain, "vis", "end_snapshot", read_snapshot));
+	                          ChainView(chain, "vis", "end_snapshot", read_snapshot), end_filter);
 }
 
 //! The key columns as the row alias reads them, the literals of the constant keys
@@ -3796,20 +3801,19 @@ idx_t DuckLakeMetadataManager::GetNetInlinedRowCount(const Identifier &inlined_t
 	auto &catalog = transaction.GetCatalog();
 	auto &chain = catalog.AttachedChain();
 	auto col_names = InlinedColNames();
+	auto gaps = catalog.GetInlinedGaps(transaction, inlined_table_name.GetIdentifierName(), snapshot.snapshot_id);
 	string query;
 	if (chain.OnBranch()) {
 		// the versions born in the view of the chain that no end of the view closes
-		query = StringUtil::Format(
-		    R"(
+		query = StringUtil::Format(R"(
 SELECT COUNT(*)
 FROM {METADATA_CATALOG}.%s inlined_data
 WHERE %s;
 )",
-		    inlined_table_name,
-		    RowVisibility(chain, "inlined_data", InlinedRowKind(inlined_table_name, col_names), "{SNAPSHOT_ID}"));
+		                           inlined_table_name, LiveInlinedRows(chain, inlined_table_name, col_names, gaps));
 	} else {
-		query =
-		    ReadInlinedDataAggregatesSql(inlined_table_name, "COUNT(*)", col_names, catalog.SupportsRowVisibility());
+		query = ReadInlinedDataAggregatesSql(inlined_table_name, "COUNT(*)", col_names, catalog.SupportsRowVisibility(),
+		                                     gaps);
 	}
 	auto result = Query(snapshot, query);
 	CheckInlinedDataReadError(*result, inlined_table_name);
@@ -7030,8 +7034,36 @@ optional_idx DuckLakeMetadataManager::ParseInlinedTableName(const string &name, 
 	return table_id;
 }
 
+//! Leaves out the rows with a begin snapshot in a gap, preceded by AND, empty without gaps
+static string InlinedGapFilter(const vector<DuckLakeInlinedGap> &gaps, const string &begin_column) {
+	string filter;
+	for (auto &gap : gaps) {
+		if (gap.last_begin.IsValid()) {
+			filter += StringUtil::Format(" AND (%s <= %llu OR %s >= %llu)", begin_column, gap.last_begin.GetIndex(),
+			                             begin_column, gap.next_begin);
+		} else {
+			filter += StringUtil::Format(" AND %s >= %llu", begin_column, gap.next_begin);
+		}
+	}
+	return filter;
+}
+
+//! The same for the rows of an inlined table
+static string InlinedGapFilter(const vector<DuckLakeInlinedGap> &gaps, const DuckLakeInlinedColNames &col_names) {
+	return InlinedGapFilter(gaps, "inlined_data." + col_names.begin_snapshot.GetIdentifierName());
+}
+
+string DuckLakeMetadataManager::LiveInlinedRows(const DuckLakeBranchChain &chain, const Identifier &inlined_table_name,
+                                                const DuckLakeInlinedColNames &col_names,
+                                                const vector<DuckLakeInlinedGap> &gaps) {
+	return RowVisibility(chain, "inlined_data", InlinedRowKind(inlined_table_name, col_names), "{SNAPSHOT_ID}",
+	                     InlinedGapFilter(gaps, "vis.row_snapshot")) +
+	       InlinedGapFilter(gaps, col_names);
+}
+
 string DuckLakeMetadataManager::InlinedRowSource(const Identifier &inlined_table_name,
-                                                 const DuckLakeInlinedColNames &col_names, bool row_visibility) {
+                                                 const DuckLakeInlinedColNames &col_names, bool row_visibility,
+                                                 const vector<DuckLakeInlinedGap> &gaps) {
 	auto source = "{METADATA_CATALOG}." + inlined_table_name;
 	if (!row_visibility) {
 		return source;
@@ -7042,14 +7074,18 @@ string DuckLakeMetadataManager::InlinedRowSource(const Identifier &inlined_table
 FROM %s inlined_data
 LEFT JOIN {METADATA_CATALOG}.ducklake_inlined_data_visibility inlined_data_end
     ON inlined_data_end.branch_id = 0 AND %s AND inlined_data_end.row_branch_id = inlined_data.%s
-       AND inlined_data_end.row_snapshot = inlined_data.%s
-WHERE inlined_data.%s = 0))",
+       AND inlined_data_end.row_snapshot = inlined_data.%s%s
+WHERE inlined_data.%s = 0%s))",
 	                          col_names.end_snapshot, source, KeyMatches(kind, "inlined_data_end", "inlined_data"),
-	                          col_names.branch_id, col_names.begin_snapshot, col_names.branch_id);
+	                          col_names.branch_id, col_names.begin_snapshot,
+	                          InlinedGapFilter(gaps, "inlined_data_end.row_snapshot"), col_names.branch_id,
+	                          InlinedGapFilter(gaps, col_names));
 }
 
-string DuckLakeMetadataManager::InlinedRowSource(const Identifier &inlined_table_name) const {
-	return InlinedRowSource(inlined_table_name, InlinedColNames(), transaction.GetCatalog().SupportsRowVisibility());
+string DuckLakeMetadataManager::InlinedRowSource(const Identifier &inlined_table_name,
+                                                 const vector<DuckLakeInlinedGap> &gaps) const {
+	return InlinedRowSource(inlined_table_name, InlinedColNames(), transaction.GetCatalog().SupportsRowVisibility(),
+	                        gaps);
 }
 
 DuckLakeInlinedColNames DuckLakeMetadataManager::InlinedColNames() const {
@@ -8098,18 +8134,20 @@ void DuckLakeMetadataManager::CheckInlinedDataReadError(QueryResult &result, con
 	result.GetErrorObject().Throw("Failed to read inlined data from DuckLake: ");
 }
 
-shared_ptr<DuckLakeInlinedData> DuckLakeMetadataManager::TransformInlinedData(QueryResult &result,
-                                                                              const vector<LogicalType> &expected_types,
-                                                                              const Identifier &inlined_table_name) {
+shared_ptr<DuckLakeInlinedData>
+DuckLakeMetadataManager::TransformInlinedData(QueryResult &result, const vector<LogicalType> &expected_types,
+                                              const Identifier &inlined_table_name,
+                                              optional_ptr<DuckLakeInlinedMeasure> measure) {
 	CheckInlinedDataReadError(result, inlined_table_name);
 
 	auto &context = *transaction.GetConnection().context;
 	auto &result_types = result.GetTypes();
-	if (result_types.size() != expected_types.size()) {
+	auto expected_count = expected_types.size() + (measure ? DuckLakeInlinedMeasure::COLUMN_COUNT : 0);
+	if (result_types.size() != expected_count) {
 		// LCOV_EXCL_START
 		throw InvalidInputException("Failed to read inlined data from DuckLake table %s: expected %llu columns "
 		                            "but read %llu",
-		                            inlined_table_name, expected_types.size(), result_types.size());
+		                            inlined_table_name, expected_count, result_types.size());
 		// LCOV_EXCL_STOP
 	}
 	for (idx_t i = 0; i < expected_types.size(); i++) {
@@ -8121,6 +8159,11 @@ shared_ptr<DuckLakeInlinedData> DuckLakeMetadataManager::TransformInlinedData(Qu
 	}
 	auto data = make_uniq<ColumnDataCollection>(context, expected_types);
 	while (auto chunk = result.Fetch()) {
+		if (measure) {
+			DataChunk measured;
+			chunk->Split(measured, expected_types.size());
+			measure->Append(measured);
+		}
 		data->Append(*chunk);
 	}
 	auto inlined_data = make_shared_ptr<DuckLakeInlinedData>();
@@ -8145,32 +8188,64 @@ static string GetProjection(const vector<string> &columns_to_read) {
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedData(DuckLakeSnapshot snapshot,
                                                                  const Identifier &inlined_table_name,
-                                                                 const vector<string> &columns_to_read) {
+                                                                 const vector<string> &columns_to_read,
+                                                                 const vector<DuckLakeInlinedGap> &gaps) {
 	auto &catalog = transaction.GetCatalog();
 	auto projection = GetProjection(columns_to_read);
 	auto col_names = InlinedColNames();
 	if (catalog.OnBranch()) {
 		// the versions born in the view of the chain that no end of the view closes
-		return Query(snapshot,
-		             StringUtil::Format(R"(
+		return Query(snapshot, StringUtil::Format(
+		                           R"(
 SELECT %s
 FROM {METADATA_CATALOG}.%s inlined_data
 WHERE %s
 ORDER BY %s ASC;)",
-		                                projection, inlined_table_name,
-		                                RowVisibility(catalog.AttachedChain(), "inlined_data",
-		                                              InlinedRowKind(inlined_table_name, col_names), "{SNAPSHOT_ID}"),
-		                                col_names.row_id));
+		                           projection, inlined_table_name,
+		                           LiveInlinedRows(catalog.AttachedChain(), inlined_table_name, col_names, gaps),
+		                           col_names.row_id));
 	}
-	auto result =
-	    Query(snapshot, StringUtil::Format(R"(
+	auto result = Query(snapshot, StringUtil::Format(R"(
 SELECT %s
 FROM %s inlined_data
 WHERE {SNAPSHOT_ID} >= %s AND ({SNAPSHOT_ID} < %s OR %s IS NULL)
 ORDER BY %s ASC;)",
-	                                       projection, InlinedRowSource(inlined_table_name), col_names.begin_snapshot,
-	                                       col_names.end_snapshot, col_names.end_snapshot, col_names.row_id));
+	                                                 projection, InlinedRowSource(inlined_table_name, gaps),
+	                                                 col_names.begin_snapshot, col_names.end_snapshot,
+	                                                 col_names.end_snapshot, col_names.row_id));
 	return result;
+}
+
+shared_ptr<DuckLakeInlinedData>
+DuckLakeMetadataManager::ReadLiveInlinedRows(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
+                                             vector<string> columns_to_read,
+                                             const vector<LogicalType> &expected_types) {
+	auto &catalog = transaction.GetCatalog();
+	auto &table_name = inlined_table_name.GetIdentifierName();
+	bool measure = false;
+	vector<DuckLakeInlinedGap> gaps;
+	if (catalog.SupportsRowVisibility()) {
+		gaps = catalog.GetInlinedGaps(transaction, table_name, snapshot.snapshot_id, measure);
+	}
+	if (measure) {
+		columns_to_read.push_back("inlined_data." + InlinedColNames().begin_snapshot.GetIdentifierName());
+		columns_to_read.push_back(StringUtil::Format(
+		    "(SELECT COUNT(*) FROM (SELECT 1 FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility "
+		    "WHERE table_id = %llu%s LIMIT %llu) ended_versions)",
+		    InlinedTableId(inlined_table_name), catalog.OnBranch() ? "" : " AND branch_id = 0",
+		    DuckLakeInlinedMeasure::MAX_ENDED_VERSIONS));
+	}
+	auto result = ReadInlinedData(snapshot, inlined_table_name, columns_to_read, gaps);
+	DuckLakeInlinedMeasure measured;
+	auto rows = TransformInlinedData(*result, expected_types, inlined_table_name,
+	                                 measure ? optional_ptr<DuckLakeInlinedMeasure>(measured) : nullptr);
+	if (measure) {
+		// an open transaction finds a Postgres table that was created again and none of its rows
+		bool can_miss_rows = rows->data->Count() == 0 && CachesMetadataTables();
+		gaps = can_miss_rows ? vector<DuckLakeInlinedGap>() : measured.GetGaps(snapshot.snapshot_id);
+		catalog.SetInlinedGaps(transaction, table_name, snapshot.snapshot_id, std::move(gaps));
+	}
+	return rows;
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataChanges(DuckLakeSnapshot start_snapshot,
@@ -8359,13 +8434,14 @@ WHERE %s OR data.data_file_id IS NULL
 string DuckLakeMetadataManager::ReadInlinedDataAggregatesSql(const Identifier &inlined_table_name,
                                                              const string &select_list,
                                                              const DuckLakeInlinedColNames &col_names,
-                                                             bool row_visibility) {
+                                                             bool row_visibility,
+                                                             const vector<DuckLakeInlinedGap> &gaps) {
 	return StringUtil::Format(R"(
 SELECT %s
 FROM %s inlined_data
 WHERE {SNAPSHOT_ID} >= %s AND ({SNAPSHOT_ID} < %s OR %s IS NULL);
 )",
-	                          select_list, InlinedRowSource(inlined_table_name, col_names, row_visibility),
+	                          select_list, InlinedRowSource(inlined_table_name, col_names, row_visibility, gaps),
 	                          col_names.begin_snapshot, col_names.end_snapshot, col_names.end_snapshot);
 }
 
@@ -9674,8 +9750,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::TryGetSnapshot(const DuckL
 	auto result = Query(GetLatestSnapshotQuery(catalog.AttachedChain(), known_head));
 	head.read_time.end = catalog.EndStateRead();
 	result->ThrowIfError("Failed to query most recent snapshot for DuckLake: ");
-	if (!CommitsEachStatement() && !MetadataCatalogIsReadCommitted()) {
-		// every query of the metadata transaction reads the state of its first one
+	if (ReadsOneState()) {
 		head.read_time = transaction.StateReadTime();
 	}
 	if (catalog.OnBranch()) {

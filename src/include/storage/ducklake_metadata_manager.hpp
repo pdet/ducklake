@@ -306,6 +306,8 @@ public:
 	virtual bool ShowsConcurrentCommits() const;
 	//! Whether the metadata catalog was attached at READ COMMITTED
 	bool MetadataCatalogIsReadCommitted() const;
+	//! Whether every query of a metadata transaction reads the state of its first one
+	bool ReadsOneState() const;
 	//! The type of a metadata column that a migration adds for a timestamp with time zone
 	string TimestampTzColumnType() const;
 	//! Whether transactions that started before a metadata table was dropped still read it
@@ -463,17 +465,21 @@ public:
 	//! The shared companion of the inlined rows of every table, under the given name
 	static string GetInlinedVisibilityTableStatement(const string &table);
 	//! Whether a version row of the alias is visible in the view of the chain at the read snapshot, latest when empty
+	//! `end_filter` is a condition on the ends `vis` that no end of a row to read misses, preceded by AND
 	static string RowVisibility(const DuckLakeBranchChain &chain, const string &alias, const RowVisibilityKind &kind,
-	                            const string &read_snapshot);
+	                            const string &read_snapshot, const string &end_filter = string());
 	//! The same on the main branch alone
 	static string RowVisibility(const string &alias, const RowVisibilityKind &kind, const string &read_snapshot);
 	//! Ends the version rows of a kind the filter selects, live in the view of the chain at the commit snapshot
 	static string EndRows(const DuckLakeBranchChain &chain, const RowVisibilityKind &kind, const string &filter);
 	static string EndRows(const DuckLakeBranchChain &chain, const string &kind, const string &filter);
+	//! The versions of an inlined table that live in the view of the chain at the read snapshot
+	static string LiveInlinedRows(const DuckLakeBranchChain &chain, const Identifier &inlined_table_name,
+	                              const DuckLakeInlinedColNames &col_names, const vector<DuckLakeInlinedGap> &gaps);
 	//! The inlined rows to read, from 2.0 on those born on main with their end of main under the end column name
 	static string InlinedRowSource(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
-	                               bool row_visibility);
-	string InlinedRowSource(const Identifier &inlined_table_name) const;
+	                               bool row_visibility, const vector<DuckLakeInlinedGap> &gaps = {});
+	string InlinedRowSource(const Identifier &inlined_table_name, const vector<DuckLakeInlinedGap> &gaps = {}) const;
 	//! The columns of the file tables, with the inline ranges before the events and the row group count from 1.1 on
 	static string DataFileTableColumns(bool with_ranges, bool with_row_group_count);
 	static string DeleteFileTableColumns(bool with_ranges, bool with_row_group_count);
@@ -964,8 +970,14 @@ public:
 	virtual idx_t GetNextColumnId(TableIndex table_id);
 	//! The next free column id of every table, from the column id counter on 2.0 and from its column ids below 2.0
 	unordered_map<idx_t, idx_t> GetNextColumnIds();
+	//! Reads the columns of the live rows, `gaps` are begin snapshots that none of them has
 	virtual unique_ptr<QueryResult> ReadInlinedData(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
-	                                                const vector<string> &columns_to_read);
+	                                                const vector<string> &columns_to_read,
+	                                                const vector<DuckLakeInlinedGap> &gaps = {});
+	//! Reads the columns of the live rows, leaves out what had ended at an earlier read of the attach
+	shared_ptr<DuckLakeInlinedData> ReadLiveInlinedRows(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
+	                                                    vector<string> columns_to_read,
+	                                                    const vector<LogicalType> &expected_types);
 	virtual unique_ptr<QueryResult> ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,
 	                                                          DuckLakeSnapshot end_snapshot,
 	                                                          const Identifier &inlined_table_name,
@@ -991,13 +1003,16 @@ public:
 	//! SQL builders for the stats-refresh queries used by DuckLakeTransactionState::RecomputeGlobalStatsAfterRewrite.
 	//! Caller substitutes `{METADATA_CATALOG}` / `{SNAPSHOT_ID}` and executes via the commit context's executor.
 	static string ReadInlinedDataAggregatesSql(const Identifier &inlined_table_name, const string &select_list,
-	                                           const DuckLakeInlinedColNames &col_names, bool row_visibility);
+	                                           const DuckLakeInlinedColNames &col_names, bool row_visibility,
+	                                           const vector<DuckLakeInlinedGap> &gaps = {});
 	//! The column stats of the data files committed before the snapshot's next file id
 	static string ReadFileColumnStatsForTableSql(TableIndex table_id, bool include_exactness, bool file_events);
 	//! Throws on a failed inlined data read, hinting at the migration for legacy named catalogs
 	void CheckInlinedDataReadError(QueryResult &result, const Identifier &inlined_table_name);
+	//! The columns of a measure follow the expected ones, they go into `measure` alone
 	shared_ptr<DuckLakeInlinedData> TransformInlinedData(QueryResult &result, const vector<LogicalType> &expected_types,
-	                                                     const Identifier &inlined_table_name);
+	                                                     const Identifier &inlined_table_name,
+	                                                     optional_ptr<DuckLakeInlinedMeasure> measure = nullptr);
 
 	//! Deletes the inlined rows and inlined file deletions the transaction flushed, not the versions it deleted
 	static string GenerateDeleteFlushedInlinedData(const vector<FlushedInlinedTableInfo> &flushed_tables,

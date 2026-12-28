@@ -1,5 +1,6 @@
 #include "storage/ducklake_inlined_data.hpp"
 
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
@@ -12,6 +13,49 @@ unique_ptr<ColumnDataCollection> DuckLakeInlinedData::CreateCollection(ClientCon
                                                                        vector<LogicalType> types) {
 	// the buffer manager of the context ends with its connection
 	return make_uniq<ColumnDataCollection>(BufferManager::GetBufferManager(*context.db), std::move(types));
+}
+
+void DuckLakeInlinedMeasure::Append(DataChunk &measured) {
+	for (auto begin : measured.data[0].Values<int64_t>()) {
+		auto begin_snapshot = NumericCast<idx_t>(begin.GetValueUnsafe());
+		if (begin_snapshots.empty() || begin_snapshots.back() != begin_snapshot) {
+			begin_snapshots.push_back(begin_snapshot);
+		}
+	}
+	ended_versions = measured.GetValue(1, 0).GetValue<idx_t>();
+}
+
+vector<DuckLakeInlinedGap> DuckLakeInlinedMeasure::GetGaps(idx_t snapshot_id) {
+	vector<DuckLakeInlinedGap> gaps;
+	auto &begins = begin_snapshots;
+	if (!begins.empty() && ended_versions < MAX_ENDED_VERSIONS) {
+		return gaps;
+	}
+	std::sort(begins.begin(), begins.end());
+	begins.erase(std::unique(begins.begin(), begins.end()), begins.end());
+	// no live row begins between the newest one and the snapshot of the read either
+	begins.push_back(snapshot_id + 1);
+	// every later read pays for a condition, so it has to leave out a sixteenth of the snapshots
+	auto min_length = (begins.back() - begins[0] + 15) / 16;
+	for (idx_t i = 1; i < begins.size(); i++) {
+		if (begins[i] - begins[i - 1] > min_length) {
+			DuckLakeInlinedGap gap;
+			gap.last_begin = begins[i - 1];
+			gap.next_begin = begins[i];
+			gaps.push_back(gap);
+		}
+	}
+	static constexpr const idx_t MAX_INNER_GAPS = 4;
+	if (gaps.size() > MAX_INNER_GAPS) {
+		std::sort(gaps.begin(), gaps.end(), [](const DuckLakeInlinedGap &a, const DuckLakeInlinedGap &b) {
+			return a.next_begin - a.last_begin.GetIndex() > b.next_begin - b.last_begin.GetIndex();
+		});
+		gaps.resize(MAX_INNER_GAPS);
+	}
+	DuckLakeInlinedGap oldest;
+	oldest.next_begin = begins[0];
+	gaps.push_back(oldest);
+	return gaps;
 }
 
 idx_t DuckLakeInlinedData::Count() const {

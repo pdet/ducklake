@@ -1,0 +1,145 @@
+# name: test/sql/data_inlining/inlined_read_ended_versions_maintenance.test
+# description: What an attach remembers of an inlined table holds behind a flush, an expiry and a new schema
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 1000)
+
+foreach table flushed emptied expired altered
+
+statement ok
+CREATE TABLE dl.{table} AS SELECT range AS i, 0 AS n FROM range(100)
+
+loop update 0 12
+
+statement ok
+UPDATE dl.{table} SET n = n + 1 WHERE i < 90
+
+endloop
+
+endloop
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_INLINING_ROW_LIMIT 1000)
+
+foreach table flushed emptied expired altered
+
+loop read 0 3
+
+query II
+SELECT count(i), sum(n) FROM dl.{table}
+----
+100	1080
+
+endloop
+
+endloop
+
+# the rows are in a file, later ones are inlined again
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'flushed')
+
+query II
+SELECT count(i), sum(n) FROM dl.flushed
+----
+100	1080
+
+statement ok
+INSERT INTO dl.flushed VALUES (100, 1)
+
+statement ok
+UPDATE dl.flushed SET n = n + 1 WHERE i IN (99, 100)
+
+query II
+SELECT count(i), sum(n) FROM dl.flushed
+----
+101	1083
+
+# a table without a live row
+statement ok
+DELETE FROM dl.emptied
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_INLINING_ROW_LIMIT 1000)
+
+loop read 0 3
+
+query I
+SELECT sum(i) FROM dl.emptied
+----
+NULL
+
+endloop
+
+statement ok
+INSERT INTO dl.emptied VALUES (1, 1)
+
+query II
+FROM dl.emptied
+----
+1	1
+
+# the new inlined table of the altered table and the old one
+loop read 0 3
+
+query II
+SELECT count(i), sum(n) FROM dl.altered
+----
+100	1080
+
+endloop
+
+statement ok
+ALTER TABLE dl.altered ADD COLUMN k INTEGER DEFAULT 5
+
+statement ok
+UPDATE dl.altered SET k = 6 WHERE i >= 80
+
+statement ok
+INSERT INTO dl.altered VALUES (100, 1, 7)
+
+loop read 0 3
+
+query III
+SELECT count(i), sum(n), sum(k) FROM dl.altered
+----
+101	1081	527
+
+endloop
+
+# the expiry keeps the versions that a kept snapshot reads
+loop read 0 3
+
+query II
+SELECT count(i), sum(n) FROM dl.expired
+----
+100	1080
+
+endloop
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => range(30, 38))
+
+query II
+SELECT count(i), sum(n) FROM dl.expired
+----
+100	1080
+
+query II
+SELECT count(i), sum(n) FROM dl.expired AT (VERSION => 39)
+----
+100	1080

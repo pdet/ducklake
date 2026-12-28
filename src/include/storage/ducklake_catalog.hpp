@@ -98,6 +98,28 @@ struct DuckLakeTableNetRowCountCacheEntry : public ObjectCacheEntry {
 	}
 };
 
+//! What the reads of an inlined table found, keyed by <generation, inlined table name>
+struct DuckLakeInlinedReadsCacheEntry : public ObjectCacheEntry {
+	DuckLakeInlinedReadsCacheEntry() = default;
+	DuckLakeInlinedReadsCacheEntry(idx_t measured_snapshot_p, vector<DuckLakeInlinedGap> gaps_p)
+	    : measured_snapshot(measured_snapshot_p), gaps(std::move(gaps_p)) {
+	}
+
+	//! The snapshot the table was measured at, unset when it was only read
+	optional_idx measured_snapshot;
+	vector<DuckLakeInlinedGap> gaps;
+
+	static string ObjectType() {
+		return "ducklake_inlined_reads";
+	}
+	string GetObjectType() override {
+		return ObjectType();
+	}
+	optional_idx GetEstimatedCacheMemory() const override {
+		return sizeof(DuckLakeInlinedReadsCacheEntry) + gaps.size() * sizeof(DuckLakeInlinedGap);
+	}
+};
+
 //! Cached record counts for a snapshot
 struct DuckLakeTableRecordCountCacheEntry : public ObjectCacheEntry {
 	static constexpr idx_t ESTIMATED_BYTES_PER_TABLE = 64;
@@ -583,6 +605,11 @@ public:
 	//! Check if an inlined deletion table is known to exist or not exist for the given table and snapshot
 	InlinedDeletionCacheResult CheckInlinedDeletionTableCache(const DuckLakeTransaction &transaction,
 	                                                          TableIndex table_id, DuckLakeSnapshot snapshot);
+	//! The begin snapshots that a read of the inlined table can leave out, `measure` tells the read to find them anew
+	vector<DuckLakeInlinedGap> GetInlinedGaps(DuckLakeTransaction &transaction, const string &inlined_table_name,
+	                                          idx_t snapshot_id, optional_ptr<bool> measure = nullptr);
+	void SetInlinedGaps(const DuckLakeTransaction &transaction, const string &inlined_table_name, idx_t snapshot_id,
+	                    vector<DuckLakeInlinedGap> gaps);
 	//! Cache the result of an inlined deletion table existence check
 	void CacheInlinedDeletionTableResult(const DuckLakeTransaction &transaction, TableIndex table_id,
 	                                     DuckLakeSnapshot snapshot, bool exists);
@@ -644,6 +671,7 @@ private:
 	string StatsLoadKey(idx_t generation, const DuckLakeSnapshot &snapshot) const;
 	string RecordCountCacheKey(idx_t generation, idx_t snapshot_id) const;
 	string NetRowCountCacheKey(idx_t generation, TableIndex table_id) const;
+	string InlinedReadsCacheKey(idx_t generation, const string &inlined_table_name) const;
 	string SchemaCacheKey(idx_t generation, idx_t schema_version) const;
 	ObjectCache &GetObjectCacheInstance();
 	//! A load in progress, which the callers that miss what it loads wait for

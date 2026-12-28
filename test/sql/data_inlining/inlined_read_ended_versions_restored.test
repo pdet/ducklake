@@ -1,0 +1,93 @@
+# name: test/sql/data_inlining/inlined_read_ended_versions_restored.test
+# description: What an attach remembers of an inlined table ends with a restore of the catalog
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i, 0 AS n FROM range(100)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+loop update 0 12
+
+statement ok
+UPDATE dl.t SET n = n + 1 WHERE i < 90
+
+endloop
+
+statement ok
+ATTACH ':memory:' AS backup
+
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_inlined_data_visibility ducklake_inlined_data_1_1
+
+statement ok
+CREATE TABLE backup.{table} AS FROM meta.{table}
+
+endloop
+
+# the commits that the catalog loses
+loop update 0 3
+
+statement ok
+UPDATE dl.t SET n = n + 100
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'meta')
+
+loop read 0 3
+
+query II
+SELECT count(i), sum(n) FROM other.t
+----
+100	31080
+
+endloop
+
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_inlined_data_visibility ducklake_inlined_data_1_1
+
+statement ok
+DELETE FROM meta.{table}
+
+statement ok
+INSERT INTO meta.{table} FROM backup.{table}
+
+endloop
+
+# the snapshot number of the lost head comes again, most rows began before it
+statement ok
+UPDATE dl.t SET n = n + 1000 WHERE i < 10
+
+loop insertion 0 2
+
+statement ok
+INSERT INTO dl.u VALUES ({insertion})
+
+endloop
+
+loop read 0 3
+
+query II
+SELECT count(i), sum(n) FROM other.t
+----
+100	11080
+
+endloop
+
+query I
+SELECT count(*) FROM other.t
+----
+100

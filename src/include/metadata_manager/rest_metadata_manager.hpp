@@ -79,7 +79,8 @@ public:
 	                                                 const Identifier &inlined_table_name,
 	                                                 const vector<string> &columns_to_read) override;
 	unique_ptr<QueryResult> ReadInlinedData(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
-	                                        const vector<string> &columns_to_read) override;
+	                                        const vector<string> &columns_to_read,
+	                                        const vector<DuckLakeInlinedGap> &gaps = {}) override;
 	vector<DuckLakeSnapshotInfo> GetAllSnapshots(const DuckLakeSnapshotFilter &filter = {}) override;
 	void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows) override;
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(bool with_snapshot_time = true) override;

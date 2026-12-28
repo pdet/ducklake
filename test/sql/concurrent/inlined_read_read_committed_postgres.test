@@ -1,0 +1,24 @@
+# name: test/sql/concurrent/inlined_read_read_committed_postgres.test
+# description: At READ COMMITTED a transaction that is open while its catalog is put back reads every inlined row that is live
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'meta_other', META_ISOLATION_LEVEL 'READ COMMITTED')
+
+include test/template/inlined_read_ended_versions_put_back.test_template

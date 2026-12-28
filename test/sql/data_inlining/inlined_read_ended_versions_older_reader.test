@@ -1,0 +1,20 @@
+# name: test/sql/data_inlining/inlined_read_ended_versions_older_reader.test
+# description: A transaction that began before the last read of the attach finds the versions that this one left out
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'meta')
+
+include test/template/inlined_read_ended_versions_older_reader.test_template

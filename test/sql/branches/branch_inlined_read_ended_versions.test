@@ -1,0 +1,89 @@
+# name: test/sql/branches/branch_inlined_read_ended_versions.test
+# description: The attach of a branch leaves out the ended versions of the inlined rows that it reads of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i, 0 AS n FROM range(100)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+loop update 0 12
+
+statement ok
+UPDATE dl.t SET n = n + 1 WHERE i < 90
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the branch reads the versions that these updates end
+loop update 0 3
+
+statement ok
+UPDATE dl.t SET n = n + 100
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+foreach read,measured,narrowed first,0,0 second,1,0 third,0,1 fourth,0,1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+SELECT count(i), sum(n) FROM dev.t
+----
+100	1080
+
+query II
+SELECT count(*) FILTER (contains(query, 'ended_versions')) = {measured},
+    count(*) FILTER (contains(query, 'vis.row_snapshot >= ')) = {narrowed}
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ducklake_inlined_data_1_1')
+----
+true	true
+
+endloop
+
+query I
+SELECT count(*) FROM dev.t
+----
+100
+
+statement ok
+INSERT INTO dev.t VALUES (100, 1)
+
+query II
+SELECT count(i), sum(n) FROM dev.t
+----
+101	1081
+
+query II
+SELECT count(i), sum(n) FROM dev.t AT (VERSION => 3)
+----
+100	90
+
+query II
+SELECT count(i), sum(n) FROM dl.t
+----
+100	31080
+
+include test/template/branch_write_invariants.test_template

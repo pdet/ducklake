@@ -285,6 +285,8 @@ public:
 	const string &SnapshotIdentity() const {
 		return snapshot_identity;
 	}
+	//! Whether the metadata queries read the state of the catalog that the latest snapshot was read from
+	bool ReadsStateOfHead();
 	//! The snapshot written by the commit of this transaction, invalid if it did not write one
 	DuckLakeSnapshot GetCommittedSnapshot() const;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id

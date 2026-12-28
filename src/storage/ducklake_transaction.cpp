@@ -3577,6 +3577,11 @@ bool DuckLakeTransaction::HasLatestSnapshot() {
 	return snapshot != nullptr;
 }
 
+bool DuckLakeTransaction::ReadsStateOfHead() {
+	lock_guard<mutex> guard(snapshot_lock);
+	return snapshot && snapshot_state_open && metadata_manager->ReadsOneState();
+}
+
 optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name) {
 	auto local_tag = state->new_snapshot_tags.find(name);
 	if (local_tag != state->new_snapshot_tags.end()) {

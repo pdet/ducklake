@@ -126,6 +126,9 @@
         "test/sql/stats/table_stats_statements_postgres.test",
         "test/sql/general/postgres_nul_byte_text.test",
         "test/sql/data_inlining/postgres_new_inlined_table_keeps_cache.test",
+        "test/sql/concurrent/inlined_read_in_flight_postgres.test",
+        "test/sql/concurrent/inlined_read_read_committed_postgres.test",
+        "test/sql/concurrent/inlined_read_remade_table_postgres.test",
         "test/sql/data_inlining/postgres_expire_transaction_overlaps_flush.test",
         "test/sql/deletion_inlining/postgres_expire_file_deletions_overlaps_flush.test",
         "test/sql/deletion_inlining/postgres_expire_file_deletions_after_failed_cleanup.test",
@@ -352,6 +355,7 @@
         "test/sql/metadata/attach_after_lost_snapshot_older_state.test",
         "test/sql/metadata/attach_after_lost_snapshot_open_transaction.test",
         "test/sql/metadata/open_transaction_reads_lost_state.test",
+        "test/sql/data_inlining/inlined_read_ended_versions_open_transaction.test",
         "test/sql/metadata/commit_beside_lost_snapshot.test",
         "test/sql/cleanup/expire_beside_lost_snapshot.test",
         "test/sql/branches/branch_commit_beside_lost_snapshot.test",
@@ -442,6 +446,14 @@
       "reason": "A quack catalog commits each statement, so its commits keep sending inlined rows as SQL text",
       "paths": [
         "test/sql/data_inlining/inlined_commit_append.test"
+      ]
+    },
+    {
+      "reason": "Each metadata query runs in its own server-side transaction on quack, so its reads of inlined rows leave no version out, test/sql/data_inlining/inlined_read_ended_versions_put_back.test covers it.",
+      "paths": [
+        "test/sql/branches/branch_inlined_read_ended_versions.test",
+        "test/sql/data_inlining/inlined_read_ended_versions.test",
+        "test/sql/data_inlining/inlined_read_ended_versions_bounds.test"
       ]
     },
     {

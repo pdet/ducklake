@@ -1,0 +1,25 @@
+# name: benchmark/micro/fixtures/updated_inlined_rows.benchmark.in
+# description: A table of 1000 inlined rows behind 200 updates of all of them, attached read-only
+# group: [fixtures]
+
+cache_file updated_inlined_rows_ready.marker
+
+# The versions that the updates ended stay in the catalog until a flush, 200k of them beside the 1000 live ones
+load
+@create updated_inlined_rows
+@attach updated_inlined_rows AS lake (DATA_PATH '${BENCHMARK_DIR}/updated_inlined_rows_files', DATA_INLINING_ROW_LIMIT 1000)
+CREATE TABLE lake.counters AS SELECT range AS id, 0 AS n FROM range(1000);
+@for k in range(200)
+UPDATE lake.counters SET n = n + 1;
+@end
+SELECT CASE WHEN (SELECT count(*) FROM ducklake_list_files('lake', 'counters')) <> 0
+OR (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_visibility) <> 200000
+OR (SELECT sum(n) FROM lake.counters) <> 200000
+THEN error('updated_inlined_rows: expected 200000 ended versions of inlined rows') END;
+DETACH lake;
+@seal updated_inlined_rows
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/updated_inlined_rows_ready.marker' (FORMAT CSV);
+@attach updated_inlined_rows AS lake (READ_ONLY)
+
+reload
+@attach updated_inlined_rows AS lake (READ_ONLY)

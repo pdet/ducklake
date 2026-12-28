@@ -1,0 +1,56 @@
+# name: test/template/inlined_read_ended_versions_older_reader.test_template
+# description: A transaction that began before the last read of the attach finds the versions that this one left out
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i, 0 AS n FROM range(100)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+loop update 0 12
+
+statement ok
+UPDATE dl.t SET n = n + 1 WHERE i < 90
+
+endloop
+
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_current_snapshot('other')
+
+loop update 0 3
+
+statement ok
+UPDATE dl.t SET n = n + 100
+
+endloop
+
+loop read 0 3
+
+query II
+SELECT count(i), sum(n) FROM other.t
+----
+100	31080
+
+endloop
+
+# the older transaction reads versions that the later one left out
+query II con1
+SELECT count(i), sum(n) FROM other.t
+----
+100	1080
+
+query I con1
+SELECT count(*) FROM other.t
+----
+100
+
+statement ok con1
+COMMIT
+
+query II
+SELECT count(i), sum(n) FROM other.t
+----
+100	31080

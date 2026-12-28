@@ -43,6 +43,31 @@ struct DuckLakeCommittedInlinedRows {
 	shared_ptr<DuckLakeInlinedData> rows;
 };
 
+//! Begin snapshots of which an inlined table held no live row
+struct DuckLakeInlinedGap {
+	//! The newest begin snapshot below the gap, unset when no live row began below it
+	optional_idx last_begin;
+	//! The first snapshot above the gap
+	idx_t next_begin = 0;
+};
+
+//! What a read of the live rows of an inlined table measures, so that later reads leave out what had ended
+struct DuckLakeInlinedMeasure {
+	//! The begin snapshots of the live rows
+	vector<idx_t> begin_snapshots;
+	//! The versions that had ended, counted up to MAX_ENDED_VERSIONS
+	idx_t ended_versions = 0;
+
+	//! Below this number the ended versions cost less than what leaves them out
+	static constexpr const idx_t MAX_ENDED_VERSIONS = 1000;
+
+	//! The columns of a read that measures, behind those of its caller
+	static constexpr const idx_t COLUMN_COUNT = 2;
+	void Append(DataChunk &measured);
+	//! The gaps between the begin snapshots up to the snapshot of the read that are worth a condition
+	vector<DuckLakeInlinedGap> GetGaps(idx_t snapshot_id);
+};
+
 struct DuckLakeInlinedDataDeletes {
 	set<idx_t> rows;
 };

@@ -1,0 +1,195 @@
+# name: test/sql/data_inlining/inlined_read_ended_versions_bounds.test
+# description: What a read of inlined rows leaves out by the ended versions and by the snapshots that its live rows began at
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 1000)
+
+# the live rows of part began at the snapshots 1 and 4
+statement ok
+CREATE TABLE dl.part AS SELECT range AS i, 0 AS n FROM range(335)
+
+loop update 0 3
+
+statement ok
+UPDATE dl.part SET n = n + 1 WHERE i > 0
+
+endloop
+
+# 999 versions of the first table ended and 1000 of the second one
+foreach table,first_row few,1 enough,0
+
+statement ok
+CREATE TABLE dl.{table} AS SELECT range AS i, 0 AS n FROM range(100)
+
+loop update 0 9
+
+statement ok
+UPDATE dl.{table} SET n = n + 1
+
+endloop
+
+statement ok
+UPDATE dl.{table} SET n = n + 1 WHERE i >= {first_row}
+
+endloop
+
+statement ok
+CREATE TABLE dl.emptied AS SELECT range AS i FROM range(10)
+
+statement ok
+DELETE FROM dl.emptied
+
+statement ok
+CREATE TABLE dl.steps AS SELECT range AS i, 0 AS n FROM range(200)
+
+foreach row 200 201 202
+
+statement ok
+INSERT INTO dl.steps VALUES ({row}, 0)
+
+loop update 0 2
+
+statement ok
+UPDATE dl.steps SET n = n + 1 WHERE i < 100
+
+endloop
+
+endloop
+
+foreach row 203 204 205 206
+
+statement ok
+INSERT INTO dl.steps VALUES ({row}, 0)
+
+loop update 0 4
+
+statement ok
+UPDATE dl.steps SET n = n + 1 WHERE i < 100
+
+endloop
+
+endloop
+
+include test/template/inlined_read_statements.test_template
+
+# two snapshots are a sixteenth of the first 32
+foreach version,bounds_4 32,true 33,false
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_INLINING_ROW_LIMIT 1000)
+
+loop read 0 3
+
+query II
+SELECT sum(i), sum(n) FROM dl.part AT (VERSION => {version})
+----
+55945	1002
+
+endloop
+
+query I
+SELECT bounds = CASE WHEN {bounds_4} THEN '<= 1 <= 4 >= 1 >= 33 >= 4' ELSE '<= 4 >= 1 >= 34' END FROM inlined_bounds()
+----
+true
+true
+
+endloop
+
+# a read leaves nothing out where fewer than a thousand versions ended
+foreach table,total,narrowed few,999,0 enough,1000,1
+
+foreach read first second third
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+SELECT sum(i), sum(n) = {total} FROM dl.{table}
+----
+4950	true
+
+query III
+SELECT measured = ('{read}' = 'second')::INTEGER, narrowed = ('{read}' = 'third')::INTEGER * {narrowed}, reads
+FROM inlined_reads()
+----
+true	true	1
+
+endloop
+
+endloop
+
+# of the gaps between the live rows the four longest are left out
+loop read 0 3
+
+query III
+SELECT count(i), sum(i), sum(n) FROM dl.steps
+----
+207	21321	2200
+
+endloop
+
+query I
+FROM inlined_bounds()
+----
+<= 39 <= 44 <= 49 <= 54 >= 29 >= 44 >= 49 >= 54 >= 58
+<= 39 <= 44 <= 49 <= 54 >= 29 >= 44 >= 49 >= 54 >= 58
+
+# a table without a live row, on Postgres one that was made again looks like it to an open transaction
+loop read 0 3
+
+query I
+SELECT sum(i) FROM dl.emptied
+----
+NULL
+
+endloop
+
+query I
+SELECT bounds = CASE WHEN catalog_type = 'postgres' THEN '' ELSE '>= 59' END FROM inlined_bounds(), ducklake_settings('dl')
+----
+true
+true
+
+# the live rows of each of three snapshots fill more than one chunk
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_INLINING_ROW_LIMIT 10000)
+
+statement ok
+CREATE TABLE dl.chunks AS SELECT range AS i, 0 AS n FROM range(6147)
+
+foreach rows 4098 2049
+
+statement ok
+UPDATE dl.chunks SET n = n + 1 WHERE i < {rows}
+
+endloop
+
+loop read 0 3
+
+query III
+SELECT count(i), sum(i), sum(n) FROM dl.chunks
+----
+6147	18889731	6147
+
+endloop
+
+query I
+FROM inlined_bounds()
+----
+>= 59
+>= 59

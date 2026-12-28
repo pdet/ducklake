@@ -1,0 +1,187 @@
+# name: test/sql/data_inlining/inlined_read_ended_versions.test
+# description: A read of inlined rows leaves out the versions that had ended at an earlier read of the attach
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i, 0 AS n FROM range(100)
+
+# the last ten rows keep their first version
+loop update 0 12
+
+statement ok
+UPDATE dl.t SET n = n + 1 WHERE i < 90
+
+endloop
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_INLINING_ROW_LIMIT 1000)
+
+include test/template/inlined_read_statements.test_template
+
+foreach read,measured,narrowed first,0,0 second,1,0 third,0,1 fourth,0,1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+SELECT sum(i), sum(n) FROM dl.t
+----
+4950	1080
+
+query III
+SELECT measured = {measured}, narrowed = {narrowed}, reads FROM inlined_reads()
+----
+true	true	1
+
+endloop
+
+query I
+FROM inlined_bounds()
+----
+<= 1 >= 1 >= 13
+<= 1 >= 1 >= 13
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query I
+SELECT count(*) FROM dl.t
+----
+100
+
+query III
+FROM inlined_reads()
+----
+0	1	1
+
+# at a version from before the read that measured, every version is asked for
+foreach version,total,narrowed 1,0,0 2,90,0 12,990,0 13,1080,1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+SELECT count(i), sum(n) = {total} FROM dl.t AT (VERSION => {version})
+----
+100	true
+
+query I
+SELECT narrowed = {narrowed} FROM inlined_reads()
+----
+true
+
+endloop
+
+statement ok
+UPDATE dl.t SET n = 50 WHERE i > 95
+
+statement ok
+DELETE FROM dl.t WHERE i = 90
+
+statement ok
+INSERT INTO dl.t VALUES (100, 7)
+
+query III
+SELECT count(i), sum(i), sum(n) FROM dl.t
+----
+100	4960	1287
+
+query II
+FROM dl.t WHERE i > 90 ORDER BY i
+----
+91	0
+92	0
+93	0
+94	0
+95	0
+96	50
+97	50
+98	50
+99	50
+100	7
+
+# sixteen snapshots later a read measures again
+statement ok
+CALL truncate_duckdb_logs()
+
+loop update 0 16
+
+statement ok
+UPDATE dl.t SET n = n + 1 WHERE i < 90
+
+endloop
+
+query III
+FROM inlined_reads()
+----
+1	16	16
+
+query III
+SELECT count(i), sum(i), sum(n) FROM dl.t
+----
+100	4960	2727
+
+# the gap between the snapshots 14 and 16 is not worth a condition
+query I
+FROM inlined_bounds()
+----
+<= 1 <= 16 >= 1 >= 14 >= 29
+<= 1 <= 16 >= 1 >= 14 >= 29
+
+query II
+SELECT count(i), sum(n) FROM dl.t AT (VERSION => 13)
+----
+100	1080
+
+# a read behind deletions of its own transaction measures the rows that the catalog holds
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.t
+
+query I
+SELECT count(i) FROM dl.t
+----
+0
+
+statement ok
+ROLLBACK
+
+query II
+SELECT measured, narrowed FROM inlined_reads()
+----
+1	0
+
+query II
+SELECT count(i), sum(n) FROM dl.t
+----
+100	2727
+
+query II
+SELECT measured, narrowed FROM inlined_reads()
+----
+1	1

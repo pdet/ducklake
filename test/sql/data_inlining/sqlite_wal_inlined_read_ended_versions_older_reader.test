@@ -1,0 +1,24 @@
+# name: test/sql/data_inlining/sqlite_wal_inlined_read_ended_versions_older_reader.test
+# description: The reads of an older transaction on a SQLite catalog in WAL mode
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+set ignore_error_messages
+
+set variable DUCKLAKE_CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 1000,
+    META_JOURNAL_MODE 'wal')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (META_JOURNAL_MODE 'wal')
+
+include test/template/inlined_read_ended_versions_older_reader.test_template

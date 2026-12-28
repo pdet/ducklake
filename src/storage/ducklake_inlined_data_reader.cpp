@@ -186,7 +186,8 @@ void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableF
 			unique_ptr<QueryResult> query_result;
 			switch (read_info.scan_type) {
 			case DuckLakeScanType::SCAN_TABLE:
-				query_result = metadata_manager.ReadInlinedData(read_info.snapshot, table_name, columns_to_read);
+				data = metadata_manager.ReadLiveInlinedRows(read_info.snapshot, table_name, columns_to_read,
+				                                            expected_types);
 				break;
 			case DuckLakeScanType::SCAN_INSERTIONS:
 				query_result = metadata_manager.ReadInlinedDataInsertions(*read_info.start_snapshot, read_info.snapshot,
@@ -203,7 +204,9 @@ void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableF
 			default:
 				throw InternalException("Unknown DuckLake scan type");
 			}
-			data = metadata_manager.TransformInlinedData(*query_result, expected_types, table_name);
+			if (query_result) {
+				data = metadata_manager.TransformInlinedData(*query_result, expected_types, table_name);
+			}
 		}
 		if (!virtual_columns.empty()) {
 			auto scan_types = data->data->Types();

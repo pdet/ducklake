@@ -1,0 +1,19 @@
+# The statements that the reads of inlined rows sent since the log was last cleared
+
+# the reads that also look for the versions that later ones leave out, and the reads that leave some out
+statement ok
+CREATE MACRO inlined_reads() AS TABLE
+SELECT count(*) FILTER (contains(query, 'ended_versions')) AS measured,
+    count(*) FILTER (contains(query, 'inlined_data_end.row_snapshot >= ')) AS narrowed, count(*) AS reads
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'inlined_data_end')
+
+# the bounds on the begin snapshots of the last read, for the ends and for the rows
+statement ok
+CREATE MACRO inlined_bounds() AS TABLE
+SELECT unnest([array_to_string(list_sort(regexp_extract_all(query, column_name || ' ([<>]= \d+)', 1)), ' ')
+    FOR column_name IN ['inlined_data_end.row_snapshot', 'inlined_data._ducklake_begin_snapshot']]) AS bounds
+FROM (SELECT arg_max(query, timestamp) AS query FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE contains(query, 'inlined_data_end'))
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')

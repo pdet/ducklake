@@ -1773,6 +1773,41 @@ DuckLakeCatalog::GetInlinedDeletionTables(const DuckLakeTransaction &transaction
 	return tables;
 }
 
+vector<DuckLakeInlinedGap> DuckLakeCatalog::GetInlinedGaps(DuckLakeTransaction &transaction,
+                                                           const string &inlined_table_name, idx_t snapshot_id,
+                                                           optional_ptr<bool> measure) {
+	// the snapshots between two measures of a table
+	static constexpr const idx_t MEASURE_DISTANCE = 16;
+	if (!transaction.ReadsStateOfHead()) {
+		// the catalog can have been put back to a backup since the head was read
+		return {};
+	}
+	auto key = InlinedReadsCacheKey(transaction.CatalogGeneration(), inlined_table_name);
+	auto reads = GetObjectCacheInstance().Get<DuckLakeInlinedReadsCacheEntry>(key);
+	if (!reads) {
+		if (measure) {
+			// the first read only notes that the attach reads this table
+			PutCacheEntry(std::move(key), make_shared_ptr<DuckLakeInlinedReadsCacheEntry>());
+		}
+		return {};
+	}
+	auto &measured_snapshot = reads->measured_snapshot;
+	if (measured_snapshot.IsValid() && snapshot_id < measured_snapshot.GetIndex()) {
+		// rows that ended up to the measure can be live here
+		return {};
+	}
+	if (measure) {
+		*measure = !measured_snapshot.IsValid() || snapshot_id - measured_snapshot.GetIndex() >= MEASURE_DISTANCE;
+	}
+	return reads->gaps;
+}
+
+void DuckLakeCatalog::SetInlinedGaps(const DuckLakeTransaction &transaction, const string &inlined_table_name,
+                                     idx_t snapshot_id, vector<DuckLakeInlinedGap> gaps) {
+	PutCacheEntry(InlinedReadsCacheKey(transaction.CatalogGeneration(), inlined_table_name),
+	              make_shared_ptr<DuckLakeInlinedReadsCacheEntry>(snapshot_id, std::move(gaps)));
+}
+
 void DuckLakeCatalog::CacheInlinedDeletionTableResult(const DuckLakeTransaction &transaction, TableIndex table_id,
                                                       DuckLakeSnapshot snapshot, bool exists) {
 	lock_guard<mutex> guard(inlined_deletion_cache_lock);
@@ -1909,6 +1944,10 @@ string DuckLakeCatalog::RecordCountCacheKey(idx_t generation, idx_t snapshot_id)
 
 string DuckLakeCatalog::NetRowCountCacheKey(idx_t generation, TableIndex table_id) const {
 	return StringUtil::Format("ducklake:%s:%llu:net_row_count:table:%llu", instance_id, generation, table_id.index);
+}
+
+string DuckLakeCatalog::InlinedReadsCacheKey(idx_t generation, const string &inlined_table_name) const {
+	return StringUtil::Format("ducklake:%s:%llu:inlined_reads:%s", instance_id, generation, inlined_table_name);
 }
 
 string DuckLakeCatalog::SchemaCacheKey(idx_t generation, idx_t schema_version) const {

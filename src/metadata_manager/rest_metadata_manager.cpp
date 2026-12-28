@@ -559,7 +559,8 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadCachedInlinedRows(RESTInlinedRo
 
 unique_ptr<QueryResult> RESTMetadataManager::ReadInlinedData(DuckLakeSnapshot snapshot,
                                                              const Identifier &inlined_table_name,
-                                                             const vector<string> &columns_to_read) {
+                                                             const vector<string> &columns_to_read,
+                                                             const vector<DuckLakeInlinedGap> &) {
 	return ReadCachedInlinedRows(RESTInlinedRowsKind::SCAN, snapshot, snapshot, inlined_table_name.GetIdentifierName(),
 	                             columns_to_read);
 }

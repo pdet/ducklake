@@ -1,0 +1,24 @@
+# name: benchmark/micro/read/scan_updated_inlined_rows.benchmark
+# description: Scan a table of 1000 inlined rows 40 times behind 200 updates of all of them
+# group: [read]
+
+name Scan Updated Inlined Rows
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+include benchmark/micro/fixtures/updated_inlined_rows.benchmark.in
+
+run
+@for i in range(40)
+SELECT CASE WHEN sum(n) = 200000 THEN 1 ELSE error('the scan must read the last version of each row') END
+FROM lake.counters;
+@end
+
+result_query I
+SELECT * FROM __answer
+----
+1
