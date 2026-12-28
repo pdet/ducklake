@@ -82,22 +82,23 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 		result->columns.push_back(std::move(column));
 		types.push_back(std::move(type));
 	}
-	if (transaction->GetCatalog().SupportsBranching()) {
-		// a flush of main since the read takes its file id from the id counter row, at or above this counter
-		result->columns.push_back(
-		    "(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = 0)");
-	} else {
-		result->columns.push_back("(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot)");
+	// the first read that returns rows gives the lowest id, the ids of later reads are not below it
+	bool reads_next_file_id = !next_file_id.IsValid();
+	if (reads_next_file_id) {
+		if (transaction->GetCatalog().SupportsBranching()) {
+			// a flush of main since the read takes its file id from the id counter row, at or above this counter
+			result->columns.push_back(
+			    "(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = 0)");
+		} else {
+			result->columns.push_back("(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot)");
+		}
+		types.push_back(LogicalType::BIGINT);
 	}
-	types.push_back(LogicalType::BIGINT);
 	auto query_result = metadata_manager.ReadInlinedData(read_info.snapshot, table_name, result->columns);
 	result->rows = metadata_manager.TransformInlinedData(*query_result, types, table_name);
 	auto &rows = *result->rows->data;
-	if (rows.Count() > 0) {
-		auto file_id = rows.GetValue(types.size() - 1, 0).GetValue<idx_t>();
-		if (!next_file_id.IsValid() || file_id < next_file_id.GetIndex()) {
-			next_file_id = file_id;
-		}
+	if (reads_next_file_id && rows.Count() > 0) {
+		next_file_id = rows.GetValue(types.size() - 1, 0).GetValue<idx_t>();
 	}
 	return result;
 }

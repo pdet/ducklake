@@ -43,7 +43,7 @@ public:
 	//! Scan rows read before instead of querying the inlined table
 	void SetCommittedRows(shared_ptr<DuckLakeCommittedInlinedRows> rows);
 
-	//! Read the columns of a committed inlined table, and the highest file counter main recorded when it has rows
+	//! Read the columns of a committed inlined table, and with its rows the highest file counter of main if unknown
 	static shared_ptr<DuckLakeCommittedInlinedRows> ReadCommittedRows(DuckLakeFunctionInfo &read_info,
 	                                                                  const Identifier &table_name,
 	                                                                  const vector<MultiFileColumnDefinition> &columns,
