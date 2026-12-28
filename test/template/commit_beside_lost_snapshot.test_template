@@ -66,6 +66,15 @@ BEGIN
 statement ok con5
 INSERT INTO dl.u VALUES (4)
 
+statement ok con7
+SET SESSION ducklake_max_retry_count = 0
+
+statement ok con7
+BEGIN
+
+statement ok con7
+COMMENT ON TABLE dl.u IS 'mine'
+
 statement ok
 BEGIN
 
@@ -83,8 +92,20 @@ INSERT INTO meta.{table} FROM backup.{table}
 
 endloop
 
+# the restore has not committed yet, and a comment changes no row that the restore writes
+statement error con7
+COMMIT
+----
+<REGEX>:.*(Conflict on tuple deletion|Conflict on update|another commit moved the snapshot|database is locked).*
+
 statement ok
 COMMIT
+
+# no read has noticed the restore yet
+statement error con6
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 4 - but the catalog was restored since the transaction began
 
 # no other commit has a snapshot of this number yet
 statement error con2
@@ -107,18 +128,6 @@ COMMIT
 Transaction conflict - attempting to commit on top of snapshot 4 - but the catalog was restored since the transaction began
 
 statement error con5
-COMMIT
-----
-Transaction conflict - attempting to commit on top of snapshot 4 - but the catalog was restored since the transaction began
-
-# this read notices the restore
-query I
-SELECT count(*) FROM dl.t
-----
-3
-
-# the commit of a comment changes no row that the restore wrote
-statement error con6
 COMMIT
 ----
 Transaction conflict - attempting to commit on top of snapshot 4 - but the catalog was restored since the transaction began

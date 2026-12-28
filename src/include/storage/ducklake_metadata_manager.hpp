@@ -925,15 +925,11 @@ public:
 	//! Reads the snapshot that a commit is based on with its identity, or the next one of its lineage
 	static string BaseSnapshotQuery(const string &lineage_filter, const string &identity = "snapshot_time");
 	virtual string GetBaseSnapshotQuery(DuckLakeSnapshot snapshot) const;
-	//! The SQL that locks the one snapshot that meets the condition until the commit is done. It fails where a restore
-	//! took the snapshot away or an open transaction changes it. Empty where a commit does not need it
-	virtual string HoldSnapshotSql(const string &condition) const {
-		return string();
-	}
-	//! The same for a branch without a commit of its own and the snapshot that it continues from
-	virtual string HoldForkSql(idx_t branch_id, const string &snapshot_condition) const {
-		return string();
-	}
+	//! The SQL that holds the one snapshot that meets the condition until the commit is done. It fails where a restore
+	//! that the transaction does not see took the snapshot away. Empty where a commit does not need it
+	virtual string HoldSnapshotSql(const string &condition) const;
+	//! The same for a branch without a commit of its own, by the row of the branch
+	virtual string HoldForkSql(idx_t branch_id, const string &snapshot_condition) const;
 	//! Whether the metadata statements run on DuckDB itself, rather than through the scanner of another database
 	static bool IsDuckDBMetadataType(const string &metadata_type);
 	//! Throws when the newest expired snapshot a time travel by timestamp could see is its resolved snapshot or newer

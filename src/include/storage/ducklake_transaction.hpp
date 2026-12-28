@@ -259,6 +259,10 @@ public:
 	Connection &GetConnection();
 	//! Whether the commit looks its snapshot up at the head, as the metadata transaction can read an older state
 	bool ChecksBaseAtHead();
+	//! Whether the metadata catalog is a DuckDB database that this process has attached
+	bool HasDuckMetadata();
+	//! Whether another transaction ran on that database beside the metadata transaction
+	bool SharesDuckMetadata();
 	//! When the metadata transaction read the state that it sees, its first query ends that read
 	DuckLakeReadTime StateReadTime();
 	//! Releases the metadata transaction until the next metadata access

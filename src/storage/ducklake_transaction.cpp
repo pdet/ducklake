@@ -23,6 +23,8 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
+#include "duckdb/transaction/duck_transaction.hpp"
+#include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_macro_entry.hpp"
@@ -1089,6 +1091,22 @@ bool DuckLakeTransaction::ChecksBaseAtHead() {
 	return restores_at_begin != ducklake_catalog.NoticedRestores() || ExpiredSnapshotsInMetadataTransaction();
 }
 
+bool DuckLakeTransaction::HasDuckMetadata() {
+	return GetMetadataCatalog().GetAttached().GetTransactionManager().IsDuckTransactionManager();
+}
+
+bool DuckLakeTransaction::SharesDuckMetadata() {
+	auto &database = GetMetadataCatalog().GetAttached();
+	auto &transaction = DuckTransaction::Get(*GetConnection().context, database);
+	auto &manager = DuckTransactionManager::Get(database);
+	transaction_t next_start;
+	transaction_t lowest_active_start;
+	manager.GetStartTimes(next_start, lowest_active_start);
+	// a commit that was still being synced when the transaction began is not visible to it
+	return lowest_active_start != transaction.start_time || next_start != transaction.start_time + 1 ||
+	       !transaction.view.Sees(manager.GetLastCommit());
+}
+
 DuckLakeReadTime DuckLakeTransaction::StateReadTime() {
 	lock_guard<mutex> lock(connection_lock);
 	if (state_read_time.end == 0) {
@@ -1939,10 +1957,13 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 			hold_snapshots += state->GuardBranchForksSql();
 		}
 	};
+	bool duck_metadata = HasDuckMetadata();
 	context.execute_commit_batch = [&](DuckLakeSnapshot snapshot, string &query) {
 		option_lock_failed = false;
 		unique_ptr<QueryResult> result;
-		if (config_option_lock.empty()) {
+		// the lock of the options can wait for a restore, so the snapshots are held behind it
+		bool holds_with_batch = config_option_lock.empty() && !duck_metadata;
+		if (holds_with_batch) {
 			query += hold_snapshots;
 		}
 		if (!query.empty()) {
@@ -1966,10 +1987,11 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 			if (option_lock_failed && !result->HasError()) {
 				throw TransactionException("Another transaction wrote options that this transaction changed");
 			}
-			if (!result->HasError() && !hold_snapshots.empty()) {
-				// behind the lock, which can wait for a restore that needs the snapshots
-				result = metadata_manager->Execute(snapshot, hold_snapshots);
-			}
+		}
+		// the update that holds a snapshot in a DuckDB database is only needed beside other transactions
+		if ((!result || !result->HasError()) && !hold_snapshots.empty() &&
+		    (duck_metadata ? SharesDuckMetadata() : !holds_with_batch)) {
+			result = metadata_manager->Execute(snapshot, hold_snapshots);
 		}
 		return result;
 	};
@@ -3417,7 +3439,12 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
 		}
 	}
 	auto start = std::chrono::steady_clock::now();
-	auto result = head_connection->Query(query);
+	bool duck_metadata = HasDuckMetadata();
+	// a read only transaction can start while a FORCE CHECKPOINT waits for this transaction
+	auto result = head_connection->Query(duck_metadata ? "BEGIN TRANSACTION READ ONLY;\n" + query : query);
+	if (duck_metadata) {
+		head_connection->Rollback();
+	}
 	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
 	return std::move(result);
 }

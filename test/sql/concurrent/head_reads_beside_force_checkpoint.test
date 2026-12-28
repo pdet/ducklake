@@ -1,0 +1,73 @@
+# name: test/sql/concurrent/head_reads_beside_force_checkpoint.test
+# description: A transaction reads the newest metadata catalog while a FORCE CHECKPOINT of the catalog waits for it
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CALL dl.set_option('target_file_size', '50MB')
+
+foreach immediate false true
+
+statement ok
+SET GLOBAL immediate_transaction_mode = {immediate}
+
+concurrentloop i 0 2
+
+loop j 0 10
+
+loop k 0 200
+
+onlyif i=0
+statement ok
+FORCE CHECKPOINT meta
+
+onlyif i=1&&k=0
+statement ok
+BEGIN
+
+onlyif i=1&&k=0
+statement ok
+INSERT INTO dl.t VALUES ({j})
+
+# an update of the metadata catalog, which a checkpoint waits for
+onlyif i=1&&k=0
+statement ok
+CALL dl.set_option('target_file_size', '1{j}MB')
+
+onlyif i=1&&k=0
+statement ok
+CALL ducklake_delete_orphaned_files('dl', dry_run => true)
+
+onlyif i=1&&k=0
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+onlyif i=1&&k=0
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+endloop
+
+endloop
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+20	90

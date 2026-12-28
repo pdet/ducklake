@@ -189,7 +189,8 @@ SELECT (SELECT id FROM retried.current_snapshot()), (SELECT list(i ORDER BY i) F
 ----
 12	[1, 10, 11]	[1, 2]
 
-# what a commit that makes one attempt ends with at the key of main, at the id counter and at the key of the old id
+# what a commit that makes one attempt ends with at the key of main, at the id counter and at the key of the old id,
+# where a DuckDB file tells first that a commit of the branch held its head
 statement ok
 SET VARIABLE main_key = (SELECT CASE type
     WHEN 'postgres' THEN 'duplicate key value violates unique constraint "ducklake_snapshot_pkey"'
@@ -199,14 +200,14 @@ SET VARIABLE main_key = (SELECT CASE type
 
 statement ok
 SET VARIABLE counter = (SELECT CASE type WHEN 'postgres' THEN 'could not serialize access due to concurrent update'
-    WHEN 'sqlite' THEN 'database is locked' ELSE 'Conflict on update!' END
+    WHEN 'sqlite' THEN 'database is locked' ELSE 'Conflict on tuple deletion!' END
     FROM duckdb_databases() WHERE database_name = 'meta')
 
 statement ok
 SET VARIABLE old_key = (SELECT CASE type
     WHEN 'postgres' THEN 'duplicate key value violates unique constraint "ducklake_snapshot_changes_pkey"'
     WHEN 'sqlite' THEN 'database is locked'
-    ELSE 'Duplicate key "branch_id: 6, snapshot_id: 17" violates primary key constraint' END
+    ELSE 'Conflict on tuple deletion!' END
     FROM duckdb_databases() WHERE database_name = 'meta')
 
 set variable main_key <variable:main_key>

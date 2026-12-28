@@ -354,7 +354,14 @@
         "test/sql/metadata/open_transaction_reads_lost_state.test",
         "test/sql/metadata/commit_beside_lost_snapshot.test",
         "test/sql/cleanup/expire_beside_lost_snapshot.test",
-        "test/sql/branches/branch_commit_beside_lost_snapshot.test"
+        "test/sql/branches/branch_commit_beside_lost_snapshot.test",
+        "test/sql/concurrent/unnoticed_restore_fork.test"
+      ]
+    },
+    {
+      "reason": "FIXME: Not implemented Error: Checkpoint not implemented yet",
+      "paths": [
+        "test/sql/concurrent/head_reads_beside_force_checkpoint.test"
       ]
     },
     {

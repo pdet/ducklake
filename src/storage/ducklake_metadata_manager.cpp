@@ -1433,6 +1433,22 @@ string DuckLakeMetadataManager::GuardSnapshotSql(const string &snapshot_query) {
 	                          GuardedCounterSql("COUNT(*) = 1", 1, CounterConflictText(SNAPSHOT_NAME)), snapshot_query);
 }
 
+string DuckLakeMetadataManager::HoldSnapshotSql(const string &condition) const {
+	if (!transaction.HasDuckMetadata()) {
+		return string();
+	}
+	// DuckDB has no locks on rows, but an update conflicts with each write of the row that the transaction does not see
+	return "UPDATE {METADATA_CATALOG}.ducklake_snapshot SET schema_version = schema_version WHERE " + condition + ";";
+}
+
+string DuckLakeMetadataManager::HoldForkSql(idx_t branch_id, const string &snapshot_condition) const {
+	if (!transaction.HasDuckMetadata()) {
+		return string();
+	}
+	return StringUtil::Format(
+	    "UPDATE {METADATA_CATALOG}.ducklake_branch SET parent_id = parent_id WHERE branch_id = %llu;", branch_id);
+}
+
 string DuckLakeMetadataManager::GetSnapshotRemapTableStatement(bool if_not_exists) {
 	// a snapshot of branch_id was the snapshot old_snapshot_id of the branch a merge or a rebase ended
 	return StringUtil::Format("CREATE TABLE %s{METADATA_CATALOG}.ducklake_snapshot_remap(branch_id BIGINT, "

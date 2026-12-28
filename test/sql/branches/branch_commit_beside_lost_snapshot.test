@@ -91,6 +91,12 @@ BEGIN
 statement ok con8
 CALL ducklake_cherry_pick('dl', 'dev', 3)
 
+statement ok con9
+BEGIN
+
+statement ok con9
+DELETE FROM dev.t
+
 # the snapshots that stay keep their rows, as behind a restore from a physical backup
 statement ok
 DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 3
@@ -105,7 +111,12 @@ INSERT INTO meta.{table} FROM backup.{table}
 
 endloop
 
-# this read notices the loss
+# no read has noticed the loss yet
+statement error con9
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 3 - but the catalog was restored since the transaction began
+
 query I
 FROM dev.t ORDER BY i
 ----
