@@ -1,0 +1,240 @@
+# name: test/sql/branches/branch_cherry_pick_dropped_table.test
+# description: a cherry pick drops the tables and schemas of its commit, what the attached branch wrote holds it back
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, a INTEGER)
+
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE TABLE lake.s.d (i INTEGER)
+
+statement ok
+CREATE VIEW lake.s.v AS SELECT 1 AS i
+
+statement ok
+INSERT INTO lake.t VALUES (1, 10), (2, 20)
+
+statement ok
+INSERT INTO lake.s.d VALUES (1)
+
+foreach name dev rel
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# snapshots 8 and 9 of dev write t, 10 drops it beside a delete and gives its name to u, 11 drops the schema
+statement ok
+INSERT INTO dev.t VALUES (3, 30)
+
+statement ok
+UPDATE dev.t SET a = 21 WHERE i = 2
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+DROP TABLE dev.t
+
+statement ok
+ALTER TABLE dev.u RENAME TO t
+
+statement ok
+INSERT INTO dev.t VALUES (7)
+
+statement ok
+COMMIT
+
+statement ok
+DROP SCHEMA dev.s CASCADE
+
+# 12 and 13 create a table with a row and drop it
+statement ok
+CREATE TABLE dev.n AS SELECT 1 AS i
+
+statement ok
+DROP TABLE dev.n
+
+# rel takes the first three as a range, the rows of the table that goes are left out
+query TTIII rowsort
+CALL ducklake_cherry_pick('rel', 'dev', 8, end_snapshot => 10)
+----
+main	t	0	0	0
+main	u	1	0	0
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2 ORDER BY snapshot_id DESC LIMIT 1
+----
+dropped_table:1,created_table:"main"."t",inserted_into_table:2,delete_attempted_on_table:1
+
+statement ok
+UPDATE lake.s.d SET i = 2
+
+# a merge of rel passes over no row that main writes since
+statement ok
+UPDATE lake.t SET a = NULL WHERE i = 1
+
+statement error
+CALL ducklake_merge_branch('lake', 'rel')
+----
+attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# a row of main holds the drop back, also one that the range deletes, main leaves the update of 9 out
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 10)
+----
+<REGEX>:.*dev": its range to snapshot 10 dropped table "t", which holds a row of the attached branch last written by snapshot 11\n.*
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+
+# so do a name and a comment of main
+statement ok
+ALTER TABLE lake.t RENAME TO own
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+snapshot 10 of branch "dev": table "t" has the name "own" on the attached branch
+
+statement ok
+ALTER TABLE lake.own RENAME TO t
+
+statement ok
+COMMENT ON TABLE lake.t IS 'own'
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+the columns, keys or comments of table "t" on the attached branch are not those it had before that snapshot
+
+statement ok
+COMMENT ON TABLE lake.t IS NULL
+
+query TTIII rowsort
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	t	0	0	0
+main	u	1	0	0
+
+query I
+FROM lake.t
+----
+7
+
+# what main put into the schema or into its table holds the drop of the schema back
+statement ok
+CREATE VIEW lake.s.own AS SELECT 2 AS i
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+it dropped schema "s", which holds view "own" on the attached branch
+
+statement ok
+DROP VIEW lake.s.own
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+it dropped table "d", which holds a row of the attached branch last written by snapshot 10
+
+statement ok
+UPDATE lake.s.d SET i = 1
+
+# a table that a range creates and drops leaves nothing
+query TTIII rowsort
+CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 13)
+----
+s	NULL	0	0	0
+s	d	0	0	0
+s	v	0	0	0
+
+query TT
+SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = 'lake'
+----
+main	t
+
+# a row of main that reads as it did where the branches parted stands for no row that rel writes
+statement ok
+INSERT INTO rel.s.d VALUES (1)
+
+statement error
+CALL ducklake_cherry_pick('rel', 'main', 22)
+----
+it dropped table "d", which holds a row of the attached branch last written by snapshot 10
+
+include test/template/branch_write_invariants.test_template
+
+# behind an expiry the feed of main lists the rows of its rewrite, one of before the branches parted stands for none
+statement ok
+INSERT INTO lake.t VALUES (8), (9)
+
+statement ok
+CALL ducklake_create_branch('lake', 'own')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (METADATA_CATALOG 'meta', BRANCH 'own', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO own.t VALUES (8)
+
+statement ok
+DELETE FROM lake.t WHERE i = 9
+
+statement ok
+CALL ducklake_rewrite_data_files('lake', delete_threshold => 0)
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement ok
+DROP TABLE lake.t
+
+statement error
+CALL ducklake_cherry_pick('own', 'main', 29)
+----
+it dropped table "t", which holds a row of the attached branch last written by snapshot 24
+
+statement ok
+DETACH own
+
+statement ok
+DETACH rel
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

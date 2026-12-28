@@ -469,13 +469,9 @@ void DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformat
 	}
 	CheckChangeConflicts(changes, other_changes, checks);
 	if (std::any_of(picked_commits.begin(), picked_commits.end(),
-	                [](const DuckLakePickedCommit &commit) { return commit.revert && commit.runs_alters; })) {
-		// a revert drops a table as its commit left it
-		ConflictCheck(changes.dropped_tables, "drop table", {{other_changes.altered_tables, "altered it"}});
-	}
-	if (std::any_of(picked_commits.begin(), picked_commits.end(),
 	                [](const DuckLakePickedCommit &commit) { return commit.runs_alters; })) {
-		// a cherry pick or a revert drops a view as it found it
+		// a cherry pick or a revert drops a table or a view as it found it
+		ConflictCheck(changes.dropped_tables, "drop table", {{other_changes.altered_tables, "altered it"}});
 		ConflictCheck(changes.dropped_views, "drop view", {{other_changes.altered_views, "altered it"}});
 	}
 }

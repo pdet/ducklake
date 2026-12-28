@@ -120,7 +120,7 @@ COMMIT
 
 include test/template/branch_write_invariants.test_template
 
-# main takes no new or dropped column and behind them no other type
+# main takes no new column, drops none that it lacks and behind them takes no other type
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 6)
 ----
@@ -129,7 +129,7 @@ snapshot 6 of branch "dev": it added column "k" of table "t", which a cherry pic
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 8)
 ----
-snapshot 8 of branch "dev": it dropped column "k" of table "t", which a cherry pick does not take yet
+snapshot 8 of branch "dev": the columns, keys or comments of table "t" on the attached branch are not those it had
 
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 12)

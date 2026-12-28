@@ -255,17 +255,25 @@ FROM lake.v
 ----
 1
 
-# 15 of dev drops a table, another writer can list that as an ALTER
+# 15 of dev drops a field and 16 the table, another writer can list that as an ALTER
+statement ok
+ALTER TABLE dev."U" DROP COLUMN s.a
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+of branch "dev": it dropped a field of column "s" of table "U", which a cherry pick does not take yet
+
 statement ok
 DROP TABLE dev."U"
 
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:3' WHERE snapshot_id = 15
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:3' WHERE snapshot_id = 16
 
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', 14, end_snapshot => 15)
+CALL ducklake_cherry_pick('lake', 'dev', 14, end_snapshot => 16)
 ----
-of branch "dev": its range to snapshot 15 dropped table "U", which a cherry pick does not take yet
+of branch "dev": table "U" has the name "u" on the attached branch
 
 # a refusal gives the name the table had at the snapshot, also where main calls another table so
 statement ok

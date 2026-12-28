@@ -1,0 +1,233 @@
+# name: test/sql/branches/branch_cherry_pick_dropped_column.test
+# description: a cherry pick drops the columns that its commit dropped, a value of the attached branch holds it back
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, a INTEGER, b VARCHAR NOT NULL)
+
+statement ok
+CREATE TABLE lake.u (i INTEGER, v VARIANT, w INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 10, 'x'), (2, 20, 'y'), (3, 30, 'z')
+
+statement ok
+INSERT INTO lake.u VALUES (1, 1, 1)
+
+# rel inlines what it writes
+foreach name,limit dev,0 rel,10
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRANCH '{name}',
+    DATA_INLINING_ROW_LIMIT {limit})
+
+endloop
+
+# snapshots 5 and 6 of dev write values into t, 7 moves one, drops its column and gives the name to another
+statement ok
+INSERT INTO dev.t VALUES (4, 40, 'n')
+
+statement ok
+UPDATE dev.t SET b = 'xx' WHERE i = 1
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET a = length(b) WHERE i = 1
+
+statement ok
+ALTER TABLE dev.t DROP COLUMN b
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN a TO b
+
+statement ok
+INSERT INTO dev.t VALUES (5, 50)
+
+statement ok
+COMMIT
+
+# 8 changes the type of the last column of u, 9 writes two equal rows, 10 writes them again and 11 drops the column
+statement ok
+ALTER TABLE dev.u ALTER w TYPE BIGINT
+
+statement ok
+INSERT INTO dev.u VALUES (2, 2::VARIANT, 2), (2, 2::BIGINT::VARIANT, 2)
+
+statement ok
+UPDATE dev.u SET v = 2::BIGINT WHERE i = 2
+
+statement ok
+ALTER TABLE dev.u DROP COLUMN w
+
+# rows that the attached branch deleted and values of other columns hold nothing back, nor do the rows that it picked
+foreach name lake rel
+
+statement ok
+INSERT INTO {name}.t VALUES (9, 90, 'own')
+
+statement ok
+DELETE FROM {name}.t WHERE i IN (3, 9)
+
+statement ok
+UPDATE {name}.t SET a = 21 WHERE i = 2
+
+statement ok
+UPDATE {name}.u SET v = 3 WHERE i = 1
+
+foreach snapshot 5 6
+
+statement ok
+CALL ducklake_cherry_pick('{name}', 'dev', {snapshot})
+
+endloop
+
+query TTIII
+CALL ducklake_cherry_pick('{name}', 'dev', 7)
+----
+main	t	1	1	0
+
+query II
+SELECT i, b FROM {name}.t ORDER BY i
+----
+1	2
+2	21
+4	40
+5	50
+
+statement ok
+CALL ducklake_cherry_pick('{name}', 'dev', 8)
+
+endloop
+
+# the version ahead of the pick holds the column
+query IIT
+FROM lake.t AT (VERSION => 12) WHERE i < 4 ORDER BY i
+----
+1	10	xx
+2	21	y
+
+# a value that the attached branch wrote holds the call back until it is what it was where the branches parted
+statement ok
+UPDATE lake.u SET w = 2 WHERE i = 1
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+<REGEX>:.*dev": it dropped column "w" of table "u", which holds a value in a row of the attached branch last written by snapshot 15\n.*
+
+statement ok
+UPDATE lake.u SET w = 1 WHERE i = 1
+
+# neither a row of before the branches parted nor one of the range itself stands for a row that main writes
+foreach value 1 2
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.u VALUES ({value}, {value}, {value})
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9, end_snapshot => 11)
+----
+its range to snapshot 11 dropped column "w" of table "u", which holds a value in a row of the attached branch last written by this transaction
+
+statement ok
+ROLLBACK
+
+endloop
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9, end_snapshot => 11)
+----
+main	u	2	0	0
+
+# a row of dev stands for one row however often dev wrote it, the third of three equal ones is a row of rel
+statement ok
+CALL ducklake_cherry_pick('rel', 'dev', 9, end_snapshot => 10)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO rel.u VALUES (2, 2::BIGINT, 2)
+
+statement error
+CALL ducklake_cherry_pick('rel', 'dev', 11)
+----
+snapshot 11 of branch "dev": it dropped column "w" of table "u", which holds a value in a row of the attached branch last written by
+
+statement ok
+ROLLBACK
+
+query TTIII
+CALL ducklake_cherry_pick('rel', 'dev', 11)
+----
+main	u	0	0	0
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2 ORDER BY snapshot_id DESC LIMIT 1
+----
+delete_attempted_on_table:2,altered_table:2
+
+query IT
+SELECT i, v::VARCHAR FROM rel.u ORDER BY i
+----
+1	3
+2	2
+2	2
+
+include test/template/branch_write_invariants.test_template
+
+# rows of an older lake can share a row id that a transaction numbered for itself, here by hand, they hold it back
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 1000000000000000000 WHERE table_id = 1 AND record_count = 1
+
+statement ok
+CALL ducklake_create_branch('lake', 'old')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (METADATA_CATALOG 'meta', BRANCH 'old')
+
+statement ok
+INSERT INTO old.t VALUES (4, 40)
+
+statement ok
+ALTER TABLE old.t DROP COLUMN b
+
+statement ok
+UPDATE lake.t SET i = 4, b = 40 WHERE i = 5
+
+statement error
+CALL ducklake_cherry_pick('lake', 'old', 19)
+----
+it dropped column "b" of table "t", which holds a value in a row of the attached branch last written by snapshot
+
+statement ok
+DETACH old
+
+statement ok
+DETACH rel
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

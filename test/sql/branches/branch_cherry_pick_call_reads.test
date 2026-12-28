@@ -147,9 +147,9 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 2	2	branch rows
 
-# a call that is refused when it is bound for the kind of its commit, snapshot 5 lists a dropped table by hand
+# a call that is refused when it is bound for the kind of its commit, snapshot 5 lists a compaction by hand
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'dropped_table:1' WHERE branch_id = 1 AND snapshot_id = 5
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'compacted_table:1' WHERE branch_id = 1 AND snapshot_id = 5
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -160,7 +160,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 5)
 ----
-<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 5 of branch "dev": it holds the change dropped_table:1, which a cherry pick does not take yet.*
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 5 of branch "dev": it holds the change compacted_table:1, only inserts.*
 
 statement ok
 CALL disable_logging()

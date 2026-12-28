@@ -1230,6 +1230,8 @@
         "test/sql/branches/branch_cherry_pick_alter_then_merge.test",
         "test/sql/branches/branch_cherry_pick_alter_type.test",
         "test/sql/branches/branch_cherry_pick_alter_type_inlined.test",
+        "test/sql/branches/branch_cherry_pick_dropped_column.test",
+        "test/sql/branches/branch_cherry_pick_dropped_table.test",
         "test/sql/branches/branch_cherry_pick_keys.test",
         "test/sql/branches/branch_cherry_pick_macro.test",
         "test/sql/branches/branch_cherry_pick_rename_table.test",

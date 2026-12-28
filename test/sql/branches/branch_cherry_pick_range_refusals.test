@@ -560,11 +560,11 @@ CALL ducklake_cherry_pick('tgt', 'main', 9, end_snapshot => 12)
 ----
 Cannot cherry pick snapshot 10 of branch "main": it holds the change created_branch:"side", only inserts
 
-# so do a dropped table behind an ALTER and a flush of main
+# so do a new column ahead of a dropped table and a flush of main
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 11, end_snapshot => 12)
 ----
-Cannot cherry pick snapshot 12 of branch "main": it holds the change dropped_table:3, which a cherry pick does not take yet
+its range to snapshot 12 added column "w" of table "u", which a cherry pick does not take yet
 
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 15, end_snapshot => 16)

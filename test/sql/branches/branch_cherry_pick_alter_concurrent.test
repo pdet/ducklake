@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_alter_concurrent.test
-# description: a cherry pick of an ALTER or a view meets a change beside it and a drop of its branch
+# description: a cherry pick of an ALTER, a view or a drop meets a change beside it and a drop of its branch
 # group: [branches]
 
 require ducklake
@@ -63,23 +63,10 @@ CALL ducklake_revert('lake', 6)
 ----
 main	t	0	0	0
 
-# a DROP TABLE typed beside the call lands over the comment of another connection, as without the call
-statement ok con1
-BEGIN
-
-statement ok con1
+statement ok
 CALL ducklake_cherry_pick('lake', 'dev', 2)
 
-statement ok con1
-DROP TABLE lake.d
-
-statement ok con2
-COMMENT ON TABLE lake.d IS 'since'
-
-statement ok con1
-COMMIT
-
-# snapshots 3 to 5 of dev
+# snapshots 3 to 6 of dev
 statement ok
 CREATE VIEW dev.v AS SELECT 1 AS i
 
@@ -88,6 +75,9 @@ CREATE OR REPLACE VIEW dev.v AS SELECT 2 AS i
 
 statement ok
 INSERT INTO dev.t VALUES (1)
+
+statement ok
+DROP TABLE dev.t
 
 statement ok
 CALL ducklake_cherry_pick('lake', 'dev', 3)
@@ -110,7 +100,7 @@ COMMIT
 ----
 attempting to drop view with index "5" - but another transaction has altered it
 
-# a DROP VIEW typed beside a call of rows lands over such a comment, as without the call
+# drops typed beside a call of rows land over such a comment, as without the call
 statement ok con1
 BEGIN
 
@@ -120,11 +110,52 @@ CALL ducklake_cherry_pick('lake', 'dev', 5)
 statement ok con1
 DROP VIEW lake.v
 
+statement ok con1
+DROP TABLE lake.d
+
 statement ok con2
 COMMENT ON VIEW lake.v IS 'since'
 
+statement ok con2
+COMMENT ON TABLE lake.d IS 'since'
+
 statement ok con1
 COMMIT
+
+# a dropped table takes no row and no comment that another connection writes behind the call
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+
+statement ok con2
+INSERT INTO lake.t VALUES (2)
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "1" - but another transaction has inserted into it
+
+statement ok
+DELETE FROM lake.t WHERE j = 2
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+
+statement ok con2
+COMMENT ON TABLE lake.t IS 'by main'
+
+statement error con1
+COMMIT
+----
+attempting to drop table with index "1" - but another transaction has altered it
+
+statement ok
+COMMENT ON TABLE lake.t IS NULL
 
 statement ok
 ALTER TABLE lake.t RENAME COLUMN j TO i

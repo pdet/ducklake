@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_ddl_dropped.test
-# description: a cherry pick refuses a commit that drops or replaces a table and rows of a table the other side lacks
+# description: a cherry pick refuses a commit that replaces a table and rows of a table the other side lacks
 # group: [branches]
 
 require ducklake
@@ -98,31 +98,20 @@ COMMIT
 
 include test/template/branch_write_invariants.test_template
 
-# main takes no drop and no replacement, also not beside a row
-statement error
-CALL ducklake_cherry_pick('dl', 'dev', 9)
-----
-Cannot cherry pick snapshot 9 of branch "dev": it holds the change dropped_table:1, which a cherry pick does not take yet
+# main takes no replacement and drops no table that it lacks, also not beside a row
+foreach snapshot 12 14
 
 statement error
-CALL ducklake_cherry_pick('dl', 'dev', 12)
+CALL ducklake_cherry_pick('dl', 'dev', {snapshot})
 ----
-Cannot cherry pick snapshot 12 of branch "dev": it holds the change dropped_table:2, which a cherry pick does not take yet
+of branch "dev": it created table "r", which a cherry pick does not take yet
 
-statement error
-CALL ducklake_cherry_pick('dl', 'dev', 14)
-----
-Cannot cherry pick snapshot 14 of branch "dev": it holds the change dropped_table:7, which a cherry pick does not take yet
-
-statement error
-CALL ducklake_cherry_pick('dl', 'dev', 15)
-----
-Cannot cherry pick snapshot 15 of branch "dev": it holds the change dropped_table:5, which a cherry pick does not take yet
+endloop
 
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 17)
 ----
-Cannot cherry pick snapshot 17 of branch "dev": it holds the change dropped_table:8, which a cherry pick does not take yet
+Cannot cherry pick snapshot 17 of branch "dev": table 8 does not exist on the attached branch
 
 # it takes no row of a table it lacks, its own table of the name is another one
 foreach snapshot 11 18
