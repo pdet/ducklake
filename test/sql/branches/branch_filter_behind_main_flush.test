@@ -1,0 +1,58 @@
+# name: test/sql/branches/branch_filter_behind_main_flush.test
+# description: a filtered read of a branch that deleted rows lists no file without its filter behind a flush of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(20)
+
+statement ok
+INSERT INTO lake.t VALUES (100)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 't')
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (BRANCH 'dev')
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE i = 2
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT count(*) FROM lake.t WHERE i > 50
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_data_file%' AND query NOT LIKE '%max_value%'
+----
+0
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM lake.t
+----
+20
