@@ -844,9 +844,9 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
                                          Context &context, MetaTransaction &meta_transaction)
     : Transaction(manager, context), ducklake_catalog(ducklake_catalog), db(context.GetDatabase()),
       name_at_start(ducklake_catalog.GetName()), extension_settings(DuckLakeUtil::GetExtensionSettings(context)),
-      attaches_catalog(!ducklake_catalog.IsInitialized()),
       local_catalog_id(DuckLakeConstants::TRANSACTION_LOCAL_ID_START), catalog_version(0) {
 	metadata_manager = DuckLakeMetadataManager::Create(*this);
+	attaches_catalog = !ducklake_catalog.IsInitialized();
 	schema_pins = make_uniq<DuckLakeSchemaPinState>();
 	state = make_uniq<DuckLakeTransactionState>(db, ducklake_catalog.IsCommitInfoRequired(), new_name_maps,
 	                                            ducklake_catalog.DataPath(), ducklake_catalog.Separator());

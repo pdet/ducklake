@@ -636,6 +636,7 @@ private:
 	DuckLakeCatalog &ducklake_catalog;
 	DatabaseInstance &db;
 	const Identifier name_at_start;
+	bool attaches_catalog = false;
 	//! Settings of the creating connection that are copied to the metadata connection
 	vector<pair<idx_t, Value>> extension_settings;
 	//! The connection that started the transaction, its metadata queries are logged against it
@@ -669,7 +670,6 @@ private:
 	bool metadata_written = false;
 	//! Whether statements removed files scheduled for deletion, also on a catalog that commits each statement
 	bool removed_scheduled_files = false;
-	bool attaches_catalog;
 	bool catalog_created = false;
 	bool catalog_migrated = false;
 	bool snapshots_expired = false;
