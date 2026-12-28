@@ -63,3 +63,48 @@ statement ok
 SELECT write_log('the planned files are gone')
 
 endloop
+
+# a catalog without branches counts its files in every snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS older (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_older_files',
+    METADATA_CATALOG 'older_meta', METADATA_SCHEMA 'older', DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE older.gate AS FROM range(20)
+
+statement ok
+CREATE TABLE older.t (i INTEGER, w VARCHAR)
+
+# the last five rows are inlined
+foreach first,last 0,40 40,45
+
+statement ok
+INSERT INTO older.t SELECT range, 'w' || range FROM range({first}, {last})
+
+endloop
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query I
+WITH waits AS (DELETE FROM older.gate WHERE (SELECT wait_for('the older rows are flushed')))
+SELECT w FROM older.t ORDER BY i DESC LIMIT 2
+----
+w44
+w43
+
+onlyif threadid=1
+query I
+SELECT wait_for('waits for the older rows are flushed')
+----
+true
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('older')
+
+onlyif threadid=1
+statement ok
+SELECT write_log('the older rows are flushed')
+
+endloop
