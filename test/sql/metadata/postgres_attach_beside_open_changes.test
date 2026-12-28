@@ -49,20 +49,50 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'open_changes', METADATA_CATALOG 'shared_metadata')
 
 statement ok
-CREATE TABLE shared_metadata.open_changes_client.t AS SELECT 2 AS i
+CREATE TABLE shared_metadata.open_changes_client.t AS SELECT 2 AS i, 3 AS j
 
 statement ok
 COMMIT
 
-query I
-SELECT i FROM shared_metadata.open_changes_client.t
+query II
+SELECT i, j FROM shared_metadata.open_changes_client.t
 ----
-2
+2	3
 
 statement ok
 DETACH lake
 
-# a migration of another connection, the detach has taken the metadata catalog along
+# a table that the client created again with another order of columns, the detach has taken the metadata catalog along
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
+
+statement ok
+BEGIN
+
+statement ok
+DROP TABLE shared_metadata.open_changes_client.t
+
+statement ok
+CREATE TABLE shared_metadata.open_changes_client.t (j INTEGER, i INTEGER)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'open_changes', METADATA_CATALOG 'shared_metadata')
+
+statement ok
+INSERT INTO shared_metadata.open_changes_client.t VALUES (4, 5)
+
+statement ok
+COMMIT
+
+query II
+SELECT i, j FROM shared_metadata.open_changes_client.t
+----
+5	4
+
+statement ok
+DETACH lake
+
+# a migration of another connection
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
 
