@@ -362,7 +362,7 @@ onlyif round=2
 query TT
 FROM beside_rebase('r2')
 ----
-branch rows 18	[head, snapshot rows, branch rows]
+branch rows 18	[moves, head, snapshot rows, branch rows]
 
 onlyif round=3
 query TT
@@ -382,7 +382,7 @@ FROM beside_rebase('r5')
 ----
 id counter 1	[row ids, batch, rollback, head, snapshot rows]
 
-# the reads that belong to a listing are left out in round 6, the rebases of dev4 and dev5 let its call read the moves
+# the reads that belong to a listing are left out in round 6
 onlyif round=6
 query TT
 SELECT around, list_filter(behind, lambda kind: kind NOT IN ('rewrites', 'branch rows', 'table names'))

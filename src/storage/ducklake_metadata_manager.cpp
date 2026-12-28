@@ -10052,7 +10052,6 @@ ORDER BY c.snapshot_id ASC;)",
 		DuckLakePickedCommit read;
 		read.branch_name = commit.branch_name;
 		read.chain = commit.chain;
-		read.can_have_moved = commit.can_have_moved;
 		read.snapshot.snapshot_id = row.GetValue<idx_t>(0);
 		read.snapshot.branch_id = row.GetValue<idx_t>(1);
 		if (read.snapshot.snapshot_id > 0) {
@@ -10072,7 +10071,7 @@ void DuckLakeMetadataManager::ReadPickedMove(DuckLakePickedCommit &commit) {
 		// one statement reads the moves of a range, its commits of main are named by their id there alone
 		columns += ", new_snapshot_id";
 		filter = StringUtil::Format("%s AND new_snapshot_id >= %llu AND new_snapshot_id <= %llu",
-		                            ChainConjunct(commit.chain.AboveRoot(), "", "new_snapshot_id"),
+		                            ChainConjunct(commit.chain.Above(0), "", "new_snapshot_id"),
 		                            commit.snapshot.snapshot_id, commit.Last().snapshot.snapshot_id);
 	}
 	auto result = Query(

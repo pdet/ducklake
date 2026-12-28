@@ -131,12 +131,12 @@ main	t	1	0	1
 statement ok
 CALL disable_logging()
 
-# every branch with a lower id than kid still stands, so the range does not ask where its commits were made
+# a merge into kid can have brought its commits, so the range asks once where they were first made
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE regexp_matches(query, 'new_snapshot_id FROM \S+ducklake_snapshot_remap WHERE')
 ----
-0
+1
 
 query T
 SELECT list(i || v ORDER BY i) FROM old.t

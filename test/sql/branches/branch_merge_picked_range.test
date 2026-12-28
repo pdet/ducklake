@@ -143,13 +143,15 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 ----
 10	inserted_into_table:2,inserted_into_table:2:5.8,inserted_into_table:2:3.3,inserted_into_table:2:5.9,inserted_into_table:2:3.4,inserted_into_table:2:6.10
 
-# each of the two asks in one statement where its commits were made, the ranges ahead of the rebase sent none
+# each range asks in one statement where its commits were first made, also the one that begins on main
 query T
 SELECT regexp_extract(query, 'ducklake_snapshot_remap WHERE (.*);', 1)
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE regexp_matches(query, 'old_snapshot_id(, new_snapshot_id)? FROM \S+ducklake_snapshot_remap WHERE')
 ORDER BY timestamp
 ----
+branch_id = 2 AND new_snapshot_id >= 3 AND new_snapshot_id <= 6
+branch_id = 3 AND new_snapshot_id >= 4 AND new_snapshot_id <= 5
 ((branch_id = 5 AND new_snapshot_id <= 9) OR branch_id = 6) AND new_snapshot_id >= 8 AND new_snapshot_id <= 10
 ((branch_id = 5 AND new_snapshot_id <= 9) OR branch_id = 6) AND new_snapshot_id >= 7 AND new_snapshot_id <= 8
 

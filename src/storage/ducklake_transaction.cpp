@@ -2988,7 +2988,7 @@ bool DuckLakeTransaction::IsRefusedBesidePick(const std::exception &ex) {
 }
 
 shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::BindPickedCommit(const string &branch_name, idx_t snapshot_id,
-                                                                       optional_idx end_snapshot_id, bool revert) {
+                                                                       bool revert) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	auto result = make_shared_ptr<DuckLakePickedCommit>();
 	auto &commit = *result;
@@ -3283,7 +3283,7 @@ void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {
 	}
 	state->picked_commits.push_back(commit);
 	// the record of a move goes with the branch that took the snapshot, main keeps what it took
-	if (commit.snapshot.branch_id != 0) {
+	if (commit.Last().snapshot.branch_id != 0) {
 		// a read that fails leaves the pick in flight, so its transaction does not commit
 		GetMetadataManager().ReadPickedMove(state->picked_commits.back());
 	}

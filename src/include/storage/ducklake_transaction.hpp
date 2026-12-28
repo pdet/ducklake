@@ -481,8 +481,7 @@ public:
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
 	//! Binds a cherry pick or a revert, resolves the chain its commit is read over and returns the commit unread
-	shared_ptr<DuckLakePickedCommit> BindPickedCommit(const string &branch_name, idx_t snapshot_id,
-	                                                  optional_idx end_snapshot_id, bool revert);
+	shared_ptr<DuckLakePickedCommit> BindPickedCommit(const string &branch_name, idx_t snapshot_id, bool revert);
 	//! Reads the bound commit, with an end its range as well, over its chain, fails unless it is picked or reverted
 	void ReadPickedCommit(DuckLakePickedCommit &commit, optional_idx end_snapshot_id);
 	//! Refuses a revert whose snapshots this transaction expired, fails when the branch or a found snapshot row is gone
