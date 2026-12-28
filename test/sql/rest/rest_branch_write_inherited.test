@@ -1,0 +1,163 @@
+# name: test/sql/rest/rest_branch_write_inherited.test
+# description: A REST client at a branch deletes and updates the inlined rows that the branch inherits
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+# main inlines three rows at 2 and two rows with a second column at 4
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (i INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1), (2), (3)
+
+statement ok rest_db:rest_server_con
+ALTER TABLE rest_lake.t ADD COLUMN j INTEGER
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (4, 40), (5, 50)
+
+# base continues from main and inlines two rows at 5, dev continues from base
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'base')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_base (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'base')
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake_base.t VALUES (6, 60), (7, 70)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev', from_branch => 'base')
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+# main and base delete a row each that dev keeps
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.t WHERE i = 1
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake_base.t WHERE i = 6
+
+statement ok
+INSERT INTO dev.t VALUES (8, 80)
+
+# dev ends them behind a commit of its own, rows of both versions of the table
+statement ok
+UPDATE dev.t SET j = 11 WHERE i = 1
+
+statement ok
+UPDATE dev.t SET j = 61 WHERE i = 6
+
+statement ok
+DELETE FROM dev.t WHERE i IN (2, 4)
+
+query III
+SELECT rowid, * FROM dev.t ORDER BY i
+----
+0	1	11
+2	3	NULL
+4	5	50
+5	6	61
+6	7	70
+7	8	80
+
+# an attach of the server updates a row of main inline, the client finds the new version in the rows of dev
+statement ok rest_db:rest_server_con
+UPDATE rest_lake_dev.t SET j = 30 WHERE i = 3
+
+statement ok
+UPDATE dev.t SET j = 31 WHERE i = 3
+
+# a commit without a client that names a row that dev deleted and main still holds is a conflict
+statement ok
+SET VARIABLE verify_value = (SELECT '{"verify_catalog": {"catalog_token": ' || (response->'$.catalog_token') || '}}'
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_dev&branch=dev', ''))
+
+set variable verify_dev <variable:verify_value>
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
+    '{"requests": [{verify_dev}, {"delete_data": {"table_id": 1, "inlined_row_ids": [3]}}]}')
+----
+409	Transaction conflict - attempting to delete from table with index "1" - but another transaction has flushed or deleted its inlined rows
+
+# of two clients that delete one row the later one has a conflict
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+statement ok con1
+DELETE FROM dev.t WHERE i = 5
+
+statement error
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "1" - but another transaction has deleted from it
+
+# so has a client whose row base flushes ahead of its commit, behind the flush the row is one of a file
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.t WHERE i = 7
+
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('rest_lake_base')
+
+statement error
+COMMIT
+----
+Transaction conflict - attempting to delete from table with index "1" - but another transaction has flushed or deleted its inlined rows
+
+statement ok
+DELETE FROM dev.t WHERE i = 7
+
+query III
+SELECT rowid, * FROM dev.t ORDER BY i
+----
+0	1	11
+2	3	31
+5	6	61
+7	8	80
+
+statement ok
+TRUNCATE dev.t
+
+query I
+SELECT count(*) FROM dev.t
+----
+0
+
+# main and base keep what they had
+query III rest_db:rest_server_con
+SELECT rowid, * FROM rest_lake.t ORDER BY i
+----
+1	2	NULL
+2	3	NULL
+3	4	40
+4	5	50
+
+query III rest_db:rest_server_con
+SELECT rowid, * FROM rest_lake_base.t ORDER BY i
+----
+0	1	NULL
+1	2	NULL
+2	3	NULL
+3	4	40
+4	5	50
+6	7	70
+
+statement ok
+DETACH dev
+
+include test/template/rest_teardown.test_template
