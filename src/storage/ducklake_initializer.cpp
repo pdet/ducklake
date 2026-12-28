@@ -202,6 +202,7 @@ void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &t
 	// wait for a creation or migration of another attach, whose errors we cannot tell from a real failure
 	static constexpr idx_t MAX_WAIT_MS = 3000;
 	auto retry_config = DuckLakeRetryConfig::FromContext(context);
+	bool creation_failed = first_error.HasError();
 	idx_t waited_ms = 0;
 	for (idx_t attempt = 0;; attempt++) {
 		try {
@@ -213,8 +214,10 @@ void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &t
 			if (PermanentLoadError(error) && !migrating) {
 				error.Throw();
 			}
-			if (!first_error.HasError()) {
+			// a migration that fails tells more than the creation that lost
+			if (!first_error.HasError() || (creation_failed && migrating)) {
 				first_error = error;
+				creation_failed = false;
 			}
 		}
 		if (waited_ms >= MAX_WAIT_MS || attempt >= retry_config.max_retry_count) {
