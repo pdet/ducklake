@@ -79,7 +79,7 @@ SELECT commit_name, row_number() OVER (PARTITION BY commit_name ORDER BY place) 
 FROM (SELECT commit_name, trim(unnest(string_split(query, ';'))) AS statement,
              generate_subscripts(string_split(query, ';'), 1) AS place
       FROM logged WHERE commit_name LIKE name AND query LIKE '%INSERT INTO %ducklake_snapshot_changes %')
-WHERE statement LIKE '%ducklake_%' AND NOT contains(statement, ' FOR SHARE ')
+WHERE statement LIKE '%ducklake_%' AND NOT contains(statement, ' SHARE SKIP LOCKED')
 
 # the tag rows of a branch on a snapshot of another branch, its tag rows and ends dated at its fork, the ends of no row
 statement ok

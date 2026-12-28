@@ -366,7 +366,7 @@ statement ok
 CREATE MACRO batch_text(batch) AS regexp_replace(regexp_replace(regexp_replace(replace(batch, '''''', ''''),
     '("meta"\.)?"\w+"\.', '', 'g'),
     '^CALL \S+\(''meta'', ''(SET LOCAL extra_float_digits = 3;|BEGIN TRANSACTION;)?', ''),
-    '(SELECT [^;]* (FOR SHARE|snapshot_time =) [^;]*;)*(COMMIT;)?('', prepare=FALSE\)|''\))$', '')
+    '(SELECT [^;]* (FOR (KEY )?SHARE|snapshot_time =) [^;]*;)*(COMMIT;)?('', prepare=FALSE\)|''\))$', '')
 
 # the reset of dev to its own snapshot 4
 statement ok

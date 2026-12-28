@@ -695,11 +695,12 @@ string PostgresMetadataManager::HoldSnapshotSql(const string &condition) const {
 
 string PostgresMetadataManager::HoldForkSql(idx_t branch_id, const string &snapshot_condition) const {
 	// an open expiry can have locked the snapshot, it keeps the ones that a branch continues from when it commits
+	// only the key of the branch matters, the commit does not depend on its name
 	return "SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot WHERE " + snapshot_condition +
 	       " FOR SHARE SKIP LOCKED;" +
 	       GuardSnapshotSql(
 	           StringUtil::Format("SELECT 1 FROM {METADATA_CATALOG}.ducklake_branch WHERE branch_id = %llu "
-	                              "FOR SHARE SKIP LOCKED",
+	                              "FOR KEY SHARE SKIP LOCKED",
 	                              branch_id));
 }
 

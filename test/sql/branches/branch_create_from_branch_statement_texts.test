@@ -68,7 +68,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT 
 statement ok
 CREATE MACRO logged_statements() AS TABLE
 SELECT row_number() OVER (ORDER BY timestamp) AS position,
-    regexp_replace(query, 'SELECT [^;]* (FOR SHARE|snapshot_time =) [^;]*;', '', 'g') AS query
+    regexp_replace(query, 'SELECT [^;]* (FOR (KEY )?SHARE|snapshot_time =) [^;]*;', '', 'g') AS query
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE NOT contains(query, 'SELECT snapshot_time FROM')
 
 statement ok

@@ -148,13 +148,13 @@ FROM dev.t ORDER BY i
 20
 21
 
-statement ok con3
-COMMIT
-
 statement error con4
 COMMIT
 ----
 Transaction conflict - attempting to cherry pick snapshot 3 of branch dev - but another transaction has removed the snapshot
+
+statement ok con3
+COMMIT
 
 query I
 FROM dl.t ORDER BY i
