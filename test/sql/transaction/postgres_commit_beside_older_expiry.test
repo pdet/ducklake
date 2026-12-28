@@ -17,7 +17,7 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS pg
 
-foreach schema older_expiry_rc older_expiry
+foreach schema older_expiry_rc older_expiry older_expiry_dev
 
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS {schema} CASCADE')
@@ -172,8 +172,18 @@ FROM dl.other
 statement ok
 DETACH dl
 
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_dev_files',
+    METADATA_SCHEMA 'older_expiry_dev', DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+statement ok
+DETACH dl
+
 # a migration waits for the open transactions before it reads anything, a commit that waits for it is refused
-foreach schema older_expiry_rc older_expiry
+foreach schema older_expiry_rc older_expiry older_expiry_dev
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA '{schema}')
@@ -208,7 +218,7 @@ onlyif threadid=0
 statement error
 COMMIT
 ----
-The catalog was migrated by another connection from version 1.0 to 1.1
+<REGEX>:.*The catalog was migrated by another connection from version 1.0 to (1.1|2.0-dev1).*
 
 onlyif threadid=1
 query I
@@ -218,8 +228,15 @@ FROM postgres_query('pg', 'SELECT wait_for(
 true
 
 onlyif threadid=1
+skipif schema=older_expiry_dev
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS migrated (METADATA_SCHEMA '{schema}', DUCKLAKE_VERSION '1.1',
+    AUTOMATIC_MIGRATION TRUE)
+
+onlyif threadid=1
+onlyif schema=older_expiry_dev
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS migrated (METADATA_SCHEMA '{schema}', DUCKLAKE_VERSION '2.0-dev1',
     AUTOMATIC_MIGRATION TRUE)
 
 endloop
@@ -241,7 +258,7 @@ endloop
 statement ok
 CALL postgres_execute('pg', 'DROP FUNCTION wait_for(VARCHAR)')
 
-foreach schema older_expiry_rc older_expiry
+foreach schema older_expiry_rc older_expiry older_expiry_dev
 
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA {schema} CASCADE')

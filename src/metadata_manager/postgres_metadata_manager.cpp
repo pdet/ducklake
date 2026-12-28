@@ -373,6 +373,10 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 			return true;
 		}
 	}
+	// a migration from 1.0 to 2.0 renames the snapshots first, the retry then names the migration
+	if (SharedWithV1_0() && StringUtil::Contains(message, "ducklake_snapshot\" does not exist")) {
+		return true;
+	}
 	return false;
 }
 
