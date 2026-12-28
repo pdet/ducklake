@@ -240,3 +240,44 @@ statement error
 CALL ducklake_cherry_pick('lake', 'dev', 9)
 ----
 of branch "dev": macro "other" has an implementation that DuckDB cannot call
+
+# 10 to 12 create macros whose text each pick writes otherwise, 13 replaces one of them and 14 drops one
+foreach macro a b c
+
+statement ok
+CREATE MACRO dev.{macro}() AS TABLE SELECT * REPLACE (i + 1 AS i, j + 1 AS j) FROM (VALUES (1, 2)) t(i, j)
+
+endloop
+
+statement ok
+CREATE OR REPLACE MACRO dev.a() AS TABLE SELECT 1 AS i
+
+statement ok
+DROP MACRO TABLE dev.b
+
+query TTIII rowsort
+CALL ducklake_cherry_pick('lake', 'dev', 10, end_snapshot => 12)
+----
+main	a	0	0	0
+main	b	0	0	0
+main	c	0	0	0
+
+query TTIII rowsort
+CALL ducklake_cherry_pick('lake', 'dev', 13, end_snapshot => 14)
+----
+main	a	0	0	0
+main	b	0	0	0
+
+# dev takes what main did to a macro that came from dev
+statement ok
+CREATE OR REPLACE MACRO lake.c() AS TABLE SELECT 3 AS i
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 13)
+----
+main	c	0	0	0
+
+query I
+FROM dev.c()
+----
+3

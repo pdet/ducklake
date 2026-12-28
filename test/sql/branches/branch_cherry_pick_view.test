@@ -35,9 +35,18 @@ COMMENT ON VIEW lake.u IS 'first'
 statement ok
 COMMIT
 
-# a tag under another key, copied from the comment row so it has the row layout of the catalog
+# two tags under other keys, copied from the comment row so they have the row layout of the catalog
 statement ok
-INSERT INTO meta.ducklake_tag SELECT * REPLACE ('owner' AS key, 'alice' AS value) FROM meta.ducklake_tag
+INSERT INTO meta.ducklake_tag SELECT * REPLACE (unnest(['owner', 'team']) AS key, unnest(['alice', 'red']) AS value)
+FROM meta.ducklake_tag
+
+# snapshot 2 of main sets the first one again, rel forks behind it and lists the two in another order than dev
+statement ok
+INSERT INTO meta.ducklake_tag_visibility SELECT 0, object_id, key, 0, begin_snapshot, 2 FROM meta.ducklake_tag
+WHERE key = 'owner'
+
+statement ok
+INSERT INTO meta.ducklake_tag SELECT * REPLACE (2 AS begin_snapshot) FROM meta.ducklake_tag WHERE key = 'owner'
 
 foreach name dev rel
 
@@ -169,15 +178,15 @@ foreach name lake rel
 # the views that only one of the two has, 11 and 12 of dev are not picked
 query T rowsort
 SELECT view_name FROM duckdb_views() WHERE database_name IN ('dev', '{name}') AND NOT internal
-GROUP BY view_name, comment, sql HAVING count(*) = 1
+GROUP BY view_name, comment, sql, list_sort(map_entries(tags)) HAVING count(*) = 1
 ----
 u
 y
 
-query TT
-SELECT comment, tags FROM duckdb_views() WHERE database_name = '{name}' AND view_name = 'u'
+query TTT
+SELECT comment, tags['owner'], tags['team'] FROM duckdb_views() WHERE database_name = '{name}' AND view_name = 'u'
 ----
-reads o	{owner=alice}
+reads o	alice	red
 
 query II
 SELECT count(*), any_value(comment) FROM duckdb_columns() WHERE database_name = '{name}' AND column_name = 'the i'
@@ -263,12 +272,13 @@ main	u	0	0	0
 main	v	0	0	0
 main	x	0	0	0
 
-query TTT
-SELECT view_name, comment, tags FROM duckdb_views() WHERE database_name = 'lake' AND NOT internal ORDER BY ALL
+query TTTT
+SELECT view_name, comment, tags['owner'], tags['team'] FROM duckdb_views()
+WHERE database_name = 'lake' AND NOT internal ORDER BY ALL
 ----
-u	first	{owner=alice}
-v	NULL	{}
-w	NULL	{}
+u	first	alice	red
+v	NULL	NULL	NULL
+w	NULL	NULL	NULL
 
 # a view that takes too long to bind ends the call as interrupted, it is not told that it does not bind
 statement ok

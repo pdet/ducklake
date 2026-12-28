@@ -252,5 +252,21 @@ CALL ducklake_revert('lake', 34)
 ----
 macro function "mixed" was altered, replaced or dropped since, another entry has its name
 
+# snapshots 36 and 37 are taken back one after the other, the text of a star with two replaced columns turns each time
+statement ok
+CREATE MACRO lake.starred() AS TABLE SELECT * REPLACE (i + 1 AS i, j + 1 AS j) FROM (SELECT 1 AS i, 2 AS j)
+
+statement ok
+CREATE OR REPLACE MACRO lake.starred() AS TABLE SELECT 1 AS i
+
+foreach snapshot 37 36
+
+query TTIII
+CALL ducklake_revert('lake', {snapshot})
+----
+main	starred	0	0	0
+
+endloop
+
 statement ok
 DETACH lake

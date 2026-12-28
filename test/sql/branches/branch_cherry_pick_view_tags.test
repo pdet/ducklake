@@ -1,0 +1,75 @@
+# name: test/sql/branches/branch_cherry_pick_view_tags.test
+# description: a cherry pick leaves the views alone that its commit did not touch, in whatever order their tags load
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CREATE VIEW lake.v AS SELECT 0 AS i
+
+statement ok
+CREATE VIEW lake.w AS SELECT 1 AS i
+
+statement ok
+COMMENT ON VIEW lake.v IS 'first'
+
+statement ok
+COMMENT ON VIEW lake.w IS 'first'
+
+statement ok
+COMMIT
+
+# two other tags for each view, copied from the comment rows so they have the row layout of the catalog
+foreach tag owner team
+
+statement ok
+INSERT INTO meta.ducklake_tag SELECT * REPLACE ('{tag}' AS key, 'x' AS value) FROM meta.ducklake_tag WHERE key = 'comment'
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# on a DuckDB file this history loads the two tags of w in another order ahead of snapshot 4 than behind it
+statement ok
+COMMENT ON VIEW dev.v IS 'c0'
+
+statement ok
+CREATE MACRO dev.m(x) AS x + 1
+
+statement ok
+COMMENT ON TABLE dev.t IS 'c2'
+
+statement ok
+COMMENT ON VIEW dev.w IS 'c3'
+
+statement ok
+COMMENT ON TABLE dev.t IS 'c4'
+
+statement ok
+COMMENT ON TABLE dev.t IS 'c5'
+
+# snapshot 4 of dev comments on the table alone
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	0	0	0
+

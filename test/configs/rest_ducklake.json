@@ -1891,6 +1891,7 @@
         "test/sql/branches/branch_cherry_pick_macro.test",
         "test/sql/branches/branch_cherry_pick_rename_table.test",
         "test/sql/branches/branch_cherry_pick_view.test",
+        "test/sql/branches/branch_cherry_pick_view_tags.test",
         "test/sql/branches/branch_merge_ddl_altered_inlined.test",
         "test/sql/branches/branch_merge_ddl_altered_updates.test",
         "test/sql/branches/branch_merge_ddl_altered_reset.test",

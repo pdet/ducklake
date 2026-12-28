@@ -1086,8 +1086,9 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 
 //! Whether an entry stands unaltered in another state, a view by its definition, a schema by its name, others by the id
 static bool IsUnaltered(const CatalogEntry &entry, optional_ptr<CatalogEntry> other) {
+	// the other tags load in no fixed order
 	if (!other || other->type != entry.type || !Value::NotDistinctFrom(other->comment, entry.comment) ||
-	    other->tags != entry.tags) {
+	    !std::is_permutation(other->tags.begin(), other->tags.end(), entry.tags.begin(), entry.tags.end())) {
 		return false;
 	}
 	if (entry.type != CatalogType::VIEW_ENTRY) {
@@ -1108,7 +1109,7 @@ static void PlanEntryStep(Binder &binder, const CatalogEntry &entry, unique_ptr<
 	                               DConstants::INVALID_INDEX));
 }
 
-//! Whether two macros have one definition, the text of one that came back was read and stored once more
+//! Whether two macros have one definition, the text of either one can have been read and stored once more
 static bool IsSameMacro(ClientContext &context, const CatalogEntry &entry, optional_ptr<CatalogEntry> other_entry) {
 	auto macro = dynamic_cast<const MacroCatalogEntry *>(&entry);
 	auto other = dynamic_cast<const MacroCatalogEntry *>(other_entry.get());
@@ -1118,10 +1119,14 @@ static bool IsSameMacro(ClientContext &context, const CatalogEntry &entry, optio
 	auto stored = [](const MacroCatalogEntry &source) {
 		return DuckLakeMetadataManager::WriteNewMacros({DuckLakeTransactionState::GetMacroInfo(source)}, true);
 	};
-	auto info = DuckLakeTransactionState::GetMacroInfo(*macro);
-	auto read = CreateMacroInfoFromDucklake(context, info, macro->schema.name);
-	auto read_macro = MacroCatalogEntry::Create(macro->catalog, macro->schema, *read);
-	return stored(*other) == stored(*macro) || stored(*other) == stored(*read_macro);
+	auto stored_again = [&](const MacroCatalogEntry &source) {
+		auto info = DuckLakeTransactionState::GetMacroInfo(source);
+		// a call stores a copy, which turns the REPLACE list of a star around
+		auto read = CreateMacroInfoFromDucklake(context, info, macro->schema.name)->Copy();
+		return stored(*MacroCatalogEntry::Create(macro->catalog, macro->schema, read->Cast<CreateMacroInfo>()));
+	};
+	return stored(*other) == stored(*macro) || stored(*other) == stored_again(*macro) ||
+	       stored_again(*other) == stored(*macro);
 }
 
 //! Drops an entry of the state the call begins with, fails unless the attached branch holds it as it was there
