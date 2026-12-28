@@ -807,7 +807,12 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 		inlined_rows.clear();
 		if (!commits_each_statement) {
 			// a query can read the rows ahead of the counter that it returns with them, so the counter is read first
-			next_file_id = metadata_manager.GetHeadSnapshot(DuckLakeBranchChain::Main())->next_file_id;
+			if (transaction.GetCatalog().OnBranch()) {
+				auto id_counter = metadata_manager.Query(DuckLakeMetadataManager::ReadIdCounterSql());
+				next_file_id = DuckLakeMetadataManager::ParseIdCounter(*id_counter).next_file_id;
+			} else {
+				next_file_id = metadata_manager.GetHeadSnapshot(DuckLakeBranchChain::Main())->next_file_id;
+			}
 		}
 		if (attempt > 0 || !commits_each_statement) {
 			// a flush can have dropped an inlined table that it emptied since the names were read

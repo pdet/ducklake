@@ -183,5 +183,22 @@ SELECT w FROM held_dev.b ORDER BY i DESC LIMIT 2
 w44
 w43
 
+# a file of the branch has an id above the counter of main, the last row is inlined
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS writes_dev (METADATA_SCHEMA 'topn_held', BRANCH 'dev')
+
+foreach first,last 45,85 85,86
+
+statement ok
+INSERT INTO writes_dev.b SELECT range, 'w' || range FROM range({first}, {last})
+
+endloop
+
+query I
+SELECT w FROM held_dev.b ORDER BY i DESC LIMIT 2
+----
+w85
+w84
+
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA topn_held CASCADE')
