@@ -540,7 +540,7 @@ unique_ptr<CopyInfo> DuckLakeInsert::GetParquetCopyInfo(const DuckLakeCatalog &c
 	info->options["field_ids"].push_back(std::move(field_ids));
 	if (!encryption_key.empty()) {
 		info->options["encryption_config"].push_back(ParquetFileScanner::EncryptionConfig(encryption_key));
-		// DuckDB releases that read catalogs below version 2.0 cannot read encrypted Bloom filters
+		// the DuckDB releases for catalogs below version 2.0 cannot read encrypted Bloom filters
 		info->options["write_bloom_filter"].push_back(Value::BOOLEAN(catalog.SupportsBranching()));
 	}
 	return info;

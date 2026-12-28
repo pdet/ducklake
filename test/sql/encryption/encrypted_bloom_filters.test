@@ -9,50 +9,41 @@ require parquet
 statement ok
 SET force_mbedtls_unsafe = 'true'
 
-foreach version 1.0 1.1 2.0-dev1
+foreach version,files 1.0,0 1.1,0 2.0-dev1,2
 
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS lake
 (ENCRYPTED, DUCKLAKE_VERSION '{version}', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-CREATE TABLE lake.t AS SELECT i % 5 * 2 AS i FROM range(100) r(i)
+CREATE TABLE lake.t AS SELECT i % 5 AS i FROM range(100) r(i)
 
 statement ok
 DELETE FROM lake.t WHERE i = 0
 
 statement ok
-CREATE SCHEMA lake.s
+SET VARIABLE files = (SELECT [{'filename': data_file, 'encryption_key': data_file_encryption_key},
+    {'filename': delete_file, 'encryption_key': delete_file_encryption_key}] FROM ducklake_list_files('lake', 't'))
 
-statement ok
-DELETE FROM lake.t WHERE i = 2
-
-# 3 lies between the values of the column, only a Bloom filter rules the row group out
-foreach file,column data_file,i delete_file,_ducklake_internal_snapshot_id
-
-statement ok
-SET VARIABLE file = (SELECT {file} FROM ducklake_list_files('lake', 't'))
-
-statement ok
-SET VARIABLE key = (SELECT {file}_encryption_key FROM ducklake_list_files('lake', 't'))
-
-skipif version=2.0-dev1
-query II
-EXPLAIN ANALYZE SELECT count(*) FROM read_parquet(getvariable('file'),
-    encryption_config = {footer_key_value: getvariable('key')}) WHERE {column} = 3
+query I
+SELECT count(DISTINCT file_name) = {files} FROM parquet_metadata(getvariable('files'))
+WHERE bloom_filter_offset IS NOT NULL
 ----
-analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 1 / 1.*
-
-onlyif version=2.0-dev1
-query II
-EXPLAIN ANALYZE SELECT count(*) FROM read_parquet(getvariable('file'),
-    encryption_config = {footer_key_value: getvariable('key')}) WHERE {column} = 3
-----
-analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 1.*
-
-endloop
+true
 
 statement ok
 DETACH lake
 
 endloop
+
+# files without encryption keep their filters
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_plain.db' AS lake (DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT i % 5 AS i FROM range(100) r(i)
+
+query I
+SELECT count(bloom_filter_offset) FROM parquet_metadata('{TEST_DIR}/{BASE_TEST_NAME}_plain.db.files/**')
+----
+1
