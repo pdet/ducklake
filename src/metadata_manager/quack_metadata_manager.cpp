@@ -68,9 +68,9 @@ unique_ptr<QueryResult> QuackMetadataManager::ExecuteInTransaction(string &query
 	return DuckLakeMetadataManager::ExecuteInTransaction(query);
 }
 
-//! Folds a name as DuckDB does to find it, url_encode escapes every letter beyond A to Z
+//! Folds the case of A to Z alone as DuckDB does, url_encode hides every other letter from lower
 static string FoldedName(const string &name) {
-	return "lower(url_encode(" + name + "))";
+	return DuckLakeUtil::WithBinaryCollation("lower(url_encode(" + name + "))");
 }
 
 //! The filter on the metadata schema for a listing with the given database and schema columns
@@ -109,7 +109,7 @@ void QuackMetadataManager::ClearCache() {
 bool QuackMetadataManager::ProbeMetadataColumns() {
 	// duckdb_columns() lists every column of the server's metadata schema, so one statement serves every probe
 	return ProbeMetadataColumnsFromListing(
-	    "SELECT " + FoldedName("table_name") + ", column_name FROM duckdb_columns() WHERE " +
+	    "SELECT url_decode(" + FoldedName("table_name") + "), column_name FROM duckdb_columns() WHERE " +
 	    InMetadataSchema("database_name", "schema_name") + " ORDER BY table_name, column_index");
 }
 

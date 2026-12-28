@@ -12,12 +12,10 @@ require quack
 
 test-env DATA_PATH {TEST_DIR}
 
-# the server spells the schema main, and DuckDB keeps Ä and ä apart
-foreach schema Main Ä ä
-
+# the server spells the schema main
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{schema}',
-    METADATA_SCHEMA '{schema}', METADATA_CATALOG 'meta')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_main',
+    METADATA_SCHEMA 'Main', METADATA_CATALOG 'meta')
 
 statement ok
 CREATE TABLE lake.t AS SELECT range AS id, 'old' AS s FROM range(100)
@@ -41,19 +39,6 @@ statement ok
 DETACH lake
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA '{schema}', METADATA_CATALOG 'meta')
-
-query III
-SELECT count(*), count(DISTINCT id), string_agg(s, ',') FILTER (WHERE id = 7) FROM lake.t
-----
-95	95	new
-
-statement ok
-DETACH lake
-
-endloop
-
-statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'main', METADATA_CATALOG 'meta')
 
 query III
@@ -64,14 +49,20 @@ SELECT count(*), count(DISTINCT id), string_agg(s, ',') FILTER (WHERE id = 7) FR
 statement ok
 DETACH lake
 
-# another database of the server also holds a table ducklake_metadata
+# DuckDB keeps other.läkes and LÄKES apart from läkes, and the server stores new names in upper case
 statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', 'ATTACH '':memory:'' AS other; CREATE SCHEMA other.beside;
-    CREATE TABLE other.beside.ducklake_metadata (i INTEGER)')
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'ATTACH '':memory:'' AS other; CREATE SCHEMA other.läkes;
+    CREATE TABLE other.läkes.ducklake_metadata (i INTEGER);
+    CREATE TABLE other.läkes.ducklake_inlined_delete_1 (i INTEGER);
+    CREATE TABLE other.läkes.ducklake_inlined_delete_2 (begin_snapshot BIGINT); CREATE SCHEMA LÄKES;
+    CREATE TABLE LÄKES.ducklake_metadata AS FROM other.läkes.ducklake_metadata;
+    CREATE TABLE LÄKES.ducklake_inlined_delete_1 AS FROM other.läkes.ducklake_inlined_delete_1;
+    CREATE TABLE LÄKES.ducklake_inlined_delete_2 AS FROM other.läkes.ducklake_inlined_delete_2;
+    SET GLOBAL preserve_identifier_case = ''uppercase''')
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_beside',
-    METADATA_SCHEMA 'beside', METADATA_CATALOG 'meta')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_lakes',
+    METADATA_SCHEMA 'läkes', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1')
 
 # the session on the server spells its database in another case
 statement ok
@@ -83,32 +74,11 @@ CREATE TABLE lake.t AS SELECT range AS id FROM range(100)
 statement ok
 DELETE FROM lake.t WHERE id < 5
 
-query I
-SELECT count(*) FROM lake.t
-----
-95
-
-statement ok
-DETACH lake
-
-# the server stores the names of the metadata tables in upper case
-statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', 'SET GLOBAL preserve_identifier_case = ''uppercase''')
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_upper',
-    METADATA_SCHEMA 'upper_case', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1')
-
-statement ok
-CREATE TABLE lake.t AS SELECT range AS id FROM range(100)
-
-statement ok
-DELETE FROM lake.t WHERE id < 5
-
-# as IMPORT DATABASE stores the name of this table on such a server
+# as IMPORT DATABASE stores the name of the first table on such a server, the second one is none of the lake
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}',
-    'ALTER TABLE upper_case.ducklake_inlined_delete_1 RENAME TO ducklake_inlined_delete_1')
+    'ALTER TABLE läkes.ducklake_inlined_delete_1 RENAME TO ducklake_inlined_delete_1;
+    CREATE TABLE läkes.ducklake_inlined_delete_Ä AS FROM läkes.ducklake_inlined_delete_1 LIMIT 0')
 
 query I
 SELECT count(*) FROM lake.t
@@ -125,7 +95,7 @@ statement ok
 CALL enable_logging('DuckLakeMetadata', storage = 'memory')
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'upper_case', METADATA_CATALOG 'meta',
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'Läkes', METADATA_CATALOG 'meta',
     AUTOMATIC_MIGRATION TRUE)
 
 # one statement lists the columns of every metadata table for the migration
@@ -138,3 +108,15 @@ query I
 SELECT count(*) FROM lake.t
 ----
 95
+
+statement ok
+DETACH lake
+
+# this collation passes over the underscore of a_b
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SCHEMA a_b; CREATE TABLE a_b.ducklake_metadata (i INTEGER);
+    SET GLOBAL default_collation = ''th''')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_ab',
+    METADATA_SCHEMA 'ab', METADATA_CATALOG 'meta')
