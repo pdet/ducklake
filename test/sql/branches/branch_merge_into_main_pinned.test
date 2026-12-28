@@ -213,7 +213,7 @@ CALL disable_logging()
 
 statement ok
 CREATE TEMP TABLE reads_empty AS SELECT * FROM (VALUES
-    ('4324b8b3ee09bdcd', 1), ('475e427811f95ccf', 2), ('73502a32ba80b881', 2), ('76b65d82289e52eb', 2),
+    ('4324b8b3ee09bdcd', 1), ('475e427811f95ccf', 2), ('4ddcc5c8b7440f52', 2), ('76b65d82289e52eb', 2),
     ('831800ad5c532294', 2), ('8d9f6742007c1de3', 1), ('9a44f7e8d422e7c4', 2), ('b76abead9b9f7908', 1),
     ('bac643a26196bd29', 2), ('c22270005ec577ac', 2), ('c3f85fcb334d4f2b', 2), ('c7d93a08a3835df1', 2),
     ('de86388491fae716', 1)) pinned(hash, sent)
@@ -263,9 +263,9 @@ CALL disable_logging()
 
 statement ok
 CREATE TEMP TABLE reads_unmoved AS SELECT * FROM (VALUES
-    ('1eb454c18a77ea74', 1), ('34c09a3fcf5b71fa', 2), ('3f7ef19cb21e8f22', 1), ('4324b8b3ee09bdcd', 1),
-    ('43894e3ba8b1b1de', 2), ('5a6a3db89814905a', 1), ('6d8182fa0d6aedfd', 1), ('76b65d82289e52eb', 2),
-    ('9cb153514b3716f4', 1), ('a8b22803938f0919', 1), ('b18dd7cd52db2a05', 2),
+    ('0a6163fbae9f1261', 1), ('1eb454c18a77ea74', 1), ('34c09a3fcf5b71fa', 2), ('3f7ef19cb21e8f22', 1),
+    ('4324b8b3ee09bdcd', 1), ('43894e3ba8b1b1de', 2), ('5a6a3db89814905a', 1), ('6d8182fa0d6aedfd', 1),
+    ('76b65d82289e52eb', 2), ('9cb153514b3716f4', 1), ('b18dd7cd52db2a05', 2),
     ('de86388491fae716', 1)) pinned(hash, sent)
 
 query TIT
@@ -327,8 +327,8 @@ CALL disable_logging()
 
 statement ok
 CREATE TEMP TABLE reads_folded AS SELECT * FROM (VALUES
-    ('0e5527ed57e76760', 2), ('2b4d20b9dfd27855', 2), ('4324b8b3ee09bdcd', 1), ('481d60713bc1046a', 2),
-    ('4f2574837b8ce01c', 1), ('76b65d82289e52eb', 2), ('81ef366035de4f5b', 1), ('92a619cff13b8c20', 1),
+    ('0e5527ed57e76760', 2), ('18cf39cf9e7a9a89', 1), ('2b4d20b9dfd27855', 2), ('4324b8b3ee09bdcd', 1),
+    ('481d60713bc1046a', 2), ('4f2574837b8ce01c', 1), ('76b65d82289e52eb', 2), ('92a619cff13b8c20', 1),
     ('d4528cb3d7f2b060', 1), ('de86388491fae716', 1)) pinned(hash, sent)
 
 query TIT
