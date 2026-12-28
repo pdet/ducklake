@@ -2058,7 +2058,10 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 			if (!replace) {
 				throw BinderException("Failed to attach database: database with name %s already exists", name);
 			}
-			continue;
+			if (other.initialized) {
+				// only a DuckLake whose ATTACH has ended is replaced
+				continue;
+			}
 		}
 		// only DuckLakes with the same metadata database share their metadata catalog
 		if (OwnsMetadataDatabase() && other.OwnsMetadataDatabase() &&

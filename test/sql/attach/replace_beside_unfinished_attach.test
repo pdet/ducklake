@@ -1,0 +1,97 @@
+# name: test/sql/attach/replace_beside_unfinished_attach.test
+# description: ATTACH OR REPLACE does not take the metadata catalog of a DuckLake that is still being attached
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+foreach lake slow other third
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{lake}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{lake}')
+
+statement ok
+CREATE TABLE dl.t AS SELECT '{lake}' AS lake
+
+statement ok
+DETACH dl
+
+endloop
+
+# the attach reads its metadata through a view that says so in the log and waits until the other connection has tried
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_slow.db' AS slow
+
+statement ok
+ALTER TABLE slow.ducklake_metadata RENAME TO stored_metadata
+
+statement ok
+CREATE VIEW slow.ducklake_metadata AS
+WITH RECURSIVE gate(done, i, z) AS (
+	SELECT false, 0, write_log('attach reads', return_value := 0)
+	UNION ALL
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'other tried'), i + 1, COALESCE(sleep_ms(10), 0)
+	FROM gate
+	WHERE NOT done AND i < 6000
+)
+SELECT * FROM stored_metadata WHERE (SELECT count(z) FROM gate) > 0
+
+statement ok
+DETACH slow
+
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+foreach name free taken
+
+statement ok
+CALL truncate_duckdb_logs()
+
+onlyif name=taken
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_third.db' AS dl
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_slow.db' AS dl
+
+onlyif threadid=1
+query I
+WITH RECURSIVE gate(done, i, z) AS (
+	SELECT false, 0, sleep_ms(0)
+	UNION ALL
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'attach reads'), i + 1, sleep_ms(10)
+	FROM gate
+	WHERE NOT done AND i < 6000
+)
+SELECT count(*) FROM gate WHERE done
+----
+1
+
+onlyif threadid=1
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS dl
+----
+metadata catalog "__ducklake_metadata_dl" is already used by database "dl"
+
+onlyif threadid=1
+statement ok
+SELECT write_log('other tried')
+
+endloop
+
+query I
+FROM dl.t
+----
+slow
+
+statement ok
+DETACH dl
+
+endloop
+
+statement ok
+CALL disable_logging()
