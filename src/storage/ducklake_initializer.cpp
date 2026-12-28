@@ -230,16 +230,6 @@ void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &t
 	}
 }
 
-void DuckLakeInitializer::ClearListedTables(DuckLakeTransaction &transaction) {
-	auto &metadata_manager = transaction.GetMetadataManager();
-	if (!metadata_manager.HasClearedCache()) {
-		return;
-	}
-	// the attach has listed what it sees, a transaction of another connection can have changed more
-	metadata_manager.ClearCache();
-	transaction.Rollback();
-}
-
 void DuckLakeInitializer::RestartMetadataTransaction(DuckLakeTransaction &transaction) {
 	transaction.Rollback();
 	AttachMetadata(transaction);
@@ -394,14 +384,24 @@ void DuckLakeInitializer::InitializeNewDuckLake(DuckLakeTransaction &transaction
 	}
 }
 
+void DuckLakeInitializer::VerifyDataPath(DuckLakeMetadataManager &metadata_manager, const DuckLakeMetadata &metadata) {
+	if (options.data_path.empty() || options.override_data_path || catalog.MetadataType() == "rest") {
+		return;
+	}
+	for (auto &tag : metadata.tags) {
+		if (tag.key == "data_path" && metadata_manager.StorePath(options.data_path) != tag.value) {
+			throw InvalidConfigurationException(
+			    "DATA_PATH parameter \"%s\" does not match existing data path in the catalog \"%s\".\nYou can "
+			    "override the DATA_PATH by setting OVERRIDE_DATA_PATH to True.",
+			    options.data_path, tag.value);
+		}
+	}
+}
+
 void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction) {
 	migrating = false;
-	auto &metadata_manager = transaction.GetMetadataManager();
-	if (metadata_cache_stale && options.automatic_migration) {
-		// a migration reads the layout of the catalog from cached table definitions, which can be older or rolled back
-		metadata_manager.ClearCache();
-	}
 	// load the data path from the existing duck lake
+	auto &metadata_manager = transaction.GetMetadataManager();
 	auto metadata = metadata_manager.LoadDuckLake();
 	// check the attach options against the stored tags before a migration commits anything
 	DuckLakeVersion resolved_version = DuckLakeVersion::UNSET;
@@ -428,10 +428,16 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 				    "%s. To automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.",
 				    tag.value, DuckLakeVersionToString(target_version));
 			}
-			if (catalog_version < target_version) {
+			const bool older_version = catalog_version < target_version;
+			if (older_version) {
 				VerifyCanChangeLayout();
-				metadata_cache_stale = true;
 			}
+			if (metadata_cache_stale && options.automatic_migration) {
+				// the layout is read from cached table definitions, which can be older, a refused attach keeps them
+				VerifyDataPath(metadata_manager, metadata);
+				metadata_manager.ClearCache();
+			}
+			metadata_cache_stale = metadata_cache_stale || older_version;
 			if (catalog_version == DuckLakeVersion::V2_0_DEV1 && target_version == DuckLakeVersion::V2_0_DEV1) {
 				// one dev version, so the shape of the catalog tells which of its steps are missing
 				missing_step = metadata_manager.MissingV2_0Step();
@@ -465,14 +471,7 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 				if (is_rest && options.data_path != metadata_manager.LoadPath(tag.value)) {
 					catalog.GetRESTClient().SetPathMapping(options.data_path, metadata_manager.LoadPath(tag.value));
 				}
-				// verify that they match if override_data_path is not set to true
-				if (metadata_manager.StorePath(options.data_path) != tag.value && !options.override_data_path &&
-				    !is_rest) {
-					throw InvalidConfigurationException(
-					    "DATA_PATH parameter \"%s\" does not match existing data path in the catalog \"%s\".\nYou can "
-					    "override the DATA_PATH by setting OVERRIDE_DATA_PATH to True.",
-					    options.data_path, tag.value);
-				}
+				VerifyDataPath(metadata_manager, metadata);
 			}
 		}
 		if (tag.key == "encrypted") {

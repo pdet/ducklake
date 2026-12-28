@@ -23,8 +23,6 @@ public:
 
 public:
 	void Initialize();
-	//! Clears what a failed attach has listed of a metadata database that other connections use
-	void ClearListedTables(DuckLakeTransaction &transaction);
 
 private:
 	void InitializeNewDuckLake(DuckLakeTransaction &transaction, bool has_explicit_schema);
@@ -39,6 +37,8 @@ private:
 	void RestartMetadataTransaction(DuckLakeTransaction &transaction);
 	bool DuckLakeIsInitialized(DuckLakeTransaction &transaction);
 	void InitializeDataPath();
+	//! Throws where the DATA_PATH of the attach is not the one of the catalog and does not override it
+	void VerifyDataPath(DuckLakeMetadataManager &metadata_manager, const DuckLakeMetadata &metadata);
 	//! Throws unless the attach may create or migrate the DuckLake, which an attach at a branch never does
 	void VerifyCanChangeLayout() const;
 	string GetAttachOptions();
