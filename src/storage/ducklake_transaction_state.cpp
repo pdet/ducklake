@@ -2141,7 +2141,7 @@ static bool UpdateNestedField(vector<DuckLakeColumnInfo> &fields, FieldIndex par
 	return false;
 }
 
-//! Replaces or removes a field nested in a column that the transaction adds, since it is written with that column
+//! Replaces or removes a field that is written with a column the transaction adds, or replaces that column itself
 static bool UpdateNestedAddedField(NewTableInfo &result, const unordered_map<idx_t, idx_t> &txn_added_fields,
                                    FieldIndex field_id, optional_ptr<const DuckLakeColumnInfo> replacement,
                                    optional_ptr<DuckLakeNewColumn> removed = nullptr) {
