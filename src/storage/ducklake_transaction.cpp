@@ -1764,7 +1764,7 @@ void DuckLakeTransaction::DropEmptySupersededInlinedTablesClientSide() {
 
 void DuckLakeTransaction::RunPostCommitCleanup(const std::function<void()> &cleanup) {
 	try {
-		connection->BeginTransaction();
+		BeginMetadataTransaction();
 		// the catalog must still have the attached version
 		metadata_manager->GetSnapshot();
 		cleanup();
@@ -1993,7 +1993,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		option_lock_failed = false;
 		inlined_inserts.clear();
 		metadata_manager->ClearInlinedTableCaches();
-		connection->BeginTransaction();
+		BeginMetadataTransaction();
 		snapshot.reset();
 	};
 	context.verify_retry = [&]() {

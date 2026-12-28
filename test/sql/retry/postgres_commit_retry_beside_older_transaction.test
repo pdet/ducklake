@@ -1,0 +1,123 @@
+# name: test/sql/retry/postgres_commit_retry_beside_older_transaction.test
+# description: a commit that starts over finds its tables behind an older transaction that lists the tables again
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
+
+statement ok
+CALL postgres_execute('meta', 'DROP SCHEMA IF EXISTS retry_older, retry_older_lake CASCADE')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SCHEMA retry_older')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TABLE retry_older.notes(i INTEGER)')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE retry_older.begun')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE retry_older.attempts')
+
+include test/template/postgres_wait_for.test_template
+
+# a sequence keeps its value behind a rollback, so the first attempt fails alone
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION retry_older.fail_first() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    IF nextval(''retry_older.attempts'') = 1 THEN
+        RAISE EXCEPTION ''duplicate key value violates unique constraint'' USING ERRCODE = ''23505'';
+    END IF;
+    RETURN NEW;
+END $f$')
+
+statement ok
+SET GLOBAL ducklake_retry_wait_ms = 2000
+
+concurrentloop i 0 2
+
+onlyif i=0
+statement ok
+BEGIN
+
+onlyif i=0
+statement ok
+FROM shared_metadata.retry_older.notes
+
+onlyif i=0
+statement ok
+FROM postgres_query('meta', 'SELECT nextval(''retry_older.begun'')')
+
+onlyif i=1
+statement ok
+FROM postgres_query('meta', 'SELECT wait_for(''retry_older.begun WHERE is_called'')')
+
+onlyif i=1
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/retry_older',
+    METADATA_SCHEMA 'retry_older_lake', METADATA_CATALOG 'shared_metadata')
+
+onlyif i=1
+statement ok
+CREATE TABLE lake.t(i INTEGER)
+
+onlyif i=1
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER fail_first BEFORE INSERT ON retry_older_lake.ducklake_snapshot
+    FOR EACH ROW EXECUTE FUNCTION retry_older.fail_first()')
+
+onlyif i=1
+statement ok
+INSERT INTO lake.t VALUES (42)
+
+onlyif i=0
+statement ok
+FROM postgres_query('meta', 'SELECT wait_for(''retry_older.attempts WHERE is_called'')')
+
+# the failed attempt has cleared the list of tables, this transaction fills it as of its own snapshot
+onlyif i=0
+statement ok
+SELECT sleep_ms(200)
+
+onlyif i=0
+statement ok
+FROM shared_metadata.retry_older.notes
+
+onlyif i=0
+statement ok
+COMMIT
+
+endloop
+
+query I
+FROM lake.t
+----
+42
+
+statement ok
+RESET GLOBAL ducklake_retry_wait_ms
+
+statement ok
+DETACH lake
+
+statement ok
+CALL postgres_execute('meta', 'DROP SCHEMA retry_older, retry_older_lake CASCADE')
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION wait_for(VARCHAR)')
