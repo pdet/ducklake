@@ -134,38 +134,51 @@ endloop
 
 # rows and a file with a column that the same commit adds, older rows have its default
 statement ok
-CREATE TABLE lake.t7 (s STRUCT(a INTEGER))
+CREATE MACRO add_i(table_id) AS '{"alter": {"entry_id": ' || table_id || ', "alter": {"add_column": {"column":
+    {"column_name": "i", "column_type": {"id": "int32"}, "initial_default": "7"}}}}}, '
 
 statement ok
-INSERT INTO lake.t7 VALUES ({'a': 5}), ({'a': 6})
+INSERT INTO commits VALUES (7, add_i(7) || '{"insert_rows": {"table_id": 7}}'),
+    (8, add_i(8) || '{"insert_files": {"table_id": 8, "files": [' || getvariable('file') || ']}}')
+
+loop table_id 7 9
+
+statement ok
+CREATE TABLE lake.t{table_id} (s STRUCT(a INTEGER))
+
+statement ok
+INSERT INTO lake.t{table_id} VALUES ({'a': 5}), ({'a': 6})
+
+statement ok
+SET VARIABLE requests = (SELECT requests FROM commits WHERE table_id = {table_id})
 
 query I
-FROM send('{"alter": {"entry_id": 7, "alter": {"add_column": {"column": {"column_name": "i", "column_type": {"id": "int32"},
-    "initial_default": "7"}}}}}, {"insert_rows": {"table_id": 7}}, {"insert_files": {"table_id": 7, "files": [' ||
-    getvariable('file') || ']}}')
+FROM send(getvariable('requests'))
 ----
 200
 
-query II
-SELECT count(*), (SELECT count(*) FROM lake.t7 WHERE i = 10) FROM lake.t7 WHERE s.a = 10
+query I
+SELECT count(*) FROM lake.t{table_id} WHERE i = 10
 ----
-2	2
+1
+
+endloop
 
 # rows with more columns than the table are refused
 statement ok
-CREATE TABLE lake.t8 (s STRUCT(a INTEGER))
+CREATE TABLE lake.t9 (s STRUCT(a INTEGER))
 
 query I
-SELECT status = 200 FROM send('{"insert_rows": {"table_id": 8}}')
+SELECT status IN (400, 409) FROM send('{"insert_rows": {"table_id": 9}}')
 ----
-false
+true
 
 query I
-SELECT count(*) FROM lake.t8
+SELECT count(*) FROM lake.t9
 ----
 0
 
-# rows and a file of a GEOMETRY without its extent, not every catalog can hold such rows
+# rows and a file of a GEOMETRY without its extent, in a lake on a DuckDB file since not every catalog holds such rows
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_geo.db' AS geo (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_geo_files')
 
@@ -192,35 +205,33 @@ COPY (SELECT 'POINT (10 10)'::GEOMETRY AS g)
 statement ok
 SET VARIABLE file = written('{TEST_DIR}/{BASE_TEST_NAME}_point.parquet')
 
+# the last request has statistics that do not name the extent
 statement ok
-CREATE TABLE geo.t1 (g GEOMETRY)
+CREATE OR REPLACE TABLE commits AS FROM (VALUES
+    (1, '{"insert_rows": {"table_id": 1}}'),
+    (2, '{"insert_files": {"table_id": 2, "files": [' || getvariable('file') || ']}}'),
+    (3, '{"insert_rows": {"table_id": 3, "column_stats": [{"column_id": 1, "type": {"id": "geometry"}}]}}')
+) v(table_id, requests)
+
+loop table_id 1 4
 
 statement ok
-INSERT INTO geo.t1 VALUES ('POINT (5 5)')
+CREATE TABLE geo.t{table_id} (g GEOMETRY)
+
+statement ok
+INSERT INTO geo.t{table_id} VALUES ('POINT (5 5)')
+
+statement ok
+SET VARIABLE requests = (SELECT requests FROM commits WHERE table_id = {table_id})
 
 query I
-FROM send('{"insert_rows": {"table_id": 1}}, {"insert_files": {"table_id": 1, "files": [' || getvariable('file') || ']}}')
+FROM send(getvariable('requests'))
 ----
 200
 
 query I
-SELECT count(*) FROM geo.t1 WHERE g && 'POINT (10 10)'::GEOMETRY
-----
-2
-
-# statistics that do not name the extent
-statement ok
-CREATE TABLE geo.t2 (g GEOMETRY)
-
-statement ok
-INSERT INTO geo.t2 VALUES ('POINT (5 5)')
-
-query I
-FROM send('{"insert_rows": {"table_id": 2, "column_stats": [{"column_id": 1, "type": {"id": "geometry"}}]}}')
-----
-200
-
-query I
-SELECT count(*) FROM geo.t2 WHERE g && 'POINT (10 10)'::GEOMETRY
+SELECT count(*) FROM geo.t{table_id} WHERE g && 'POINT (10 10)'::GEOMETRY
 ----
 1
+
+endloop
