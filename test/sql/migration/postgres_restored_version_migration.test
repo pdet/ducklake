@@ -182,7 +182,7 @@ CALL postgres_execute('pg', 'CALL put_tables(''restored_version_backup'', ''rest
 
 # a table that only has the name of one of them stays, and the migration fails until it is gone
 statement ok
-CALL postgres_execute('pg', 'DROP TABLE restored_version.ducklake_branch')
+CALL postgres_execute('pg', 'DROP TABLE IF EXISTS restored_version.ducklake_branch')
 
 statement ok
 CALL postgres_execute('pg', 'CREATE TABLE restored_version.ducklake_branch (note TEXT)')

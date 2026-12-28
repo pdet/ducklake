@@ -913,6 +913,7 @@
         "test/sql/metadata/postgres_restore_over_catalog.test",
         "test/sql/migration/postgres_restored_old_catalog_migration.test",
         "test/sql/migration/postgres_restored_version_migration.test",
+        "test/sql/migration/postgres_restored_version_second_attach.test",
         "test/sql/migration/postgres_restored_version_two_migrations.test",
         "test/sql/rest/rest_commit_restored_catalog_postgres.test",
         "test/sql/retry/postgres_restore_over_catalog_retry.test",

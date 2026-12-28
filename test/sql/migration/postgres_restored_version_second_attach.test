@@ -1,0 +1,120 @@
+# name: test/sql/migration/postgres_restored_version_second_attach.test
+# description: a session attaches again after the migration of a restored older PostgreSQL catalog was refused
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/postgres_restore_over_catalog.test_template
+
+foreach schema second_attach second_attach_backup
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS {schema} CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA {schema}')
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'second_attach', DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(3)
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''second_attach'', ''second_attach_backup'')')
+
+statement ok
+DETACH lake
+
+# the migration refuses the inlined rows in each of its attempts
+statement ok
+SET ducklake_max_retry_count = 1
+
+foreach attached_before nothing metadata_of_lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'second_attach', DUCKLAKE_VERSION '1.0')
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'second_attach', AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+DETACH lake
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''second_attach_backup'', ''second_attach'')')
+
+# a metadata database that the client attached itself stays attached through every attempt
+onlyif attached_before=metadata_of_lake
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS metadata_of_lake
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'second_attach',
+    METADATA_CATALOG 'metadata_of_lake', AUTOMATIC_MIGRATION TRUE)
+----
+holds rows and the migration to 2.0 converts no inlined rows
+
+# nothing of the refused attach stays, so another lake takes its names
+onlyif attached_before=nothing
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_other',
+    METADATA_CATALOG 'metadata_of_lake')
+
+onlyif attached_before=nothing
+statement ok
+DETACH lake
+
+# restored into an empty schema the catalog holds no table of the lost migration
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA second_attach CASCADE;CREATE SCHEMA second_attach', prepare = false)
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''second_attach_backup'', ''second_attach'')')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'second_attach',
+    METADATA_CATALOG 'metadata_of_lake', AUTOMATIC_MIGRATION TRUE)
+----
+holds rows and the migration to 2.0 converts no inlined rows
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'second_attach', DUCKLAKE_VERSION '1.0')
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[0, 1, 2]
+
+statement ok
+DETACH lake
+
+endloop
+
+statement ok
+DETACH metadata_of_lake
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA second_attach, second_attach_backup CASCADE')

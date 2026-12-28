@@ -367,8 +367,12 @@ void DuckLakeInitializer::InitializeNewDuckLake(DuckLakeTransaction &transaction
 
 void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction) {
 	migrating = false;
-	// load the data path from the existing duck lake
 	auto &metadata_manager = transaction.GetMetadataManager();
+	if (metadata_cache_stale && options.automatic_migration) {
+		// a migration reads the layout of the catalog from cached table definitions, which can be older or rolled back
+		metadata_manager.ClearCache();
+	}
+	// load the data path from the existing duck lake
 	auto metadata = metadata_manager.LoadDuckLake();
 	// check the attach options against the stored tags before a migration commits anything
 	DuckLakeVersion resolved_version = DuckLakeVersion::UNSET;

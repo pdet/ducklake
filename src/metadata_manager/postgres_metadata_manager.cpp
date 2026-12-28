@@ -722,12 +722,11 @@ ORDER BY tablename ASC)",
 		return drops;
 	};
 	if (!drop_query().empty()) {
-		// the release commits the attach, so a failed attempt before this one left its table definitions in the cache
-		ClearCache();
 		ResetProbedColumns();
-		transaction.ReleaseMetadataTransaction();
 		// another client that drops the same tables or migrates the catalog holds a lock that this one waits for
-		string lock = "LOCK TABLE {METADATA_CATALOG}.ducklake_metadata IN SHARE ROW EXCLUSIVE MODE;";
+		// releasing the transaction would commit the attach too, and a refused migration would leave it behind
+		string lock = "COMMIT;BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ;"
+		              "LOCK TABLE {METADATA_CATALOG}.ducklake_metadata IN SHARE ROW EXCLUSIVE MODE;";
 		auto locked = Execute(DuckLakeSnapshot(), lock);
 		locked->ThrowIfError("Failed to lock the DuckLake catalog for its migration: ");
 		auto drops = drop_query();
