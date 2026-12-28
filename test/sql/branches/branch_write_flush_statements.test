@@ -237,7 +237,7 @@ SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
            WHEN 'postgres' THEN listings = 3
            WHEN 'quack' THEN listings = 3 END
 FROM (SELECT count(*) FILTER (WHERE query LIKE '%FROM pg_catalog.pg_tables WHERE %inlined%'
-                              OR query LIKE '%FROM duckdb_tables() WHERE %starts_with(table_name, %inlined%')
+                              OR query LIKE '%FROM duckdb_tables() WHERE %starts_with(%inlined%')
                  AS listings
       FROM attach_statements('dev'))
 ----

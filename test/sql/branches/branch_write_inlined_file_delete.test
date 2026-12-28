@@ -148,7 +148,7 @@ SELECT count(*), count(*) FILTER (WHERE query LIKE '%ducklake_inlined_delete_2%'
        count(*) FILTER (WHERE query LIKE '%b.branch_id <> 0 AND EXISTS (SELECT 1 FROM %ducklake_inlined_delete_2% v %'
                         AND query LIKE '% v WHERE v.branch_id = b.branch_id AND v.file_id = data.data_file_id%'),
        count(*) FILTER (WHERE query LIKE '%FROM pg_catalog.pg_tables WHERE %inlined%'
-                        OR query LIKE '%FROM duckdb_tables() WHERE %starts_with(table_name, %inlined%')
+                        OR query LIKE '%FROM duckdb_tables() WHERE %starts_with(%inlined%')
 FROM attach_statements(attach)
 
 # before a deletion row of dev two scans and a merge call through the attach of main name no deletion table of b
