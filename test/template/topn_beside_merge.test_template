@@ -263,6 +263,90 @@ endloop
 
 endloop
 
+# another connection of the transaction inserts a row behind the first scan, both scans read the same new list
+statement ok
+CREATE OR REPLACE TABLE lake.m (i INTEGER, v INTEGER, w VARCHAR)
+
+foreach low,high 0,40 90,100
+
+statement ok
+INSERT INTO lake.m SELECT range, range, range FROM range({low}, {high})
+
+endloop
+
+# the flush drops the inlined table of the columns before
+statement ok
+ALTER TABLE lake.m ADD COLUMN x INTEGER
+
+statement ok
+BEGIN
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+concurrentloop threadid 0 3
+
+onlyif threadid<2
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif threadid=0
+query I
+WITH gone AS (DELETE FROM lake.m WHERE i = 91 AND (SELECT wait_for('flushed in step 3')))
+SELECT string_agg(w, '_' ORDER BY i DESC) FROM (SELECT * FROM lake.m
+    WHERE CASE WHEN i = 98 THEN hold_scan(3) ELSE true END ORDER BY v DESC LIMIT 4)
+----
+99_98_97_96
+
+onlyif threadid=1
+query I
+SELECT wait_for('a scan waits in step 3')
+----
+true
+
+onlyif threadid=1
+statement ok
+INSERT INTO lake.m VALUES (50, 50, 'new', NULL)
+
+onlyif threadid=1
+statement ok
+SELECT write_log('inserted in step 3')
+
+onlyif threadid=2
+query I
+SELECT wait_for('waits for flushed in step 3')
+----
+true
+
+onlyif threadid=2
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+onlyif threadid=2
+statement ok
+SELECT write_log('flushed in step 3')
+
+onlyif threadid=2
+query I
+SELECT wait_for('inserted in step 3')
+----
+true
+
+onlyif threadid=2
+statement ok
+SELECT nextval('steps')
+
+onlyif threadid<2
+statement ok
+ROLLBACK
+
+endloop
+
+statement ok
+ROLLBACK
+
 statement ok
 CALL lake.set_option('data_inlining_row_limit', 0)
 

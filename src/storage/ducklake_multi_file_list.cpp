@@ -756,7 +756,7 @@ shared_ptr<DuckLakeInlinedData> DuckLakeMultiFileList::RefreshLocalData(ClientCo
 			AddLocalEntries(*transaction);
 		} else if (newer_list) {
 			// the scans that share the planned list share the new one too
-			newer_list->RefreshLocalData(context);
+			transaction_local_data = newer_list->RefreshLocalData(context);
 			files = newer_list->GetFiles();
 			inlined_data_tables = newer_list->inlined_data_tables;
 			read_file_list = true;
