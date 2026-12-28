@@ -53,19 +53,19 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/attach_new_concurrent',
     METADATA_CATALOG 'meta')
 
-# the other client commits after the conflict, when the attach has looked for the DuckLake a second time
+# the other client commits after the attach has failed to load the DuckLake once
 onlyif threadid=1
 query I
-WITH RECURSIVE gate(looks, i) AS (
+WITH RECURSIVE gate(loads, i) AS (
 	SELECT 0, 0
 	UNION ALL
 	SELECT (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-		WHERE query LIKE '%information_schema.tables%' AND gate.i >= 0), i + 1
-	FROM gate WHERE looks < 2 AND i < 4000 AND sleep_ms(5) IS NULL
+		WHERE query LIKE '%SELECT key, value, scope%' AND gate.i >= 0), i + 1
+	FROM gate WHERE loads = 0 AND i < 4000 AND sleep_ms(5) IS NULL
 )
-SELECT max(looks) FROM gate
+SELECT max(loads) > 0 FROM gate
 ----
-2
+true
 
 onlyif threadid=1
 statement ok

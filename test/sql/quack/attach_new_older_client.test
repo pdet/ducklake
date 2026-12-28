@@ -1,0 +1,48 @@
+# name: test/sql/quack/attach_new_older_client.test
+# description: an attach that finds no DuckLake meets the tables of an older client when it creates its own
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+# the first look of an attach counts no table, the next ones count it
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SEQUENCE looks MINVALUE 0;
+    CREATE MACRO main.count_star() AS nextval(''looks'');
+    CREATE TABLE ducklake_metadata(key VARCHAR, value VARCHAR, scope VARCHAR, scope_id BIGINT)')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+SET ducklake_max_retry_count = 1
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/attach_new_older_client')
+----
+Table with name "ducklake_metadata" already exists!
+
+# the attach has read the options once behind its creation and once in each of two loads
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SELECT key, value, scope%'
+----
+3
+
+# the DuckLake of the other client is complete, but only its first read succeeds
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'DROP TABLE ducklake_metadata; CREATE SEQUENCE reads;
+    CREATE OR REPLACE SEQUENCE looks MINVALUE 0;
+    CREATE VIEW ducklake_metadata AS SELECT ''version'' AS key, CASE WHEN nextval(''reads'') = 1 THEN ''2.0-dev1''
+    ELSE error(''the options are out of reach'') END AS value, NULL::VARCHAR AS scope, NULL::BIGINT AS scope_id')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/attach_new_older_client')
+----
+the options are out of reach

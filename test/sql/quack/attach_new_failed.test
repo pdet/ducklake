@@ -1,5 +1,5 @@
 # name: test/sql/quack/attach_new_failed.test
-# description: a DuckLake whose creation fails on a Quack server leaves no table behind
+# description: a DuckLake whose creation fails on a Quack server leaves neither a schema nor a table behind
 # group: [quack]
 
 require ducklake
@@ -12,21 +12,30 @@ require quack
 
 test-env DATA_PATH {TEST_DIR}
 
-# the creation reaches the name of this table behind other tables
+# the creation asks for the time of the first snapshot behind all tables
 statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE ducklake_view(i INTEGER)')
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE MACRO main.now() AS error(''no time'')')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 statement error
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/attach_new_failed')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/attach_new_failed', METADATA_SCHEMA 'own')
 ----
-Table with name "ducklake_view" already exists!
+no time
+
+# no other client creates the DuckLake, so the attach has not tried to load one
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SELECT key, value, scope%'
+----
+0
 
 statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', 'DROP TABLE ducklake_view')
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SCHEMA own; DROP MACRO main.now')
 
 # the next attach creates the DuckLake
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/attach_new_failed')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/attach_new_failed', METADATA_SCHEMA 'own')
 
 statement ok
 CREATE TABLE lake.t (i INTEGER)

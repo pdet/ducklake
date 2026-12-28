@@ -27,7 +27,7 @@ public:
 private:
 	void InitializeNewDuckLake(DuckLakeTransaction &transaction, bool has_explicit_schema);
 	void LoadExistingDuckLake(DuckLakeTransaction &transaction);
-	//! Loads a DuckLake, retrying while another attach creates or migrates it, and throws the first error in the end
+	//! Loads a DuckLake, retrying while another attach creates or migrates it, first_error is that of a lost creation
 	void LoadExistingDuckLakeWithRetries(DuckLakeTransaction &transaction, ErrorData first_error = ErrorData());
 	void AttachMetadata(DuckLakeTransaction &transaction);
 	//! Fails when the database that has the name of the metadata catalog cannot be the metadata database

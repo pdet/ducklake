@@ -14,9 +14,9 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/attach_catalog_without_version',
     METADATA_CATALOG 'meta')
 
-# the state between the tables and the options of a catalog that is created statement by statement
+# an older client that creates the catalog statement by statement writes the version after the tables
 statement ok
-DELETE FROM meta.ducklake_metadata
+DELETE FROM meta.ducklake_metadata WHERE key = 'version'
 
 statement ok
 DETACH lake
@@ -30,7 +30,7 @@ SET ducklake_max_retry_count = 1
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta')
 ----
-has not finished, it has no version yet
+has no version
 
 # the attach has read the options twice
 query I

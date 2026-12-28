@@ -129,7 +129,7 @@ void DuckLakeInitializer::Initialize() {
 			InitializeNewDuckLake(transaction, has_explicit_schema);
 			transaction.MarkCatalogCreated();
 		} catch (std::exception &ex) {
-			// another attach may create the same DuckLake at the same time, a conflict tells that it is not done yet
+			// another attach may be creating the same DuckLake, a conflict or its tables tell that it is not done yet
 			ErrorData error(ex);
 			RestartMetadataTransaction(transaction);
 			const bool initialized = DuckLakeIsInitialized(transaction);
@@ -309,9 +309,7 @@ bool DuckLakeInitializer::DuckLakeIsInitialized(DuckLakeTransaction &transaction
 			return true;
 		}
 	}
-	// LCOV_EXCL_START
 	return false;
-	// LCOV_EXCL_STOP
 }
 
 void DuckLakeInitializer::InitializeDataPath() {
@@ -514,10 +512,9 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 		options.table_options[entry.table_id][entry.tag.key] = entry.tag.value;
 	}
 	if (resolved_version == DuckLakeVersion::UNSET) {
-		// a client that creates the catalog statement by statement stores the version behind the tables
-		throw TransactionException("The creation of the DuckLake at metadata catalog \"%s\" has not finished, it has "
-		                           "no version yet. Wait for the client that creates it, or drop the metadata tables "
-		                           "if that client has stopped.",
+		// a client that creates the catalog statement by statement writes the version after the tables
+		throw TransactionException("The DuckLake at metadata catalog \"%s\" has no version. Wait for the client that "
+		                           "creates it, or drop the metadata tables if its creation was interrupted.",
 		                           options.metadata_path);
 	}
 	catalog.SetDuckLakeVersion(resolved_version);
