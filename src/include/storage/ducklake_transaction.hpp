@@ -200,6 +200,8 @@ public:
 	void SetDeleteCommitSnapshot(ClientContext &context, DuckLakeTransaction &transaction, idx_t commit_snapshot);
 	//! Copies the files and the deletions of a table
 	void CopyTable(TableIndex table_id, LocalTableChanges &result) const;
+	//! Keeps the dropped files that their statement adds again, under any spelling of their paths
+	void KeepAddedFiles(DuckLakeMetadataManager &metadata_manager, vector<DuckLakeDataFile> &files);
 	//! Removes the dropped and replaced files that no end of a statement has removed
 	void CleanupRetainedFiles(DatabaseInstance &db);
 

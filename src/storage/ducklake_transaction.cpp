@@ -194,6 +194,24 @@ void LocalTableChanges::RemoveReplacedFiles(ClientContext &context, const vector
 	context.GetContext().GetRegisteredState().Insert(DuckLakeRetainedFiles::KEY, retained_files);
 }
 
+void LocalTableChanges::KeepAddedFiles(DuckLakeMetadataManager &metadata_manager, vector<DuckLakeDataFile> &files) {
+	lock_guard<mutex> guard(retained_files->lock);
+	if (retained_files->files.empty()) {
+		return;
+	}
+	unordered_map<string, string> retained_paths;
+	for (auto &path : retained_files->files) {
+		retained_paths.emplace(metadata_manager.CanonicalFilePath(path), path);
+	}
+	for (auto &file : files) {
+		auto entry = retained_paths.find(metadata_manager.CanonicalFilePath(file.file_name));
+		if (entry != retained_paths.end()) {
+			retained_files->files.erase(entry->second);
+			file.created_by_ducklake = true;
+		}
+	}
+}
+
 void LocalTableChanges::CleanupRetainedFiles(DatabaseInstance &db) {
 	retained_files->Cleanup(FileSystem::GetFileSystem(db));
 }
@@ -271,13 +289,6 @@ LocalFileDropResult LocalTableChanges::TryDropTransactionLocalFile(ClientContext
 
 void LocalTableChanges::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {
 	lock_guard<mutex> guard(lock);
-	lock_guard<mutex> files_guard(retained_files->lock);
-	for (auto &file : files) {
-		// a statement can add a file again that it dropped
-		if (retained_files->files.erase(file.file_name)) {
-			file.created_by_ducklake = true;
-		}
-	}
 	auto &table_changes = changes[table_id];
 	if (table_changes.new_data_files.empty()) {
 		// If empty, just move the entire vector
@@ -3704,6 +3715,7 @@ void DuckLakeTransaction::AppendFiles(TableIndex table_id, vector<DuckLakeDataFi
 	if (files.empty()) {
 		return;
 	}
+	state->local_changes.KeepAddedFiles(GetMetadataManager(), files);
 	state->local_changes.AppendFiles(table_id, std::move(files));
 }
 

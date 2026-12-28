@@ -77,3 +77,26 @@ query I
 SELECT count(*) FROM glob('s3://mybucket/remote_path_aliases/manual/*.parquet')
 ----
 2
+
+# one statement drops a file of its transaction and adds it again under an alias, the commit keeps the file
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t SELECT range FROM range(10, 30);
+
+statement ok
+SET VARIABLE local_file = (SELECT filename FROM ducklake.t WHERE i = 10)
+
+query I
+WITH d AS (DELETE FROM ducklake.t WHERE i >= 10)
+FROM ducklake_add_data_files('ducklake', 't', replace(getvariable('local_file'), 's3://', 'S3A://'))
+----
+
+statement ok
+COMMIT
+
+query I
+SELECT sum(i) FROM ducklake.t
+----
+393

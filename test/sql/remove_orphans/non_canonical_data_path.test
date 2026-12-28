@@ -35,3 +35,26 @@ query I
 SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', cleanup_all => true, dry_run => true);
 ----
 1
+
+# one statement drops a file of its transaction and adds it again, the commit keeps the file
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t SELECT range FROM range(10, 13);
+
+statement ok
+SET VARIABLE local_file = (SELECT filename FROM ducklake.t WHERE i = 10)
+
+query I
+WITH d AS (DELETE FROM ducklake.t WHERE i >= 10)
+FROM ducklake_add_data_files('ducklake', 't', getvariable('local_file'))
+----
+
+statement ok
+COMMIT
+
+query I
+SELECT sum(i) FROM ducklake.t
+----
+35
