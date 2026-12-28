@@ -116,7 +116,7 @@ FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
 macro	2	of_schemas	dropped_scalar_macro	created_table	[main, prefer_main]	[3]
 macro	3	of_schemas	dropped_scalar_macro	created_table	[main, prefer_main]	[2]
 macro	4	table_first	dropped_table_macro	dropped_table_macro	[main, both]	[9]
-table	8	beside	altered_table	altered_table	[main]	[5, 6, 10]
+table	8	beside	altered_table	altered_table	[main, prefer_main, prefer_branch]	[5, 6, 10]
 macro	9	table_first	created_table_macro	created_table_macro	[main, prefer_main, prefer_branch]	[4]
 macro	11	fresh	created_scalar_macro	created_scalar_macro	[main, prefer_main, prefer_branch]	[]
 

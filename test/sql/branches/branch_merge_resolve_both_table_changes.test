@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_both_table_changes.test
-# description: a table the branch altered and wrote to beside deletions of main takes both or leaves it all to main
+# description: a table the branch altered and wrote to beside deletions of main takes both, a side or main alone
 # group: [branches]
 
 require ducklake
@@ -97,10 +97,10 @@ SELECT table_id, table_name, branch_change, main_change, answers FROM ducklake_m
 1	lands	inserted_into_table	deleted_from_table	[main, both]
 2	stays	inserted_into_table	deleted_from_table	[main, both]
 3	strict	altered_table	inserted_into_table	[main]
-4	altered	altered_table	altered_table	[main]
+4	altered	altered_table	altered_table	[main, prefer_main, prefer_branch]
 3	strict	deleted_from_table	inserted_into_table	[main, both]
-4	altered	deleted_from_table	altered_table	[main]
-4	altered	deleted_from_table	inserted_into_table	[main]
+4	altered	deleted_from_table	altered_table	[main, prefer_main, prefer_branch]
+4	altered	deleted_from_table	inserted_into_table	[main, prefer_main, prefer_branch]
 5	plain	deleted_from_table	inserted_into_table	[main, both]
 6	dropped	deleted_from_table	inserted_into_table	[main, both]
 

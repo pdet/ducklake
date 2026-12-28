@@ -188,6 +188,12 @@ public:
 
 	//! Validate that every sort-expression column reference exists in the column list.
 	static void ValidateSortExpressionColumns(const ColumnList &columns, const vector<OrderByNode> &orders);
+	//! Whether a column can change from a type to another one, which has to hold all its values
+	static bool TypePromotionIsAllowed(const LogicalType &source, const LogicalType &target);
+	//! Whether a promotion can turn two different values into one
+	static bool PromotionCanMergeValues(const LogicalType &source, const LogicalType &target);
+	//! Whether the bounds of the files that hold a column need new values for a promotion
+	static bool PromotionRewritesBounds(const LogicalType &source, const LogicalType &target);
 	//! Resolves skip_stats_columns names to the stored field ids
 	static string ResolveSkippedStatsColumns(DuckLakeTableEntry &table, const Value &val);
 	static string ResolveSkippedStatsColumns(const ColumnList &columns, const DuckLakeFieldData &field_data,

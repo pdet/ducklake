@@ -1795,9 +1795,12 @@ string DuckLakeMetadataManager::MergedInlinedTableProbe(const DuckLakeBranchMerg
 	    table.schema_version, ChainConjunct(merge.source, "", "begin_snapshot"));
 }
 
-string DuckLakeMetadataManager::InlinedNullProbe(const Identifier &table_name, const Identifier &column_name) {
-	return StringUtil::Format("SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s WHERE %s IS NULL);", table_name,
-	                          column_name);
+string DuckLakeMetadataManager::InlinedNullProbe(const Identifier &table_name,
+                                                 optional_ptr<const Identifier> column_name) {
+	DuckLakeInlinedColNames col_names(true);
+	auto filter = column_name ? StringUtil::Format(" WHERE %s IS NULL", *column_name) : string();
+	return StringUtil::Format("SELECT MIN(%s) FROM {METADATA_CATALOG}.%s%s;", col_names.begin_snapshot, table_name,
+	                          filter);
 }
 
 string DuckLakeMetadataManager::MergedInlinedAggregatesQuery(const Identifier &table_name, const string &select_list,
@@ -2301,46 +2304,52 @@ WHERE %s AND fresh.parent_column IS NULL
 }
 
 string DuckLakeMetadataManager::NotNullColumnsSince(TableIndex table_id, const DuckLakeBranchChain &target, idx_t fork,
-                                                    idx_t head) {
+                                                    idx_t head, bool both_altered) {
 	// a row of before reads a column that main added behind the fork by its initial default
 	return StringUtil::Format(R"(
-SELECT col.table_id, col.column_id, col.column_order, col.column_name, col.column_type, forked.column_name AS fork_name
+SELECT col.table_id, col.column_id, col.column_order, col.column_name, col.column_type, forked.column_name AS fork_name,
+       CASE WHEN forked.nulls_allowed = FALSE THEN 1 ELSE 0 END AS on_fork
 FROM {METADATA_CATALOG}.ducklake_column col
 LEFT JOIN (
 	SELECT col.column_id, col.column_name, col.nulls_allowed FROM {METADATA_CATALOG}.ducklake_column col
 	WHERE col.table_id = %d AND %s
 ) forked ON forked.column_id = col.column_id
 WHERE col.table_id = %d AND col.parent_column IS NULL AND col.nulls_allowed = FALSE AND %s
-  AND COALESCE(forked.nulls_allowed, col.initial_default IS NULL))",
+  AND (COALESCE(forked.nulls_allowed, col.initial_default IS NULL)%s))",
 	                          table_id.index, RowVisibility(target, "col", RowKind("column"), to_string(fork)),
-	                          table_id.index, RowVisibility(target, "col", RowKind("column"), to_string(head)));
+	                          table_id.index, RowVisibility(target, "col", RowKind("column"), to_string(head)),
+	                          both_altered ? " OR forked.nulls_allowed = FALSE" : "");
 }
 
 string DuckLakeMetadataManager::TargetNotNullColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &source,
-                                                          const DuckLakeBranchChain &target, idx_t fork, idx_t head) {
+                                                          const DuckLakeBranchChain &target, idx_t fork, idx_t head,
+                                                          bool both_altered) {
 	return StringUtil::Format(R"(
-SELECT col.column_name, col.column_type, MIN(added.data_file_id),
-       MIN(CASE WHEN COALESCE(stats.null_count, 1) > 0 THEN added.data_file_id END)
+SELECT col.column_id, col.column_name, col.column_type, MIN(added.data_file_id), MIN(added.snapshot_id),
+       MIN(CASE WHEN COALESCE(stats.null_count, 1) > 0 THEN added.data_file_id END),
+       MIN(CASE WHEN COALESCE(stats.null_count, 1) > 0 THEN added.snapshot_id END), col.on_fork
 FROM (%s) col
 JOIN {METADATA_CATALOG}.ducklake_file_visibility added ON added.table_id = col.table_id
 LEFT JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats
     ON stats.data_file_id = added.data_file_id AND stats.table_id = col.table_id AND stats.column_id = col.column_id
 WHERE %s AND added.is_delete = FALSE
-GROUP BY col.column_order, col.column_name, col.column_type
+GROUP BY col.column_order, col.column_id, col.column_name, col.column_type, col.on_fork
 ORDER BY col.column_order ASC;)",
-	                          NotNullColumnsSince(table_id, target, fork, head),
+	                          NotNullColumnsSince(table_id, target, fork, head, both_altered),
 	                          ChainConjunct(source, "added", "snapshot_id"));
 }
 
 string DuckLakeMetadataManager::TargetNotNullNamesQuery(TableIndex table_id, const DuckLakeBranchChain &target,
-                                                        idx_t fork, idx_t head) {
-	return StringUtil::Format("SELECT column_name, fork_name FROM (%s) col ORDER BY column_order ASC;",
-	                          NotNullColumnsSince(table_id, target, fork, head));
+                                                        idx_t fork, idx_t head, bool both_altered) {
+	return StringUtil::Format(
+	    "SELECT column_id, column_name, fork_name, on_fork FROM (%s) col ORDER BY column_order ASC;",
+	    NotNullColumnsSince(table_id, target, fork, head, both_altered));
 }
 
 string DuckLakeMetadataManager::BothAlteredRowsQuery(const set<TableIndex> &tables, const DuckLakeBranchChain &source,
                                                      const DuckLakeBranchChain &target, idx_t fork, idx_t head) {
-	// what a kind of version row names of the table: a column, its parent, a comment, a name or an expression
+	// what a kind of version row holds: the id of the column or key, the column that holds it or the key takes, its
+	// place, then the values of the column, no field takes NOT NULL, the text of a comment or what the key takes
 	struct AlteredKind {
 		const char *kind;
 		const char *table_column;
@@ -2348,12 +2357,19 @@ string DuckLakeMetadataManager::BothAlteredRowsQuery(const set<TableIndex> &tabl
 		const char *join;
 	};
 	static constexpr AlteredKind KINDS[] = {
-	    {"column", "table_id", "r.column_id, r.parent_column, NULL, r.column_name", ""},
-	    {"column_tag", "table_id", "r.column_id, NULL, r.key, NULL", ""},
-	    {"tag", "object_id", "NULL, NULL, r.key, NULL", ""},
-	    {"partition", "table_id", "k.column_id, NULL, k.transform, NULL",
+	    {"column", "table_id",
+	     "r.column_id, r.parent_column, r.column_order, r.column_name, r.column_type, r.initial_default, "
+	     "COALESCE(r.default_value, 'NULL'), COALESCE(NULLIF(r.default_value_type, ''), 'literal'), "
+	     "COALESCE(r.default_value_dialect, 'duckdb'), "
+	     "CASE WHEN r.nulls_allowed OR r.parent_column IS NOT NULL THEN 1 ELSE 0 END",
+	     ""},
+	    {"column_tag", "table_id", "r.column_id, NULL, NULL, r.key, NULL, NULL, r.value, NULL, NULL, NULL", ""},
+	    {"tag", "object_id", "NULL, NULL, NULL, r.key, NULL, NULL, r.value, NULL, NULL, NULL", ""},
+	    {"partition", "table_id",
+	     "r.partition_id, k.column_id, k.partition_key_index, k.transform, NULL, NULL, NULL, NULL, NULL, NULL",
 	     "LEFT JOIN {METADATA_CATALOG}.ducklake_partition_column k ON k.partition_id = r.partition_id"},
-	    {"sort", "table_id", "NULL, NULL, NULL, k.expression",
+	    {"sort", "table_id",
+	     "r.sort_id, NULL, k.sort_key_index, k.expression, k.sort_direction, k.null_order, NULL, NULL, NULL, NULL",
 	     "LEFT JOIN {METADATA_CATALOG}.ducklake_sort_expression k ON k.sort_id = r.sort_id AND k.dialect = 'duckdb'"}};
 	vector<string> selects;
 	for (auto &altered : KINDS) {
@@ -2362,16 +2378,16 @@ string DuckLakeMetadataManager::BothAlteredRowsQuery(const set<TableIndex> &tabl
 		    R"(
 SELECT r.%s, '%s', %s,
        CASE WHEN %s THEN 1 ELSE 0 END, CASE WHEN %s THEN 1 ELSE 0 END, CASE WHEN %s THEN 1 ELSE 0 END,
-       CASE WHEN EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s e WHERE %s AND e.row_branch_id = r.branch_id
-                         AND e.row_snapshot = r.begin_snapshot AND %s) THEN 1 ELSE 0 END, r.begin_snapshot
-FROM {METADATA_CATALOG}.%s r %s WHERE r.%s IN (%s))",
+       e.end_snapshot, r.branch_id, r.begin_snapshot
+FROM {METADATA_CATALOG}.%s r %s
+LEFT JOIN {METADATA_CATALOG}.%s e ON %s AND e.row_branch_id = r.branch_id AND e.row_snapshot = r.begin_snapshot AND %s
+WHERE r.%s IN (%s))",
 		    altered.table_column, altered.kind, altered.values, RowVisibility(target, "r", kind, to_string(fork)),
 		    RowVisibility(target, "r", kind, to_string(head)), ChainConjunct(source, "r", "begin_snapshot"),
-		    RowVisibilityTableName(altered.kind), KeyMatches(kind, "e", "r"),
-		    ChainConjunct(source, "e", "end_snapshot"), RowTableName(altered.kind), altered.join, altered.table_column,
-		    GenerateIDList(tables)));
+		    RowTableName(altered.kind), altered.join, RowVisibilityTableName(altered.kind), KeyMatches(kind, "e", "r"),
+		    ChainConjunct(source, "e", "end_snapshot"), altered.table_column, GenerateIDList(tables)));
 	}
-	return StringUtil::Join(selects, "\nUNION ALL") + ";";
+	return StringUtil::Join(selects, "\nUNION ALL") + "\nORDER BY 2 ASC, 3 ASC, 18 ASC;";
 }
 
 string DuckLakeMetadataManager::DefinitionRowsQuery(const set<TableIndex> &tables, const set<TableIndex> &views,
@@ -2418,8 +2434,9 @@ WHERE col.table_id = %d AND forked.column_type <> col.column_type AND %s AND %s;
 	                          RowVisibility(target, "forked", RowKind("column"), to_string(fork)));
 }
 
-string DuckLakeMetadataManager::ClearMergedBoundsSql(const DuckLakeBranchMerge &merge) {
-	auto column_pairs = WriteColumnIdPairs(merge.target_altered_tables);
+//! Clears the bounds of columns in the data files whose begin the filter takes
+static string ClearFileBoundsSql(const map<TableIndex, set<FieldIndex>> &columns, const string &begin_filter) {
+	auto column_pairs = DuckLakeMetadataManager::WriteColumnIdPairs(columns);
 	if (column_pairs.empty()) {
 		return string();
 	}
@@ -2427,7 +2444,14 @@ string DuckLakeMetadataManager::ClearMergedBoundsSql(const DuckLakeBranchMerge &
 	                          "max_value = NULL WHERE (table_id, column_id) IN (%s) AND data_file_id IN (SELECT "
 	                          "data_file_id FROM {METADATA_CATALOG}.ducklake_file_visibility WHERE is_delete = FALSE "
 	                          "AND %s);\n",
-	                          column_pairs, ChainConjunct(merge.source, "", "snapshot_id"));
+	                          column_pairs, begin_filter);
+}
+
+string DuckLakeMetadataManager::ClearMergedBoundsSql(const DuckLakeBranchMerge &merge) {
+	auto of_target = StringUtil::Format("branch_id = %d AND snapshot_id > %d", merge.branch.parent_id.GetIndex(),
+	                                    merge.branch.parent_branch_snapshot.GetIndex());
+	return ClearFileBoundsSql(merge.target_altered_tables, ChainConjunct(merge.source, "", "snapshot_id")) +
+	       ClearFileBoundsSql(merge.lost_target_bounds, of_target);
 }
 
 string DuckLakeMetadataManager::MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows) {
@@ -3015,10 +3039,23 @@ string DuckLakeMetadataManager::LeaveOutBranchEntriesSql(const DuckLakeBranchMer
 	return result;
 }
 
+//! The insert target of the column rows, a 2.0 row carries its birth branch instead of an end
+static string ColumnInsertColumns(bool row_visibility) {
+	if (!row_visibility) {
+		return "ducklake_column";
+	}
+	return "ducklake_column (column_id, begin_snapshot, table_id, column_order, column_name, column_type, "
+	       "initial_default, default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, "
+	       "branch_id)";
+}
+
 string DuckLakeMetadataManager::ResolveDefinitionsSql(const DuckLakeBranchMerge &merge) {
 	auto source = merge.branch.branch_id;
 	string result;
 	auto key_literal = [](const DuckLakeDefinitionPart &part, const string &column) {
+		if (column == "column_id" || column == "partition_id" || column == "sort_id") {
+			return to_string(part.id);
+		}
 		if (RowKeyType(column) == "BIGINT") {
 			return to_string(part.entry_id.index);
 		}
@@ -3056,6 +3093,59 @@ WHERE branch_id = %llu AND %s IN (%s) AND (%s) IN (
 			                             RowVisibilityTableName(kind), merge.branch.parent_id.GetIndex(),
 			                             key_columns[0], entries);
 		}
+	}
+	// the columns, comments and keys of a table that do not land as the branch wrote them
+	map<string, vector<string>> rows;
+	map<string, vector<string>> row_ends;
+	map<string, vector<idx_t>> keys;
+	auto row_keys = [&](const DuckLakeDefinitionPart &part) {
+		return StringUtil::Join(RowKind(part.kind).key_columns, ", ",
+		                        [&](const string &column) { return key_literal(part, column); });
+	};
+	for (auto &row : merge.left_out_rows) {
+		auto &kind = row.part.kind;
+		rows[kind].push_back(StringUtil::Format("(%s, %llu)", row_keys(row.part), row.begin_snapshot));
+		if (kind == "partition" || kind == "sort") {
+			keys[kind].push_back(row.part.id);
+		}
+	}
+	vector<string> columns;
+	for (auto &column : merge.merged_columns) {
+		auto &row = column.first;
+		auto &values = column.second;
+		rows[row.part.kind].push_back(StringUtil::Format("(%s, %llu)", row_keys(row.part), row.begin_snapshot));
+		columns.push_back(StringUtil::Format(
+		    "(%llu, %llu, %d, %llu, %s, %s, %s, %s, %s, %s, %s, %s, %llu)", row.part.id, row.begin_snapshot,
+		    row.part.entry_id.index, row.part.id, DuckLakeUtil::TextLiteralOrNull(values[0]),
+		    DuckLakeUtil::TextLiteralOrNull(values[1]), DuckLakeUtil::TextLiteralOrNull(values[2]),
+		    DuckLakeUtil::TextLiteralOrNull(values[3]), DuckLakeUtil::BoolLiteral(values[6].GetValue<bool>()),
+		    values[7].ToString(), DuckLakeUtil::TextLiteralOrNull(values[4]),
+		    DuckLakeUtil::TextLiteralOrNull(values[5]), source));
+	}
+	for (auto &row : merge.left_out_row_ends) {
+		row_ends[row.part.kind].push_back(
+		    StringUtil::Format("(%s, %llu, %llu)", row_keys(row.part), row.branch_id, row.begin_snapshot));
+	}
+	auto delete_rows = [&](const string &table, const string &kind, const char *snapshot_columns,
+	                       const vector<string> &tuples) {
+		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND (%s, %s) IN (%s);\n",
+		                             table, source, StringUtil::Join(RowKind(kind).key_columns, ", ", key_column),
+		                             snapshot_columns, StringUtil::Join(tuples, ", "));
+	};
+	for (auto &entry : rows) {
+		delete_rows(RowTableName(entry.first), entry.first, "begin_snapshot", entry.second);
+	}
+	for (auto &entry : row_ends) {
+		delete_rows(RowVisibilityTableName(entry.first), entry.first, "row_branch_id, row_snapshot", entry.second);
+	}
+	for (auto &entry : keys) {
+		result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s_id IN (%s);\n",
+		                             entry.first == "sort" ? "ducklake_sort_expression" : "ducklake_partition_column",
+		                             entry.first,
+		                             StringUtil::Join(entry.second, ", ", [](idx_t id) { return to_string(id); }));
+	}
+	if (!columns.empty()) {
+		result += InsertValuesSql(ColumnInsertColumns(true), columns) + "\n";
 	}
 	// the ends move with those of the branch to the snapshot that writes them
 	map<string, vector<string>> ends;
@@ -7688,16 +7778,6 @@ string DuckLakeMetadataManager::WriteNewSchemas(const vector<DuckLakeSchemaInfo>
 		columns += ", branch_id";
 	}
 	return InsertValuesSql("ducklake_schema (" + columns + ")", schema_values);
-}
-
-//! The insert target of the column rows, a 2.0 row carries its birth branch instead of an end
-static string ColumnInsertColumns(bool row_visibility) {
-	if (!row_visibility) {
-		return "ducklake_column";
-	}
-	return "ducklake_column (column_id, begin_snapshot, table_id, column_order, column_name, column_type, "
-	       "initial_default, default_value, nulls_allowed, parent_column, default_value_type, default_value_dialect, "
-	       "branch_id)";
 }
 
 static void ColumnToSQLRecursive(const DuckLakeColumnInfo &column, TableIndex table_id, optional_idx parent,

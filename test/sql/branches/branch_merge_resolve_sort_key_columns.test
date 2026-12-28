@@ -1,0 +1,271 @@
+# name: test/sql/branches/branch_merge_resolve_sort_key_columns.test
+# description: a sort key lands beside a changed column where it still takes it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 16
+foreach name old_sum old_field main_reset dev_reset added whole own late twice alias taken dev_sum again item named type
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER, x INTEGER, s STRUCT(x INTEGER, y INTEGER), l STRUCT(x INTEGER)[])
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 10, 100, {'x': 1000, 'y': 10000}, [{'x': 5}])
+
+endloop
+
+foreach name old_sum late
+
+statement ok
+ALTER TABLE dl.{name} SET SORTED BY (i + j)
+
+endloop
+
+foreach name main_reset dev_reset
+
+statement ok
+ALTER TABLE dl.{name} SET SORTED BY (j)
+
+endloop
+
+statement ok
+ALTER TABLE dl.old_field SET SORTED BY (struct_extract(s, 'x'))
+
+statement ok
+ALTER TABLE dl.taken SET SORTED BY (i)
+
+statement ok
+ALTER TABLE dl.again SET SORTED BY (j << 2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# a change of a column under the key of both sides is not held against it
+foreach name old_sum old_field own late
+
+statement ok
+COMMENT ON TABLE dl.{name} IS 'main'
+
+endloop
+
+foreach name old_sum late twice
+
+statement ok
+ALTER TABLE dev.{name} ALTER COLUMN j TYPE BIGINT
+
+endloop
+
+foreach name old_field whole
+
+statement ok
+ALTER TABLE dev.{name} RENAME COLUMN s.x TO w
+
+endloop
+
+foreach name main_reset own taken
+
+statement ok
+ALTER TABLE dev.{name} RENAME COLUMN j TO k
+
+endloop
+
+statement ok
+ALTER TABLE dev.own SET SORTED BY (k)
+
+statement ok
+ALTER TABLE dev.late SET SORTED BY (i)
+
+# a key that one side ended stays away though the other one wrote it again with a new name
+statement ok
+ALTER TABLE dl.main_reset RESET SORTED BY
+
+statement ok
+ALTER TABLE dl.dev_reset RENAME COLUMN j TO k
+
+statement ok
+ALTER TABLE dev.dev_reset RESET SORTED BY
+
+# an expression takes the fields that a column had
+statement ok
+ALTER TABLE dl.added SET SORTED BY (struct_extract(s, 'x'))
+
+statement ok
+ALTER TABLE dev.added ADD COLUMN s.z INTEGER
+
+statement ok
+ALTER TABLE dl.whole SET SORTED BY (s)
+
+statement ok
+ALTER TABLE dl.item SET SORTED BY (struct_extract(list_extract(l, 1), 'x'))
+
+statement ok
+ALTER TABLE dev.item RENAME COLUMN l.element.x TO w
+
+# a new key has not seen the type that the other side gave
+statement ok
+ALTER TABLE dl.twice SET SORTED BY (i + j, j)
+
+statement ok
+ALTER TABLE dev.dev_sum SET SORTED BY (i + j)
+
+statement ok
+ALTER TABLE dl.dev_sum ALTER COLUMN j TYPE BIGINT
+
+# a field with the name of a column is not what the key names
+statement ok
+ALTER TABLE dl.alias SET SORTED BY (x)
+
+statement ok
+ALTER TABLE dev.alias RENAME COLUMN x TO w
+
+statement ok
+ALTER TABLE dl.taken SET SORTED BY (j)
+
+# main gave the type behind another key, so it has not seen that the first one does not take it
+statement ok
+ALTER TABLE dl.again SET SORTED BY (i)
+
+statement ok
+ALTER TABLE dl.again ALTER COLUMN j TYPE DOUBLE
+
+statement ok
+ALTER TABLE dev.again DROP COLUMN i
+
+statement ok
+ALTER TABLE dev.again RENAME COLUMN j TO k
+
+# both sides set the same key, and give its column a name or a comment of their own
+foreach side dev dl
+
+statement ok
+ALTER TABLE {side}.named SET SORTED BY (j)
+
+statement ok
+ALTER TABLE {side}.named RENAME COLUMN j TO j_{side}
+
+statement ok
+ALTER TABLE {side}.type SET SORTED BY (i + j)
+
+statement ok
+COMMENT ON COLUMN {side}.type.j IS '{side}'
+
+endloop
+
+statement ok
+ALTER TABLE dev.type ALTER COLUMN j TYPE BIGINT
+
+statement ok
+DETACH dev
+
+query ITT
+SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	old_sum	[main, both]
+2	old_field	[main, both]
+3	main_reset	[main, both]
+4	dev_reset	[main, both]
+5	added	[main, both]
+6	whole	[main, both]
+7	own	[main, both]
+8	late	[main, both]
+9	twice	[main, prefer_branch]
+10	alias	[main, prefer_main, prefer_branch]
+11	taken	[main, prefer_main, prefer_branch]
+12	dev_sum	[main, prefer_main]
+13	again	[main, prefer_main]
+14	item	[main, prefer_main, prefer_branch]
+15	named	[main, prefer_main, prefer_branch]
+16	type	[main, prefer_main, prefer_branch]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {13: 'prefer_branch'})
+----
+table 13 cannot take prefer_branch: main changed column "j", which the new sort key of the branch names
+
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'both', 2: 'main', 3: 'both', 4: 'both', 5: 'both', 6: 'both', 7: 'both', 8: 'both', 9: 'prefer_branch',
+         10: 'prefer_branch', 11: 'prefer_branch', 12: 'prefer_main', 13: 'prefer_main', 14: 'prefer_branch',
+         15: 'prefer_branch', 16: 'prefer_branch'})
+----
+{tables_altered=[1]}	{both=[1]}
+{tables_altered=[8]}	{both=[8]}
+{tables_altered=[9]}	{prefer_branch=[9]}
+{}	{main=[2]}
+{tables_altered=[6]}	{both=[6]}
+{tables_altered=[3]}	{both=[3]}
+{tables_altered=[7]}	{both=[7]}
+{tables_altered=[11]}	{prefer_branch=[11]}
+{tables_altered=[7]}	{both=[7]}
+{tables_altered=[8]}	{both=[8]}
+{tables_altered=[4]}	{both=[4]}
+{tables_altered=[5]}	{both=[5]}
+{tables_altered=[14]}	{prefer_branch=[14]}
+{}	{prefer_main=[12]}
+{tables_altered=[10]}	{prefer_branch=[10]}
+{}	{prefer_main=[13]}
+{tables_altered=[13]}	{prefer_main=[13]}
+{}	{prefer_branch=[15]}
+{tables_altered=[15]}	{prefer_branch=[15]}
+{}	{prefer_branch=[16]}
+{tables_altered=[16]}	{prefer_branch=[16]}
+{tables_altered=[16]}	{prefer_branch=[16]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a key whose expression does not bind would fail each insert
+foreach name old_sum old_field main_reset dev_reset added whole own late twice alias taken dev_sum again item named type
+
+statement ok
+INSERT INTO shown.{name} (i) VALUES (4)
+
+endloop
+
+include test/template/branch_table_row_ends.test_template
+
+query ITTII
+SELECT id, part, (SELECT string_agg(expression, ', ' ORDER BY sort_key_index ASC) FROM meta.ducklake_sort_expression
+    WHERE sort_id = r.part), ended_by, end_snapshot
+FROM table_row_ends r WHERE kind = 'sort key' ORDER BY ALL ASC
+----
+1	17	(i + j)	NULL	NULL
+2	21	struct_extract(s, 'x')	NULL	NULL
+3	19	j	0	45
+4	20	j	0	46
+4	28	k	0	70
+5	29	struct_extract(s, 'x')	NULL	NULL
+6	30	s	NULL	NULL
+7	26	k	NULL	NULL
+8	18	(i + j)	0	69
+8	27	i	NULL	NULL
+9	32	(i + j), j	0	62
+10	34	x	0	74
+11	22	i	0	53
+11	35	j	0	67
+13	23	(j << 2)	0	54
+13	36	i	NULL	NULL
+14	31	struct_extract(list_extract(l, 1), 'x')	0	72
+15	39	j_dev	NULL	NULL
+15	41	j	0	57
+15	42	j_dl	0	78
+16	43	(i + j)	NULL	NULL

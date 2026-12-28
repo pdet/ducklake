@@ -1,0 +1,193 @@
+# name: test/sql/branches/branch_merge_resolve_column_fields.test
+# description: a merge gives the fields of a struct to one side, each field for itself
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 8
+foreach name halves back_again gone_field in_list deep main_drops one_field swapped
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, s STRUCT(x INTEGER, y INTEGER), l STRUCT(p STRUCT(q INTEGER, r INTEGER))[])
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, {'x': 10, 'y': 100}, [{'p': {'q': 1000, 'r': 10000}}])
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE dev.halves RENAME COLUMN s.x TO x_dev
+
+statement ok
+ALTER TABLE dl.halves RENAME COLUMN s.y TO y_dl
+
+# each side changes another attribute of one field
+statement ok
+ALTER TABLE dev.one_field RENAME COLUMN s.x TO x_dev
+
+statement ok
+ALTER TABLE dl.one_field ALTER COLUMN s TYPE STRUCT(x BIGINT, y INTEGER)
+
+# a column that has its name again is as it was
+foreach name back_again swapped
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.{name} RENAME COLUMN s TO passing
+
+statement ok
+ALTER TABLE dev.{name} RENAME COLUMN passing TO s
+
+statement ok
+COMMIT
+
+endloop
+
+# main drops a column as it was, and one that lost a field on the branch
+statement ok
+ALTER TABLE dev.main_drops DROP COLUMN s.x
+
+foreach name main_drops swapped
+
+statement ok
+ALTER TABLE dl.{name} DROP COLUMN s
+
+endloop
+
+statement ok
+ALTER TABLE dl.back_again RENAME COLUMN s TO s_dl
+
+# both sides drop a field, then the branch the column that holds it
+statement ok
+COMMENT ON TABLE dev.gone_field IS 'dev'
+
+statement ok
+ALTER TABLE dev.gone_field DROP COLUMN s.x
+
+statement ok
+ALTER TABLE dev.gone_field DROP COLUMN s
+
+statement ok
+ALTER TABLE dl.gone_field DROP COLUMN s.x
+
+foreach side,name dev,by_dev dl,by_dl
+
+statement ok
+ALTER TABLE {side}.in_list RENAME COLUMN l.element.p TO {name}
+
+statement ok
+ALTER TABLE {side}.in_list ADD COLUMN l.element.{side} INTEGER
+
+statement ok
+ALTER TABLE {side}.deep RENAME COLUMN l.element.p.q TO {name}
+
+endloop
+
+statement ok
+DETACH dev
+
+query ITT
+SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	halves	[main, both]
+2	back_again	[main, both]
+3	gone_field	[main, prefer_main, prefer_branch]
+4	in_list	[main, prefer_main, prefer_branch]
+5	deep	[main, prefer_main, prefer_branch]
+6	main_drops	[main, prefer_main]
+7	one_field	[main, both]
+8	swapped	[main, both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'both'})
+----
+table 5 cannot take both: main and the branch both changed the name of column "l.element.p.q"
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'both', 2: 'both', 3: 'prefer_branch', 4: 'prefer_main', 5: 'prefer_branch', 6: 'prefer_main', 7: 'both',
+         8: 'both'})
+----
+17	27	{tables_altered=[1]}	NULL	{both=[1]}
+18	28	{tables_altered=[7]}	NULL	{both=[7]}
+19	29	{}	NULL	{both=[2]}
+20	30	{}	NULL	{both=[8]}
+21	31	{}	NULL	{prefer_main=[6]}
+22	32	{tables_altered=[3]}	NULL	{prefer_branch=[3]}
+23	33	{}	NULL	{prefer_branch=[3]}
+24	34	{tables_altered=[3]}	NULL	{prefer_branch=[3]}
+25	35	{}	NULL	{prefer_main=[4]}
+26	36	{tables_altered=[4]}	NULL	{prefer_main=[4]}
+27	37	{tables_altered=[5]}	NULL	{prefer_branch=[5]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query TTT
+SELECT table_name, column_name, data_type FROM duckdb_columns()
+WHERE database_name = 'shown' AND column_name <> 'i' ORDER BY table_name, column_index
+----
+back_again	s_dl	STRUCT(x INTEGER, y INTEGER)
+back_again	l	STRUCT(p STRUCT(q INTEGER, r INTEGER))[]
+deep	s	STRUCT(x INTEGER, y INTEGER)
+deep	l	STRUCT(p STRUCT(by_dev INTEGER, r INTEGER))[]
+gone_field	l	STRUCT(p STRUCT(q INTEGER, r INTEGER))[]
+halves	s	STRUCT(x_dev INTEGER, y_dl INTEGER)
+halves	l	STRUCT(p STRUCT(q INTEGER, r INTEGER))[]
+in_list	s	STRUCT(x INTEGER, y INTEGER)
+in_list	l	STRUCT(by_dl STRUCT(q INTEGER, r INTEGER), dev INTEGER, dl INTEGER)[]
+main_drops	l	STRUCT(p STRUCT(q INTEGER, r INTEGER))[]
+one_field	s	STRUCT(x_dev BIGINT, y INTEGER)
+one_field	l	STRUCT(p STRUCT(q INTEGER, r INTEGER))[]
+swapped	l	STRUCT(p STRUCT(q INTEGER, r INTEGER))[]
+
+query ITT
+FROM shown.halves
+----
+1	{'x_dev': 10, 'y_dl': 100}	[{'p': {'q': 1000, 'r': 10000}}]
+
+query ITT
+FROM shown.one_field
+----
+1	{'x_dev': 10, 'y': 100}	[{'p': {'q': 1000, 'r': 10000}}]
+
+query ITT
+FROM shown.in_list
+----
+1	{'x': 10, 'y': 100}	[{'by_dl': {'q': 1000, 'r': 10000}, 'dev': NULL, 'dl': NULL}]
+
+query ITT
+FROM shown.deep
+----
+1	{'x': 10, 'y': 100}	[{'p': {'by_dev': 1000, 'r': 10000}}]
+
+# no snapshot of the merge brings the field back that main had dropped
+query TT
+SELECT column_name, column_type FROM (DESCRIBE FROM shown.gone_field AT (VERSION => 33))
+----
+i	INTEGER
+s	STRUCT(y INTEGER)
+l	STRUCT(p STRUCT(q INTEGER, r INTEGER))[]

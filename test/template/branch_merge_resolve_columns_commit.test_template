@@ -1,0 +1,250 @@
+# What a merge with a side for the columns of a table does at its commit when main changed them again since the call
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 6
+foreach name again joined gone named strict strict_inlined
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT 1 AS i, 10 AS j
+
+endloop
+
+# the last branch keeps its row in the catalog
+foreach branch,row_limit one,0 two,0 three,0 four,0 five,0 six,10
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT {row_limit})
+
+endloop
+
+foreach side,word one,by_branch dl,by_main
+
+statement ok
+ALTER TABLE {side}.again RENAME COLUMN i TO {word}
+
+endloop
+
+statement ok
+ALTER TABLE one.again ALTER COLUMN j SET DEFAULT 2
+
+statement ok
+ALTER TABLE two.joined RENAME COLUMN j TO k
+
+statement ok
+ALTER TABLE dl.joined ALTER COLUMN j SET DEFAULT 3
+
+foreach side,word three,by_branch dl,by_main
+
+statement ok
+COMMENT ON COLUMN {side}.gone.j IS '{word}'
+
+endloop
+
+foreach side,word four,by_branch dl,by_main
+
+statement ok
+ALTER TABLE {side}.named ADD COLUMN side VARCHAR DEFAULT '{word}'
+
+endloop
+
+statement ok
+ALTER TABLE five.strict DROP COLUMN j
+
+statement ok
+INSERT INTO five.strict VALUES (2)
+
+statement ok
+INSERT INTO six.strict_inlined VALUES (2, NULL)
+
+statement ok
+COMMENT ON COLUMN six.strict_inlined.j IS 'by_branch'
+
+foreach name strict strict_inlined
+
+statement ok
+COMMENT ON COLUMN dl.{name}.j IS 'by_main'
+
+endloop
+
+foreach branch one two three four five six
+
+statement ok
+DETACH {branch}
+
+endloop
+
+# main changes the name again and a default as well, the side holds for both
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'one', resolve_tables => MAP {1: 'prefer_branch'})
+----
+7	19	{tables_altered=[1]}	NULL	{prefer_branch=[1]}
+8	20	{tables_altered=[1]}	NULL	{prefer_branch=[1]}
+
+statement ok con2
+ALTER TABLE dl.again RENAME COLUMN by_main TO main_again
+
+statement ok con2
+ALTER TABLE dl.again ALTER COLUMN j SET DEFAULT 3
+
+statement ok con1
+COMMIT
+
+# main gives another name to the column that the branch renamed, which one of the two has to give up
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'two', resolve_tables => MAP {2: 'both'})
+----
+7	24	{tables_altered=[2]}	NULL	{both=[2]}
+
+statement ok con2
+ALTER TABLE dl.joined RENAME COLUMN j TO m
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "two" with answers - but table 2 cannot take both any more: main and the branch both changed the name of column "j". Run the dry run again, in a new transaction
+
+# main drops the column, what the branch did to it goes with it
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'three', resolve_tables => MAP {3: 'prefer_main'})
+----
+7	25	{}	NULL	{prefer_main=[3]}
+
+statement ok con2
+ALTER TABLE dl.gone DROP COLUMN j
+
+statement ok con1
+COMMIT
+
+# the column that the commit drops is the one that main has under the name by then
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'four', resolve_tables => MAP {4: 'prefer_branch'})
+----
+7	28	{tables_altered=[4]}	NULL	{prefer_branch=[4]}
+
+statement ok con2
+ALTER TABLE dl.named DROP COLUMN side
+
+statement ok con2
+ALTER TABLE dl.named ADD COLUMN side INTEGER DEFAULT 5
+
+statement ok con1
+COMMIT
+
+query IIT
+FROM dl.named
+----
+1	10	by_branch
+
+# main takes no NULL any more in a column that a file of the branch has not
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'five', resolve_tables => MAP {5: 'prefer_main'})
+----
+7	32	{}	NULL	{prefer_main=[5]}
+8	33	{tables_inserted_into=[5]}	NULL	{prefer_main=[5]}
+
+statement ok con2
+ALTER TABLE dl.strict ALTER COLUMN j SET NOT NULL
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "five" with answers - but table 5 cannot take prefer_main any more: main set column "j" NOT NULL since snapshot 6, and data file 6 of the branch may hold a NULL in it. Run the dry run again, in a new transaction
+
+# the same with a row that stands in the catalog
+statement ok con1
+BEGIN
+
+query IITTT con1
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'six', resolve_tables => MAP {6: 'prefer_main'})
+----
+7	33	{inlined_insert=[6]}	NULL	{prefer_main=[6]}
+8	34	{}	NULL	{prefer_main=[6]}
+
+statement ok con2
+ALTER TABLE dl.strict_inlined ALTER COLUMN j SET NOT NULL
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "six" with answers - but table 6 cannot take prefer_main any more: main set column "j" NOT NULL since snapshot 6, and an inlined row of the branch holds a NULL in it. Run the dry run again, in a new transaction
+
+query IT
+SELECT snapshot_id, changes FROM dl.snapshots() WHERE snapshot_id > 24 ORDER BY snapshot_id
+----
+25	{tables_altered=[3]}
+26	{}
+27	{branches_merged=[three], tables_resolved_prefer_main=[3]}
+28	{tables_altered=[4]}
+29	{tables_altered=[4]}
+30	{tables_altered=[4]}
+31	{branches_merged=[four], tables_resolved_prefer_branch=[4]}
+32	{tables_altered=[5]}
+33	{tables_altered=[6]}
+
+include test/template/branch_table_row_ends.test_template
+
+query TIITITI
+SELECT kind, id, branch_id, name, begin_snapshot, ended_by, end_snapshot FROM table_row_ends
+WHERE branch_id = 0 AND kind <> 'table' ORDER BY ALL ASC
+----
+column	1	0	by_branch	21	NULL	NULL
+column	1	0	by_main	13	0	19
+column	1	0	i	1	0	13
+column	1	0	j	1	0	20
+column	1	0	j	20	0	22
+column	1	0	j	22	NULL	NULL
+column	1	0	main_again	19	0	21
+column	2	0	i	2	NULL	NULL
+column	2	0	j	2	0	14
+column	2	0	j	2	2	7
+column	2	0	j	14	0	24
+column	2	0	m	24	NULL	NULL
+column	3	0	i	3	NULL	NULL
+column	3	0	j	3	0	25
+column	4	0	i	4	NULL	NULL
+column	4	0	j	4	NULL	NULL
+column	4	0	side	16	0	28
+column	4	0	side	29	0	30
+column	4	0	side	30	NULL	NULL
+column	5	0	i	5	NULL	NULL
+column	5	0	j	5	0	32
+column	5	0	j	5	5	7
+column	5	0	j	32	NULL	NULL
+column	6	0	i	6	NULL	NULL
+column	6	0	j	6	0	33
+column	6	0	j	33	NULL	NULL
+comment on column	3	0	by_main	15	0	25
+comment on column	5	0	by_main	17	NULL	NULL
+comment on column	6	0	by_main	18	NULL	NULL
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template

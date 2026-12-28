@@ -1,0 +1,177 @@
+# name: test/sql/branches/branch_merge_resolve_column_returns.test
+# description: a column that the branch dropped comes back where no row was written again behind the drop
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 7, the branch writes more than ten rows to a file
+foreach name deleted ahead same_commit updated compacted flushed adjacent
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.{name} SELECT range, 10 FROM range(20)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+UPDATE dev.ahead SET j = 11 WHERE i = 1
+
+statement ok
+INSERT INTO dev.compacted SELECT 20 + range, 10 FROM range(20)
+
+foreach first 20 40
+
+statement ok
+INSERT INTO dev.adjacent SELECT {first} + range, 10 FROM range(20)
+
+endloop
+
+statement ok
+INSERT INTO dev.flushed VALUES (20, 12)
+
+statement ok
+CALL ducklake_flush_inlined_data('dev', table_name => 'flushed')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.same_commit DROP COLUMN j
+
+statement ok
+UPDATE dev.same_commit SET i = i + 1
+
+statement ok
+COMMIT
+
+foreach name deleted ahead updated compacted flushed adjacent
+
+statement ok
+ALTER TABLE dev.{name} DROP COLUMN j
+
+endloop
+
+foreach name deleted compacted
+
+statement ok
+DELETE FROM dev.{name} WHERE i IN (1, 21)
+
+endloop
+
+statement ok
+CALL ducklake_rewrite_data_files('dev', 'compacted', delete_threshold => 0)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev', 'adjacent')
+----
+2	1
+
+statement ok
+UPDATE dev.updated SET i = 21 WHERE i = 1
+
+# rows that never had the column lose nothing in a flush
+statement ok
+INSERT INTO dev.flushed VALUES (21)
+
+foreach name updated flushed
+
+statement ok
+CALL ducklake_flush_inlined_data('dev', table_name => '{name}')
+
+endloop
+
+foreach name deleted ahead same_commit updated compacted flushed adjacent
+
+statement ok
+COMMENT ON COLUMN dl.{name}.j IS 'main'
+
+endloop
+
+statement ok
+DETACH dev
+
+query ITT
+SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	deleted	[main, prefer_main, prefer_branch]
+2	ahead	[main, prefer_main, prefer_branch]
+3	same_commit	[main, prefer_branch]
+4	updated	[main, prefer_branch]
+5	compacted	[main, prefer_branch]
+6	flushed	[main, prefer_main, prefer_branch]
+7	adjacent	[main, prefer_branch]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'prefer_main'})
+----
+table 3 cannot take prefer_main: snapshot 21 of the branch dropped column "j", and snapshot 21 wrote rows again without it
+
+query IITT
+SELECT source_snapshot, snapshot, changes, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_main', 2: 'prefer_main', 3: 'prefer_branch', 4: 'prefer_branch', 5: 'prefer_branch',
+         6: 'prefer_main', 7: 'prefer_branch'})
+----
+15	23	{inlined_insert=[2], inlined_delete=[2]}	{prefer_main=[2]}
+16	24	{tables_inserted_into=[5]}	{prefer_branch=[5]}
+17	25	{tables_inserted_into=[7]}	{prefer_branch=[7]}
+18	26	{tables_inserted_into=[7]}	{prefer_branch=[7]}
+19	27	{inlined_insert=[6]}	{prefer_main=[6]}
+20	28	{flushed_inlined=[6]}	{prefer_main=[6]}
+21	29	{tables_altered=[3], tables_inserted_into=[3], tables_deleted_from=[3]}	{prefer_branch=[3]}
+22	30	{}	{prefer_main=[1]}
+23	31	{}	{prefer_main=[2]}
+24	32	{tables_altered=[4]}	{prefer_branch=[4]}
+25	33	{tables_altered=[5]}	{prefer_branch=[5]}
+26	34	{}	{prefer_main=[6]}
+27	35	{tables_altered=[7]}	{prefer_branch=[7]}
+28	36	{inlined_delete=[1]}	{prefer_main=[1]}
+29	37	{inlined_delete=[5]}	{prefer_branch=[5]}
+30	38	{rewrite_delete=[5]}	{prefer_branch=[5]}
+31	39	{merge_adjacent=[7]}	{prefer_branch=[7]}
+32	40	{inlined_insert=[4], inlined_delete=[4]}	{prefer_branch=[4]}
+33	41	{inlined_insert=[6]}	{prefer_main=[6]}
+34	42	{tables_deleted_from=[4], flushed_inlined=[4]}	{prefer_branch=[4]}
+35	43	{flushed_inlined=[6]}	{prefer_main=[6]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query TIIII
+SELECT 'ahead', count(*), sum(i), count(j), sum(j) FROM shown.ahead
+UNION ALL SELECT 'deleted', count(*), sum(i), count(j), sum(j) FROM shown.deleted
+UNION ALL SELECT 'flushed', count(*), sum(i), count(j), sum(j) FROM shown.flushed
+UNION ALL SELECT 'compacted', count(*), sum(i), NULL, NULL FROM shown.compacted
+UNION ALL SELECT 'adjacent', count(*), sum(i), NULL, NULL FROM shown.adjacent
+UNION ALL SELECT 'same_commit', count(*), sum(i), NULL, NULL FROM shown.same_commit
+UNION ALL SELECT 'updated', count(*), sum(i), NULL, NULL FROM shown.updated ORDER BY ALL ASC
+----
+adjacent	60	1770	NULL	NULL
+ahead	20	190	20	201
+compacted	38	758	NULL	NULL
+deleted	19	189	19	190
+flushed	22	231	21	212
+same_commit	20	210	NULL	NULL
+updated	20	210	NULL	NULL

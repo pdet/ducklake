@@ -1,0 +1,281 @@
+# name: test/sql/branches/branch_merge_resolve_column_names.test
+# description: a merge gives a column name that both sides took to one side, the other column goes or keeps its own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 9
+foreach name made_main made_dev named_main named_dev older chain passing fields in_turn
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER, s STRUCT(x INTEGER))
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 10, {'x': 100})
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# both sides add a column n with a comment, names are the same without a look at the case
+foreach name made_main made_dev
+
+statement ok
+ALTER TABLE dev.{name} ADD COLUMN n STRUCT(d INTEGER)
+
+statement ok
+COMMENT ON COLUMN dev.{name}.n IS 'dev'
+
+statement ok
+INSERT INTO dev.{name} VALUES (2, 20, {'x': 200}, {'d': 2})
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN N VARCHAR DEFAULT 'main'
+
+statement ok
+COMMENT ON COLUMN dl.{name}.N IS 'main'
+
+statement ok
+INSERT INTO dl.{name} VALUES (3, 30, {'x': 300}, 'three')
+
+endloop
+
+# the branch gives a column of the fork the name of a column that main added, and a default that stays
+foreach name named_main named_dev
+
+statement ok
+ALTER TABLE dev.{name} RENAME COLUMN j TO n
+
+statement ok
+ALTER TABLE dev.{name} ALTER COLUMN n SET DEFAULT 7
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN n INTEGER DEFAULT 5
+
+endloop
+
+# no answer gives a column of the fork the name back that main took from it
+statement ok
+ALTER TABLE dev.older ADD COLUMN n INTEGER
+
+statement ok
+ALTER TABLE dl.older RENAME COLUMN j TO n
+
+# main keeps i, so the branch cannot give its name to j, nor the name of j to a new column
+statement ok
+ALTER TABLE dev.chain DROP COLUMN i
+
+statement ok
+ALTER TABLE dev.chain RENAME COLUMN j TO i
+
+statement ok
+ALTER TABLE dev.chain ADD COLUMN j VARCHAR
+
+statement ok
+COMMENT ON COLUMN dl.chain.i IS 'main'
+
+# a name that the branch gave up again is no name of its column in the end
+statement ok
+ALTER TABLE dev.passing RENAME COLUMN j TO n
+
+statement ok
+ALTER TABLE dev.passing RENAME COLUMN n TO o
+
+statement ok
+ALTER TABLE dl.passing ADD COLUMN n INTEGER
+
+statement ok
+ALTER TABLE dev.fields ADD COLUMN s.n INTEGER
+
+statement ok
+ALTER TABLE dl.fields ADD COLUMN s.n VARCHAR
+
+# a column that gets its name back takes it from the next one of the branch
+statement ok
+ALTER TABLE dev.in_turn RENAME COLUMN j TO n
+
+statement ok
+ALTER TABLE dev.in_turn RENAME COLUMN i TO j
+
+statement ok
+ALTER TABLE dl.in_turn RENAME COLUMN s TO n
+
+statement ok
+DETACH dev
+
+query ITT
+SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	made_main	[main, prefer_main, prefer_branch]
+2	made_dev	[main, prefer_main, prefer_branch]
+3	named_main	[main, prefer_main, prefer_branch]
+4	named_dev	[main, prefer_main, prefer_branch]
+5	older	[main, prefer_main]
+6	chain	[main, prefer_main, prefer_branch]
+7	passing	[main, prefer_main]
+8	fields	[main, prefer_main, prefer_branch]
+9	in_turn	[main, prefer_main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+table 1 cannot take both: main and the branch both gave a column the name "N"
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'prefer_branch'})
+----
+table 5 cannot take prefer_branch: main and the branch both gave a column the name "n", main to column "j"
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {7: 'prefer_branch'})
+----
+table 7 cannot take prefer_branch: main and the branch both gave a column the name "n", which the branch gave up again
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'prefer_main', 4: 'prefer_branch', 5: 'prefer_main',
+         6: 'prefer_main', 7: 'prefer_main', 8: 'prefer_branch', 9: 'prefer_main'})
+----
+19	33	{}	NULL	{prefer_main=[1]}
+20	34	{}	NULL	{prefer_main=[1]}
+21	35	{tables_inserted_into=[1]}	NULL	{prefer_main=[1]}
+22	36	{tables_altered=[2]}	NULL	{prefer_branch=[2]}
+23	37	{tables_altered=[2]}	NULL	{prefer_branch=[2]}
+24	38	{tables_inserted_into=[2]}	NULL	{prefer_branch=[2]}
+25	39	{}	NULL	{prefer_main=[3]}
+26	40	{tables_altered=[3]}	NULL	{prefer_main=[3]}
+27	41	{tables_altered=[4]}	NULL	{prefer_branch=[4]}
+28	42	{tables_altered=[4]}	NULL	{prefer_branch=[4]}
+29	43	{}	NULL	{prefer_main=[5]}
+30	44	{}	NULL	{prefer_main=[6]}
+31	45	{}	NULL	{prefer_main=[6]}
+32	46	{}	NULL	{prefer_main=[6]}
+33	47	{}	NULL	{prefer_main=[7]}
+34	48	{}	NULL	{prefer_main=[7]}
+35	49	{tables_altered=[8]}	NULL	{prefer_branch=[8]}
+36	50	{}	NULL	{prefer_main=[9]}
+37	51	{}	NULL	{prefer_main=[9]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query TTTTT
+SELECT table_name, column_name, data_type, column_default, comment FROM duckdb_columns()
+WHERE database_name = 'shown' ORDER BY table_name, column_index
+----
+chain	i	INTEGER	NULL	main
+chain	j	INTEGER	NULL	NULL
+chain	s	STRUCT(x INTEGER)	NULL	NULL
+fields	i	INTEGER	NULL	NULL
+fields	j	INTEGER	NULL	NULL
+fields	s	STRUCT(x INTEGER, n INTEGER)	NULL	NULL
+in_turn	i	INTEGER	NULL	NULL
+in_turn	j	INTEGER	NULL	NULL
+in_turn	n	STRUCT(x INTEGER)	NULL	NULL
+made_dev	i	INTEGER	NULL	NULL
+made_dev	j	INTEGER	NULL	NULL
+made_dev	s	STRUCT(x INTEGER)	NULL	NULL
+made_dev	n	STRUCT(d INTEGER)	NULL	dev
+made_main	i	INTEGER	NULL	NULL
+made_main	j	INTEGER	NULL	NULL
+made_main	s	STRUCT(x INTEGER)	NULL	NULL
+made_main	N	VARCHAR	'main'	main
+named_dev	i	INTEGER	NULL	NULL
+named_dev	n	INTEGER	7	NULL
+named_dev	s	STRUCT(x INTEGER)	NULL	NULL
+named_main	i	INTEGER	NULL	NULL
+named_main	j	INTEGER	7	NULL
+named_main	s	STRUCT(x INTEGER)	NULL	NULL
+named_main	n	INTEGER	5	NULL
+older	i	INTEGER	NULL	NULL
+older	n	INTEGER	NULL	NULL
+older	s	STRUCT(x INTEGER)	NULL	NULL
+passing	i	INTEGER	NULL	NULL
+passing	j	INTEGER	NULL	NULL
+passing	s	STRUCT(x INTEGER)	NULL	NULL
+passing	n	INTEGER	NULL	NULL
+
+query IITT
+FROM shown.made_main ORDER BY i
+----
+1	10	{'x': 100}	main
+2	20	{'x': 200}	main
+3	30	{'x': 300}	three
+
+query IITT
+FROM shown.made_dev ORDER BY i
+----
+1	10	{'x': 100}	NULL
+2	20	{'x': 200}	{'d': 2}
+3	30	{'x': 300}	NULL
+
+query IITI
+FROM shown.named_main
+----
+1	10	{'x': 100}	5
+
+query IIT
+FROM shown.named_dev
+----
+1	10	{'x': 100}
+
+query IIT
+FROM shown.chain
+----
+1	10	{'x': 100}
+
+query IIT
+FROM shown.in_turn
+----
+1	10	{'x': 100}
+
+query IITI
+FROM shown.passing
+----
+1	10	{'x': 100}	NULL
+
+# the column of main ends where the branch gave its name, the snapshot in front shows it
+query IITT
+FROM shown.made_dev AT (VERSION => 35) ORDER BY i
+----
+1	10	{'x': 100}	main
+3	30	{'x': 300}	three
+
+include test/template/branch_table_row_ends.test_template
+
+query TTIII
+SELECT kind, name, branch_id, ended_by, count(*) FROM table_row_ends WHERE kind <> 'table' GROUP BY ALL ORDER BY ALL ASC
+----
+column	N	0	0	1
+column	N	0	NULL	1
+column	d	0	NULL	1
+column	i	0	NULL	9
+column	j	0	0	3
+column	j	0	NULL	7
+column	n	0	0	3
+column	n	0	NULL	7
+column	s	0	0	1
+column	s	0	NULL	8
+column	x	0	NULL	9
+comment on column	dev	0	NULL	1
+comment on column	main	0	0	1
+comment on column	main	0	NULL	2

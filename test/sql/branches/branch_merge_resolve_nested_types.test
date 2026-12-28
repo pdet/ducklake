@@ -1,0 +1,196 @@
+# name: test/sql/branches/branch_merge_resolve_nested_types.test
+# description: a merge gives a field the type of one side, a map key only where different keys stay different
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 8
+statement ok
+CREATE TABLE dl.map_key (i INTEGER, m MAP(INTEGER, INTEGER))
+
+statement ok
+CREATE TABLE dl.map_key_field (i INTEGER, m MAP(STRUCT(x INTEGER), INTEGER))
+
+statement ok
+CREATE TABLE dl.map_value (i INTEGER, m MAP(INTEGER, INTEGER))
+
+foreach name bounds bounds_gone
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, s STRUCT(x UTINYINT))
+
+endloop
+
+statement ok
+CREATE TABLE dl.map_below (i INTEGER, s STRUCT(m MAP(INTEGER, INTEGER)))
+
+statement ok
+CREATE TABLE dl.map_key_list (i INTEGER, m MAP(INTEGER[], INTEGER))
+
+statement ok
+CREATE TABLE dl.map_back (i INTEGER, m MAP(INTEGER, INTEGER))
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# from the type of the fork no change makes two keys one, from BIGINT to DOUBLE it can
+foreach side,type dev,DOUBLE dl,BIGINT
+
+statement ok
+ALTER TABLE {side}.map_key ALTER COLUMN m TYPE MAP({type}, INTEGER)
+
+statement ok
+ALTER TABLE {side}.map_key_field ALTER COLUMN m TYPE MAP(STRUCT(x {type}), INTEGER)
+
+statement ok
+ALTER TABLE {side}.map_key_list ALTER COLUMN m TYPE MAP({type}[], INTEGER)
+
+statement ok
+ALTER TABLE {side}.map_below ALTER COLUMN s TYPE STRUCT(m MAP({type}, INTEGER))
+
+statement ok
+ALTER TABLE {side}.map_value ALTER COLUMN m TYPE MAP(INTEGER, {type})
+
+endloop
+
+# main has the type in which the keys of the branch meet
+statement ok
+ALTER TABLE dl.map_back ALTER COLUMN m TYPE MAP(DOUBLE, INTEGER)
+
+statement ok
+ALTER TABLE dev.map_back ALTER COLUMN m TYPE MAP(BIGINT, INTEGER)
+
+statement ok
+INSERT INTO dev.map_back VALUES (1, MAP {9007199254740992: 1, 9007199254740993: 2})
+
+statement ok
+ALTER TABLE dev.map_back DROP COLUMN m
+
+statement ok
+INSERT INTO dl.map_key VALUES (1, MAP {9007199254740992: 1, 9007199254740993: 2})
+
+statement ok
+INSERT INTO dl.map_value VALUES (1, MAP {1: 9007199254740992})
+
+# the text of a FLOAT bound names another value as a DOUBLE, in each snapshot that shows it
+foreach name bounds bounds_gone
+
+statement ok
+ALTER TABLE dev.{name} ALTER COLUMN s TYPE STRUCT(x DOUBLE)
+
+statement ok
+ALTER TABLE dl.{name} ALTER COLUMN s TYPE STRUCT(x FLOAT)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, {'x': 0.1})
+
+endloop
+
+statement ok
+ALTER TABLE dev.bounds_gone DROP COLUMN s
+
+statement ok
+DETACH dev
+
+# a branch that keeps the type of main
+statement ok
+CALL ducklake_create_branch('dl', 'other')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO other.bounds VALUES (2, {'x': 0.2})
+
+statement ok
+DETACH other
+
+query ITT
+SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	map_key	[main]
+2	map_key_field	[main]
+3	map_value	[main, prefer_branch]
+4	bounds	[main, prefer_branch]
+5	bounds_gone	[main, prefer_branch]
+6	map_below	[main]
+7	map_key_list	[main]
+8	map_back	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch'})
+----
+table 1 cannot take prefer_branch: the branch gave column "m.key" the type DOUBLE, which cannot hold the BIGINT that main gave it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {8: 'prefer_main'})
+----
+table 8 cannot take prefer_main: main has column "m.key" with the type DOUBLE, which cannot hold the BIGINT that the branch gave it
+
+query IITT
+SELECT source_snapshot, snapshot, changes, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'main', 2: 'main', 3: 'prefer_branch', 4: 'prefer_branch', 5: 'prefer_branch', 6: 'main', 7: 'main',
+         8: 'main'})
+----
+9	23	{}	{main=[1]}
+10	24	{}	{main=[2]}
+11	25	{}	{main=[7]}
+12	26	{}	{main=[6]}
+13	27	{tables_altered=[3]}	{prefer_branch=[3]}
+14	28	{}	{main=[8]}
+15	29	{}	{main=[8]}
+16	30	{}	{main=[8]}
+17	31	{tables_altered=[4]}	{prefer_branch=[4]}
+18	32	{tables_altered=[5]}	{prefer_branch=[5]}
+19	33	{tables_altered=[5]}	{prefer_branch=[5]}
+
+query TTT
+SELECT table_name, column_name, data_type FROM duckdb_columns()
+WHERE database_name = 'dl' AND column_name <> 'i' ORDER BY table_name
+----
+bounds	s	STRUCT(x DOUBLE)
+map_back	m	MAP(DOUBLE, INTEGER)
+map_below	s	STRUCT(m MAP(BIGINT, INTEGER))
+map_key	m	MAP(BIGINT, INTEGER)
+map_key_field	m	MAP(STRUCT(x BIGINT), INTEGER)
+map_key_list	m	MAP(BIGINT[], INTEGER)
+map_value	m	MAP(INTEGER, DOUBLE)
+
+query IT
+SELECT i, m FROM dl.map_value
+----
+1	{1=9007199254740992.0}
+
+query I
+SELECT i FROM dl.bounds WHERE s.x > 0.1::DOUBLE AND s.x < 1
+----
+1
+
+query I
+SELECT i FROM dl.bounds_gone AT (VERSION => 32) WHERE s.x > 0.1::DOUBLE AND s.x < 1
+----
+1
+
+# the file of the other branch keeps its bounds
+query ITT
+SELECT table_id, min_value, max_value FROM meta.ducklake_file_column_stats WHERE table_id IN (4, 5) AND column_id = 3
+ORDER BY data_file_id ASC
+----
+4	NULL	NULL
+5	NULL	NULL
+4	0.2	0.2

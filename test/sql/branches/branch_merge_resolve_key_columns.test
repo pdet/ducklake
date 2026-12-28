@@ -1,0 +1,225 @@
+# name: test/sql/branches/branch_merge_resolve_key_columns.test
+# description: a merge keeps a key of one side together with the columns that the other side changed
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 9
+foreach name by_id name_main name_dev names_of_both key_gone column_back hashed expression fields
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER, s STRUCT(x INTEGER, y INTEGER))
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 10, {'x': 100, 'y': 1000})
+
+endloop
+
+statement ok
+ALTER TABLE dl.names_of_both SET SORTED BY (j ASC)
+
+statement ok
+ALTER TABLE dl.fields SET SORTED BY (struct_extract(s, 'x') ASC)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# a partition key names its columns by their ids, a sort key by their names
+foreach name,key by_id,PARTITIONED name_main,SORTED name_dev,SORTED
+
+statement ok
+ALTER TABLE dl.{name} SET {key} BY (j)
+
+statement ok
+ALTER TABLE dev.{name} RENAME COLUMN j TO k
+
+endloop
+
+foreach side,name dl,by_main dev,by_dev
+
+statement ok
+ALTER TABLE {side}.names_of_both RENAME COLUMN j TO {name}
+
+endloop
+
+statement ok
+ALTER TABLE dev.key_gone SET PARTITIONED BY (j)
+
+statement ok
+ALTER TABLE dl.key_gone DROP COLUMN j
+
+# another type moves the rows to other buckets, and an expression may not take it
+foreach name column_back hashed
+
+statement ok
+ALTER TABLE dl.{name} SET PARTITIONED BY (bucket(4, j))
+
+endloop
+
+statement ok
+ALTER TABLE dl.expression SET SORTED BY (i + j)
+
+foreach name hashed expression
+
+statement ok
+ALTER TABLE dev.{name} ALTER COLUMN j SET DATA TYPE DOUBLE
+
+endloop
+
+statement ok
+ALTER TABLE dev.column_back DROP COLUMN j
+
+# main keeps y from the key of the branch, so its own key stays, which keeps x from the new name of the branch
+statement ok
+ALTER TABLE dev.fields SET SORTED BY (struct_extract(s, 'y') ASC)
+
+statement ok
+ALTER TABLE dev.fields RENAME COLUMN s.x TO w
+
+statement ok
+ALTER TABLE dl.fields RENAME COLUMN s.y TO z
+
+statement ok
+DETACH dev
+
+query ITT
+SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	by_id	[main, both]
+2	name_main	[main, prefer_main, prefer_branch]
+3	name_dev	[main, prefer_main, prefer_branch]
+4	names_of_both	[main, prefer_main, prefer_branch]
+5	key_gone	[main, prefer_main]
+6	column_back	[main, prefer_main, prefer_branch]
+7	hashed	[main, prefer_branch]
+8	expression	[main, prefer_branch]
+9	fields	[main, prefer_main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'both'})
+----
+table 2 cannot take both: the branch changed column "j", which the new sort key of main names
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'prefer_branch'})
+----
+table 5 cannot take prefer_branch: main dropped column "j", which the new partition key of the branch names
+
+# the wider type of the branch has to stay, and it moves the rows to other buckets
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {7: 'prefer_main'})
+----
+table 7 cannot take prefer_main: the branch changed column "j", which the new partition key of main names
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {9: 'prefer_branch'})
+----
+table 9 cannot take prefer_branch: main changed column "s.y", which the new sort key of the branch names
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'both', 2: 'prefer_main', 3: 'prefer_branch', 4: 'prefer_branch', 5: 'prefer_main', 6: 'prefer_main',
+         7: 'prefer_branch', 8: 'prefer_branch', 9: 'prefer_main'})
+----
+21	31	{tables_altered=[1]}	NULL	{both=[1]}
+22	32	{}	NULL	{prefer_main=[2]}
+23	33	{tables_altered=[3]}	NULL	{prefer_branch=[3]}
+24	34	{tables_altered=[4]}	NULL	{prefer_branch=[4]}
+25	35	{}	NULL	{prefer_main=[5]}
+26	36	{tables_altered=[7]}	NULL	{prefer_branch=[7]}
+27	37	{tables_altered=[8]}	NULL	{prefer_branch=[8]}
+28	38	{}	NULL	{prefer_main=[6]}
+29	39	{}	NULL	{prefer_main=[9]}
+30	40	{}	NULL	{prefer_main=[9]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query TTTT
+SELECT table_name, column_name, data_type, column_default FROM duckdb_columns()
+WHERE database_name = 'shown' ORDER BY table_name, column_index
+----
+by_id	i	INTEGER	NULL
+by_id	k	INTEGER	NULL
+by_id	s	STRUCT(x INTEGER, y INTEGER)	NULL
+column_back	i	INTEGER	NULL
+column_back	j	INTEGER	NULL
+column_back	s	STRUCT(x INTEGER, y INTEGER)	NULL
+expression	i	INTEGER	NULL
+expression	j	DOUBLE	NULL
+expression	s	STRUCT(x INTEGER, y INTEGER)	NULL
+fields	i	INTEGER	NULL
+fields	j	INTEGER	NULL
+fields	s	STRUCT(x INTEGER, z INTEGER)	NULL
+hashed	i	INTEGER	NULL
+hashed	j	DOUBLE	NULL
+hashed	s	STRUCT(x INTEGER, y INTEGER)	NULL
+key_gone	i	INTEGER	NULL
+key_gone	s	STRUCT(x INTEGER, y INTEGER)	NULL
+name_dev	i	INTEGER	NULL
+name_dev	k	INTEGER	NULL
+name_dev	s	STRUCT(x INTEGER, y INTEGER)	NULL
+name_main	i	INTEGER	NULL
+name_main	j	INTEGER	NULL
+name_main	s	STRUCT(x INTEGER, y INTEGER)	NULL
+names_of_both	i	INTEGER	NULL
+names_of_both	by_dev	INTEGER	NULL
+names_of_both	s	STRUCT(x INTEGER, y INTEGER)	NULL
+
+# a key that names what is not there would fail each insert
+foreach name by_id name_main name_dev names_of_both key_gone column_back hashed expression fields
+
+statement ok
+INSERT INTO shown.{name} (i) VALUES (4)
+
+endloop
+
+statement ok
+CREATE TEMP TABLE key_parts AS
+SELECT partition_id AS key_id, partition_key_index AS part, column_id || ' ' || transform AS text
+FROM meta.ducklake_partition_column
+UNION ALL SELECT sort_id, sort_key_index, expression || ' ' || sort_direction FROM meta.ducklake_sort_expression
+
+include test/template/branch_table_row_ends.test_template
+
+query ITITII
+SELECT id, kind, part, (SELECT string_agg(k.text, ', ' ORDER BY k.part ASC) FROM key_parts k WHERE k.key_id = r.part),
+    ended_by, end_snapshot
+FROM table_row_ends r WHERE kind LIKE '% key' ORDER BY ALL ASC
+----
+1	partition key	12	2 identity	NULL	NULL
+2	sort key	13	j ASC	NULL	NULL
+3	sort key	14	j ASC	0	33
+4	sort key	10	j ASC	0	25
+4	sort key	15	by_main ASC	0	34
+4	sort key	16	by_dev ASC	NULL	NULL
+6	partition key	18	2 bucket(4)	NULL	NULL
+7	partition key	19	2 bucket(4)	0	36
+8	sort key	20	(i + j) ASC	0	37
+9	sort key	11	struct_extract(s, 'x') ASC	NULL	NULL
+
+# no end is left of a key that did not land
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_sort_visibility ANTI JOIN meta.ducklake_sort_info USING (sort_id)),
+    (SELECT count(*) FROM meta.ducklake_partition_visibility
+     ANTI JOIN meta.ducklake_partition_info USING (partition_id))
+----
+0	0

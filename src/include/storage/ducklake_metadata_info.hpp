@@ -753,18 +753,20 @@ struct DuckLakeMergedEntryName {
 	Identifier name;
 };
 
-//! What one version row of a table, a view or a macro holds: its name, or a comment of a view or of its columns
+//! What one version row of a table, a view or a macro holds: its name, a comment, a column or a key
 struct DuckLakeDefinitionPart {
 	TableIndex entry_id;
-	//! The kind of the version row, "table", "view", "macro", "tag" or "view_column_tag"
+	//! The kind of the version row
 	string kind;
-	//! The column and the key of a comment, empty for a name
+	//! The column of a comment of a view, and the key of any comment
 	string column_name;
 	string key;
+	//! The id of a column of a table, also of the one a comment is on, or of a partition or sort key
+	idx_t id = 0;
 
 	bool operator<(const DuckLakeDefinitionPart &other) const {
-		return std::tie(entry_id, kind, column_name, key) <
-		       std::tie(other.entry_id, other.kind, other.column_name, other.key);
+		return std::tie(entry_id, kind, column_name, key, id) <
+		       std::tie(other.entry_id, other.kind, other.column_name, other.key, other.id);
 	}
 };
 
@@ -823,6 +825,8 @@ struct DuckLakeBranchMerge {
 	//! The tables with the answer both that the target altered since the fork, each with the columns whose bounds in
 	//! the files of the branch do not hold at their new type
 	map<TableIndex, set<FieldIndex>> target_altered_tables;
+	//! The columns that land with a type for which the files the target wrote since the fork need other bounds
+	map<TableIndex, set<FieldIndex>> lost_target_bounds;
 	//! The tables both sides altered since the fork, of a merge with answers those with an answer for both sides
 	set<TableIndex> both_altered_tables;
 	//! The entries the target dropped since the fork, each with its commit, kept for the list and for the answers
@@ -840,6 +844,13 @@ struct DuckLakeBranchMerge {
 	set<TableIndex> kept_definitions;
 	//! The version rows of the target that the branch ends, each with the snapshot of the branch
 	map<DuckLakeDefinitionRow, idx_t> ended_definitions;
+	//! The columns, comments and keys the branch wrote that do not land, and those that do not end where it ended them
+	set<DuckLakeDefinitionRow> left_out_rows;
+	set<DuckLakeDefinitionRow> left_out_row_ends;
+	//! The columns the branch wrote that land with other values, each with its values from the name on
+	map<DuckLakeDefinitionRow, vector<Value>> merged_columns;
+	//! The columns main has NOT NULL in the tables that both altered, each until which snapshot of the branch it is so
+	map<TableIndex, map<idx_t, idx_t>> not_null_until;
 	//! The tables the branch drops as the target has them where the drop lands, by the snapshot of the branch
 	map<idx_t, set<TableIndex>> dropped_again;
 	//! The schemas the branch made that become one with a schema of the target, set by the plan

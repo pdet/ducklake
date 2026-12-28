@@ -951,7 +951,7 @@ static DuckLakeColumnInfo FieldColumnInfo(const DuckLakeFieldId &field_id, const
 	return result;
 }
 
-static bool TypePromotionIsAllowed(const LogicalType &source, const LogicalType &target) {
+bool DuckLakeTableEntry::TypePromotionIsAllowed(const LogicalType &source, const LogicalType &target) {
 	if (source == target) {
 		// LCOV_EXCL_START
 		return false;
@@ -972,8 +972,13 @@ static bool IsTimestampWithoutTimeZone(const LogicalType &type) {
 	return LogicalType::TypeIsTimestamp(type) && type.id() != LogicalTypeId::TIMESTAMP_TZ;
 }
 
-//! Whether a promotion can turn two different values into one
-static bool PromotionCanMergeValues(const LogicalType &source, const LogicalType &target) {
+bool DuckLakeTableEntry::PromotionRewritesBounds(const LogicalType &source, const LogicalType &target) {
+	bool widens_float = source.id() == LogicalTypeId::FLOAT && target.id() == LogicalTypeId::DOUBLE;
+	return widens_float ||
+	       (source != target && IsTimestampWithoutTimeZone(source) && IsTimestampWithoutTimeZone(target));
+}
+
+bool DuckLakeTableEntry::PromotionCanMergeValues(const LogicalType &source, const LogicalType &target) {
 	switch (source.id()) {
 	case LogicalTypeId::SQLNULL:
 		// the type NULL has no values
@@ -1009,7 +1014,8 @@ static bool PromotionCanMergeValues(const LogicalType &source, const LogicalType
 static bool FindMergingKeyPromotion(const LogicalType &source, const LogicalType &target, bool in_key,
                                     LogicalType &key_source, LogicalType &key_target) {
 	if (!DuckLakeTypes::IsNested(source) || source.id() != target.id()) {
-		if (!in_key || !TypePromotionIsAllowed(source, target) || !PromotionCanMergeValues(source, target)) {
+		if (!in_key || !DuckLakeTableEntry::TypePromotionIsAllowed(source, target) ||
+		    !DuckLakeTableEntry::PromotionCanMergeValues(source, target)) {
 			return false;
 		}
 		key_source = source;
@@ -1140,9 +1146,8 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFiel
 		    "Cannot change type of column %s from %s to %s - promoting a NULL column to a nested type is not supported",
 		    source_id.Name(), source_type, target);
 	}
-	bool widens_float = source_type.id() == LogicalTypeId::FLOAT && target.id() == LogicalTypeId::DOUBLE;
 	bool refines_timestamp = IsTimestampWithoutTimeZone(source_type) && IsTimestampWithoutTimeZone(target);
-	if ((widens_float || refines_timestamp) && ParentCatalog().Cast<DuckLakeCatalog>().OnBranch()) {
+	if (PromotionRewritesBounds(source_type, target) && ParentCatalog().Cast<DuckLakeCatalog>().OnBranch()) {
 		// the bounds of a file are one row for every lineage that reads it
 		DuckLakeCatalog::ThrowUnsupportedOnBranch("type changes that rewrite file statistics",
 		                                          "replace the table with CREATE OR REPLACE TABLE ... AS");

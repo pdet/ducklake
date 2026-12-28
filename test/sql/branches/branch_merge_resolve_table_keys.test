@@ -1,0 +1,240 @@
+# name: test/sql/branches/branch_merge_resolve_table_keys.test
+# description: a merge gives the partition key and the sort key that both sides set to one side
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 8
+foreach name kept_main kept_dev same replaced again gone direction null_order
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 10)
+
+endloop
+
+statement ok
+ALTER TABLE dl.again SET PARTITIONED BY (bucket(4, j))
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach side,column,row dev,j,2 dl,i,3
+
+foreach name kept_main kept_dev
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE {side}.{name} SET PARTITIONED BY ({column})
+
+statement ok
+COMMENT ON TABLE {side}.{name} IS '{side}'
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE {side}.{name} SET SORTED BY ({column} DESC)
+
+statement ok
+INSERT INTO {side}.{name} VALUES ({row}, {row}0)
+
+endloop
+
+statement ok
+ALTER TABLE {side}.same SET PARTITIONED BY (i, bucket(4, j))
+
+statement ok
+ALTER TABLE {side}.same SET SORTED BY (j ASC, i DESC)
+
+statement ok
+ALTER TABLE {side}.gone SET SORTED BY (i ASC)
+
+endloop
+
+# the order is a part of the key
+foreach side,order,nulls dev,DESC,FIRST dl,ASC,LAST
+
+statement ok
+ALTER TABLE {side}.direction SET SORTED BY (j {order})
+
+statement ok
+ALTER TABLE {side}.null_order SET SORTED BY (j ASC NULLS {nulls})
+
+endloop
+
+# the branch changes the column of a key that both sides set, a sort key names it by its name
+statement ok
+ALTER TABLE dev.same RENAME COLUMN j TO k
+
+# the branch drops a column that main takes for its key, and sets a key of its own later
+statement ok
+ALTER TABLE dl.replaced SET PARTITIONED BY (j)
+
+statement ok
+ALTER TABLE dev.replaced DROP COLUMN j
+
+statement ok
+ALTER TABLE dev.replaced SET PARTITIONED BY (i)
+
+# another type moves the rows to other buckets, for which the branch writes the key of the fork again
+statement ok
+ALTER TABLE dev.again ALTER COLUMN j SET DATA TYPE DOUBLE
+
+statement ok
+ALTER TABLE dl.again ALTER COLUMN j SET DEFAULT 5
+
+statement ok
+DROP TABLE dev.gone
+
+statement ok
+DETACH dev
+
+query ITT
+SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	kept_main	[main, prefer_main, prefer_branch]
+2	kept_dev	[main, prefer_main, prefer_branch]
+3	same	[main, both]
+4	replaced	[main, prefer_main, prefer_branch]
+5	again	[main, both]
+6	gone	[main, both]
+6	gone	[main, prefer_main, prefer_branch]
+7	direction	[main, prefer_main, prefer_branch]
+8	null_order	[main, prefer_main, prefer_branch]
+
+# the refusal names one of the parts that both sides changed, the same one on every catalog
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+table 1 cannot take both: main and the branch both changed the partition key
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'both', 4: 'prefer_branch', 5: 'both', 6: 'prefer_branch',
+         7: 'prefer_main', 8: 'prefer_branch'})
+----
+18	32	{}	NULL	{prefer_main=[1]}
+19	33	{}	NULL	{prefer_main=[1]}
+20	34	{tables_inserted_into=[1]}	NULL	{prefer_main=[1]}
+21	35	{tables_altered=[2]}	NULL	{prefer_branch=[2]}
+22	36	{tables_altered=[2]}	NULL	{prefer_branch=[2]}
+23	37	{tables_inserted_into=[2]}	NULL	{prefer_branch=[2]}
+24	38	{}	NULL	{both=[3]}
+25	39	{}	NULL	{both=[3]}
+26	40	{}	NULL	{prefer_branch=[6]}
+27	41	{}	NULL	{prefer_main=[7]}
+28	42	{tables_altered=[8]}	NULL	{prefer_branch=[8]}
+29	43	{tables_altered=[3]}	NULL	{both=[3]}
+30	44	{tables_altered=[4]}	NULL	{prefer_branch=[4]}
+31	45	{tables_altered=[4]}	NULL	{prefer_branch=[4]}
+32	46	{tables_altered=[5]}	NULL	{both=[5]}
+33	47	{tables_dropped=[6]}	NULL	{prefer_branch=[6]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query TTTT
+SELECT table_name, column_name, data_type, column_default FROM duckdb_columns()
+WHERE database_name = 'shown' ORDER BY table_name, column_index
+----
+again	i	INTEGER	NULL
+again	j	DOUBLE	'5'
+direction	i	INTEGER	NULL
+direction	j	INTEGER	NULL
+kept_dev	i	INTEGER	NULL
+kept_dev	j	INTEGER	NULL
+kept_main	i	INTEGER	NULL
+kept_main	j	INTEGER	NULL
+null_order	i	INTEGER	NULL
+null_order	j	INTEGER	NULL
+replaced	i	INTEGER	NULL
+same	i	INTEGER	NULL
+same	k	INTEGER	NULL
+
+foreach name kept_main kept_dev same replaced again direction null_order
+
+statement ok
+INSERT INTO shown.{name} (i) VALUES (4)
+
+endloop
+
+# a file of the key that went is read as any other
+query II
+FROM shown.kept_main WHERE j > 0 ORDER BY i
+----
+1	10
+2	20
+3	30
+
+query II
+FROM shown.kept_dev WHERE i > 0 ORDER BY i
+----
+1	10
+2	20
+3	30
+4	NULL
+
+statement ok
+CREATE TEMP TABLE key_parts AS
+SELECT partition_id AS key_id, partition_key_index AS part, column_id || ' ' || transform AS text
+FROM meta.ducklake_partition_column
+UNION ALL SELECT sort_id, sort_key_index, concat_ws(' ', expression, sort_direction, null_order)
+FROM meta.ducklake_sort_expression
+
+include test/template/branch_table_row_ends.test_template
+
+query ITITII
+SELECT id, kind, part, (SELECT string_agg(k.text, ', ' ORDER BY k.part ASC) FROM key_parts k WHERE k.key_id = r.part),
+    ended_by, end_snapshot
+FROM table_row_ends r WHERE kind LIKE '% key' ORDER BY ALL ASC
+----
+1	partition key	17	1 identity	NULL	NULL
+1	sort key	18	i DESC NULLS_LAST	NULL	NULL
+2	partition key	12	2 identity	NULL	NULL
+2	partition key	19	1 identity	0	35
+2	sort key	13	j DESC NULLS_LAST	NULL	NULL
+2	sort key	20	i DESC NULLS_LAST	0	36
+3	partition key	21	1 identity, 2 bucket(4)	NULL	NULL
+3	sort key	22	j ASC NULLS_LAST, i DESC NULLS_LAST	0	43
+3	sort key	28	k ASC NULLS_LAST, i DESC NULLS_LAST	NULL	NULL
+4	partition key	29	2 identity	0	44
+4	partition key	30	1 identity	NULL	NULL
+5	partition key	9	2 bucket(4)	0	46
+5	partition key	31	2 bucket(4)	NULL	NULL
+6	sort key	23	i ASC NULLS_LAST	0	47
+7	sort key	26	j ASC NULLS_LAST	NULL	NULL
+8	sort key	25	j ASC NULLS_FIRST	NULL	NULL
+8	sort key	27	j ASC NULLS_LAST	0	42
+
+# neither an end nor a column is left of a key that did not land
+query IIII
+SELECT (SELECT count(*) FROM meta.ducklake_sort_visibility ANTI JOIN meta.ducklake_sort_info USING (sort_id)),
+    (SELECT count(*) FROM meta.ducklake_sort_expression ANTI JOIN meta.ducklake_sort_info USING (sort_id)),
+    (SELECT count(*) FROM meta.ducklake_partition_visibility
+     ANTI JOIN meta.ducklake_partition_info USING (partition_id)),
+    (SELECT count(*) FROM meta.ducklake_partition_column ANTI JOIN meta.ducklake_partition_info USING (partition_id))
+----
+0	0	0	0

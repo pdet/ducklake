@@ -1,0 +1,125 @@
+# name: test/sql/branches/branch_rebase_resolve_types.test
+# description: main writes on under its type, so a rebase takes only a type that reads the bounds of its later files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 4
+foreach name typed added finer field
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j DATE, s STRUCT(x UTINYINT))
+
+endloop
+
+statement ok
+SET VARIABLE dev_catalog = CASE WHEN '{DUCKLAKE_CONNECTION}' LIKE 'quack:%' THEN 'meta_dev' ELSE 'meta' END
+
+set variable dev_catalog <variable:dev_catalog>
+
+foreach branch moved landed
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{dev_catalog}', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name typed added
+
+statement ok
+COMMENT ON TABLE {branch}.{name} IS 'branch'
+
+endloop
+
+statement ok
+ALTER TABLE {branch}.finer ALTER COLUMN j TYPE TIMESTAMP
+
+statement ok
+ALTER TABLE {branch}.field ALTER COLUMN s TYPE STRUCT(x DOUBLE)
+
+statement ok
+DETACH {branch}
+
+endloop
+
+statement ok
+ALTER TABLE dl.typed ALTER COLUMN j TYPE TIMESTAMP
+
+statement ok
+ALTER TABLE dl.added ADD COLUMN k TIMESTAMP
+
+statement ok
+ALTER TABLE dl.finer ALTER COLUMN j TYPE TIMESTAMP_S
+
+statement ok
+ALTER TABLE dl.field ALTER COLUMN s TYPE STRUCT(x FLOAT)
+
+statement ok
+INSERT INTO dl.typed (j) VALUES (TIMESTAMP '2020-01-01 00:00:00.123456')
+
+statement ok
+INSERT INTO dl.added (k) VALUES (TIMESTAMP '2020-01-01 00:00:00.123456')
+
+statement ok
+INSERT INTO dl.finer (j) VALUES (TIMESTAMP '2020-01-01 00:00:01')
+
+statement ok
+INSERT INTO dl.field (s) VALUES ({'x': 0.1})
+
+query ITT
+SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'moved') ORDER BY ALL ASC
+----
+1	typed	[main, both]
+2	added	[main, both]
+3	finer	[main, prefer_branch]
+4	field	[main, prefer_branch]
+
+statement error
+CALL ducklake_rebase_branch('dl', 'moved', resolve_tables => MAP {3: 'prefer_branch'})
+----
+table 3 cannot take prefer_branch: main gave column "j" the type TIMESTAMP_S, which a branch cannot change to TIMESTAMP yet
+
+statement error
+CALL ducklake_rebase_branch('dl', 'moved', resolve_tables => MAP {4: 'prefer_branch'})
+----
+table 4 cannot take prefer_branch: main gave column "s.x" the type FLOAT, which a branch cannot change to DOUBLE yet
+
+query IITT
+SELECT source_snapshot, snapshot, changes, resolved FROM ducklake_rebase_branch('dl', 'moved', resolve_tables =>
+    MAP {1: 'both', 2: 'both', 3: 'main', 4: 'main'})
+----
+5	15	{tables_altered=[1]}	{both=[1]}
+6	16	{tables_altered=[2]}	{both=[2]}
+7	17	{}	{main=[3]}
+8	18	{}	{main=[4]}
+
+# a merge gives the files of main the type at once, those bounds that it cannot read go
+query IITT
+SELECT source_snapshot, snapshot, changes, resolved FROM ducklake_merge_branch('dl', 'landed', resolve_tables =>
+    MAP {1: 'both', 2: 'both', 3: 'prefer_branch', 4: 'prefer_branch'})
+----
+6	16	{tables_altered=[1]}	{both=[1]}
+7	17	{tables_altered=[2]}	{both=[2]}
+8	18	{tables_altered=[3]}	{prefer_branch=[3]}
+9	19	{tables_altered=[4]}	{prefer_branch=[4]}
+
+query ITT
+SELECT table_id, min_value, max_value FROM meta.ducklake_file_column_stats WHERE value_count > null_count
+ORDER BY data_file_id ASC, column_id ASC
+----
+1	2020-01-01 00:00:00.123456	2020-01-01 00:00:00.123456
+2	2020-01-01 00:00:00.123456	2020-01-01 00:00:00.123456
+3	NULL	NULL
+4	NULL	NULL

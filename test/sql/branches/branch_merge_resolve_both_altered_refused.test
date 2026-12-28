@@ -14,7 +14,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
 
 # the tables take the ids 1 to 19
-foreach name same gone named field over below noted lost twice parts sorts keyed hash deep high none empty gap calls
+foreach name value typed named field over below noted lost twice parts sorts keyed hash deep high none empty gap calls
 
 statement ok
 CREATE TABLE dl.{name} (a INTEGER, b INTEGER, s STRUCT(x INTEGER, y STRUCT(v INTEGER)))
@@ -37,22 +37,19 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev')
 
-statement ok
-ALTER TABLE dl.same ALTER COLUMN b SET DEFAULT 1
+foreach side,value,type,column dl,1,BIGINT,a dev,2,DOUBLE,b
 
 statement ok
-ALTER TABLE dev.same ALTER COLUMN b SET DATA TYPE BIGINT
-
-foreach side dl dev
+ALTER TABLE {side}.value ALTER COLUMN b SET DEFAULT {value}
 
 statement ok
-ALTER TABLE {side}.gone DROP COLUMN b
+ALTER TABLE {side}.typed ALTER COLUMN b SET DATA TYPE {type}
 
 statement ok
 COMMENT ON COLUMN {side}.twice.s IS 'of {side}'
 
 statement ok
-ALTER TABLE {side}.parts SET PARTITIONED BY (a)
+ALTER TABLE {side}.parts SET PARTITIONED BY ({column})
 
 endloop
 
@@ -120,7 +117,7 @@ ALTER TABLE dl.keyed RENAME COLUMN b TO c
 statement ok
 ALTER TABLE dev.keyed SET SORTED BY (a, a + B)
 
-# of two columns in the key the refusal names the first one by name
+# of two columns in the key the refusal names the one that the branch dropped first
 statement ok
 ALTER TABLE dl.hash SET PARTITIONED BY (bucket(4, b), a)
 
@@ -212,12 +209,12 @@ FROM ducklake_merge_conflicts('dl', 'dev')
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
-Cannot merge branch "dev", table 1 cannot take both: main and the branch both changed column "b"
+Cannot merge branch "dev", table 1 cannot take both: main and the branch both changed the default of column "b"
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'both'})
 ----
-Cannot merge branch "dev", table 2 cannot take both: main and the branch both changed column "b"
+Cannot merge branch "dev", table 2 cannot take both: main and the branch both changed the type of column "b"
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'both'})
@@ -232,22 +229,22 @@ Cannot merge branch "dev", table 4 cannot take both: main and the branch both ga
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'both'})
 ----
-Cannot merge branch "dev", table 5 cannot take both: main dropped column "s.y", to which the branch added a field
+Cannot merge branch "dev", table 5 cannot take both: main dropped column "s.y", which the branch changed
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {6: 'both'})
 ----
-Cannot merge branch "dev", table 6 cannot take both: the branch dropped column "s", to which main added a field
+Cannot merge branch "dev", table 6 cannot take both: the branch dropped column "s", which main changed
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {7: 'both'})
 ----
-Cannot merge branch "dev", table 7 cannot take both: the branch dropped column "b", which main commented on
+Cannot merge branch "dev", table 7 cannot take both: the branch dropped column "b", which main changed
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {8: 'both'})
 ----
-Cannot merge branch "dev", table 8 cannot take both: main dropped column "b", which the branch commented on
+Cannot merge branch "dev", table 8 cannot take both: main dropped column "b", which the branch changed
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {9: 'both'})
@@ -272,17 +269,17 @@ table 12 cannot take both: main changed column "b", which the new sort key of th
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {13: 'both'})
 ----
-table 13 cannot take both: the branch dropped column "a", which the new partition key of main names
+table 13 cannot take both: the branch dropped column "b", which the new partition key of main names
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {14: 'both'})
 ----
-table 14 cannot take both: main changed column "s", which the new sort key of the branch names
+table 14 cannot take both: main changed column "s.y.v", which the new sort key of the branch names
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {15: 'both'})
 ----
-table 15 cannot take both: the branch changed column "s", which the new sort key of main names
+table 15 cannot take both: the branch changed column "s.x", which the new sort key of main names
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {16: 'both'})

@@ -119,8 +119,8 @@ SELECT unit, table_id, table_name, branch_change, answers, tables_in_same_snapsh
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
 ----
 macro	2	replaced	dropped_scalar_macro	[main, prefer_main]	[8]
-table	6	first	altered_table	[main]	[3, 9, 10]
-table	7	second	altered_table	[main]	[5, 11]
+table	6	first	altered_table	[main, prefer_main, prefer_branch]	[3, 9, 10]
+table	7	second	altered_table	[main, prefer_main, prefer_branch]	[5, 11]
 
 query TITTTT
 SELECT unit, table_id, table_name, branch_change, answers, tables_in_same_snapshots

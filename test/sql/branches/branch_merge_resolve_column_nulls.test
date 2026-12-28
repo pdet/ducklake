@@ -1,0 +1,250 @@
+# name: test/sql/branches/branch_merge_resolve_column_nulls.test
+# description: a merge holds a NOT NULL of main against the rows of the branch in the snapshots that show it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables take the ids 1 to 10, the rows of the first five go to files
+foreach name later_file first_file two_columns
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER, k INTEGER) WITH (data_inlining_row_limit = 0)
+
+endloop
+
+# a file does not count the NULLs of this type
+foreach name no_count own_not_null
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j TIMETZ) WITH (data_inlining_row_limit = 0)
+
+endloop
+
+foreach name later_inlined first_inlined dropped behind renamed
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER, k INTEGER)
+
+endloop
+
+foreach name dropped renamed
+
+statement ok
+ALTER TABLE dl.{name} ALTER COLUMN j SET NOT NULL
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# under prefer_branch the NOT NULL of main ends at the first commit of the branch that changed it
+foreach name,value later_file,20 first_file,NULL later_inlined,20 first_inlined,NULL
+
+statement ok
+INSERT INTO dev.{name} VALUES (2, {value}, 0)
+
+endloop
+
+foreach name first_file first_inlined
+
+statement ok
+DELETE FROM dev.{name}
+
+endloop
+
+foreach name later_file first_file later_inlined first_inlined
+
+statement ok
+ALTER TABLE dev.{name} ALTER COLUMN j SET NOT NULL
+
+statement ok
+ALTER TABLE dev.{name} ALTER COLUMN j DROP NOT NULL
+
+statement ok
+INSERT INTO dev.{name} VALUES (3, NULL, 0)
+
+endloop
+
+# one of these has a file in front of the first change, the other one none
+statement ok
+INSERT INTO dev.no_count VALUES (2, '11:00:00+00')
+
+foreach name no_count own_not_null
+
+statement ok
+ALTER TABLE dev.{name} ALTER COLUMN j SET NOT NULL
+
+statement ok
+INSERT INTO dev.{name} VALUES (3, '12:00:00+00')
+
+statement ok
+ALTER TABLE dev.{name} ALTER COLUMN j DROP NOT NULL
+
+endloop
+
+statement ok
+INSERT INTO dev.two_columns VALUES (2, NULL, NULL)
+
+statement ok
+COMMENT ON TABLE dev.two_columns IS 'dev'
+
+# a column that comes back over a drop is NOT NULL as it was at the fork
+statement ok
+ALTER TABLE dev.dropped ALTER COLUMN j DROP NOT NULL
+
+statement ok
+INSERT INTO dev.dropped VALUES (2, NULL, 0)
+
+statement ok
+ALTER TABLE dev.dropped DROP COLUMN j
+
+# the inlined rows have no such column
+statement ok
+ALTER TABLE dev.behind DROP COLUMN j
+
+statement ok
+INSERT INTO dev.behind VALUES (2, 0)
+
+statement ok
+ALTER TABLE dev.renamed RENAME COLUMN j TO j_dev
+
+foreach name later_file first_file two_columns no_count own_not_null later_inlined first_inlined behind
+
+statement ok
+ALTER TABLE dl.{name} ALTER COLUMN j SET NOT NULL
+
+endloop
+
+statement ok
+ALTER TABLE dl.two_columns ALTER COLUMN k SET NOT NULL
+
+statement ok
+COMMENT ON COLUMN dl.dropped.j IS 'dl'
+
+statement ok
+ALTER TABLE dl.renamed ALTER COLUMN j SET DEFAULT 5
+
+statement ok
+DETACH dev
+
+query ITT
+SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	later_file	[main, prefer_branch]
+2	first_file	[main]
+3	two_columns	[main]
+4	no_count	[main]
+5	own_not_null	[main, prefer_branch]
+6	later_inlined	[main, prefer_branch]
+7	first_inlined	[main]
+8	dropped	[main, prefer_branch]
+9	behind	[main]
+10	renamed	[main, both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'prefer_branch'})
+----
+Cannot merge branch "dev", table 2 cannot take prefer_branch: main set column "j" NOT NULL since snapshot 12, and data file 1 of the branch may hold a NULL in it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'prefer_branch'})
+----
+Cannot merge branch "dev", table 3 cannot take prefer_branch: main set column "j" NOT NULL since snapshot 12, and data file 11 of the branch may hold a NULL in it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {7: 'prefer_branch'})
+----
+Cannot merge branch "dev", table 7 cannot take prefer_branch: main set column "j" NOT NULL since snapshot 12, and an inlined row of the branch holds a NULL in it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {8: 'prefer_main'})
+----
+Cannot merge branch "dev", table 8 cannot take prefer_main: main has column "j" NOT NULL, and an inlined row of the branch holds a NULL in it
+
+query IITT
+SELECT source_snapshot, snapshot, changes, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_branch', 2: 'main', 3: 'main', 4: 'main', 5: 'prefer_branch', 6: 'prefer_branch', 7: 'main',
+         8: 'prefer_branch', 9: 'main', 10: 'both'})
+----
+13	25	{tables_inserted_into=[1]}	{prefer_branch=[1]}
+14	26	{}	{main=[2]}
+15	27	{inlined_insert=[6]}	{prefer_branch=[6]}
+16	28	{}	{main=[7]}
+17	29	{}	{main=[2]}
+18	30	{}	{main=[7]}
+19	31	{}	{prefer_branch=[1]}
+20	32	{tables_altered=[1]}	{prefer_branch=[1]}
+21	33	{tables_inserted_into=[1]}	{prefer_branch=[1]}
+22	34	{}	{main=[2]}
+23	35	{}	{main=[2]}
+24	36	{}	{main=[2]}
+25	37	{}	{prefer_branch=[6]}
+26	38	{tables_altered=[6]}	{prefer_branch=[6]}
+27	39	{inlined_insert=[6]}	{prefer_branch=[6]}
+28	40	{}	{main=[7]}
+29	41	{}	{main=[7]}
+30	42	{}	{main=[7]}
+31	43	{}	{main=[4]}
+32	44	{}	{main=[4]}
+33	45	{}	{main=[4]}
+34	46	{}	{main=[4]}
+35	47	{}	{prefer_branch=[5]}
+36	48	{tables_inserted_into=[5]}	{prefer_branch=[5]}
+37	49	{tables_altered=[5]}	{prefer_branch=[5]}
+38	50	{}	{main=[3]}
+39	51	{}	{main=[3]}
+40	52	{tables_altered=[8]}	{prefer_branch=[8]}
+41	53	{inlined_insert=[8]}	{prefer_branch=[8]}
+42	54	{tables_altered=[8]}	{prefer_branch=[8]}
+43	55	{}	{main=[9]}
+44	56	{}	{main=[9]}
+45	57	{tables_altered=[10]}	{both=[10]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query TTIT
+SELECT table_name, column_name, is_nullable, column_default FROM duckdb_columns()
+WHERE database_name = 'shown' AND column_name NOT IN ('i', 'k') ORDER BY table_name, column_index
+----
+behind	j	0	NULL
+first_file	j	0	NULL
+first_inlined	j	0	NULL
+later_file	j	1	NULL
+later_inlined	j	1	NULL
+no_count	j	0	NULL
+own_not_null	j	1	NULL
+renamed	j_dev	0	5
+two_columns	j	0	NULL
+
+query TIT
+SELECT 'later_file', i, j::VARCHAR FROM shown.later_file
+UNION ALL SELECT 'later_inlined', i, j::VARCHAR FROM shown.later_inlined
+UNION ALL SELECT 'own_not_null', i, j::VARCHAR FROM shown.own_not_null
+UNION ALL SELECT 'dropped', i, NULL FROM shown.dropped ORDER BY ALL ASC
+----
+dropped	2	NULL
+later_file	2	20
+later_file	3	NULL
+later_inlined	2	20
+later_inlined	3	NULL
+own_not_null	3	12:00:00+00
+

@@ -1,0 +1,55 @@
+# name: test/sql/migration/v03_branch_altered_columns.test
+# description: a column that a release before 1.0 wrote takes the name a branch gave it and the default main gave it
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+unzip data/old_ducklake/v03.db.gz {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl
+    (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+     METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1')
+
+# that release stored no default as a missing value, later ones store the text NULL and a dialect
+query TITT
+SELECT column_name, default_value IS NULL, default_value_type, default_value_dialect FROM meta.ducklake_column
+----
+i	1	literal	NULL
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev
+    (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta',
+     DUCKLAKE_VERSION '2.0-dev1', BRANCH 'dev')
+
+statement ok
+ALTER TABLE dev.test RENAME COLUMN i TO j
+
+statement ok
+DETACH dev
+
+statement ok
+ALTER TABLE dl.test ALTER COLUMN i SET DEFAULT 5
+
+query TT
+SELECT table_name, answers FROM ducklake_merge_conflicts('dl', 'dev')
+----
+test	[main, both]
+
+query IT
+SELECT snapshot, changes FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+4	{tables_altered=[1]}
+
+query TTTT
+SELECT column_name, default_value, default_value_type, default_value_dialect FROM meta.ducklake_column
+WHERE branch_id = 0 ORDER BY begin_snapshot ASC
+----
+i	NULL	literal	NULL
+i	5	literal	duckdb
+j	5	literal	duckdb

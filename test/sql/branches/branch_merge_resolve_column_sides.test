@@ -1,0 +1,297 @@
+# name: test/sql/branches/branch_merge_resolve_column_sides.test
+# description: a merge gives a comment, a name, a default or a type that both sides changed to one side, each for itself
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 7, main has the wider type in the fourth and the narrower one in the fifth
+foreach name kept_main kept_dev halves wide narrow same strict
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER DEFAULT 1, s STRUCT(x INTEGER))
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 10, {'x': 100})
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# each side changes the same five parts of two tables, and adds something of its own
+foreach side,value,word dev,2,by_dev dl,3,by_main
+
+foreach name kept_main kept_dev
+
+statement ok
+ALTER TABLE {side}.{name} RENAME COLUMN i TO i_{word}
+
+statement ok
+ALTER TABLE {side}.{name} ALTER COLUMN j SET DEFAULT {value}
+
+statement ok
+ALTER TABLE {side}.{name} RENAME COLUMN s.x TO x_{word}
+
+statement ok
+COMMENT ON TABLE {side}.{name} IS '{word}'
+
+statement ok
+COMMENT ON COLUMN {side}.{name}.s IS '{word}'
+
+statement ok
+ALTER TABLE {side}.{name} ADD COLUMN {word} INTEGER DEFAULT {value}
+
+statement ok
+INSERT INTO {side}.{name} VALUES ({value}, {value}0, {'x_{word}': {value}00}, {value})
+
+endloop
+
+# the same change on both sides is no contradiction
+statement ok
+ALTER TABLE {side}.same DROP COLUMN i
+
+statement ok
+ALTER TABLE {side}.same ALTER COLUMN j SET DEFAULT 5
+
+statement ok
+COMMENT ON TABLE {side}.same IS 'both'
+
+endloop
+
+# one side gives a column a name, the other a default
+statement ok
+ALTER TABLE dev.halves RENAME COLUMN j TO k
+
+statement ok
+ALTER TABLE dl.halves ALTER COLUMN j SET DEFAULT 6
+
+statement ok
+ALTER TABLE dev.wide ALTER COLUMN j SET DATA TYPE BIGINT
+
+statement ok
+ALTER TABLE dl.wide ALTER COLUMN j SET DATA TYPE DOUBLE
+
+statement ok
+ALTER TABLE dev.narrow ALTER COLUMN j SET DATA TYPE DOUBLE
+
+statement ok
+ALTER TABLE dl.narrow ALTER COLUMN j SET DATA TYPE BIGINT
+
+# the branch takes a NOT NULL back that main keeps
+statement ok
+ALTER TABLE dev.strict ALTER COLUMN j SET NOT NULL
+
+statement ok
+ALTER TABLE dev.strict ALTER COLUMN j DROP NOT NULL
+
+statement ok
+ALTER TABLE dl.strict ALTER COLUMN j SET NOT NULL
+
+statement ok
+DETACH dev
+
+query ITTTT
+SELECT DISTINCT table_id, table_name, branch_change, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY ALL ASC
+----
+1	kept_main	altered_table	altered_table	[main, prefer_main, prefer_branch]
+1	kept_main	inserted_into_table	altered_table	[main, prefer_main, prefer_branch]
+2	kept_dev	altered_table	altered_table	[main, prefer_main, prefer_branch]
+2	kept_dev	inserted_into_table	altered_table	[main, prefer_main, prefer_branch]
+3	halves	altered_table	altered_table	[main, both]
+4	wide	altered_table	altered_table	[main, prefer_main]
+5	narrow	altered_table	altered_table	[main, prefer_branch]
+6	same	altered_table	altered_table	[main, both]
+7	strict	altered_table	altered_table	[main, prefer_main, prefer_branch]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "dev", table 1 cannot take both: main and the branch both changed the name of column "i"
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {7: 'both'})
+----
+table 7 cannot take both: main and the branch both changed the NOT NULL constraint of column "j"
+
+# only the wider type holds what the other one can
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {4: 'prefer_branch'})
+----
+table 4 cannot take prefer_branch: the branch gave column "j" the type BIGINT, which cannot hold the DOUBLE that main gave it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'prefer_main'})
+----
+table 5 cannot take prefer_main: main gave column "j" the type BIGINT, which cannot hold the DOUBLE that the branch gave it
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'both', 4: 'prefer_main', 5: 'prefer_branch', 6: 'both',
+         7: 'prefer_branch'})
+----
+15	37	{}	NULL	{prefer_main=[1]}
+16	38	{}	NULL	{prefer_main=[1]}
+17	39	{}	NULL	{prefer_main=[1]}
+18	40	{}	NULL	{prefer_main=[1]}
+19	41	{}	NULL	{prefer_main=[1]}
+20	42	{tables_altered=[1]}	NULL	{prefer_main=[1]}
+21	43	{tables_inserted_into=[1]}	NULL	{prefer_main=[1]}
+22	44	{tables_altered=[2]}	NULL	{prefer_branch=[2]}
+23	45	{tables_altered=[2]}	NULL	{prefer_branch=[2]}
+24	46	{tables_altered=[2]}	NULL	{prefer_branch=[2]}
+25	47	{tables_altered=[2]}	NULL	{prefer_branch=[2]}
+26	48	{tables_altered=[2]}	NULL	{prefer_branch=[2]}
+27	49	{tables_altered=[2]}	NULL	{prefer_branch=[2]}
+28	50	{tables_inserted_into=[2]}	NULL	{prefer_branch=[2]}
+29	51	{}	NULL	{both=[6]}
+30	52	{}	NULL	{both=[6]}
+31	53	{}	NULL	{both=[6]}
+32	54	{tables_altered=[3]}	NULL	{both=[3]}
+33	55	{}	NULL	{prefer_main=[4]}
+34	56	{tables_altered=[5]}	NULL	{prefer_branch=[5]}
+35	57	{}	NULL	{prefer_branch=[7]}
+36	58	{tables_altered=[7]}	NULL	{prefer_branch=[7]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query TTTTTT
+SELECT table_name, column_name, data_type, column_default, is_nullable, comment FROM duckdb_columns()
+WHERE database_name = 'shown' ORDER BY table_name, column_index
+----
+halves	i	INTEGER	NULL	1	NULL
+halves	k	INTEGER	6	1	NULL
+halves	s	STRUCT(x INTEGER)	NULL	1	NULL
+kept_dev	i_by_dev	INTEGER	NULL	1	NULL
+kept_dev	j	INTEGER	2	1	NULL
+kept_dev	s	STRUCT(x_by_dev INTEGER)	NULL	1	by_dev
+kept_dev	by_dev	INTEGER	2	1	NULL
+kept_dev	by_main	INTEGER	3	1	NULL
+kept_main	i_by_main	INTEGER	NULL	1	NULL
+kept_main	j	INTEGER	3	1	NULL
+kept_main	s	STRUCT(x_by_main INTEGER)	NULL	1	by_main
+kept_main	by_dev	INTEGER	2	1	NULL
+kept_main	by_main	INTEGER	3	1	NULL
+narrow	i	INTEGER	NULL	1	NULL
+narrow	j	DOUBLE	'1'	1	NULL
+narrow	s	STRUCT(x INTEGER)	NULL	1	NULL
+same	j	INTEGER	5	1	NULL
+same	s	STRUCT(x INTEGER)	NULL	1	NULL
+strict	i	INTEGER	NULL	1	NULL
+strict	j	INTEGER	1	1	NULL
+strict	s	STRUCT(x INTEGER)	NULL	1	NULL
+wide	i	INTEGER	NULL	1	NULL
+wide	j	DOUBLE	'1'	1	NULL
+wide	s	STRUCT(x INTEGER)	NULL	1	NULL
+
+query TT
+SELECT table_name, comment FROM duckdb_tables() WHERE database_name = 'shown' ORDER BY table_name
+----
+halves	NULL
+kept_dev	by_dev
+kept_main	by_main
+narrow	NULL
+same	both
+strict	NULL
+wide	NULL
+
+# the rows of both sides are there under the names that stay
+query IITII
+FROM shown.kept_main ORDER BY ALL ASC
+----
+1	10	{'x_by_main': 100}	2	3
+2	20	{'x_by_main': 200}	2	3
+3	30	{'x_by_main': 300}	2	3
+
+query IITII
+FROM shown.kept_dev ORDER BY ALL ASC
+----
+1	10	{'x_by_dev': 100}	2	3
+2	20	{'x_by_dev': 200}	2	3
+3	30	{'x_by_dev': 300}	2	3
+
+query III
+SELECT * FROM shown.halves ORDER BY ALL ASC
+----
+1	10	{'x': 100}
+
+# each replayed snapshot shows what main has beside what the branch had changed by then
+query TT
+SELECT column_name, column_type FROM (DESCRIBE FROM shown.kept_dev AT (VERSION => 43))
+----
+i_by_main	INTEGER
+j	INTEGER
+s	STRUCT(x_by_main INTEGER)
+by_main	INTEGER
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE FROM shown.kept_dev AT (VERSION => 45))
+----
+i_by_dev	INTEGER
+j	INTEGER
+s	STRUCT(x_by_main INTEGER)
+by_main	INTEGER
+
+statement ok
+INSERT INTO shown.halves (i) VALUES (2)
+
+query II
+SELECT i, k FROM shown.halves ORDER BY ALL ASC
+----
+1	10
+2	6
+
+include test/template/branch_table_row_ends.test_template
+
+query TTIII
+SELECT kind, name, branch_id, ended_by, count(*) FROM table_row_ends GROUP BY ALL ORDER BY ALL ASC
+----
+column	by_dev	0	NULL	2
+column	by_main	0	NULL	2
+column	i	0	0	3
+column	i	0	NULL	4
+column	i_by_dev	0	NULL	1
+column	i_by_main	0	0	1
+column	i_by_main	0	NULL	1
+column	j	0	0	11
+column	j	0	NULL	6
+column	k	0	NULL	1
+column	s	0	NULL	7
+column	x	0	0	2
+column	x	0	NULL	5
+column	x_by_dev	0	NULL	1
+column	x_by_main	0	0	1
+column	x_by_main	0	NULL	1
+comment	both	0	NULL	1
+comment	by_dev	0	NULL	1
+comment	by_main	0	0	1
+comment	by_main	0	NULL	1
+comment on column	by_dev	0	NULL	1
+comment on column	by_main	0	0	1
+comment on column	by_main	0	NULL	1
+table	halves	0	NULL	1
+table	kept_dev	0	NULL	1
+table	kept_main	0	NULL	1
+table	narrow	0	NULL	1
+table	same	0	NULL	1
+table	strict	0	NULL	1
+table	wide	0	NULL	1

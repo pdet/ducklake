@@ -139,10 +139,10 @@ endloop
 query ITTT
 SELECT table_id, table_name, answers, tables_in_same_snapshots FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-1	first	[main]	[11, 15]
-2	second	[main]	[6, 12]
-3	third	[main]	[13, 17]
-4	fourth	[main]	[8, 14]
+1	first	[main, prefer_main, prefer_branch]	[11, 15]
+2	second	[main, prefer_main, prefer_branch]	[6, 12]
+3	third	[main, prefer_main, prefer_branch]	[13, 17]
+4	fourth	[main, prefer_main, prefer_branch]	[8, 14]
 10	calling	[main]	[9, 19]
 
 query IITTT

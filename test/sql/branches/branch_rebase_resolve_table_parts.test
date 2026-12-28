@@ -1,0 +1,243 @@
+# name: test/sql/branches/branch_rebase_resolve_table_parts.test
+# description: a rebase gives the columns, comments and keys that both sides changed to one side, main keeps its own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 6
+foreach name kept_main kept_dev back_main gone_dev halves wider
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER, s STRUCT(x INTEGER))
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 10, {'x': 100})
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE dev_catalog = CASE WHEN '{DUCKLAKE_CONNECTION}' LIKE 'quack:%' THEN 'meta_dev' ELSE 'meta' END
+
+set variable dev_catalog <variable:dev_catalog>
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{dev_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach side,row dev,2 dl,3
+
+foreach name kept_main kept_dev
+
+statement ok
+ALTER TABLE {side}.{name} RENAME COLUMN i TO i_{side}
+
+statement ok
+ALTER TABLE {side}.{name} RENAME COLUMN s.x TO x_{side}
+
+statement ok
+ALTER TABLE {side}.{name} ADD COLUMN side VARCHAR DEFAULT '{side}'
+
+statement ok
+COMMENT ON TABLE {side}.{name} IS '{side}'
+
+statement ok
+ALTER TABLE {side}.{name} SET SORTED BY (i_{side} ASC)
+
+statement ok
+INSERT INTO {side}.{name} VALUES ({row}, {row}0, {'x_{side}': {row}00}, '{side}')
+
+endloop
+
+endloop
+
+foreach name back_main gone_dev
+
+statement ok
+ALTER TABLE dev.{name} DROP COLUMN j
+
+statement ok
+INSERT INTO dev.{name} VALUES (2, {'x': 200})
+
+statement ok
+COMMENT ON COLUMN dl.{name}.j IS 'main'
+
+endloop
+
+statement ok
+ALTER TABLE dev.halves RENAME COLUMN j TO k
+
+statement ok
+ALTER TABLE dl.halves ALTER COLUMN j SET DEFAULT 6
+
+statement ok
+ALTER TABLE dev.wider ALTER COLUMN j TYPE DOUBLE
+
+statement ok
+ALTER TABLE dl.wider ALTER COLUMN j TYPE FLOAT
+
+statement ok
+DETACH dev
+
+# main writes on with its type, whose bounds the wider one cannot read
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {6: 'prefer_branch'})
+----
+table 6 cannot take prefer_branch: main gave column "j" the type FLOAT, which a branch cannot change to DOUBLE yet
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_rebase_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'prefer_main', 4: 'prefer_branch', 5: 'both', 6: 'main'})
+----
+13	30	{}	NULL	{prefer_main=[1]}
+14	31	{}	NULL	{prefer_main=[1]}
+15	32	{}	NULL	{prefer_main=[1]}
+16	33	{}	NULL	{prefer_main=[1]}
+17	34	{}	NULL	{prefer_main=[1]}
+18	35	{tables_inserted_into=[1]}	NULL	{prefer_main=[1]}
+19	36	{tables_altered=[2]}	NULL	{prefer_branch=[2]}
+20	37	{tables_altered=[2]}	NULL	{prefer_branch=[2]}
+21	38	{tables_altered=[2]}	NULL	{prefer_branch=[2]}
+22	39	{tables_altered=[2]}	NULL	{prefer_branch=[2]}
+23	40	{tables_altered=[2]}	NULL	{prefer_branch=[2]}
+24	41	{tables_inserted_into=[2]}	NULL	{prefer_branch=[2]}
+25	42	{}	NULL	{prefer_main=[3]}
+26	43	{tables_inserted_into=[3]}	NULL	{prefer_main=[3]}
+27	44	{tables_altered=[4]}	NULL	{prefer_branch=[4]}
+28	45	{tables_inserted_into=[4]}	NULL	{prefer_branch=[4]}
+29	46	{tables_altered=[5]}	NULL	{both=[5]}
+30	47	{}	NULL	{main=[6]}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS moved (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{dev_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# main holds its tables as before, the branch those of the answers
+query TTT
+SELECT table_name, string_agg(DISTINCT column_name || ' ' || data_type, ', ' ORDER BY column_name || ' ' || data_type)
+    FILTER (database_name = 'dl'), string_agg(DISTINCT column_name || ' ' || data_type, ', '
+    ORDER BY column_name || ' ' || data_type) FILTER (database_name = 'moved')
+FROM duckdb_columns() WHERE database_name IN ('dl', 'moved') GROUP BY table_name ORDER BY table_name
+----
+back_main	i INTEGER, j INTEGER, s STRUCT(x INTEGER)	i INTEGER, j INTEGER, s STRUCT(x INTEGER)
+gone_dev	i INTEGER, j INTEGER, s STRUCT(x INTEGER)	i INTEGER, s STRUCT(x INTEGER)
+halves	i INTEGER, j INTEGER, s STRUCT(x INTEGER)	i INTEGER, k INTEGER, s STRUCT(x INTEGER)
+kept_dev	i_dl INTEGER, j INTEGER, s STRUCT(x_dl INTEGER), side VARCHAR	i_dev INTEGER, j INTEGER, s STRUCT(x_dev INTEGER), side VARCHAR
+kept_main	i_dl INTEGER, j INTEGER, s STRUCT(x_dl INTEGER), side VARCHAR	i_dl INTEGER, j INTEGER, s STRUCT(x_dl INTEGER), side VARCHAR
+wider	i INTEGER, j FLOAT, s STRUCT(x INTEGER)	i INTEGER, j FLOAT, s STRUCT(x INTEGER)
+
+query TTT
+SELECT database_name, table_name, comment FROM duckdb_tables()
+WHERE database_name IN ('dl', 'moved') AND comment IS NOT NULL ORDER BY ALL ASC
+----
+dl	kept_dev	dl
+dl	kept_main	dl
+moved	kept_dev	dev
+moved	kept_main	dl
+
+query IITT
+FROM moved.kept_main ORDER BY ALL ASC
+----
+1	10	{'x_dl': 100}	dl
+2	20	{'x_dl': 200}	dl
+3	30	{'x_dl': 300}	dl
+
+query IITT
+FROM moved.kept_dev ORDER BY ALL ASC
+----
+1	10	{'x_dev': 100}	dev
+2	20	{'x_dev': 200}	dev
+3	30	{'x_dev': 300}	dev
+
+query IIT
+FROM moved.back_main ORDER BY ALL ASC
+----
+1	10	{'x': 100}
+2	NULL	{'x': 200}
+
+query IT
+FROM moved.gone_dev ORDER BY ALL ASC
+----
+1	{'x': 100}
+2	{'x': 200}
+
+include test/template/branch_table_row_ends.test_template
+
+# the branch ends the rows of main that it replaces or drops
+query TITIII
+SELECT kind, id, name, branch_id, begin_snapshot, end_snapshot FROM table_row_ends WHERE ended_by <> 0 ORDER BY ALL ASC
+----
+column	2	i_dl	0	20	36
+column	2	side	0	22	38
+column	2	x_dl	0	21	37
+column	4	j	0	7	44
+column	5	j	0	28	46
+comment	2	dl	0	23	39
+comment on column	4	main	0	27	44
+sort key	2	NULL	0	24	36
+
+# the branch goes on from there, and lands without a further answer
+statement ok
+ALTER TABLE moved.kept_dev ADD COLUMN later INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO moved.halves (i) VALUES (2)
+
+statement ok
+DETACH moved
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+30	31	{}	NULL
+31	32	{}	NULL
+32	33	{}	NULL
+33	34	{}	NULL
+34	35	{}	NULL
+35	36	{tables_inserted_into=[1]}	NULL
+36	37	{tables_altered=[2]}	NULL
+37	38	{tables_altered=[2]}	NULL
+38	39	{tables_altered=[2]}	NULL
+39	40	{tables_altered=[2]}	NULL
+40	41	{tables_altered=[2]}	NULL
+41	42	{tables_inserted_into=[2]}	NULL
+42	43	{}	NULL
+43	44	{tables_inserted_into=[3]}	NULL
+44	45	{tables_altered=[4]}	NULL
+45	46	{tables_inserted_into=[4]}	NULL
+46	47	{tables_altered=[5]}	NULL
+47	48	{}	NULL
+48	49	{tables_altered=[2]}	NULL
+49	50	{tables_inserted_into=[5]}	NULL
+
+query IITTI
+FROM dl.kept_dev ORDER BY ALL ASC
+----
+1	10	{'x_dev': 100}	dev	7
+2	20	{'x_dev': 200}	dev	7
+3	30	{'x_dev': 300}	dev	7
+
+query III
+SELECT i, k, s.x FROM dl.halves ORDER BY ALL ASC
+----
+1	10	100
+2	6	NULL
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+DETACH dl

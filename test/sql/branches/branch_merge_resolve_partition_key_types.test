@@ -1,0 +1,134 @@
+# name: test/sql/branches/branch_merge_resolve_partition_key_types.test
+# description: a partition key lands beside another type of its column where the partitions of the rows stay
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 6
+foreach name old_year bucket plain reset main_year dev_year
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER, d DATE)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 10, DATE '2020-01-01')
+
+endloop
+
+statement ok
+ALTER TABLE dl.old_year SET PARTITIONED BY (year(d))
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# a type that one side gives under the key of both is not held against it
+statement ok
+COMMENT ON TABLE dl.old_year IS 'main'
+
+foreach name old_year main_year
+
+statement ok
+ALTER TABLE dev.{name} ALTER COLUMN d TYPE TIMESTAMP
+
+endloop
+
+# these keys take the same values from both types
+statement ok
+ALTER TABLE dev.bucket SET PARTITIONED BY (bucket(4, j))
+
+statement ok
+ALTER TABLE dev.plain SET PARTITIONED BY (j)
+
+foreach name bucket plain
+
+statement ok
+ALTER TABLE dl.{name} ALTER COLUMN j TYPE BIGINT
+
+endloop
+
+# main has no key in the end, so the one of the branch is the only new one
+statement ok
+ALTER TABLE dl.reset SET PARTITIONED BY (j)
+
+statement ok
+ALTER TABLE dl.reset RESET PARTITIONED BY
+
+statement ok
+ALTER TABLE dev.reset SET PARTITIONED BY (i)
+
+# a new key has not seen the type that the other side gave
+statement ok
+ALTER TABLE dl.main_year SET PARTITIONED BY (year(d))
+
+statement ok
+ALTER TABLE dev.dev_year SET PARTITIONED BY (year(d))
+
+statement ok
+ALTER TABLE dl.dev_year ALTER COLUMN d TYPE TIMESTAMP
+
+statement ok
+DETACH dev
+
+query ITT
+SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	old_year	[main, both]
+2	bucket	[main, both]
+3	plain	[main, both]
+4	reset	[main, both]
+5	main_year	[main, prefer_branch]
+6	dev_year	[main, prefer_main]
+
+query TT
+SELECT changes, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both', 5: 'prefer_branch', 6: 'prefer_main'})
+----
+{tables_altered=[1]}	{both=[1]}
+{tables_altered=[5]}	{prefer_branch=[5]}
+{tables_altered=[2]}	{both=[2]}
+{tables_altered=[3]}	{both=[3]}
+{tables_altered=[4]}	{both=[4]}
+{}	{prefer_main=[6]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name old_year bucket plain reset main_year dev_year
+
+statement ok
+INSERT INTO shown.{name} VALUES (4, 40, DATE '2021-01-01')
+
+endloop
+
+include test/template/branch_table_row_ends.test_template
+
+query ITTII
+SELECT id, part, (SELECT string_agg(column_id || ' ' || transform, ', ' ORDER BY partition_key_index ASC)
+    FROM meta.ducklake_partition_column WHERE partition_id = r.part), ended_by, end_snapshot
+FROM table_row_ends r WHERE kind = 'partition key' ORDER BY ALL ASC
+----
+1	7	3 year	NULL	NULL
+2	8	2 bucket(4)	NULL	NULL
+3	9	2 identity	NULL	NULL
+4	10	2 identity	0	19
+4	11	NULL	0	26
+4	12	1 identity	NULL	NULL
+5	13	3 year	0	23

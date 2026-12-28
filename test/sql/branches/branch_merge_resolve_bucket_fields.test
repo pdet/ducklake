@@ -1,0 +1,282 @@
+# name: test/sql/branches/branch_merge_resolve_bucket_fields.test
+# description: a merge keeps a bucket key over a nested column together with the fields that it hashes
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 13
+foreach name renamed_main renamed_dev added_main added_dev dropped_main dropped_dev typed dev_key fork_key alike later
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, s STRUCT(x INTEGER, y INTEGER))
+
+endloop
+
+statement ok
+CREATE TABLE dl.elements (i INTEGER, l INTEGER[])
+
+statement ok
+CREATE TABLE dl.map_values (i INTEGER, m MAP(INTEGER, STRUCT(x INTEGER)))
+
+statement ok
+ALTER TABLE dl.fork_key SET PARTITIONED BY (bucket(16, s))
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# a bucket is taken from the text of the value, which holds the names of all fields
+foreach name renamed_main renamed_dev added_main added_dev dropped_main dropped_dev typed
+
+statement ok
+ALTER TABLE dl.{name} SET PARTITIONED BY (bucket(16, s))
+
+endloop
+
+statement ok
+ALTER TABLE dl.elements SET PARTITIONED BY (bucket(16, l), l)
+
+statement ok
+ALTER TABLE dl.map_values SET PARTITIONED BY (bucket(16, m))
+
+foreach name dev_key alike later
+
+statement ok
+ALTER TABLE dev.{name} SET PARTITIONED BY (bucket(16, s))
+
+endloop
+
+foreach name fork_key alike
+
+statement ok
+ALTER TABLE dl.{name} RENAME COLUMN s.x TO v
+
+endloop
+
+foreach name alike later
+
+statement ok
+ALTER TABLE dl.{name} SET PARTITIONED BY (bucket(16, s))
+
+endloop
+
+foreach name renamed_main renamed_dev alike
+
+statement ok
+ALTER TABLE dev.{name} RENAME COLUMN s.x TO v
+
+endloop
+
+foreach name added_main added_dev
+
+statement ok
+ALTER TABLE dev.{name} ADD COLUMN s.z INTEGER
+
+endloop
+
+foreach name dropped_main dropped_dev
+
+statement ok
+ALTER TABLE dev.{name} DROP COLUMN s.y
+
+endloop
+
+statement ok
+ALTER TABLE dev.typed ALTER COLUMN s TYPE STRUCT(x DOUBLE, y INTEGER)
+
+statement ok
+ALTER TABLE dev.fork_key RENAME COLUMN s.y TO z
+
+statement ok
+ALTER TABLE dev.elements ALTER COLUMN l TYPE DOUBLE[]
+
+# a name with other letter case gives another bucket
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.map_values RENAME COLUMN m.value.x TO v
+
+statement ok
+ALTER TABLE dev.map_values RENAME COLUMN m.value.v TO X
+
+statement ok
+COMMIT
+
+# the name of the column itself is no part of the bucket
+statement ok
+ALTER TABLE dev.later RENAME COLUMN s TO t
+
+statement ok
+ALTER TABLE dev.later ADD COLUMN t.z INTEGER
+
+foreach name renamed_main renamed_dev added_main added_dev dropped_main dropped_dev typed dev_key fork_key alike later
+
+statement ok
+INSERT INTO dl.{name} SELECT n, (n, n) FROM range(1, 5) r(n)
+
+endloop
+
+statement ok
+INSERT INTO dl.elements SELECT n, [n] FROM range(1, 5) r(n)
+
+statement ok
+INSERT INTO dl.map_values SELECT n, MAP {n: {'x': n}} FROM range(1, 5) r(n)
+
+statement ok
+ALTER TABLE dl.dev_key ADD COLUMN s.z INTEGER
+
+statement ok
+DETACH dev
+
+query ITT
+SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	renamed_main	[main, prefer_main, prefer_branch]
+2	renamed_dev	[main, prefer_main, prefer_branch]
+3	added_main	[main, prefer_main, prefer_branch]
+4	added_dev	[main, prefer_main, prefer_branch]
+5	dropped_main	[main, prefer_main, prefer_branch]
+6	dropped_dev	[main, prefer_main, prefer_branch]
+7	typed	[main, prefer_branch]
+8	dev_key	[main, prefer_main]
+9	fork_key	[main, prefer_main]
+10	alike	[main, both]
+11	later	[main, both]
+12	elements	[main, prefer_branch]
+13	map_values	[main, prefer_main, prefer_branch]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'both'})
+----
+table 5 cannot take both: the branch changed column "s", which the new partition key of main names
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {7: 'prefer_main'})
+----
+table 7 cannot take prefer_main: the branch changed column "s", which the new partition key of main names
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {8: 'prefer_branch'})
+----
+table 8 cannot take prefer_branch: main changed column "s", which the new partition key of the branch names
+
+query IITT
+SELECT source_snapshot, snapshot, changes, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'prefer_main', 4: 'prefer_branch', 5: 'prefer_main',
+         6: 'prefer_branch', 7: 'prefer_branch', 8: 'prefer_main', 9: 'prefer_main', 10: 'both',
+         11: 'both', 12: 'prefer_branch', 13: 'prefer_main'})
+----
+15	43	{}	{prefer_main=[8]}
+16	44	{}	{both=[10]}
+17	45	{}	{both=[11]}
+18	46	{}	{prefer_main=[1]}
+19	47	{tables_altered=[2]}	{prefer_branch=[2]}
+20	48	{}	{both=[10]}
+21	49	{}	{prefer_main=[3]}
+22	50	{tables_altered=[4]}	{prefer_branch=[4]}
+23	51	{}	{prefer_main=[5]}
+24	52	{tables_altered=[6]}	{prefer_branch=[6]}
+25	53	{tables_altered=[7]}	{prefer_branch=[7]}
+26	54	{}	{prefer_main=[9]}
+27	55	{tables_altered=[12]}	{prefer_branch=[12]}
+28	56	{}	{prefer_main=[13]}
+29	57	{tables_altered=[11]}	{both=[11]}
+30	58	{tables_altered=[11]}	{both=[11]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query TTT
+SELECT table_name, column_name, data_type FROM duckdb_columns()
+WHERE database_name = 'shown' AND column_name <> 'i' ORDER BY table_name
+----
+added_dev	s	STRUCT(x INTEGER, y INTEGER, z INTEGER)
+added_main	s	STRUCT(x INTEGER, y INTEGER)
+alike	s	STRUCT(v INTEGER, y INTEGER)
+dev_key	s	STRUCT(x INTEGER, y INTEGER, z INTEGER)
+dropped_dev	s	STRUCT(x INTEGER)
+dropped_main	s	STRUCT(x INTEGER, y INTEGER)
+elements	l	DOUBLE[]
+fork_key	s	STRUCT(v INTEGER, y INTEGER)
+later	t	STRUCT(x INTEGER, y INTEGER, z INTEGER)
+map_values	m	MAP(INTEGER, STRUCT(x INTEGER))
+renamed_dev	s	STRUCT(v INTEGER, y INTEGER)
+renamed_main	s	STRUCT(x INTEGER, y INTEGER)
+typed	s	STRUCT(x DOUBLE, y INTEGER)
+
+# rows of the key that is there now stand beside those from ahead of the merge
+foreach name renamed_main renamed_dev added_main added_dev dropped_main dropped_dev typed dev_key fork_key alike later
+
+statement ok
+INSERT INTO shown.{name} SELECT * REPLACE (5 AS i) FROM shown.{name} WHERE i = 1
+
+endloop
+
+foreach name elements map_values
+
+statement ok
+INSERT INTO shown.{name} SELECT * REPLACE (5 AS i) FROM shown.{name} WHERE i = 1
+
+endloop
+
+# a file is passed over where its bucket is another one than that of the constant
+foreach n,found 1,2 2,1 3,1 4,1
+
+query I
+SELECT list_unique([(SELECT count(*) FROM shown.renamed_main WHERE s = {'x': {n}, 'y': {n}}),
+    (SELECT count(*) FROM shown.renamed_dev WHERE s = {'v': {n}, 'y': {n}}),
+    (SELECT count(*) FROM shown.added_main WHERE s = {'x': {n}, 'y': {n}}),
+    (SELECT count(*) FROM shown.added_dev WHERE s = {'x': {n}, 'y': {n}, 'z': NULL::INTEGER}),
+    (SELECT count(*) FROM shown.dropped_main WHERE s = {'x': {n}, 'y': {n}}),
+    (SELECT count(*) FROM shown.dropped_dev WHERE s = {'x': {n}}),
+    (SELECT count(*) FROM shown.typed WHERE s = {'x': {n}::DOUBLE, 'y': {n}}),
+    (SELECT count(*) FROM shown.dev_key WHERE s = {'x': {n}, 'y': {n}, 'z': NULL::INTEGER}),
+    (SELECT count(*) FROM shown.fork_key WHERE s = {'v': {n}, 'y': {n}}),
+    (SELECT count(*) FROM shown.elements WHERE l = [{n}::DOUBLE]),
+    (SELECT count(*) FROM shown.map_values WHERE m = MAP {{n}: {'x': {n}}}),
+    (SELECT count(*) FROM shown.alike WHERE s = {'v': {n}, 'y': {n}}),
+    (SELECT count(*) FROM shown.later WHERE t = {'x': {n}, 'y': {n}, 'z': NULL::INTEGER}), {found}])
+----
+1
+
+endloop
+
+include test/template/branch_table_row_ends.test_template
+
+query ITTII
+SELECT id, part, (SELECT string_agg(column_id || ' ' || transform, ', ' ORDER BY partition_key_index ASC)
+    FROM meta.ducklake_partition_column WHERE partition_id = r.part), ended_by, end_snapshot
+FROM table_row_ends r WHERE kind = 'partition key' ORDER BY ALL ASC
+----
+1	15	2 bucket(16)	NULL	NULL
+2	16	2 bucket(16)	0	47
+3	17	2 bucket(16)	NULL	NULL
+4	18	2 bucket(16)	0	50
+5	19	2 bucket(16)	NULL	NULL
+6	20	2 bucket(16)	0	52
+7	21	2 bucket(16)	0	53
+9	14	2 bucket(16)	0	25
+9	27	2 bucket(16)	NULL	NULL
+10	28	2 bucket(16)	NULL	NULL
+11	29	2 bucket(16)	0	58
+11	32	2 bucket(16)	NULL	NULL
+12	22	2 bucket(16), 2 identity	0	55
+13	23	2 bucket(16)	NULL	NULL

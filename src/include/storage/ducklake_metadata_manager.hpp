@@ -1178,8 +1178,9 @@ public:
 	                                               const DuckLakeBranchSegment &rows);
 	//! Whether an inlined data table of a branch holds rows, rows that are not its own, and a schema the branch wrote
 	static string MergedInlinedTableProbe(const DuckLakeBranchMerge &merge, const DuckLakeMergedInlinedTable &table);
-	//! The statement that tells whether a row of an inlined data table holds a NULL in a column
-	static string InlinedNullProbe(const Identifier &table_name, const Identifier &column_name);
+	//! The statement that reads the first snapshot of an inlined data table with a NULL in a column, or without one the
+	//! first with a row
+	static string InlinedNullProbe(const Identifier &table_name, optional_ptr<const Identifier> column_name);
 	//! The statement that reads aggregates over the rows a branch holds in an inlined data table it registered, without
 	//! the rows that do not move
 	static string MergedInlinedAggregatesQuery(const Identifier &table_name, const string &select_list, idx_t branch_id,
@@ -1255,22 +1256,25 @@ public:
 	                              idx_t snapshot_id);
 	//! The statement that reads the tables in which the branch set a column that allowed NULL to NOT NULL
 	static string MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows);
-	//! The top level columns of a table the target set NOT NULL since the fork, as a query
-	static string NotNullColumnsSince(TableIndex table_id, const DuckLakeBranchChain &target, idx_t fork, idx_t head);
-	//! The columns of a table the target set NOT NULL since the fork, with their type, the first data file the branch
-	//! added to the table and the first of these that counts a NULL or has no count
+	//! The top level columns of a table the target set NOT NULL since the fork, as a query. Where both sides altered
+	//! the table those the fork has NOT NULL as well
+	static string NotNullColumnsSince(TableIndex table_id, const DuckLakeBranchChain &target, idx_t fork, idx_t head,
+	                                  bool both_altered);
+	//! These columns with their type, the first data file the branch added to the table with its snapshot, the first of
+	//! these that counts a NULL or has no count, and whether the fork has them NOT NULL
 	static string TargetNotNullColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &source,
-	                                        const DuckLakeBranchChain &target, idx_t fork, idx_t head);
-	//! The names of the columns of a table the target set NOT NULL since the fork, now and at the fork
+	                                        const DuckLakeBranchChain &target, idx_t fork, idx_t head,
+	                                        bool both_altered);
+	//! These columns with their names now and at the fork, and whether the fork has them NOT NULL
 	static string TargetNotNullNamesQuery(TableIndex table_id, const DuckLakeBranchChain &target, idx_t fork,
-	                                      idx_t head);
+	                                      idx_t head, bool both_altered);
 	//! The version rows of the columns, comments and keys of tables, with what the source and the target did to each
 	static string BothAlteredRowsQuery(const set<TableIndex> &tables, const DuckLakeBranchChain &source,
 	                                   const DuckLakeBranchChain &target, idx_t fork, idx_t head);
 	//! The columns of a table the target gave another type since the fork, each with its older and its newer type
 	static string TargetRetypedColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &target, idx_t fork,
 	                                        idx_t head);
-	//! The statement that drops the bounds the files of the branch lose by a new type of the target
+	//! The statements that drop the bounds the files of a side lose by the type that the other side gave a column
 	static string ClearMergedBoundsSql(const DuckLakeBranchMerge &merge);
 	//! The statement that reads the tables whose inlined rows the branch ended
 	static string MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows);

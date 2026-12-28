@@ -1,0 +1,281 @@
+# name: test/sql/branches/branch_merge_resolve_column_drops.test
+# description: a merge gives a column that one side dropped and the other changed to one side, with its values
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 9, the last three keep an answer out
+foreach name back_main gone_dev main_gone fields_back fields_gone again rewritten needed nothing
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER, s STRUCT(x INTEGER, y INTEGER))
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 10, {'x': 100, 'y': 1000})
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch drops a column between two rows, main gives it another name and a default and writes a row
+foreach name back_main gone_dev
+
+statement ok
+INSERT INTO dev.{name} VALUES (2, 20, {'x': 200, 'y': 2000})
+
+statement ok
+ALTER TABLE dev.{name} DROP COLUMN j
+
+statement ok
+INSERT INTO dev.{name} VALUES (3, {'x': 300, 'y': 3000})
+
+statement ok
+ALTER TABLE dl.{name} RENAME COLUMN j TO k
+
+statement ok
+ALTER TABLE dl.{name} ALTER COLUMN k SET DEFAULT 7
+
+statement ok
+INSERT INTO dl.{name} VALUES (4, 40, {'x': 400, 'y': 4000})
+
+endloop
+
+# main drops the column, what the branch did to it goes with the comment and the rest of its commit lands
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.main_gone RENAME COLUMN j TO k
+
+statement ok
+COMMENT ON COLUMN dev.main_gone.k IS 'dev'
+
+statement ok
+ALTER TABLE dev.main_gone ALTER COLUMN i SET DEFAULT 5
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.main_gone DROP COLUMN j
+
+# a struct goes or stays with the field that main added, a field with the name main gave it
+foreach name fields_back fields_gone
+
+statement ok
+ALTER TABLE dev.{name} DROP COLUMN s
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN s.z INTEGER
+
+endloop
+
+statement ok
+ALTER TABLE dev.again DROP COLUMN s.x
+
+statement ok
+ALTER TABLE dev.again ADD COLUMN s.x VARCHAR
+
+statement ok
+ALTER TABLE dl.again RENAME COLUMN s.x TO w
+
+# an update behind the drop wrote the row without the column, main would show a NULL for its value
+statement ok
+ALTER TABLE dev.rewritten DROP COLUMN j
+
+statement ok
+UPDATE dev.rewritten SET i = 2
+
+statement ok
+COMMENT ON COLUMN dl.rewritten.j IS 'main'
+
+# a row behind the drop has no value for a column that takes no NULL
+statement ok
+ALTER TABLE dev.needed DROP COLUMN j
+
+statement ok
+INSERT INTO dev.needed VALUES (2, NULL)
+
+statement ok
+ALTER TABLE dl.needed ALTER COLUMN j SET NOT NULL
+
+# together they drop every field of a struct
+statement ok
+ALTER TABLE dev.nothing DROP COLUMN s.x
+
+statement ok
+ALTER TABLE dl.nothing DROP COLUMN s.y
+
+statement ok
+DETACH dev
+
+query ITTT
+SELECT DISTINCT table_id, table_name, main_change, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	back_main	altered_table	[main, prefer_main, prefer_branch]
+2	gone_dev	altered_table	[main, prefer_main, prefer_branch]
+3	main_gone	altered_table	[main, prefer_main]
+4	fields_back	altered_table	[main, prefer_main, prefer_branch]
+5	fields_gone	altered_table	[main, prefer_main, prefer_branch]
+6	again	altered_table	[main, prefer_main, prefer_branch]
+7	rewritten	altered_table	[main, prefer_branch]
+8	needed	altered_table	[main, prefer_branch]
+9	nothing	altered_table	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+table 1 cannot take both: the branch dropped column "j", which main changed
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'prefer_branch'})
+----
+table 3 cannot take prefer_branch: main dropped column "j", which the branch changed
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {7: 'prefer_main'})
+----
+table 7 cannot take prefer_main: snapshot 30 of the branch dropped column "j", and snapshot 31 wrote rows again without it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {8: 'prefer_main'})
+----
+table 8 cannot take prefer_main: main set column "j" NOT NULL since snapshot 18, and data file 16 of the branch may hold a NULL in it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {9: 'prefer_main'})
+----
+table 9 cannot take prefer_main: main and the branch together dropped every field that column "s" had
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'prefer_main', 4: 'prefer_main', 5: 'prefer_branch',
+         6: 'prefer_main', 7: 'prefer_branch', 8: 'prefer_branch', 9: 'main'})
+----
+19	33	{tables_inserted_into=[1]}	NULL	{prefer_main=[1]}
+20	34	{}	NULL	{prefer_main=[1]}
+21	35	{tables_inserted_into=[1]}	NULL	{prefer_main=[1]}
+22	36	{tables_inserted_into=[2]}	NULL	{prefer_branch=[2]}
+23	37	{tables_altered=[2]}	NULL	{prefer_branch=[2]}
+24	38	{tables_inserted_into=[2]}	NULL	{prefer_branch=[2]}
+25	39	{tables_altered=[3]}	NULL	{prefer_main=[3]}
+26	40	{}	NULL	{prefer_main=[4]}
+27	41	{tables_altered=[5]}	NULL	{prefer_branch=[5]}
+28	42	{}	NULL	{prefer_main=[6]}
+29	43	{tables_altered=[6]}	NULL	{prefer_main=[6]}
+30	44	{tables_altered=[7]}	NULL	{prefer_branch=[7]}
+31	45	{tables_inserted_into=[7], tables_deleted_from=[7]}	NULL	{prefer_branch=[7]}
+32	46	{tables_altered=[8]}	NULL	{prefer_branch=[8]}
+33	47	{tables_inserted_into=[8]}	NULL	{prefer_branch=[8]}
+34	48	{}	NULL	{main=[9]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query TTTTT
+SELECT table_name, column_name, data_type, column_default, comment FROM duckdb_columns()
+WHERE database_name = 'shown' ORDER BY table_name, column_index
+----
+again	i	INTEGER	NULL	NULL
+again	j	INTEGER	NULL	NULL
+again	s	STRUCT(w INTEGER, y INTEGER, x VARCHAR)	NULL	NULL
+back_main	i	INTEGER	NULL	NULL
+back_main	k	INTEGER	7	NULL
+back_main	s	STRUCT(x INTEGER, y INTEGER)	NULL	NULL
+fields_back	i	INTEGER	NULL	NULL
+fields_back	j	INTEGER	NULL	NULL
+fields_back	s	STRUCT(x INTEGER, y INTEGER, z INTEGER)	NULL	NULL
+fields_gone	i	INTEGER	NULL	NULL
+fields_gone	j	INTEGER	NULL	NULL
+gone_dev	i	INTEGER	NULL	NULL
+gone_dev	s	STRUCT(x INTEGER, y INTEGER)	NULL	NULL
+main_gone	i	INTEGER	5	NULL
+main_gone	s	STRUCT(x INTEGER, y INTEGER)	NULL	NULL
+needed	i	INTEGER	NULL	NULL
+needed	s	STRUCT(x INTEGER, y INTEGER)	NULL	NULL
+nothing	i	INTEGER	NULL	NULL
+nothing	j	INTEGER	NULL	NULL
+nothing	s	STRUCT(x INTEGER)	NULL	NULL
+rewritten	i	INTEGER	NULL	NULL
+rewritten	s	STRUCT(x INTEGER, y INTEGER)	NULL	NULL
+
+# a row that the branch wrote behind its drop has no value for the column
+query IIT
+FROM shown.back_main ORDER BY i
+----
+1	10	{'x': 100, 'y': 1000}
+2	20	{'x': 200, 'y': 2000}
+3	NULL	{'x': 300, 'y': 3000}
+4	40	{'x': 400, 'y': 4000}
+
+query IT
+FROM shown.gone_dev ORDER BY i
+----
+1	{'x': 100, 'y': 1000}
+2	{'x': 200, 'y': 2000}
+3	{'x': 300, 'y': 3000}
+4	{'x': 400, 'y': 4000}
+
+query IIT
+FROM shown.fields_back
+----
+1	10	{'x': 100, 'y': 1000, 'z': NULL}
+
+query IIT
+FROM shown.again
+----
+1	10	{'w': 100, 'y': 1000, 'x': NULL}
+
+# the drop ends the column of main from its own snapshot on, the one in front shows it with the name of main
+query II
+SELECT i, k FROM shown.gone_dev AT (VERSION => 36) ORDER BY i
+----
+1	10
+2	20
+4	40
+
+statement error
+SELECT k FROM shown.gone_dev AT (VERSION => 37)
+----
+Referenced column "k" not found
+
+include test/template/branch_table_row_ends.test_template
+
+query TTIII
+SELECT kind, name, branch_id, ended_by, count(*) FROM table_row_ends WHERE kind <> 'table' GROUP BY ALL ORDER BY ALL ASC
+----
+column	i	0	0	1
+column	i	0	NULL	9
+column	j	0	0	6
+column	j	0	NULL	4
+column	k	0	0	3
+column	k	0	NULL	1
+column	s	0	0	1
+column	s	0	NULL	8
+column	w	0	NULL	1
+column	x	0	0	2
+column	x	0	NULL	8
+column	y	0	0	2
+column	y	0	NULL	7
+column	z	0	0	1
+column	z	0	NULL	1
+comment on column	main	0	0	1

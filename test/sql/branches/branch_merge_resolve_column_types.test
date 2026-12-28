@@ -1,0 +1,226 @@
+# name: test/sql/branches/branch_merge_resolve_column_types.test
+# description: a merge gives a column the type of one side where that type holds the values of the other
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 7
+foreach name same both_wide passing passing_gone one_commit older_bounds float_bounds
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j UTINYINT)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 10)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE dev.same ALTER COLUMN j SET DATA TYPE BIGINT
+
+statement ok
+ALTER TABLE dl.same ALTER COLUMN j SET DATA TYPE BIGINT
+
+# no value of one type may be missing in the other, in any snapshot of the merge
+foreach name both_wide passing passing_gone
+
+statement ok
+ALTER TABLE dev.{name} ALTER COLUMN j SET DATA TYPE SMALLINT
+
+statement ok
+INSERT INTO dev.{name} VALUES (2, -300)
+
+statement ok
+ALTER TABLE dl.{name} ALTER COLUMN j SET DATA TYPE USMALLINT
+
+statement ok
+INSERT INTO dl.{name} VALUES (3, 60000)
+
+endloop
+
+statement ok
+ALTER TABLE dev.passing ALTER COLUMN j SET DATA TYPE INTEGER
+
+statement ok
+ALTER TABLE dev.passing_gone DROP COLUMN j
+
+# a file of the branch holds a type that no snapshot of it shows
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.one_commit ALTER COLUMN j SET DATA TYPE SMALLINT
+
+statement ok
+INSERT INTO dev.one_commit VALUES (2, -300)
+
+statement ok
+ALTER TABLE dev.one_commit DROP COLUMN j
+
+statement ok
+COMMIT
+
+statement ok
+COMMENT ON COLUMN dl.one_commit.j IS 'dl'
+
+# the wider type of the branch, with files of both sides that hold bounds of the narrower ones
+statement ok
+INSERT INTO dev.older_bounds VALUES (2, 9)
+
+statement ok
+ALTER TABLE dev.older_bounds ALTER COLUMN j SET DATA TYPE DOUBLE
+
+statement ok
+INSERT INTO dev.older_bounds VALUES (3, 9.5)
+
+statement ok
+ALTER TABLE dl.older_bounds ALTER COLUMN j SET DATA TYPE BIGINT
+
+statement ok
+INSERT INTO dl.older_bounds VALUES (4, 100)
+
+# the text of a FLOAT bound names another value as a DOUBLE
+statement ok
+ALTER TABLE dev.float_bounds ALTER COLUMN j SET DATA TYPE DOUBLE
+
+statement ok
+ALTER TABLE dl.float_bounds ALTER COLUMN j SET DATA TYPE FLOAT
+
+statement ok
+INSERT INTO dl.float_bounds VALUES (2, 0.1)
+
+statement ok
+DETACH dev
+
+query ITT
+SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	same	[main, both]
+2	both_wide	[main]
+3	passing	[main, prefer_branch]
+4	passing_gone	[main]
+5	one_commit	[main, prefer_branch]
+6	older_bounds	[main, prefer_branch]
+7	float_bounds	[main, prefer_branch]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'prefer_branch'})
+----
+table 2 cannot take prefer_branch: the branch gave column "j" the type SMALLINT, which cannot hold the USMALLINT that main gave it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {4: 'prefer_branch'})
+----
+table 4 cannot take prefer_branch: the branch gave column "j" the type SMALLINT, which cannot hold the USMALLINT that main gave it
+
+# a column does not come back in a type that cannot hold what the branch wrote ahead of its drop
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {4: 'prefer_main'})
+----
+table 4 cannot take prefer_main: main has column "j" with the type USMALLINT, which cannot hold the SMALLINT that the branch gave it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'prefer_main'})
+----
+table 5 cannot take prefer_main: main has column "j" with the type UTINYINT, which cannot hold the SMALLINT that the branch gave it
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'both', 2: 'main', 3: 'prefer_branch', 4: 'main', 5: 'prefer_branch', 6: 'prefer_branch',
+         7: 'prefer_branch'})
+----
+15	28	{}	NULL	{both=[1]}
+16	29	{}	NULL	{main=[2]}
+17	30	{}	NULL	{main=[2]}
+18	31	{tables_altered=[3]}	NULL	{prefer_branch=[3]}
+19	32	{tables_inserted_into=[3]}	NULL	{prefer_branch=[3]}
+20	33	{}	NULL	{main=[4]}
+21	34	{}	NULL	{main=[4]}
+22	35	{}	NULL	{prefer_branch=[3]}
+23	36	{}	NULL	{main=[4]}
+24	37	{tables_altered=[5], tables_inserted_into=[5]}	NULL	{prefer_branch=[5]}
+25	38	{tables_inserted_into=[6]}	NULL	{prefer_branch=[6]}
+26	39	{tables_altered=[6]}	NULL	{prefer_branch=[6]}
+27	40	{tables_inserted_into=[6]}	NULL	{prefer_branch=[6]}
+28	41	{tables_altered=[7]}	NULL	{prefer_branch=[7]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query TTT
+SELECT table_name, column_name, data_type FROM duckdb_columns()
+WHERE database_name = 'shown' AND column_name = 'j' ORDER BY table_name
+----
+both_wide	j	USMALLINT
+float_bounds	j	DOUBLE
+older_bounds	j	DOUBLE
+passing	j	INTEGER
+passing_gone	j	USMALLINT
+same	j	BIGINT
+
+# the first type of the branch does not hold what main wrote, its next one stands for it from there on
+query TT
+SELECT typeof(j), string_agg(j::VARCHAR, ' ' ORDER BY i ASC) FROM shown.passing AT (VERSION => 31) GROUP BY ALL
+----
+INTEGER	10 60000
+
+query II
+FROM shown.passing ORDER BY i
+----
+1	10
+2	-300
+3	60000
+
+query IR
+FROM shown.older_bounds WHERE j BETWEEN 9.25 AND 10 ORDER BY i
+----
+1	10.0
+3	9.5
+
+query II
+SELECT min(j), max(j) FROM shown.older_bounds
+----
+9.0	100.0
+
+query I
+SELECT i FROM shown.float_bounds WHERE j > 0.1::DOUBLE AND j < 1
+----
+2
+
+query I
+SELECT i FROM shown.float_bounds AT (VERSION => 41) WHERE j > 0.1::DOUBLE AND j < 1
+----
+2
+
+# all other bounds stay as they are
+query ITT
+SELECT table_id, min_value, max_value FROM meta.ducklake_file_column_stats WHERE table_id IN (6, 7) AND column_id = 2
+ORDER BY table_id ASC, data_file_id ASC
+----
+6	10	10
+6	9	9
+6	9.5	9.5
+6	100	100
+7	10	10
+7	NULL	NULL

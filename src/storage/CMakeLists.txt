@@ -1,6 +1,7 @@
 add_subdirectory(statistics)
 add_library(
   ducklake_storage OBJECT
+  ducklake_altered_table.cpp
   ducklake_catalog.cpp
   ducklake_checkpoint.cpp
   ducklake_default_functions.cpp

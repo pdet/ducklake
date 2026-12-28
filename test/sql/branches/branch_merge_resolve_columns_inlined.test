@@ -1,0 +1,234 @@
+# name: test/sql/branches/branch_merge_resolve_columns_inlined.test
+# description: a merge gives columns to one side beside rows that the branch keeps in the catalog
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables take the ids 1 to 7
+foreach name kept_main kept_dev noted nulls ahead behind flushed
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 10)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach side,row dev,2 dl,3
+
+foreach name kept_main kept_dev
+
+statement ok
+INSERT INTO {side}.{name} VALUES ({row}, {row}0)
+
+statement ok
+ALTER TABLE {side}.{name} RENAME COLUMN i TO i_{side}
+
+statement ok
+ALTER TABLE {side}.{name} ALTER COLUMN j SET DEFAULT {row}
+
+endloop
+
+statement ok
+COMMENT ON COLUMN {side}.noted.j IS '{side}'
+
+statement ok
+INSERT INTO {side}.noted VALUES ({row}, {row}0)
+
+endloop
+
+# a NULL that main takes no more, in the first table as long as it is there, in the second one up to the drop
+statement ok
+INSERT INTO dev.nulls VALUES (2, NULL)
+
+statement ok
+COMMENT ON COLUMN dev.nulls.j IS 'dev'
+
+statement ok
+INSERT INTO dev.ahead VALUES (2, NULL)
+
+statement ok
+ALTER TABLE dev.ahead DROP COLUMN j
+
+foreach name nulls ahead
+
+statement ok
+COMMENT ON COLUMN dl.{name}.j IS 'dl'
+
+statement ok
+ALTER TABLE dl.{name} ALTER COLUMN j SET NOT NULL
+
+endloop
+
+# a row written for the columns of the branch does not fit those of main
+statement ok
+ALTER TABLE dev.behind RENAME COLUMN i TO i_dev
+
+statement ok
+INSERT INTO dev.behind VALUES (2, 20)
+
+statement ok
+ALTER TABLE dl.behind RENAME COLUMN i TO i_dl
+
+# the flush writes a row of the commit that dropped the column without it
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.flushed VALUES (2, 20)
+
+statement ok
+ALTER TABLE dev.flushed DROP COLUMN j
+
+statement ok
+COMMIT
+
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('dev', table_name => 'flushed')
+----
+flushed	1
+
+statement ok
+COMMENT ON COLUMN dl.flushed.j IS 'dl'
+
+statement ok
+DETACH dev
+
+query ITT
+SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	kept_main	[main, prefer_main, prefer_branch]
+2	kept_dev	[main, prefer_main, prefer_branch]
+3	noted	[main, prefer_main, prefer_branch]
+4	nulls	[main]
+5	ahead	[main]
+6	behind	[main]
+7	flushed	[main, prefer_branch]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {4: 'prefer_main'})
+----
+table 4 cannot take prefer_main: main set column "j" NOT NULL since snapshot 14, and an inlined row of the branch holds a NULL in it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'prefer_branch'})
+----
+table 5 cannot take prefer_branch: main set column "j" NOT NULL since snapshot 14, and an inlined row of the branch holds a NULL in it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {6: 'prefer_branch'})
+----
+Cannot merge branch "dev" yet, table 6 cannot take prefer_branch: the branch wrote inlined rows behind its own change of the columns, flush them on the branch first
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {7: 'prefer_main'})
+----
+table 7 cannot take prefer_main: snapshot 29 of the branch dropped column "j", and snapshot 30 wrote rows again without it
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'prefer_branch', 4: 'main', 5: 'main', 6: 'main',
+         7: 'prefer_branch'})
+----
+15	30	{inlined_insert=[1]}	NULL	{prefer_main=[1]}
+16	31	{}	NULL	{prefer_main=[1]}
+17	32	{}	NULL	{prefer_main=[1]}
+18	33	{inlined_insert=[2]}	NULL	{prefer_branch=[2]}
+19	34	{tables_altered=[2]}	NULL	{prefer_branch=[2]}
+20	35	{tables_altered=[2]}	NULL	{prefer_branch=[2]}
+21	36	{tables_altered=[3]}	NULL	{prefer_branch=[3]}
+22	37	{inlined_insert=[3]}	NULL	{prefer_branch=[3]}
+23	38	{}	NULL	{main=[4]}
+24	39	{}	NULL	{main=[4]}
+25	40	{}	NULL	{main=[5]}
+26	41	{}	NULL	{main=[5]}
+27	42	{}	NULL	{main=[6]}
+28	43	{}	NULL	{main=[6]}
+29	44	{tables_altered=[7], inlined_insert=[7]}	NULL	{prefer_branch=[7]}
+30	45	{flushed_inlined=[7]}	NULL	{prefer_branch=[7]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+query TTTTT
+SELECT table_name, column_name, data_type, column_default, comment FROM duckdb_columns()
+WHERE database_name = 'shown' ORDER BY table_name, column_index
+----
+ahead	i	INTEGER	NULL	NULL
+ahead	j	INTEGER	NULL	dl
+behind	i_dl	INTEGER	NULL	NULL
+behind	j	INTEGER	NULL	NULL
+flushed	i	INTEGER	NULL	NULL
+kept_dev	i_dev	INTEGER	NULL	NULL
+kept_dev	j	INTEGER	2	NULL
+kept_main	i_dl	INTEGER	NULL	NULL
+kept_main	j	INTEGER	3	NULL
+noted	i	INTEGER	NULL	NULL
+noted	j	INTEGER	NULL	dev
+nulls	i	INTEGER	NULL	NULL
+nulls	j	INTEGER	NULL	dl
+
+query TII
+SELECT 'kept_main', i_dl, j FROM shown.kept_main
+UNION ALL SELECT 'kept_dev', i_dev, j FROM shown.kept_dev UNION ALL SELECT 'noted', i, j FROM shown.noted
+UNION ALL SELECT 'nulls', i, j FROM shown.nulls UNION ALL SELECT 'ahead', i, j FROM shown.ahead
+UNION ALL SELECT 'behind', i_dl, j FROM shown.behind UNION ALL SELECT 'flushed', i, NULL FROM shown.flushed
+ORDER BY ALL ASC
+----
+ahead	1	10
+behind	1	10
+flushed	1	NULL
+flushed	2	NULL
+kept_dev	1	10
+kept_dev	2	20
+kept_dev	3	30
+kept_main	1	10
+kept_main	2	20
+kept_main	3	30
+noted	1	10
+noted	2	20
+noted	3	30
+nulls	1	10
+
+# the rows go on under the columns of the answer
+statement ok
+UPDATE shown.kept_main SET j = j + 1
+
+statement ok
+UPDATE shown.kept_dev SET j = j + 1
+
+query II
+FROM shown.kept_main ORDER BY ALL ASC
+----
+1	11
+2	21
+3	31
+
+query II
+FROM shown.kept_dev ORDER BY ALL ASC
+----
+1	11
+2	21
+3	31

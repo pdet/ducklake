@@ -1,0 +1,268 @@
+# name: test/sql/branches/branch_merge_resolve_column_not_null.test
+# description: a merge gives a NOT NULL column to one side only where no row of the branch breaks it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables take the ids 1 to 9
+foreach name taken_back dropped with_default later earlier set_again no_count given_up one_commit
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1)
+
+endloop
+
+foreach name taken_back dropped later earlier set_again given_up one_commit
+
+statement ok
+ALTER TABLE dl.{name} ADD COLUMN j INTEGER
+
+statement ok
+UPDATE dl.{name} SET j = 10
+
+endloop
+
+# a file does not count the NULLs of this type
+statement ok
+ALTER TABLE dl.no_count ADD COLUMN j TIMETZ DEFAULT '10:00:00+00'
+
+statement ok
+ALTER TABLE dl.with_default ADD COLUMN j INTEGER DEFAULT 5
+
+# the fork has the column NOT NULL in these, main gives it to the others later on
+foreach name taken_back dropped with_default set_again no_count
+
+statement ok
+ALTER TABLE dl.{name} ALTER COLUMN j SET NOT NULL
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the comment is what both sides change, the NOT NULL is a part of its own
+statement ok
+ALTER TABLE dev.taken_back ALTER COLUMN j DROP NOT NULL
+
+statement ok
+INSERT INTO dev.taken_back VALUES (2, NULL)
+
+statement ok
+COMMENT ON COLUMN dev.taken_back.j IS 'dev'
+
+# one table gets its NULL ahead of the drop, the others read one behind it
+statement ok
+INSERT INTO dev.earlier VALUES (2, NULL)
+
+foreach name dropped with_default later earlier
+
+statement ok
+ALTER TABLE dev.{name} DROP COLUMN j
+
+endloop
+
+foreach name dropped with_default later
+
+statement ok
+INSERT INTO dev.{name} VALUES (2)
+
+endloop
+
+# the branch held its rows against the NOT NULL of the fork as long as it had it, and against its own one later on
+statement ok
+ALTER TABLE dev.set_again ALTER COLUMN j DROP NOT NULL
+
+statement ok
+INSERT INTO dev.set_again VALUES (2, NULL), (3, 30)
+
+statement ok
+DELETE FROM dev.set_again WHERE i = 2
+
+statement ok
+ALTER TABLE dev.set_again ALTER COLUMN j SET NOT NULL
+
+statement ok
+INSERT INTO dev.no_count VALUES (2, '11:00:00+00')
+
+statement ok
+ALTER TABLE dev.no_count ALTER COLUMN j DROP NOT NULL
+
+# a NOT NULL that the branch gave up again ends the one of main, and a drop does in its own snapshot
+statement ok
+ALTER TABLE dev.given_up ALTER COLUMN j SET NOT NULL
+
+statement ok
+ALTER TABLE dev.given_up ALTER COLUMN j DROP NOT NULL
+
+statement ok
+INSERT INTO dev.given_up VALUES (2, NULL)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.one_commit VALUES (2, NULL)
+
+statement ok
+ALTER TABLE dev.one_commit DROP COLUMN j
+
+statement ok
+COMMIT
+
+foreach name taken_back dropped with_default later earlier set_again no_count one_commit
+
+statement ok
+COMMENT ON COLUMN dl.{name}.j IS 'dl'
+
+endloop
+
+foreach name later earlier given_up one_commit
+
+statement ok
+ALTER TABLE dl.{name} ALTER COLUMN j SET NOT NULL
+
+endloop
+
+# a later default is none for the rows that were written without the column
+statement ok
+ALTER TABLE dl.dropped ALTER COLUMN j SET DEFAULT 5
+
+statement ok
+DETACH dev
+
+query ITT
+SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+1	taken_back	[main, prefer_main, prefer_branch]
+2	dropped	[main, prefer_branch]
+3	with_default	[main, prefer_main, prefer_branch]
+4	later	[main, prefer_branch]
+5	earlier	[main]
+6	set_again	[main, both]
+7	no_count	[main, both]
+8	given_up	[main, prefer_branch]
+9	one_commit	[main, prefer_branch]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'prefer_main'})
+----
+Cannot merge branch "dev", table 2 cannot take prefer_main: main has column "j" NOT NULL, and data file 18 of the branch may hold a NULL in it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {4: 'prefer_main'})
+----
+Cannot merge branch "dev", table 4 cannot take prefer_main: main set column "j" NOT NULL since snapshot 39, and data file 20 of the branch may hold a NULL in it
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {5: 'prefer_branch'})
+----
+Cannot merge branch "dev", table 5 cannot take prefer_branch: main set column "j" NOT NULL since snapshot 39, and data file 17 of the branch may hold a NULL in it
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables =>
+    MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'prefer_main', 4: 'prefer_branch', 5: 'main', 6: 'both', 7: 'both',
+         8: 'prefer_branch', 9: 'prefer_branch'})
+----
+40	54	{tables_altered=[1]}	NULL	{prefer_main=[1]}
+41	55	{tables_inserted_into=[1]}	NULL	{prefer_main=[1]}
+42	56	{}	NULL	{prefer_main=[1]}
+43	57	{}	NULL	{main=[5]}
+44	58	{tables_altered=[2]}	NULL	{prefer_branch=[2]}
+45	59	{}	NULL	{prefer_main=[3]}
+46	60	{tables_altered=[4]}	NULL	{prefer_branch=[4]}
+47	61	{}	NULL	{main=[5]}
+48	62	{tables_inserted_into=[2]}	NULL	{prefer_branch=[2]}
+49	63	{tables_inserted_into=[3]}	NULL	{prefer_main=[3]}
+50	64	{tables_inserted_into=[4]}	NULL	{prefer_branch=[4]}
+51	65	{tables_altered=[6]}	NULL	{both=[6]}
+52	66	{tables_inserted_into=[6]}	NULL	{both=[6]}
+53	67	{tables_deleted_from=[6]}	NULL	{both=[6]}
+54	68	{tables_altered=[6]}	NULL	{both=[6]}
+55	69	{tables_inserted_into=[7]}	NULL	{both=[7]}
+56	70	{tables_altered=[7]}	NULL	{both=[7]}
+57	71	{}	NULL	{prefer_branch=[8]}
+58	72	{tables_altered=[8]}	NULL	{prefer_branch=[8]}
+59	73	{tables_inserted_into=[8]}	NULL	{prefer_branch=[8]}
+60	74	{tables_altered=[9], tables_inserted_into=[9]}	NULL	{prefer_branch=[9]}
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shown (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query TTIT
+SELECT table_name, column_name, is_nullable, comment FROM duckdb_columns()
+WHERE database_name = 'shown' ORDER BY table_name, column_index
+----
+dropped	i	1	NULL
+earlier	i	1	NULL
+earlier	j	0	dl
+given_up	i	1	NULL
+given_up	j	1	NULL
+later	i	1	NULL
+no_count	i	1	NULL
+no_count	j	1	dl
+one_commit	i	1	NULL
+set_again	i	1	NULL
+set_again	j	0	dl
+taken_back	i	1	NULL
+taken_back	j	1	dl
+with_default	i	1	NULL
+with_default	j	0	dl
+
+query II
+FROM shown.taken_back ORDER BY i
+----
+1	10
+2	NULL
+
+# a row written without the column reads the default that it was added with
+query II
+FROM shown.with_default ORDER BY i
+----
+1	5
+2	5
+
+query I
+SELECT count(*) FROM shown.with_default WHERE j IS NULL
+----
+0
+
+query I
+FROM shown.later ORDER BY i
+----
+1
+2
+
+query TIT
+SELECT 'set_again', i, j::VARCHAR FROM shown.set_again UNION ALL SELECT 'no_count', i, j::VARCHAR FROM shown.no_count
+UNION ALL SELECT 'given_up', i, j::VARCHAR FROM shown.given_up
+UNION ALL SELECT 'one_commit', i, NULL FROM shown.one_commit ORDER BY ALL ASC
+----
+given_up	1	10
+given_up	2	NULL
+no_count	1	10:00:00+00
+no_count	2	11:00:00+00
+one_commit	1	NULL
+one_commit	2	NULL
+set_again	1	10
+set_again	3	30

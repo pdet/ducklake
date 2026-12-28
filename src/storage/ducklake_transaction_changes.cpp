@@ -365,6 +365,8 @@ string SnapshotChangeInformation::WithoutDefinitions(const string &changes_made,
 			return HoldsCreatedEntry(left_out.created_scalar_macros, value, "scalar_macro");
 		case ChangeType::CREATED_TABLE_MACRO:
 			return HoldsCreatedEntry(left_out.created_table_macros, value, "table_macro");
+		case ChangeType::ALTERED_TABLE:
+			return left_out.altered_tables.count(TableIndex(StringUtil::ToUnsigned(value))) > 0;
 		case ChangeType::ALTERED_VIEW:
 			return left_out.altered_views.count(TableIndex(StringUtil::ToUnsigned(value))) > 0;
 		case ChangeType::DROPPED_VIEW:
