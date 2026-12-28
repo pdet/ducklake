@@ -156,9 +156,51 @@ ranged	j	NULL
 ranged	cents	in cents
 ranged	k	ranged
 
+# DuckDB 1.3 and 1.4 ended each row of a column with its last ALTER, so snapshot 16 holds one column under two names
+statement ok
+CREATE TABLE lake.o (a INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'old')
+
+statement ok
+ALTER TABLE lake.o RENAME COLUMN a TO b
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.o RENAME COLUMN b TO a
+
+statement ok
+COMMENT ON TABLE lake.t IS 'beside'
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE meta.ducklake_column_visibility SET end_snapshot = 17 WHERE branch_id = 0 AND end_snapshot = 16
+
 foreach name rel dev lake
 
 statement ok
 DETACH {name}
 
 endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (METADATA_CATALOG 'meta', BRANCH 'old', DATA_INLINING_ROW_LIMIT 0)
+
+query TTIII
+CALL ducklake_cherry_pick('old', 'main', 16)
+----
+main	o	0	0	0
+
+# the branch took the name over that snapshot 17 takes back
+statement error
+CALL ducklake_cherry_pick('old', 'main', 17)
+----
+of table "o", which a cherry pick does not take yet
+
+statement ok
+DETACH old
