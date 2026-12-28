@@ -3399,34 +3399,27 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
 	unique_lock<mutex> lock(connection_lock);
-	if (!head_connection) {
-		head_connection = NewMetadataConnection();
-	}
+	// a read that fails its check or throws gives the connection up, so the next one starts at the head again
+	auto head = head_connection ? std::move(head_connection) : NewMetadataConnection();
 	// the read uses the database that was checked, so both share a transaction, also one that the caller sends
-	const bool begin = !head_connection->HasActiveTransaction() && !StringUtil::StartsWith(query, "BEGIN");
+	const bool begin = !head->HasActiveTransaction() && !StringUtil::StartsWith(query, "BEGIN");
 	if (begin) {
-		head_connection->BeginTransaction();
+		head->BeginTransaction();
 	}
-	auto error = VerifyMetadataDatabase(*head_connection);
+	auto error = VerifyMetadataDatabase(*head);
 	if (error.HasError()) {
-		if (head_connection->HasActiveTransaction()) {
-			head_connection->Rollback();
-		}
 		return make_uniq<QueryResult>(std::move(error));
 	}
 	auto start = std::chrono::steady_clock::now();
-	auto result = head_connection->Query(query);
+	auto result = head->Query(query);
 	auto elapsed = std::chrono::steady_clock::now() - start;
-	try {
-		if (begin) {
-			head_connection->Rollback();
-		}
-	} catch (std::exception &ex) {
-		// the error of the query comes first
-		if (!result->HasError()) {
-			result = make_uniq<QueryResult>(ErrorData(ex));
+	if (begin) {
+		auto rollback = head->Query("ROLLBACK");
+		if (rollback->HasError() && !result->HasError()) {
+			result = std::move(rollback);
 		}
 	}
+	head_connection = std::move(head);
 	lock.unlock();
 	ReportMetadataQuery(query, elapsed);
 	return result;
