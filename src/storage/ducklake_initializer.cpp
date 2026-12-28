@@ -232,9 +232,10 @@ void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &t
 
 void DuckLakeInitializer::RestartMetadataTransaction(DuckLakeTransaction &transaction) {
 	transaction.Rollback();
-	if (!has_data_path) {
-		// a creation that failed has chosen the default path
+	if (has_default_path) {
+		// the creation has failed, a DuckLake that exists has stored its own path
 		options.data_path.clear();
+		has_default_path = false;
 	}
 	AttachMetadata(transaction);
 }
@@ -377,6 +378,7 @@ void DuckLakeInitializer::InitializeNewDuckLake(DuckLakeTransaction &transaction
 		// for DuckDB instances - use a default data path
 		auto path = metadata_catalog.GetAttached().GetStorageManager().GetDBPath();
 		options.data_path = path + ".files";
+		has_default_path = true;
 		InitializeDataPath();
 	}
 	catalog.SetDuckLakeVersion(version);

@@ -6,7 +6,7 @@ require ducklake
 
 require parquet
 
-# a later start in each round, so that some of the DuckLakes are committed between the look for one and its creation
+# with twelve different starts some of the DuckLakes are committed between the look for one and its creation
 loop i 0 48
 
 statement ok

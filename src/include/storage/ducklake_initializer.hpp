@@ -52,6 +52,8 @@ private:
 	DuckLakeOptions &options;
 	//! Whether the attach names a DATA_PATH, else the options get the one of the catalog
 	const bool has_data_path;
+	//! Whether the creation of a DuckLake has chosen the DATA_PATH
+	bool has_default_path = false;
 	bool migrating = false;
 	//! Whether creation, migration, or catalog reuse requires clearing the metadata cache.
 	bool metadata_cache_stale = false;
