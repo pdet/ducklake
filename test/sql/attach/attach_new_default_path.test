@@ -1,0 +1,68 @@
+# name: test/sql/attach/attach_new_default_path.test
+# description: an attach that names no DATA_PATH loads a DuckLake that another attach creates with one
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory', storage_config => {'buffer_size': 1})
+
+# waits until the DuckLake has run such a statement on its metadata
+statement ok
+CREATE MACRO memory.has_run(ducklake, statement) AS (
+	WITH RECURSIVE gate(done, i) AS (
+		SELECT false, 0
+		UNION ALL
+		SELECT EXISTS (FROM duckdb_logs_parsed('DuckLakeMetadata')
+			WHERE catalog = ducklake AND contains(query, statement)), i + 1
+		FROM gate WHERE NOT done AND i < 4000 AND sleep_ms(5) IS NULL
+	)
+	SELECT bool_or(done) FROM gate
+)
+
+concurrentloop threadid 0 3
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+skipif threadid=0
+query I
+SELECT memory.has_run('lake', 'CREATE TABLE')
+----
+true
+
+onlyif threadid=1
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS other (METADATA_CATALOG 'meta')
+
+onlyif threadid=2
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS third (DATA_PATH '{TEST_DIR}/third', METADATA_CATALOG 'meta')
+----
+does not match existing data path in the catalog
+
+# the creation commits once both other attaches have tried to load the DuckLake
+onlyif threadid=0
+query I
+SELECT memory.has_run('other', 'SELECT key, value, scope') AND memory.has_run('third', 'SELECT key, value, scope')
+----
+true
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+endloop
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE tags['data_path'] LIKE '%{BASE_TEST_NAME}_files%'
+----
+2

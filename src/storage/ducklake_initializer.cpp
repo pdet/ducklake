@@ -100,6 +100,7 @@ void DuckLakeInitializer::Initialize() {
 	AttachMetadata(transaction);
 
 	bool has_explicit_schema = !options.metadata_schema.empty();
+	const auto explicit_data_path = options.data_path;
 	if (options.metadata_schema.empty()) {
 		// if the schema is not explicitly set by the user - set it to the default schema in the catalog
 		options.metadata_schema = transaction.GetDefaultSchemaName();
@@ -137,6 +138,8 @@ void DuckLakeInitializer::Initialize() {
 			    !transaction.GetMetadataManager().MetadataExists()) {
 				error.Throw();
 			}
+			// the load would take the default path of the creation for a DATA_PATH of the attach
+			options.data_path = explicit_data_path;
 			LoadExistingDuckLakeWithRetries(transaction, initialized ? ErrorData() : error);
 		}
 	}
