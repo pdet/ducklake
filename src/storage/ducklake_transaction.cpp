@@ -1069,6 +1069,7 @@ void DuckLakeTransaction::BeginMetadataTransaction() {
 	connection->context->transaction.SetInvalidationPolicy(
 	    TransactionInvalidationPolicy::SYNTACTIC_ERRORS_DO_NOT_INVALIDATE);
 	metadata_transaction_released = false;
+	metadata_database_replaced = false;
 }
 
 ErrorData DuckLakeTransaction::VerifyMetadataDatabase() {
@@ -1087,6 +1088,7 @@ ErrorData DuckLakeTransaction::VerifyMetadataDatabase() {
 		try {
 			meta_transaction.UseDatabase(named_database);
 		} catch (std::exception &ex) {
+			metadata_database_replaced = true;
 			return ErrorData(ex);
 		}
 	}
@@ -1941,11 +1943,15 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		return metadata_manager->IsCatalogRejection(message);
 	};
 	// a retry rolls back what the statements wrote to the metadata
-	context.skip_retry = [&]() {
+	auto undoes_metadata_writes = [&]() {
 		return option_lock_failed && metadata_written;
 	};
+	// the metadata transaction of a retry takes the database that has the name now
+	context.skip_retry = [&]() {
+		return metadata_database_replaced || undoes_metadata_writes();
+	};
 	context.commit_error_hint = [&](const string &message) {
-		if (context.skip_retry()) {
+		if (undoes_metadata_writes()) {
 			return string("Another transaction changed options at the same time, and a retry would undo what the "
 			              "statements of this transaction wrote to the metadata, such as expired snapshots. Run the "
 			              "transaction again.\n");

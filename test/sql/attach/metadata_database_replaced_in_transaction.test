@@ -72,3 +72,33 @@ SELECT 42
 endloop
 
 endloop
+
+# the error names the database, and this name holds a word for which a commit is tried again
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS conflicts (
+    DATA_PATH '{DATA_PATH}/metadata_database_replaced_other')
+
+statement ok
+CREATE TABLE conflicts.t AS SELECT 1 AS i
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS conflicts
+
+statement ok writer
+BEGIN
+
+statement ok writer
+INSERT INTO conflicts.t VALUES (43)
+
+statement ok
+ATTACH OR REPLACE 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS conflicts
+
+statement error writer
+COMMIT
+----
+Database name "__ducklake_metadata_conflicts" was already used by a different database in this transaction
+
+query I
+FROM conflicts.t
+----
+1
