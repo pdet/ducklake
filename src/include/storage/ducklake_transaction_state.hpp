@@ -458,6 +458,9 @@ public:
 	                      const std::function<bool(TableIndex)> &deletion_table_exists,
 	                      const std::function<unique_ptr<QueryResult>(string)> &executor,
 	                      vector<DuckLakeMergedDeleteFile> &superseded, const map<idx_t, idx_t> &next_file_ids);
+	//! Refuses a delete file of a merged branch whose row names another table than the row of its data file
+	static void CheckMergedDeleteFileTables(const DuckLakeBranchMerge &merge,
+	                                        const vector<DuckLakeMergedDeleteFile> &files);
 	//! The statements that give each second file of the merges its id and its rows in the catalog, ahead of every move
 	string AddSecondFilesSql(const DuckLakeInlinedTables &inlined_tables, DuckLakeCommitState &commit_state);
 	//! The statements that move the rows of a merged or rebased branch, the statements of a drop then end the branch
@@ -479,7 +482,7 @@ public:
 	                          DuckLakeCommitState &commit_state) const;
 	//! A rewritten delete file replaces its predecessor, a merged one also the file of the target it stands in for
 	string MergedDeleteFilesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
-	                            DuckLakeCommitState &commit_state) const;
+	                            DuckLakeCommitState &commit_state);
 	//! The inlined rows of the merged branch become rows of the inlined data tables of main
 	string MergedInlinedRowsSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
 	                            DuckLakeCommitState &commit_state);
@@ -626,6 +629,8 @@ public:
 	bool holds_branch_listing = false;
 	//! The query that made the last such listing, a flush beside it is refused
 	transaction_t branch_listing_query = MAXIMUM_QUERY_ID;
+	//! The tables where a flush found inlined deletions of data files that left the catalog
+	set<TableIndex> unlisted_file_deletions;
 	vector<DuckLakeConfigOption> committed_table_options;
 	//! The statistics written for the fields that this commit adds to existing tables
 	map<TableIndex, map<FieldIndex, DuckLakeColumnStats>> added_field_stats;
