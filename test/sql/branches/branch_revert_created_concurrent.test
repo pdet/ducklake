@@ -243,6 +243,28 @@ DELETE FROM dev.{table}
 
 endloop
 
+# neither a DELETE nor a flush writes a value into the column, the COMMIT lands beside both
+statement ok
+INSERT INTO dev.t (i) VALUES (100)
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN y INTEGER
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('dev', 39)
+
+statement ok con2
+DELETE FROM dev.t WHERE x < 5
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok con1
+COMMIT
+
 # on main the COMMIT names the row that another connection wrote beside a comment, not the comment
 statement ok
 CREATE TABLE lake.f (i INTEGER)

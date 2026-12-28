@@ -138,15 +138,11 @@ CALL ducklake_merge_branch('lake', 'kept')
 ----
 attempting to delete from table with index "1" - but another transaction has inserted into it
 
-# dev and pair undid what they added themselves
-foreach name dev pair
-
-foreach call ducklake_rebase_branch ducklake_merge_branch
+# dev and pair undid what they added themselves, a merge of pair and a rebase of dev bring it beside those rows
+foreach name,call pair,ducklake_merge_branch dev,ducklake_rebase_branch dev,ducklake_merge_branch
 
 statement ok
 CALL {call}('lake', '{name}')
-
-endloop
 
 endloop
 

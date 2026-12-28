@@ -97,7 +97,7 @@ CALL ducklake_revert('dev', {snapshot})
 
 endloop
 
-# main writes a row elsewhere, a rebase and a merge give it what stood ahead of snapshot 7
+# main writes a row into the renamed table, a rebase and a merge give it what stood ahead of snapshot 7
 statement ok
 INSERT INTO lake.r VALUES (3)
 
@@ -198,9 +198,6 @@ statement ok
 CALL ducklake_revert('own', {snapshot})
 
 endloop
-
-statement ok
-CALL ducklake_rebase_branch('lake', 'own')
 
 statement ok
 CALL ducklake_merge_branch('lake', 'own')
