@@ -498,7 +498,7 @@ static void ListMetadataTables(DuckLakeTransaction &transaction) {
 	});
 }
 
-//! Whether a schema or a column is missing in what the scanner has cached, it asks the server for a missing table
+//! Whether a schema or a column can be missing in what the scanner has cached, it asks the server for a missing table
 static bool FailsOnCachedDefinitions(const QueryResult &result) {
 	if (!result.HasError()) {
 		return false;
@@ -643,6 +643,39 @@ WHERE n.nspname = %s AND c.relname = 'ducklake_metadata' AND c.relkind IN ('r', 
 bool PostgresMetadataManager::ProbeSucceeds(string query) {
 	// an expected failure is not repeated
 	return !DuckLakeMetadataManager::Query(query)->HasError();
+}
+
+void PostgresMetadataManager::VerifyCreation(ClientContext &client, bool has_explicit_schema) {
+	auto &catalog = transaction.GetCatalog();
+	auto &schema = catalog.MetadataSchemaName();
+	auto &client_transaction = MetaTransaction::Get(client);
+	for (auto &db : client_transaction.OpenedTransactions()) {
+		if (db.get().GetCatalog().GetCatalogType() != "ducklake") {
+			continue;
+		}
+		auto &other = db.get().GetCatalog().Cast<DuckLakeCatalog>();
+		if (client_transaction.TryGetTransaction(db)->Cast<DuckLakeTransaction>().CreatedCatalog() &&
+		    other.MetadataType() == catalog.MetadataType() && other.MetadataPath() == catalog.MetadataPath() &&
+		    other.MetadataSchemaName() == schema && other.MetadataParameters() == catalog.MetadataParameters()) {
+			throw BinderException("The open transaction has created this DuckLake as %s: commit the transaction before "
+			                      "attaching the DuckLake again",
+			                      db.get().GetName());
+		}
+	}
+	auto &metadata_catalog = transaction.GetMetadataCatalog();
+	if (!has_explicit_schema || !client_transaction.TryGetTransaction(metadata_catalog.GetAttached()) ||
+	    MetadataSchemaExists()) {
+		return;
+	}
+	// the scanner keeps the schemas that the first query sees, so the client asks for new ones and leaves none
+	ClearCache();
+	const bool seen_by_client = metadata_catalog.GetSchema(client, schema, OnEntryNotFound::RETURN_NULL) != nullptr;
+	ClearCache();
+	if (seen_by_client) {
+		throw BinderException("Cannot create the DuckLake in the schema %s, which only the open transaction sees: "
+		                      "commit the transaction first",
+		                      schema);
+	}
 }
 
 bool PostgresMetadataManager::MetadataSchemaExists() {

@@ -1,0 +1,111 @@
+# name: test/sql/attach/postgres_attach_own_open_creation.test
+# description: a new DuckLake is refused where its creation would wait for the transaction that attaches it
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
+
+statement ok
+CALL postgres_execute('shared_metadata', 'DROP SCHEMA IF EXISTS own_open_created, own_open_executed, own_open_attached,
+    own_open_other_created, own_open_other_executed CASCADE')
+
+foreach schema created executed
+
+statement ok other
+BEGIN
+
+statement ok other
+CREATE SCHEMA shared_metadata.own_open_other_{schema}
+
+statement ok
+BEGIN
+
+onlyif schema=created
+statement ok
+CREATE SCHEMA shared_metadata.own_open_created
+
+onlyif schema=executed
+statement ok
+CALL postgres_execute('shared_metadata', 'CREATE SCHEMA own_open_executed')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake_{schema} (DATA_PATH '{DATA_PATH}/own_open_{schema}',
+    METADATA_SCHEMA 'own_open_{schema}', METADATA_CATALOG 'shared_metadata')
+----
+which only the open transaction sees
+
+statement ok
+ROLLBACK
+
+# the refused ATTACH does not hide the schema that another connection has not committed
+statement ok other
+CREATE TABLE shared_metadata.own_open_other_{schema}.t AS SELECT 42 AS i
+
+statement ok other
+COMMIT
+
+query I
+FROM shared_metadata.own_open_other_{schema}.t
+----
+42
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake_{schema} (DATA_PATH '{DATA_PATH}/own_open_{schema}',
+    METADATA_SCHEMA 'own_open_{schema}', METADATA_CATALOG 'shared_metadata')
+
+statement ok
+CREATE TABLE lake_{schema}.t AS SELECT 43 AS i
+
+query I
+FROM lake_{schema}.t
+----
+43
+
+endloop
+
+# the transaction has created the DuckLake itself
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/own_open_attached',
+    METADATA_SCHEMA 'own_open_attached', METADATA_CATALOG 'shared_metadata')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 44 AS i
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS again (DATA_PATH '{DATA_PATH}/own_open_attached',
+    METADATA_SCHEMA 'own_open_attached', METADATA_CATALOG 'shared_metadata')
+----
+has created this DuckLake as "lake"
+
+statement ok
+ROLLBACK
+
+foreach schema created executed
+
+statement ok
+DETACH lake_{schema}
+
+endloop
+
+# the last detach has taken the metadata catalog along
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
+
+statement ok
+CALL postgres_execute('shared_metadata', 'DROP SCHEMA own_open_created, own_open_executed,
+    own_open_other_created, own_open_other_executed CASCADE')

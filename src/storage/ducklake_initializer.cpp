@@ -126,6 +126,7 @@ void DuckLakeInitializer::Initialize() {
 			                            options.metadata_path);
 		}
 		VerifyCanChangeLayout();
+		transaction.GetMetadataManager().VerifyCreation(context, has_explicit_schema);
 		try {
 			InitializeNewDuckLake(transaction, has_explicit_schema);
 			transaction.MarkCatalogCreated();

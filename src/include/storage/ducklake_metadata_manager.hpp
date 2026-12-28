@@ -394,6 +394,9 @@ public:
 
 	virtual string MetadataExistsQuery() const;
 
+	//! Fails where a new DuckLake would wait for the open transaction of the client, which waits for the ATTACH
+	virtual void VerifyCreation(ClientContext &client, bool has_explicit_schema) {
+	}
 	//! Whether the schema of the metadata exists already, a manager that does not know it answers false
 	virtual bool MetadataSchemaExists() {
 		return false;

@@ -63,6 +63,7 @@ public:
 	unique_ptr<QueryResult> AttachMetadata(const string &attach_query) override;
 
 	bool MetadataExists() override;
+	void VerifyCreation(ClientContext &client, bool has_explicit_schema) override;
 	bool MetadataSchemaExists() override;
 	bool ProbeSucceeds(string query) override;
 	void ClearCache() override;
