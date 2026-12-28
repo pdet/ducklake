@@ -46,6 +46,13 @@ SELECT typeof(i) FROM dl.t LIMIT 1
 BIGINT
 
 statement ok
+CREATE TYPE big AS BIGINT
+
+# the server knows neither the catalog name nor the type of the client
+statement ok
+ALTER TABLE dl.t ALTER COLUMN i TYPE BIGINT USING CAST(dl.t.i AS big)
+
+statement ok
 ALTER TABLE dl.t ALTER COLUMN jj SET DEFAULT 'default'
 
 statement ok
