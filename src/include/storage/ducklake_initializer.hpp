@@ -23,6 +23,8 @@ public:
 
 public:
 	void Initialize();
+	//! Clears what a failed attach has listed of a metadata database that other connections use
+	void ClearListedTables(DuckLakeTransaction &transaction);
 
 private:
 	void InitializeNewDuckLake(DuckLakeTransaction &transaction, bool has_explicit_schema);
@@ -51,6 +53,8 @@ private:
 	bool migrating = false;
 	//! Whether creation, migration, or catalog reuse requires clearing the metadata cache.
 	bool metadata_cache_stale = false;
+	//! Whether the attach has cleared the cached table definitions, so that its own reads list them again
+	bool cleared_cache = false;
 };
 
 } // namespace duckdb

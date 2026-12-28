@@ -19,7 +19,7 @@ ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
 
 statement ok
 CALL postgres_execute('shared_metadata',
-    'DROP SCHEMA IF EXISTS open_changes, open_changes_old, open_changes_client CASCADE')
+    'DROP SCHEMA IF EXISTS open_changes, open_changes_old, open_changes_client, open_changes_writer CASCADE')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/open_changes', METADATA_SCHEMA 'open_changes')
@@ -125,9 +125,49 @@ DETACH migrated
 statement ok
 DETACH lake
 
+# a refused attach that looks for a migration
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
 
+statement ok writer
+BEGIN
+
+statement ok writer
+CREATE SCHEMA shared_metadata.open_changes_writer
+
+statement ok writer
+DROP TABLE shared_metadata.open_changes_client.t
+
+statement ok writer
+CREATE TABLE shared_metadata.open_changes_client.t (i INTEGER, j INTEGER)
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/open_changes_other',
+    METADATA_SCHEMA 'open_changes', METADATA_CATALOG 'shared_metadata', AUTOMATIC_MIGRATION TRUE)
+----
+does not match existing data path
+
+statement ok writer
+CREATE TABLE shared_metadata.open_changes_writer.t AS SELECT 6 AS i
+
+# one that looks for a snapshot which does not exist
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'open_changes', METADATA_CATALOG 'shared_metadata',
+    SNAPSHOT_VERSION 100)
+----
+No snapshot found at version 100
+
+statement ok writer
+INSERT INTO shared_metadata.open_changes_client.t VALUES (7, 8)
+
+statement ok writer
+COMMIT
+
+query III
+SELECT w.i, c.i, c.j FROM shared_metadata.open_changes_writer.t w, shared_metadata.open_changes_client.t c
+----
+6	7	8
+
 statement ok
 CALL postgres_execute('shared_metadata',
-    'DROP SCHEMA open_changes, open_changes_old, open_changes_client CASCADE')
+    'DROP SCHEMA open_changes, open_changes_old, open_changes_client, open_changes_writer CASCADE')

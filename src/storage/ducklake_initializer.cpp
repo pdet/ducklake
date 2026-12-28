@@ -145,6 +145,7 @@ void DuckLakeInitializer::Initialize() {
 	current_metadata_manager.ProbeServerCapabilities();
 	// an attach at a branch reads through the fork, which a cache kept from another attach does not
 	if (metadata_cache_stale || !options.branch_name.empty()) {
+		cleared_cache = metadata_cache_stale;
 		current_metadata_manager.ClearCache();
 	}
 	if (!options.branch_name.empty() && !catalog.SupportsBranching()) {
@@ -228,6 +229,15 @@ void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &t
 		waited_ms += wait_ms;
 		RestartMetadataTransaction(transaction);
 	}
+}
+
+void DuckLakeInitializer::ClearListedTables(DuckLakeTransaction &transaction) {
+	if (!cleared_cache) {
+		return;
+	}
+	// the attach has listed what it sees, a transaction of another connection can have changed more
+	transaction.GetMetadataManager().ClearCache();
+	transaction.Rollback();
 }
 
 void DuckLakeInitializer::RestartMetadataTransaction(DuckLakeTransaction &transaction) {
@@ -384,6 +394,7 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 	auto &metadata_manager = transaction.GetMetadataManager();
 	if (metadata_cache_stale && options.automatic_migration) {
 		// a migration reads the layout of the catalog from cached table definitions, which can be older or rolled back
+		cleared_cache = true;
 		metadata_manager.ClearCache();
 	}
 	// load the data path from the existing duck lake

@@ -425,7 +425,9 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 		auto transaction = meta_transaction.TryGetTransaction(GetAttached());
 		if (transaction) {
 			try {
-				transaction->Cast<DuckLakeTransaction>().Rollback();
+				auto &ducklake_transaction = transaction->Cast<DuckLakeTransaction>();
+				ducklake_transaction.Rollback();
+				initializer.ClearListedTables(ducklake_transaction);
 			} catch (std::exception &) { // NOLINT
 			}
 		}
