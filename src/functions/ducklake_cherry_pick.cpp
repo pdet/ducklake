@@ -951,6 +951,10 @@ static bool OrderRenames(vector<pair<QualifiedName, QualifiedName>> &renames) {
 
 //! Whether a field below this one has another name in the other state, ALTER COLUMN TYPE matches fields by name
 static bool RenamesField(const DuckLakeFieldId &field, const DuckLakeTableEntry &other) {
+	// a version that DuckDB 1.3 wrote can hold a field under each name it had
+	if (field.Children().size() != other.GetFieldId(field.GetFieldIndex())->Children().size()) {
+		return true;
+	}
 	return std::any_of(field.Children().begin(), field.Children().end(), [&](const auto &child) {
 		auto &name = other.GetFieldId(child->GetFieldIndex())->Name();
 		return child->Name().GetIdentifierName() != name.GetIdentifierName() || RenamesField(*child, other);
