@@ -656,7 +656,8 @@ void PostgresMetadataManager::VerifyCreation(ClientContext &client, bool has_exp
 		auto &other = db.get().GetCatalog().Cast<DuckLakeCatalog>();
 		if (client_transaction.TryGetTransaction(db)->Cast<DuckLakeTransaction>().CreatedCatalog() &&
 		    other.MetadataType() == catalog.MetadataType() && other.MetadataPath() == catalog.MetadataPath() &&
-		    other.MetadataSchemaName() == schema && other.MetadataParameters() == catalog.MetadataParameters()) {
+		    other.MetadataSchemaName().GetIdentifierName() == schema.GetIdentifierName() &&
+		    other.MetadataParameters() == catalog.MetadataParameters()) {
 			throw BinderException("The open transaction has created this DuckLake as %s: commit the transaction before "
 			                      "attaching the DuckLake again",
 			                      db.get().GetName());

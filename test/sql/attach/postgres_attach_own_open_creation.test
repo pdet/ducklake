@@ -19,8 +19,8 @@ ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
 
 statement ok
 CALL postgres_execute('shared_metadata', 'DROP SCHEMA IF EXISTS own_open_created, own_open_executed, own_open_nested,
-    own_open_attached, own_open_dropped, own_open_other_created, own_open_other_executed,
-    own_open_other_nested CASCADE')
+    own_open_attached, own_open_dropped, own_open_case, "OWN_OPEN_CASE", own_open_other_created,
+    own_open_other_executed, own_open_other_nested CASCADE')
 
 foreach schema created executed nested
 
@@ -104,6 +104,36 @@ has created this DuckLake as "lake"
 statement ok
 ROLLBACK
 
+# Postgres tells two schemas apart whose names differ in case alone
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lower_case (DATA_PATH '{DATA_PATH}/own_open_lower_case',
+    METADATA_SCHEMA 'own_open_case', METADATA_CATALOG 'lower_case_metadata')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS upper_case (DATA_PATH '{DATA_PATH}/own_open_upper_case',
+    METADATA_SCHEMA 'OWN_OPEN_CASE', METADATA_CATALOG 'upper_case_metadata')
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE upper_case.t AS SELECT 45 AS i
+
+query II
+FROM postgres_query('shared_metadata', 'SELECT (SELECT max(snapshot_id) FROM own_open_case.ducklake_snapshot),
+    (SELECT max(snapshot_id) FROM "OWN_OPEN_CASE".ducklake_snapshot)')
+----
+0	1
+
+statement ok
+DETACH lower_case
+
+statement ok
+DETACH upper_case
+
 # the transaction still sees a schema that is gone, the DuckLake creates it again
 statement ok
 CALL postgres_execute('shared_metadata', 'CREATE SCHEMA own_open_dropped')
@@ -129,7 +159,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake_dropped (DATA_PATH '{DATA_PATH}/
     METADATA_SCHEMA 'own_open_dropped', METADATA_CATALOG 'shared_metadata')
 
 statement ok
-CREATE TABLE lake_dropped.t AS SELECT 45 AS i
+CREATE TABLE lake_dropped.t AS SELECT 46 AS i
 
 statement ok
 COMMIT
@@ -137,7 +167,7 @@ COMMIT
 query I
 FROM lake_dropped.t
 ----
-45
+46
 
 foreach schema created executed nested dropped
 
@@ -152,4 +182,5 @@ ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
 
 statement ok
 CALL postgres_execute('shared_metadata', 'DROP SCHEMA own_open_created, own_open_executed, own_open_nested,
-    own_open_dropped, own_open_other_created, own_open_other_executed, own_open_other_nested CASCADE')
+    own_open_dropped, own_open_case, "OWN_OPEN_CASE", own_open_other_created, own_open_other_executed,
+    own_open_other_nested CASCADE')
