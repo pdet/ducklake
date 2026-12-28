@@ -326,6 +326,29 @@ DELETE FROM lake.many WHERE (
 statement ok
 ROLLBACK
 
+# each branch stores the rows behind the change in a new sorted table
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.many FROM range(30)
+
+statement ok
+CREATE TABLE lake.sorted SORTED BY (i) AS
+WITH u AS (UPDATE lake.many SET i = i + 100) SELECT 7 AS i
+UNION ALL SELECT i FROM lake.many WHERE i % 100 = 7
+UNION ALL SELECT i FROM lake.many WHERE i % 100 = 7
+
+query I
+FROM lake.sorted
+----
+7
+107
+107
+
+statement ok
+ROLLBACK
+
 # without the insertion order a branch runs beside the change, it reads all rows before it or all rows behind it
 statement ok
 INSERT INTO lake.many VALUES (7)

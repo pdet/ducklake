@@ -969,10 +969,20 @@ private:
 	}
 };
 
+//! Keeps the branches of a UNION ALL in order, so that all of them run behind a WITH member that changes data
+class DuckLakeOrderedSort : public PhysicalOrder {
+public:
+	using PhysicalOrder::PhysicalOrder;
+
+	bool SinkOrderDependent() const override {
+		return true;
+	}
+};
+
 //! Wrap the pipeline in an ORDER BY on the sort keys, usable before the table entry exists (CTAS)
 static void PlanInsertSort(ClientContext &context, PhysicalPlanGenerator &planner, DuckLakeInsertPipeline &pipeline,
                            SchemaCatalogEntry &schema, const ColumnList &columns, const Identifier &table_name,
-                           const DuckLakeSort &sort_data) {
+                           const DuckLakeSort &sort_data, bool keep_branch_order) {
 	auto &plan = pipeline.root.get();
 	auto binder = Binder::CreateBinder(context);
 	TableIndex table_index(0);
@@ -1012,8 +1022,11 @@ static void PlanInsertSort(ClientContext &context, PhysicalPlanGenerator &planne
 	}
 
 	auto projection_map = PhysicalJoin::FillProjectionMap(plan, {});
-	auto &order_op = planner.Make<PhysicalOrder>(plan.types, std::move(orders), std::move(projection_map),
-	                                             plan.estimated_cardinality);
+	auto &order_op = keep_branch_order
+	                     ? planner.Make<DuckLakeOrderedSort>(plan.types, std::move(orders), std::move(projection_map),
+	                                                         plan.estimated_cardinality)
+	                     : planner.Make<PhysicalOrder>(plan.types, std::move(orders), std::move(projection_map),
+	                                                   plan.estimated_cardinality);
 	order_op.children.push_back(plan);
 	pipeline.root = order_op;
 	pipeline.sorted = true;
@@ -1023,10 +1036,10 @@ DuckLakeInsertPipeline DuckLakeInsert::PlanInsertPipeline(ClientContext &context
                                                           PhysicalOperator &plan, SchemaCatalogEntry &schema,
                                                           const ColumnList &columns, const Identifier &table_name,
                                                           optional_ptr<DuckLakeSort> sort_data, bool sort_on_insert,
-                                                          idx_t data_inlining_row_limit) {
+                                                          idx_t data_inlining_row_limit, bool keep_branch_order) {
 	DuckLakeInsertPipeline result {plan, nullptr, false};
 	if (sort_data && sort_on_insert) {
-		PlanInsertSort(context, planner, result, schema, columns, table_name, *sort_data);
+		PlanInsertSort(context, planner, result, schema, columns, table_name, *sort_data, keep_branch_order);
 	}
 	if (data_inlining_row_limit > 0) {
 		auto &inline_data =
@@ -1035,7 +1048,7 @@ DuckLakeInsertPipeline DuckLakeInsert::PlanInsertPipeline(ClientContext &context
 		result.root = inline_data;
 		// with sort_on_insert off only the Parquet bound overflow rows are sorted, after inlining
 		if (sort_data && !sort_on_insert) {
-			PlanInsertSort(context, planner, result, schema, columns, table_name, *sort_data);
+			PlanInsertSort(context, planner, result, schema, columns, table_name, *sort_data, keep_branch_order);
 		}
 	}
 	return result;
@@ -1145,7 +1158,7 @@ PhysicalOperator &DuckLakeCatalog::PlanCreateTableAs(ClientContext &context, Phy
 	DuckLakeOptionScope scope(duck_schema.GetSchemaId(), TableIndex(), &table_options);
 	auto pipeline = DuckLakeInsert::PlanInsertPipeline(
 	    context, planner, plan, op.schema, columns, create_info.GetTableName(), sort_data.get(), SortOnInsert(scope),
-	    GetInliningLimit(context, create_info.GetTableName(), scope, columns));
+	    GetInliningLimit(context, create_info.GetTableName(), scope, columns), op.CTEContainsDML());
 
 	DuckLakeTypes::CheckSupportedTypes(columns, GetDuckLakeVersion());
 	auto table_uuid = duck_transaction.GenerateUUID();
