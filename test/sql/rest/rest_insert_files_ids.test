@@ -94,7 +94,7 @@ foreach id 5 9 99
 query II
 SELECT status, message LIKE 'File % refers to a partitioning that was not set in this transaction'
 FROM commit_request('{rest_server}', '{"requests": [
-{"alter": {"entry_id": 4, "alter": {"set_partitioned_by": {"partitioned_by": ["i"]}}}},
+{"alter": {"entry_id": 4, "partition_id": {id}, "alter": {"set_partitioned_by": {"partitioned_by": ["i"]}}}},
 {"alter": {"entry_id": 4, "partition_id": {id}, "alter": {"set_partitioned_by": {"partitioned_by": []}}}},
 {"insert_files": {"table_id": 4, "files": [
   {$file, "partition_id": {id}, "partition_values": [{"partition_key_index": 0, "partition_value": "20"}]}]}}]}')

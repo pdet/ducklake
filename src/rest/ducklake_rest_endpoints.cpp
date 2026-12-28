@@ -1355,11 +1355,16 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 
 void DuckLakeRESTCommit::RegisterPartition(DuckLakeTableEntry &table, optional_idx client_partition_id) {
 	auto partition_data = table.GetPartitionData();
-	// a reset has no fields, files do not refer to it
-	if (!client_partition_id.IsValid() || !partition_data || partition_data->fields.empty()) {
+	if (!client_partition_id.IsValid() || !partition_data) {
 		return;
 	}
-	partition_ids[table.GetTableId()][client_partition_id.GetIndex()] = partition_data->partition_id;
+	auto &table_partition_ids = partition_ids[table.GetTableId()];
+	if (partition_data->fields.empty()) {
+		// files cannot refer to a reset
+		table_partition_ids.erase(client_partition_id.GetIndex());
+		return;
+	}
+	table_partition_ids[client_partition_id.GetIndex()] = partition_data->partition_id;
 }
 
 bool DuckLakeRESTCommit::RemapId(map<idx_t, idx_t> &ids, idx_t &id, const std::function<bool()> &is_stored) {
