@@ -50,9 +50,12 @@ onlyif threadid=0
 statement ok
 FROM postgres_query('gate', 'SELECT wait_for(''migrated WHERE is_called'')', use_transaction = false)
 
+# the refused COMMIT undoes the ATTACH, which ends the expiry too
 onlyif threadid=0
-statement ok
+statement error
 CALL ducklake_expire_snapshots('dl', versions => [1])
+----
+Catalog "meta" does not exist
 
 onlyif threadid=1
 statement ok
