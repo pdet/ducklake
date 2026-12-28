@@ -86,10 +86,6 @@ protected:
 	bool MaterializeStatsCTEs() const override;
 	string CastValueToTarget(const Value &value, const LogicalType &type) override;
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
-
-private:
-	//! Whether a query that the server runs returns a row
-	bool ServerHasRows(const string &remote_query);
 };
 
 } // namespace duckdb
