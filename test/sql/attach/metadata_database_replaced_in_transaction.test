@@ -96,8 +96,21 @@ SELECT count(*) FROM ducklake_table_info('dl')
 ----
 1
 
+# another DuckLake takes this name too
+statement ok
+ATTACH OR REPLACE 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS dl (
+    DATA_PATH '{DATA_PATH}/metadata_database_replaced_other', METADATA_CATALOG 'renamed_meta')
+
+statement error reader
+SELECT count(*) FROM ducklake_table_info('dl')
+----
+Database name "renamed_meta" was already used by a different database in this transaction
+
 statement ok reader
-COMMIT
+ROLLBACK
+
+statement ok
+DETACH dl
 
 # the error names the database, and this name holds a word for which a commit is tried again
 statement ok

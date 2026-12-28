@@ -1128,10 +1128,11 @@ void DuckLakeTransaction::BindMetadataDatabase(ClientContext &metadata_context, 
 	if (metadata_manager->CommitsEachStatement() || metadata_database.GetCatalog().IsDuckCatalog()) {
 		return;
 	}
-	// the scan of a SQLite or Postgres table looks its database up by name and begins a transaction in it
+	// the scan of a SQLite or Postgres table looks its database up by name, it would read this one
 	auto scanned_database = db_manager.GetDatabase(metadata_database.GetName());
 	if (scanned_database && scanned_database.get() != used_database.get()) {
-		meta_transaction.UseDatabase(scanned_database);
+		throw TransactionException("Database name %s was already used by a different database in this transaction",
+		                           metadata_database.GetName());
 	}
 }
 
