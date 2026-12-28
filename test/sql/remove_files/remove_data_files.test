@@ -245,3 +245,31 @@ query I
 SELECT count(*) FROM ducklake.t
 ----
 5
+
+# one statement removes a file of its transaction and adds it again, the transaction still owns the file
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t SELECT range, 'f' || range FROM range(200, 210);
+
+statement ok
+SET VARIABLE local_file = (SELECT filename FROM ducklake.t WHERE i = 205)
+
+query I
+FROM ducklake_remove_data_files('ducklake', 't', getvariable('local_file'))
+UNION ALL FROM ducklake_add_data_files('ducklake', 't', getvariable('local_file'))
+----
+
+query I
+SELECT count(*) FROM ducklake.t
+----
+15
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM glob(getvariable('local_file') || '*')
+----
+0

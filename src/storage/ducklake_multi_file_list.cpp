@@ -544,6 +544,8 @@ unique_ptr<DuckLakeMultiFileList> DuckLakeMultiFileList::CopyWithFilters(unique_
 	                                               std::move(filters));
 	result->connection_id = connection_id;
 	result->planned_changes = planned_changes;
+	result->ended_changes = ended_changes;
+	result->local_state = local_state;
 	return result;
 }
 
@@ -601,19 +603,18 @@ static void SetDeleteBeginSnapshot(DuckLakeFileListExtendedEntry &entry, optiona
 	entry.delete_file_begin_snapshot = begin_snapshot;
 }
 
-template <class ENTRY>
-static void ApplyLocalFileChanges(DuckLakeTransaction &transaction, TableIndex table_id, vector<ENTRY> &entries) {
-	if (transaction.HasDroppedFiles()) {
+template <class CHANGES, class ENTRY>
+static void ApplyLocalFileChanges(const CHANGES &changes, TableIndex table_id, vector<ENTRY> &entries) {
+	if (changes.HasDroppedFiles()) {
 		entries.erase(std::remove_if(entries.begin(), entries.end(),
-		                             [&](const ENTRY &entry) { return transaction.FileIsDropped(entry.file_id); }),
+		                             [&](const ENTRY &entry) { return changes.FileIsDropped(entry.file_id); }),
 		              entries.end());
 	}
 	// if the transaction has any local deletes - apply them to the file list
-	if (transaction.HasLocalDeletes(table_id)) {
+	if (changes.HasLocalDeletes(table_id)) {
 		for (auto &file_entry : entries) {
 			optional_idx begin_snapshot;
-			if (transaction.GetLocalDeleteForFile(table_id, file_entry.file.path, file_entry.delete_file,
-			                                      begin_snapshot)) {
+			if (changes.GetLocalDeleteForFile(table_id, file_entry.file.path, file_entry.delete_file, begin_snapshot)) {
 				SetDeleteBeginSnapshot(file_entry, begin_snapshot);
 			}
 		}
@@ -679,13 +680,14 @@ vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() 
 	return result;
 }
 
-void DuckLakeMultiFileList::ApplyLocalChanges(DuckLakeTransaction &transaction) const {
-	ApplyLocalFileChanges(transaction, read_info.table_id, files);
-	if (transaction.HasLocalInlinedFileDeletes(read_info.table_id)) {
+template <class CHANGES>
+void DuckLakeMultiFileList::ApplyLocalChanges(const CHANGES &changes) const {
+	ApplyLocalFileChanges(changes, read_info.table_id, files);
+	if (changes.HasLocalInlinedFileDeletes(read_info.table_id)) {
 		for (auto &file_entry : files) {
 			if (file_entry.file_id.IsValid()) {
-				transaction.GetLocalInlinedFileDeletesForFile(read_info.table_id, file_entry.file_id.index,
-				                                              file_entry.inlined_file_deletions);
+				changes.GetLocalInlinedFileDeletesForFile(read_info.table_id, file_entry.file_id.index,
+				                                          file_entry.inlined_file_deletions);
 			}
 		}
 	}
@@ -693,21 +695,35 @@ void DuckLakeMultiFileList::ApplyLocalChanges(DuckLakeTransaction &transaction) 
 
 void DuckLakeMultiFileList::NotePlannedChanges(ClientContext &context) {
 	connection_id = context.GetConnectionId();
-	planned_changes = read_info.GetTransaction()->GetPlannedChanges(connection_id, read_info.table_id);
+	auto changes = read_info.GetTransaction()->GetPlannedChanges(connection_id, read_info.table_id);
+	planned_changes = changes.planned;
+	ended_changes = changes.ended;
 }
 
-void DuckLakeMultiFileList::CheckPlannedChanges() const {
-	if (!planned_changes.IsValid()) {
+void DuckLakeMultiFileList::PlanScan(const shared_ptr<MultiFileList> &file_list) {
+	auto scan = shared_ptr_cast<MultiFileList, DuckLakeMultiFileList>(file_list);
+	if (!scan->planned_changes.IsValid()) {
 		return;
 	}
-	auto current_changes = read_info.GetTransaction()->GetPlannedChanges(connection_id, read_info.table_id);
-	reads_planned_change = current_changes != planned_changes.GetIndex();
+	auto transaction = scan->read_info.GetTransaction();
+	auto table_id = scan->read_info.table_id;
+	auto current_changes = transaction->AddPlannedScan(scan->connection_id, table_id, scan);
+	scan->changes_ahead = current_changes - scan->planned_changes.GetIndex();
+	if (scan->ReadsPlannedChange()) {
+		// a branch of a UNION ALL can run beside the change
+		scan->KeepLocalState(transaction->CopyLocalState(table_id));
+	}
 }
 
 shared_ptr<DuckLakeInlinedData> DuckLakeMultiFileList::RefreshLocalData(ClientContext &context) const {
 	lock_guard<mutex> l(file_lock);
-	if (reads_planned_change) {
-		auto transaction = read_info.GetTransaction();
+	if (changes_ahead == 0) {
+		return transaction_local_data;
+	}
+	auto transaction = read_info.GetTransaction();
+	// a scan that runs beside the change keeps the state from before it
+	if (transaction->GetPlannedChanges(connection_id, read_info.table_id).ended >= ended_changes + changes_ahead) {
+		local_state = nullptr;
 		transaction_local_files = transaction->GetTransactionLocalFiles(read_info.table_id);
 		transaction_local_data = transaction->GetTransactionLocalInlinedData(context, read_info.table_id);
 		if (read_file_list) {
@@ -720,9 +736,9 @@ shared_ptr<DuckLakeInlinedData> DuckLakeMultiFileList::RefreshLocalData(ClientCo
 			            files.end());
 			AddLocalEntries(*transaction);
 		}
-		// each iteration of a recursion starts the scan again and keeps these rows
-		reads_planned_change = false;
 	}
+	// each iteration of a recursion starts the scan again and keeps these rows
+	changes_ahead = 0;
 	return transaction_local_data;
 }
 
@@ -827,7 +843,11 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 
 void DuckLakeMultiFileList::AddLocalEntries(DuckLakeTransaction &transaction) const {
 	if (read_info.include_local_changes) {
-		ApplyLocalChanges(transaction);
+		if (local_state) {
+			ApplyLocalChanges(*local_state);
+		} else {
+			ApplyLocalChanges(transaction);
+		}
 	}
 	idx_t transaction_row_start = DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START;
 	for (auto &file : transaction_local_files) {

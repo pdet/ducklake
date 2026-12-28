@@ -52,13 +52,29 @@ public:
 	                    const vector<ColumnIndex> &column_ids) const;
 	//! Called when the scan is bound, notes how many changes of the table its connection has planned
 	void NotePlannedChanges(ClientContext &context);
-	//! Called when the scan is planned, a change that was planned since the bind runs before the scan starts
-	void CheckPlannedChanges() const;
+	//! Called when a scan is planned, counts the changes that were planned since its bind
+	static void PlanScan(const shared_ptr<MultiFileList> &file_list);
 	bool ReadsPlannedChange() const {
-		return reads_planned_change;
+		return changes_ahead > 0;
 	}
-	//! Called when the scan starts, takes the files and rows of the transaction again behind such a change
+	//! Called for a scan below a change, which has read its rows before it registers
+	void SetChangeInput() {
+		change_input = true;
+	}
+	//! Whether the next change of the table would show in the scan
+	bool ReadsNextChange() const {
+		return !change_input && !local_state;
+	}
+	//! Gives the scan the state from before a change that can run beside it
+	void KeepLocalState(const shared_ptr<const DuckLakeLocalState> &state) {
+		local_state = state;
+	}
+	//! Called when the scan starts, takes the state of the transaction again once the changes ahead of it ended
 	shared_ptr<DuckLakeInlinedData> RefreshLocalData(ClientContext &context) const;
+	//! The changes of the transaction that the scan reads
+	const LocalTableChanges &GetLocalChanges(const DuckLakeTransaction &transaction) const {
+		return local_state ? *local_state : transaction.GetLocalChanges();
+	}
 	optional_ptr<const FilterPushdownInfo> GetFilterInfo() const {
 		return filter_info.get();
 	}
@@ -77,7 +93,8 @@ protected:
 
 private:
 	unique_ptr<DuckLakeMultiFileList> CopyWithFilters(unique_ptr<FilterPushdownInfo> filters) const;
-	void ApplyLocalChanges(DuckLakeTransaction &transaction) const;
+	template <class CHANGES>
+	void ApplyLocalChanges(const CHANGES &changes) const;
 	void AddLocalEntries(DuckLakeTransaction &transaction) const;
 	void GetFilesForTable() const;
 	//! Read the committed files, and the committed inlined rows before them when each metadata query commits
@@ -144,8 +161,14 @@ private:
 	//! The connection that bound the scan and how many changes of the table it had planned, unset without local changes
 	connection_t connection_id = 0;
 	optional_idx planned_changes;
-	//! Whether the statement changes the table before the scan starts
-	mutable bool reads_planned_change = false;
+	//! How many of these changes had registered
+	idx_t ended_changes = 0;
+	//! How many changes of the table the statement planned ahead of the scan
+	mutable idx_t changes_ahead = 0;
+	//! Whether a change reads the rows of the scan
+	bool change_input = false;
+	//! The state that the scan reads while the statement changes the table
+	mutable shared_ptr<const DuckLakeLocalState> local_state;
 	//! Inlined data tables
 	mutable vector<DuckLakeInlinedTableInfo> inlined_data_tables;
 	//! The field ids a scan reads, set before its file list is read, with the snapshot id column under its own id

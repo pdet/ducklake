@@ -390,16 +390,15 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 	if (!file_list.IsDeleteScan()) {
 		// regular scan - read the deletes from the delete file (if any) and apply the max row count
 		if (file_entry.data_type != DuckLakeDataType::DATA_FILE) {
-			auto transaction = read_info.GetTransaction();
-			auto inlined_deletes =
-			    read_info.include_local_changes
-			        ? transaction->GetInlinedDeletes(read_info.table.GetTableId(), Identifier(file_entry.file.path))
-			        : nullptr;
-			// the flush source query already excludes these rows
-			if (inlined_deletes && read_info.scan_type != DuckLakeScanType::SCAN_FOR_FLUSH) {
-				auto delete_filter = make_uniq<DuckLakeDeleteFilter>();
-				delete_filter->Initialize(*inlined_deletes);
-				reader.deletion_filter = std::move(delete_filter);
+			// the source query of a flush excludes the rows itself
+			if (read_info.include_local_changes && read_info.scan_type != DuckLakeScanType::SCAN_FOR_FLUSH) {
+				auto deleted_row_ids = file_list.GetLocalChanges(*read_info.GetTransaction())
+				                           .GetInlinedDeletes(read_info.table_id, Identifier(file_entry.file.path));
+				if (!deleted_row_ids.empty()) {
+					auto delete_filter = make_uniq<DuckLakeDeleteFilter>();
+					delete_filter->delete_data->deleted_rows = std::move(deleted_row_ids);
+					reader.deletion_filter = std::move(delete_filter);
+				}
 			}
 		} else if (!file_entry.delete_file.path.empty() || !file_entry.inlined_file_deletions.empty()) {
 			auto delete_filter = make_uniq<DuckLakeDeleteFilter>();
@@ -407,8 +406,9 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 				delete_filter->Initialize(context, file_entry.delete_file);
 			}
 			auto txn = read_info.GetTransaction();
-			bool has_local_delete = read_info.include_local_changes && txn &&
-			                        txn->HasLocalDeleteForFile(read_info.table_id, reader.GetFileName());
+			bool has_local_delete =
+			    read_info.include_local_changes && txn &&
+			    file_list.GetLocalChanges(*txn).HasLocalDeleteForFile(read_info.table_id, reader.GetFileName());
 			shared_ptr<DuckLakeDeleteData> delete_data_copy;
 			if (delete_map && !file_entry.delete_file.path.empty()) {
 				delete_data_copy = make_shared_ptr<DuckLakeDeleteData>(*delete_filter->delete_data);

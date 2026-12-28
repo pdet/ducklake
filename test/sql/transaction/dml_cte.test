@@ -1,5 +1,5 @@
 # name: test/sql/transaction/dml_cte.test
-# description: a statement that changes a table in its WITH clause and uses the table again finds the changed table
+# description: in a WITH clause a read ahead of a change finds the table without it, a read behind it the changed table
 # group: [transaction]
 
 require ducklake
@@ -166,6 +166,199 @@ query I
 WITH d AS (DELETE FROM lake.t WHERE i < 50) SELECT count(*) FROM (FROM lake.t LIMIT 1000)
 ----
 52
+
+# a member ahead of the change reads the rows before it, the range fills its buffer until the change has ended
+statement ok
+CREATE OR REPLACE TABLE lake.kept AS SELECT range::INTEGER AS i, 1 AS v FROM range(100)
+
+query II
+WITH s AS MATERIALIZED (SELECT 0 AS v FROM range(200000) UNION ALL SELECT v FROM lake.kept),
+	u AS (UPDATE lake.kept SET v = 5 WHERE i < 10)
+SELECT count(*), sum(v) FROM (FROM s LIMIT 1000000)
+----
+200100	100
+
+# so does one whose files a join filters
+query II
+WITH s AS MATERIALIZED (
+	FROM (SELECT 0 AS v FROM range(200000) UNION ALL SELECT v FROM lake.kept WHERE i IN (FROM lake.orders)) LIMIT 1000000),
+	u AS (UPDATE lake.kept SET v = 5 WHERE i < 12)
+SELECT count(*), sum(v) FROM (FROM s LIMIT 1000000)
+----
+200005	5
+
+# a member between two changes reads the first one
+query I
+WITH u AS (UPDATE lake.orders SET i = 100 WHERE i < 12), s AS MATERIALIZED (FROM lake.orders)
+DELETE FROM lake.orders WHERE i = (SELECT max(i) FROM s)
+----
+2
+
+# the statement around a member ahead of the change reads the changed rows
+statement ok
+CREATE OR REPLACE TABLE lake.pair AS SELECT range AS i, range % 7 AS v FROM range(100)
+
+statement ok
+INSERT INTO lake.pair SELECT 100 + range, range FROM range(5)
+
+statement ok
+DELETE FROM lake.pair WHERE i IN (5, 101)
+
+statement ok
+BEGIN
+
+query III
+WITH s AS MATERIALIZED (SELECT * FROM lake.pair WHERE v = 3 UNION ALL SELECT * FROM lake.pair WHERE v = 4),
+	u AS (UPDATE lake.pair SET v = v + 100 WHERE i % 4 = 2)
+SELECT count(*), sum(s.v), sum(pair.v) FROM s JOIN lake.pair USING (i)
+----
+30	105	805
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query I
+WITH s AS MATERIALIZED (SELECT * FROM lake.pair WHERE v = 3 UNION ALL SELECT * FROM lake.pair WHERE v = 4),
+	u AS (UPDATE lake.pair SET v = v + 100 WHERE i % 4 = 2)
+DELETE FROM lake.pair WHERE i IN (SELECT i FROM s)
+----
+30
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query I
+WITH s AS MATERIALIZED (SELECT * FROM lake.pair WHERE v = 3 UNION ALL SELECT * FROM lake.pair WHERE v = 4),
+	u AS (UPDATE lake.pair SET v = v + 100 WHERE i % 4 = 2)
+UPDATE lake.pair SET v = s.v + 1 FROM s WHERE pair.i = s.i
+----
+30
+
+statement ok
+ROLLBACK
+
+# the files of the transaction that a change replaces or drops stay until its statement ends
+statement ok
+CREATE OR REPLACE TABLE lake.kept AS SELECT range::INTEGER AS i, 1 AS v FROM range(100)
+
+statement ok
+INSERT INTO lake.kept VALUES (2000, 1)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.kept SELECT 1000 + range, 1 FROM range(100)
+
+statement ok
+DELETE FROM lake.kept WHERE i % 1000 < 15
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
+
+statement ok
+SET VARIABLE own_file = (SELECT max(filename) FROM lake.kept WHERE i >= 1000)
+
+query II
+WITH s AS MATERIALIZED (SELECT 0 AS v FROM range(200000) UNION ALL SELECT v FROM lake.kept),
+	d AS (DELETE FROM lake.kept WHERE i % 1000 < 30)
+SELECT count(*), sum(v) FROM (FROM s LIMIT 1000000)
+----
+200170	170
+
+# DuckDB makes a member of a subquery that stands twice
+query I
+DELETE FROM lake.kept WHERE i = (SELECT min(i) FROM lake.kept WHERE v = 1)
+	OR i = (SELECT min(i) FROM lake.kept WHERE v = 1) + 1
+----
+2
+
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+query II
+WITH s AS MATERIALIZED (SELECT 0 AS v FROM range(200000) UNION ALL SELECT v FROM lake.kept),
+	d AS (DELETE FROM lake.kept WHERE i >= 1000)
+SELECT count(*), sum(v) FROM (FROM s LIMIT 1000000)
+----
+200138	138
+
+query I
+SELECT count(*) FROM glob(getvariable('own_file') || '*')
+----
+0
+
+statement ok
+ROLLBACK
+
+# the LIMIT ends with the first row, the change drops the files that the member has not opened yet
+statement ok
+CREATE OR REPLACE TABLE lake.many (i INTEGER)
+
+statement ok
+ALTER TABLE lake.many SET PARTITIONED BY (i)
+
+statement ok
+SET read_ahead_depth = 0
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.many FROM range(15)
+
+query I
+DELETE FROM lake.many WHERE (
+	WITH s AS MATERIALIZED (FROM (SELECT row_number() OVER () AS r FROM lake.many)
+	                        WHERE r = 1 OR len(md5(repeat(r::VARCHAR, 1000000))) = 31)
+	FROM s LIMIT 1) = 1
+----
+15
+
+statement ok
+ROLLBACK
+
+# without the insertion order a branch runs beside the change, it reads all rows before it or all rows behind it
+statement ok
+INSERT INTO lake.many VALUES (7)
+
+statement ok
+SET preserve_insertion_order = false
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.many FROM range(15)
+
+statement ok
+UPDATE lake.many SET i = i + 100 WHERE i <> 7
+
+query I
+WITH u AS (UPDATE lake.many SET i = i + 100) SELECT 7
+UNION ALL SELECT i % 100 FROM (SELECT i, row_number() OVER () AS r FROM lake.many WHERE i > 0)
+WHERE i % 100 + len(md5(repeat(r::VARCHAR, 1000000))) = 39
+----
+7
+7
+7
+
+statement ok
+ROLLBACK
+
+statement ok
+RESET preserve_insertion_order
+
+statement ok
+RESET read_ahead_depth
 
 endloop
 

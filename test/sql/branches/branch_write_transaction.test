@@ -338,4 +338,12 @@ WITH d AS (DELETE FROM dev.t WHERE i = 52) SELECT list(i ORDER BY i) FROM dev.t
 statement ok
 ROLLBACK
 
+# a scan ahead of the change keeps the rows that dev deleted behind the fork of kid
+query II
+WITH s AS MATERIALIZED (SELECT 0 AS i FROM range(200000) UNION ALL SELECT i FROM kid.t),
+	d AS (DELETE FROM kid.t WHERE i = 13)
+SELECT count(*), sum(i) FROM (FROM s LIMIT 1000000)
+----
+200005	568
+
 include test/template/branch_write_invariants.test_template

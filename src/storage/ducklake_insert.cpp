@@ -335,6 +335,7 @@ SinkFinalizeType DuckLakeInsert::Finalize(Pipeline &pipeline, Event &event, Clie
 		// a concurrent insert could have produced rows that would have changed what we inserted
 		transaction.MarkDeleteAttempted(global_state.table.GetTableId());
 	}
+	transaction.EndPlannedChange(context, global_state.table.GetTableId());
 
 	return SinkFinalizeType::READY;
 }
@@ -919,6 +920,7 @@ PhysicalOperator &DuckLakeInsert::PlanCopyForInsert(ClientContext &context, Phys
 
 PhysicalOperator &DuckLakeInsert::PlanInsert(ClientContext &context, PhysicalPlanGenerator &planner,
                                              DuckLakeTableEntry &table, string encryption_key) {
+	DuckLakeTransaction::Get(context, table.catalog).AddPlannedChange(context, table.GetTableId());
 	vector<LogicalType> return_types;
 	return_types.emplace_back(LogicalType::BIGINT);
 	return planner.Make<DuckLakeInsert>(return_types, table, GetPartitionId(table.GetPartitionData()),
@@ -1105,7 +1107,6 @@ PhysicalOperator &DuckLakeCatalog::PlanInsert(ClientContext &context, PhysicalPl
 		// LCOV_EXCL_STOP
 	}
 	auto &ducklake_table = op.table.Cast<DuckLakeTableEntry>();
-	DuckLakeTransaction::Get(context, *this).AddPlannedChange(context, ducklake_table.GetTableId());
 	auto &verified_plan = DuckLakeVerifyNotNull::Plan(planner, ducklake_table, *plan);
 	auto pipeline = DuckLakeInsert::PlanInsertPipeline(
 	    context, planner, verified_plan, ducklake_table.schema, ducklake_table.GetColumns(), ducklake_table.name,

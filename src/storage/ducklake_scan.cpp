@@ -143,7 +143,7 @@ virtual_column_map_t DuckLakeVirtualColumns(ClientContext &context, optional_ptr
 
 //! DuckDB calls this while it plans the scan, behind the plan of a WITH member that changes data
 static void DuckLakeScanDependency(LogicalDependencyList &, const FunctionData *bind_data) {
-	bind_data->Cast<MultiFileBindData>().file_list->Cast<DuckLakeMultiFileList>().CheckPlannedChanges();
+	DuckLakeMultiFileList::PlanScan(bind_data->Cast<MultiFileBindData>().file_list);
 }
 
 vector<column_t> DuckLakeGetRowIdColumn(ClientContext &context, optional_ptr<const FunctionData> bind_data) {

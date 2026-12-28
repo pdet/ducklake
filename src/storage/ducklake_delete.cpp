@@ -694,6 +694,7 @@ SinkFinalizeType DuckLakeDelete::Finalize(Pipeline &pipeline, Event &event, Clie
 	auto &transaction = DuckLakeTransaction::Get(context, table.catalog);
 	transaction.MarkDeleteAttempted(table.GetTableId());
 	if (global_state.deleted_rows.empty()) {
+		transaction.EndPlannedChange(context, table.GetTableId());
 		return SinkFinalizeType::READY;
 	}
 
@@ -721,6 +722,7 @@ SinkFinalizeType DuckLakeDelete::Finalize(Pipeline &pipeline, Event &event, Clie
 		}
 	}
 	transaction.AddDeletes(context, table.GetTableId(), std::move(delete_files));
+	transaction.EndPlannedChange(context, table.GetTableId());
 	return SinkFinalizeType::READY;
 }
 
@@ -799,6 +801,7 @@ static void FindDeleteSources(PhysicalOperator &plan, DuckLakeTableEntry &table,
 		if (!ScansCurrentRows(scan, table)) {
 			return;
 		}
+		scan.bind_data->Cast<MultiFileBindData>().file_list->Cast<DuckLakeMultiFileList>().SetChangeInput();
 		// does this emit the virtual columns?
 		bool found = std::any_of(scan.column_ids.begin(), scan.column_ids.end(), [](const ColumnIndex &col) {
 			return col.GetPrimaryIndex() == MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER;
@@ -831,6 +834,9 @@ PhysicalOperator &DuckLakeDelete::PlanDelete(ClientContext &context, PhysicalPla
 		delete_map->file_lists.push_back(bind_data.file_list);
 		reader.delete_map = delete_map;
 	}
+	auto &transaction = DuckLakeTransaction::Get(context, table.catalog);
+	transaction.AddPlannedChange(context, table.GetTableId());
+	transaction.KeepLocalState(context, table.GetTableId());
 	return planner.Make<DuckLakeDelete>(table, child_plan, std::move(delete_map), std::move(row_id_indexes),
 	                                    std::move(encryption_key), allow_duplicates);
 }
@@ -841,7 +847,6 @@ PhysicalOperator &DuckLakeCatalog::PlanDelete(ClientContext &context, PhysicalPl
 		throw BinderException("RETURNING clause not yet supported for deletion of a DuckLake table");
 	}
 	auto &table = op.table.Cast<DuckLakeTableEntry>();
-	DuckLakeTransaction::Get(context, *this).AddPlannedChange(context, table.GetTableId());
 	auto encryption_key = GenerateEncryptionKey(context);
 	vector<idx_t> row_id_indexes;
 	for (idx_t i = 0; i < 3; i++) {

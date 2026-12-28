@@ -78,6 +78,39 @@ SELECT count(*) FROM dl.f
 ----
 5
 
+# the second delete file of a data file replaces the first one, which goes when the transaction of the request ends
+foreach name failed_1 failed_2 kept_1 kept_2
+
+statement ok
+COPY (SELECT content FROM read_blob(getvariable('delete_file')->>'path'))
+TO '{TEST_DIR}/{BASE_TEST_NAME}_rest_files/{name}' (FORMAT blob)
+
+endloop
+
+statement ok
+CREATE MACRO copied_delete_file(name) AS json_merge_patch(getvariable('delete_file'),
+json_object('data_file_path', getvariable('file')->'file'->>'path',
+'path', '{TEST_DIR}/{BASE_TEST_NAME}_rest_files/' || name))
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+replace(delete_data(copied_delete_file('failed_1') || ',' || copied_delete_file('failed_2')),
+']}}]}', ']}}, {"drop": {"entry_type": "table", "entry_id": 99}}]}'))
+----
+404
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+delete_data(copied_delete_file('kept_1') || ',' || copied_delete_file('kept_2')))
+----
+200
+
+query II
+SELECT count(*), (SELECT list(parse_filename(file) ORDER BY file)
+                  FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/*_[12]')) FROM dl.f
+----
+5	[failed_2, kept_2]
+
 statement ok
 DETACH dl
 

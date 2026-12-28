@@ -57,3 +57,27 @@ FROM ducklake.test
 
 statement ok
 COMMIT;
+
+# the delete file that a later delete replaces is removed with the same settings
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO ducklake.test SELECT range, 'own' FROM range(100);
+
+statement ok
+DELETE FROM ducklake.test WHERE col1 % 2 = 1;
+
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/settings_add_files/**'));
+
+statement ok
+DELETE FROM ducklake.test WHERE col1 % 3 = 1;
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/settings_add_files/**');
+----
+0

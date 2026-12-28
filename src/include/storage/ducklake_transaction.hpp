@@ -49,6 +49,7 @@ struct DuckLakeCommitState;
 struct DuckLakeSchemaCacheEntry;
 class DuckLakeSchemaPinState;
 class DuckLakeFieldId;
+class DuckLakeMultiFileList;
 class DuckLakeTransactionState;
 
 //! Marks connections DuckLake opens internally
@@ -64,6 +65,18 @@ public:
 	explicit DuckLakeCheckpointState(const DuckLakeCatalog &catalog) : catalog(catalog) {
 	}
 	const DuckLakeCatalog &catalog;
+};
+
+//! The files that a statement dropped or replaced, its scans can open them until it ends
+class DuckLakeRetainedFiles : public ClientContextState {
+public:
+	static constexpr const char *KEY = "ducklake_retained_files";
+
+	void StatementEnd(ClientContext &context) override;
+	void Cleanup(FileSystem &fs);
+
+	mutex lock;
+	set<string> files;
 };
 
 struct FlushedInlinedTableInfo {
@@ -162,7 +175,7 @@ public:
 	                                      LogicalIndex removed_column_index, const DuckLakeFieldId &field_id);
 	//! Records what the files written before the fields were added read for them
 	void AddFieldsToLocalFiles(TableIndex table_id, const DuckLakeTableEntry &table, const set<FieldIndex> &fields);
-	optional_ptr<DuckLakeInlinedDataDeletes> GetInlinedDeletes(TableIndex table_id, const Identifier &table_name) const;
+	vector<idx_t> GetInlinedDeletes(TableIndex table_id, const Identifier &table_name) const;
 	void AddNewInlinedFileDeletes(TableIndex table_id, idx_t file_id, set<idx_t> new_deletes);
 	//! Returns false without adding it when one of its source files is already compacted
 	bool AddCompaction(TableIndex table_id, DuckLakeCompactionEntry entry);
@@ -185,18 +198,46 @@ public:
 	void AddDeletes(ClientContext &context, TableIndex table_id, vector<DuckLakeDeleteFile> files);
 	bool HasDatedNewDeletes() const;
 	void SetDeleteCommitSnapshot(ClientContext &context, DuckLakeTransaction &transaction, idx_t commit_snapshot);
-	static void AddDeletesToMap(ClientContext &context, vector<DuckLakeDeleteFile> new_deletes,
-	                            unordered_map<string, vector<DuckLakeDeleteFile>> &delete_file_map);
+	//! Copies the files and the deletions of a table
+	void CopyTable(TableIndex table_id, LocalTableChanges &result) const;
+	//! Removes the dropped and replaced files that no end of a statement has removed
+	void CleanupRetainedFiles(DatabaseInstance &db);
 
 private:
 	optional_ptr<LocalTableDataChanges> Find(TableIndex table_id);
 	optional_ptr<const LocalTableDataChanges> Find(TableIndex table_id) const;
+	void AddDeletesToMap(ClientContext &context, vector<DuckLakeDeleteFile> new_deletes,
+	                     unordered_map<string, vector<DuckLakeDeleteFile>> &delete_file_map);
+	//! Removes files that the transaction dropped or replaced once the statement ends
+	void RemoveReplacedFiles(ClientContext &context, const vector<string> &files);
 
 private:
 	mutable mutex lock;
 	map<TableIndex, LocalTableDataChanges> changes;
 	//! The files that were created before a change could name them
 	vector<string> pending_files;
+	shared_ptr<DuckLakeRetainedFiles> retained_files = make_shared_ptr<DuckLakeRetainedFiles>();
+};
+
+//! The changes of a transaction to a table at one moment
+struct DuckLakeLocalState : public LocalTableChanges {
+	bool HasDroppedFiles() const {
+		return !dropped_files.empty();
+	}
+	bool FileIsDropped(DataFileIndex file_id) const {
+		return dropped_files.find(file_id) != dropped_files.end();
+	}
+
+	map<DataFileIndex, string> dropped_files;
+};
+
+//! What a connection planned on a table
+struct DuckLakePlannedChanges {
+	//! The operators that change the table, and how many of them registered their changes
+	idx_t planned = 0;
+	idx_t ended = 0;
+	//! The scans of the running statement
+	vector<weak_ptr<DuckLakeMultiFileList>> scans;
 };
 
 struct SnapshotAndStats {
@@ -304,9 +345,16 @@ public:
 	shared_ptr<DuckLakeInlinedData> GetTransactionLocalInlinedData(ClientContext &context, TableIndex table_id) const;
 	LocalFileDropResult TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id, const string &path);
 	bool HasTransactionLocalInserts(TableIndex table_id) const;
-	//! Notes that a statement of the connection was planned to change the table
+	//! Notes that the connection planned an operator that changes the table
 	void AddPlannedChange(ClientContext &context, TableIndex table_id);
-	idx_t GetPlannedChanges(connection_t connection_id, TableIndex table_id) const;
+	//! Notes that such an operator registered its changes
+	void EndPlannedChange(ClientContext &context, TableIndex table_id);
+	DuckLakePlannedChanges GetPlannedChanges(connection_t connection_id, TableIndex table_id) const;
+	//! Notes a scan of the table, returns how many changes the connection has planned
+	idx_t AddPlannedScan(connection_t connection_id, TableIndex table_id, weak_ptr<DuckLakeMultiFileList> scan);
+	//! Gives the scans planned ahead of the next change of the table the state from before it
+	void KeepLocalState(ClientContext &context, TableIndex table_id);
+	shared_ptr<const DuckLakeLocalState> CopyLocalState(TableIndex table_id) const;
 	bool HasTransactionInlinedData(TableIndex table_id) const;
 	void AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files);
 	void AddDeletes(ClientContext &context, TableIndex table_id, vector<DuckLakeDeleteFile> files);
@@ -328,7 +376,7 @@ public:
 	                                 FieldIndex new_field_index, const Value &default_value = Value());
 	void RemoveColumnFromLocalInlinedData(ClientContext &context, TableIndex table_id,
 	                                      LogicalIndex removed_column_index, const DuckLakeFieldId &field_id);
-	optional_ptr<DuckLakeInlinedDataDeletes> GetInlinedDeletes(TableIndex table_id, const Identifier &table_name) const;
+	vector<idx_t> GetInlinedDeletes(TableIndex table_id, const Identifier &table_name) const;
 
 	//! Add inlined file deletions (deletions from parquet files stored in metadata)
 	void AddNewInlinedFileDeletes(TableIndex table_id, idx_t file_id, set<idx_t> new_deletes);
@@ -472,7 +520,6 @@ public:
 	Identifier GetDefaultSchemaName();
 
 	bool HasLocalDeletes(TableIndex table_id) const;
-	bool HasLocalDeleteForFile(TableIndex table_id, const string &path) const;
 	bool GetLocalDeleteFile(TableIndex table_id, const string &path, DuckLakeDeleteFile &result) const;
 	bool GetLocalDeleteForFile(TableIndex table_id, const string &path, DuckLakeFileData &delete_file,
 	                           optional_idx &begin_snapshot) const;
@@ -661,9 +708,9 @@ private:
 	mutex commit_info_lock;
 	//! The ducklake_add_data_files calls of one statement read the next column id of a table in parallel
 	mutex next_column_id_lock;
-	//! How many changes of a table each connection planned
+	//! What each connection planned on a table
 	mutable mutex planned_changes_lock;
-	map<pair<connection_t, TableIndex>, idx_t> planned_changes;
+	map<pair<connection_t, TableIndex>, DuckLakePlannedChanges> planned_changes;
 	//! The expiry criteria of this transaction, applied by its commit
 	vector<DuckLakeSnapshotFilter> expiry_filters;
 	//! The snapshots the statements of this transaction expired, and the latest snapshot the first expiry saw
