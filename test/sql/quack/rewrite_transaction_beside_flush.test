@@ -1,5 +1,5 @@
 # name: test/sql/quack/rewrite_transaction_beside_flush.test
-# description: A transaction that rewrites or removes a data file commits behind a flush of another client
+# description: A transaction that rewrites or removes a data file commits behind a flush or a rename of another client
 # group: [quack]
 
 require ducklake
@@ -70,3 +70,44 @@ query I
 SELECT i FROM lake.removed
 ----
 100
+
+# an attach of its own, the attach that renames forgets the schemas it has loaded
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'other_meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.renamed (i INTEGER)
+
+statement ok
+INSERT INTO lake.renamed FROM range(20)
+
+statement ok
+INSERT INTO lake.renamed FROM range(20, 40)
+
+statement ok con1
+SET VARIABLE path = (SELECT DISTINCT filename FROM lake.renamed WHERE i = 0)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_remove_data_files('lake', 'renamed', [getvariable('path')])
+
+# the client runs the commit itself when the transaction creates a table
+statement ok con1
+CREATE TABLE lake.created (i INTEGER)
+
+statement ok con2
+ALTER TABLE other.renamed RENAME TO moved
+
+# the flush drops the empty inlined data table of the older schema version
+statement ok con2
+CALL ducklake_flush_inlined_data('other')
+
+statement ok con1
+COMMIT
+
+query II
+SELECT count(*), min(i) FROM lake.moved
+----
+20	20

@@ -393,7 +393,7 @@ public:
 	//! The files of the transaction were written by a client of a REST server, which cleans them up itself
 	void SetFilesOwnedByClient();
 	bool FilesOwnedByClient() const;
-	//! Whether the running commit reads the metadata in a later state than the statements of the transaction did
+	//! Whether the first attempt of the commit can read later metadata than the statements of the transaction did
 	bool CommitsFromOlderSnapshot() const;
 	//! What is known about the publication of the commit, also after it failed
 	DuckLakeCommitOutcome GetCommitOutcome() const;
@@ -657,6 +657,7 @@ private:
 	transaction_t GetActiveQuery() const;
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;
 	mutex connection_lock;
+	bool commits_from_older_snapshot = false;
 	bool metadata_transaction_released = false;
 	unique_ptr<Connection> connection;
 	//! Reads at the head of the catalog, it holds no transaction between two statements
@@ -692,7 +693,6 @@ private:
 	//! catalog is opened at a fixed snapshot
 	mutex snapshot_lock;
 	unique_ptr<DuckLakeSnapshot> snapshot;
-	bool commits_from_older_snapshot = false;
 	//! The snapshot written by the commit of this transaction
 	DuckLakeSnapshot committed_snapshot;
 	idx_t local_catalog_id;

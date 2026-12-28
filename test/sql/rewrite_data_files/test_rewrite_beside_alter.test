@@ -18,7 +18,8 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/test_rewrite_beside_alter',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
-foreach change column name
+# the ALTER adds a column and keeps the name t, or it renames the table to u
+foreach table t u
 
 statement ok
 CREATE TABLE lake.t (i INTEGER)
@@ -31,7 +32,7 @@ DELETE FROM lake.t WHERE i > 1
 
 # the sort of the rewrite says in the log that it has begun, then each row sleeps for a second
 statement ok
-ALTER TABLE lake.t SET SORTED BY (CASE WHEN write_log('rewrite begun {change}', return_value := true)
+ALTER TABLE lake.t SET SORTED BY (CASE WHEN write_log('rewrite begun {table}', return_value := true)
     THEN COALESCE(sleep_ms(1000), i) END)
 
 statement ok
@@ -50,7 +51,7 @@ query I
 WITH RECURSIVE gate(done, i, z) AS (
 	SELECT false, 0, sleep_ms(0)
 	UNION ALL
-	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'rewrite begun {change}'), i + 1, sleep_ms(10)
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = 'rewrite begun {table}'), i + 1, sleep_ms(10)
 	FROM gate
 	WHERE NOT done AND i < 2000
 )
@@ -59,12 +60,12 @@ SELECT count(*) FROM gate WHERE done
 1
 
 onlyif threadid=1
-onlyif change=column
+onlyif table=t
 statement ok
 ALTER TABLE other.t ADD COLUMN c INTEGER DEFAULT 5
 
 onlyif threadid=1
-onlyif change=name
+onlyif table=u
 statement ok
 ALTER TABLE other.t RENAME TO u
 
@@ -78,30 +79,31 @@ endloop
 statement ok
 CALL disable_logging()
 
-onlyif change=column
-query II
-SELECT i, c FROM lake.t ORDER BY i
+# the rewrite commits behind the ALTER
+query I
+SELECT map_keys(changes)[1] FROM ducklake_snapshots('lake') ORDER BY snapshot_id DESC LIMIT 1
 ----
-0	5
-1	5
-
-onlyif change=column
-statement ok
-ALTER TABLE lake.t RENAME TO u
+rewrite_delete
 
 query I
-SELECT i FROM lake.u ORDER BY i
+SELECT i FROM lake.{table} ORDER BY i
 ----
 0
 1
 
+onlyif table=t
+query I
+SELECT DISTINCT c FROM lake.t
+----
+5
+
 # the rewrite left one file without deletes
 query II
-SELECT count(*), count(delete_file) FROM ducklake_list_files('lake', 'u')
+SELECT count(*), count(delete_file) FROM ducklake_list_files('lake', '{table}')
 ----
 1	0
 
 statement ok
-DROP TABLE lake.u
+DROP TABLE lake.{table}
 
 endloop

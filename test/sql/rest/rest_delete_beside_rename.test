@@ -6,7 +6,8 @@ include test/template/rest_setup.test_template
 
 # an attach of its own, the attach that renames forgets the schemas it has loaded
 statement ok rest_db:other_con
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS other (METADATA_CATALOG '__ducklake_metadata_rest_lake')
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS other (METADATA_CATALOG '__ducklake_metadata_rest_lake',
+    DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
@@ -35,6 +36,11 @@ DELETE FROM dl.t WHERE id < 20
 
 statement ok rest_db:other_con
 ALTER TABLE other.t RENAME TO u
+
+query I rest_db:other_con
+SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_inlined_data_tables WHERE schema_version = 1
+----
+0
 
 statement ok con1
 COMMIT
