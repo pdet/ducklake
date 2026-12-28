@@ -6,6 +6,8 @@ require ducklake
 
 require parquet
 
+require json
+
 test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
 
 test-env DATA_PATH {TEST_DIR}
@@ -17,7 +19,7 @@ statement ok
 CREATE TABLE ducklake.a(i INTEGER, s STRUCT(x INTEGER, i INTEGER))
 
 statement ok
-CREATE TABLE ducklake.b(i INTEGER)
+CREATE TABLE ducklake.b(i INTEGER, v VARCHAR)
 
 statement error
 ALTER TABLE ducklake.a RENAME TO b
@@ -82,6 +84,21 @@ ALTER TABLE ducklake.a ALTER i TYPE BIGINT USING {expression}
 
 endloop
 
+# a type of the session hides the name JSON, only a USING expression goes by it
+statement ok
+CREATE TYPE json AS INTEGER
+
+statement error
+ALTER TABLE ducklake.b ALTER v TYPE system.main.JSON USING v::JSON
+----
+Column type cannot be modified using an expression
+
+statement ok
+ALTER TABLE ducklake.b ALTER v TYPE system.main.JSON
+
+statement ok
+DROP TYPE json
+
 # DuckDB reads these names as the fields of the struct column
 statement ok
 CREATE TABLE ducklake.ducklake(i INTEGER, main STRUCT(ducklake STRUCT(i INTEGER)))
@@ -123,6 +140,7 @@ SELECT table_name, column_name FROM duckdb_columns() WHERE database_name = 'duck
 a	i
 a	s
 b	i
+b	v
 
 query I
 SELECT count(*) FROM ducklake.a

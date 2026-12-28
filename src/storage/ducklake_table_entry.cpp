@@ -1062,7 +1062,8 @@ static bool RefersToColumn(const TableCatalogEntry &table, const ColumnRefExpres
 }
 
 //! Whether the expression of a type change is the cast of the column to its new type
-static bool IsSimpleCast(ClientContext &context, const TableCatalogEntry &table, const ChangeColumnTypeInfo &info) {
+static bool IsSimpleCast(ClientContext &context, const DuckLakeTransaction &transaction, const TableCatalogEntry &table,
+                         const ChangeColumnTypeInfo &info) {
 	if (info.expression->GetExpressionType() != ExpressionType::OPERATOR_CAST) {
 		return false;
 	}
@@ -1074,16 +1075,13 @@ static bool IsSimpleCast(ClientContext &context, const TableCatalogEntry &table,
 		return false;
 	}
 	auto &type = cast.TargetType();
-	try {
-		return Binder::CreateBinder(context)->BindLogicalType(type) == info.target_type;
-	} catch (std::exception &) {
-		// a REST server does not know every type of its client
-		if (TypeExpression::CanRepresent(info.target_type) &&
-		    type.ToString() == TypeExpression::FromLogicalType(info.target_type)->ToString()) {
-			return true;
-		}
-		throw;
+	// a cast that DuckDB or a REST client generated names the new type, which this session can hide or not know
+	const bool generated = !cast.HasQueryLocation() || transaction.FilesOwnedByClient();
+	if (generated && TypeExpression::CanRepresent(info.target_type) &&
+	    type.ToString() == TypeExpression::FromLogicalType(info.target_type)->ToString()) {
+		return true;
 	}
+	return Binder::CreateBinder(context)->BindLogicalType(type) == info.target_type;
 }
 
 unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::GetNestedEvolution(const DuckLakeFieldId &source_id,
@@ -1227,7 +1225,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 	auto &col = table_info.columns.GetColumnMutable(GetColumnIndex(info.column_path[0]));
 	auto &field_id = GetFieldId(col.Physical());
-	if (!IsSimpleCast(context, *this, info)) {
+	if (!IsSimpleCast(context, transaction, *this, info)) {
 		throw NotImplementedException("Column type cannot be modified using an expression");
 	}
 	LogicalType key_source;

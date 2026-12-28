@@ -15,13 +15,26 @@ SELECT x FROM dl.n
 ----
 NULL
 
-# the server does not know every type of a client
+# the server does not know every type of a client, with ignore_unknown_crs it drops the coordinate system
+foreach entry_id,ignored 2,false 3,true
+
+statement ok rest_db:rest_server_con
+SET GLOBAL ignore_unknown_crs = {ignored}
+
+statement ok
+CREATE TABLE dl.n{entry_id}(x "NULL")
+
 query I
 SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-'{"requests": [{"alter": {"entry_id": 1, "alter": {"change_column_type": {"column_path": ["x"],
+'{"requests": [{"alter": {"entry_id": {entry_id}, "alter": {"change_column_type": {"column_path": ["x"],
   "column_type": {"id": "geometry", "crs": "EPSG:4326"}, "expression": "CAST(x AS GEOMETRY(''EPSG:4326''))"}}}}]}')
 ----
 200
+
+endloop
+
+statement ok rest_db:rest_server_con
+RESET GLOBAL ignore_unknown_crs
 
 statement ok
 DETACH dl
