@@ -1381,6 +1381,21 @@ void DuckLakeRESTCommit::RemapNameMap(DuckLakeDataFile &file) {
 	}
 }
 
+//! Adds unknown statistics for the fields that a request has none for, returns whether there are such fields
+static bool AddUnknownStats(const vector<unique_ptr<DuckLakeFieldId>> &field_ids,
+                            map<FieldIndex, DuckLakeColumnStats> &column_stats) {
+	bool added = false;
+	for (auto &field_id : field_ids) {
+		if (field_id->HasChildren()) {
+			added |= AddUnknownStats(field_id->Children(), column_stats);
+		} else if (!column_stats.count(field_id->GetFieldIndex())) {
+			column_stats.emplace(field_id->GetFieldIndex(), DuckLakeColumnStats::Unknown(field_id->Type()));
+			added = true;
+		}
+	}
+	return added;
+}
+
 void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 	auto &table = GetTable(GetTableId(parameters.table_id));
 	auto new_data = make_uniq<DuckLakeInlinedData>();
@@ -1389,6 +1404,11 @@ void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 	new_data->data = std::move(parameters.rows.owned_rows);
 	new_data->row_ids = std::move(parameters.row_ids);
 	new_data->column_stats = std::move(parameters.column_stats);
+	auto &latest_table = transaction.GetLatestEntryById(table.GetTableId())->Cast<DuckLakeTableEntry>();
+	if (AddUnknownStats(latest_table.GetFieldData().GetFieldIds(), new_data->column_stats)) {
+		// the commit computes the statistics from the rows
+		new_data->outdated_stats_table = latest_table;
+	}
 	if (table.GetInlinedDataTables().empty() ||
 	    !table.HasCurrentInlinedDataTable(
 	        catalog.GetTableSchemaVersions(transaction, table.GetTableId()).last_change)) {
@@ -1405,9 +1425,11 @@ void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
 		mapping.table_id = table.GetTableId();
 		name_map_ids[client_id] = transaction.AddNameMap(DuckLakeNameMap::FromColumnMapping(std::move(mapping)));
 	}
+	auto &latest_table = transaction.GetLatestEntryById(table.GetTableId())->Cast<DuckLakeTableEntry>();
 	for (auto &file : parameters.files) {
 		RemapNameMap(file);
 		RemapPartition(table, file);
+		AddUnknownStats(latest_table.GetFieldData().GetFieldIds(), file.column_stats);
 	}
 	transaction.AppendFiles(table.GetTableId(), std::move(parameters.files));
 }

@@ -369,11 +369,11 @@ static void ThrowIfNegativeInterval(Vector &input_vec, idx_t row_count) {
 	}
 }
 
-//! A VARIANT has no bounds, only its null count is collected
-static DuckLakeColumnStats GetVariantStats(Vector &input_vec, idx_t row_count) {
+//! A VARIANT or GEOMETRY has no bounds, only its null count is collected
+static DuckLakeColumnStats GetNullCountStats(Vector &input_vec, idx_t row_count) {
 	UnifiedVectorFormat format;
 	input_vec.ToUnifiedFormat(format);
-	DuckLakeColumnStats result(input_vec.GetType());
+	auto result = DuckLakeColumnStats::Unknown(input_vec.GetType());
 	result.any_valid = false;
 	result.has_null_count = true;
 	for (idx_t i = 0; i < row_count; i++) {
@@ -388,8 +388,8 @@ static DuckLakeColumnStats GetVariantStats(Vector &input_vec, idx_t row_count) {
 
 static DuckLakeColumnStats GetVectorStats(Vector &input_vec, idx_t row_count) {
 	auto &type = input_vec.GetType();
-	if (type.id() == LogicalTypeId::VARIANT) {
-		return GetVariantStats(input_vec, row_count);
+	if (type.id() == LogicalTypeId::VARIANT || type.id() == LogicalTypeId::GEOMETRY) {
+		return GetNullCountStats(input_vec, row_count);
 	}
 	Vector str_vector(LogicalType::VARCHAR, row_count);
 	VectorOperations::DefaultCast(input_vec, str_vector, row_count);

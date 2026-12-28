@@ -291,6 +291,9 @@ void LocalTableChanges::AppendInlinedData(ClientContext &context, TableIndex tab
 		existing_data.data->Append(*new_data->data);
 		// merge preserved row_ids from update inlining
 		existing_data.MergeRowIds(*new_data, new_data->data->Count());
+		if (new_data->outdated_stats_table) {
+			existing_data.outdated_stats_table = new_data->outdated_stats_table;
+		}
 		for (auto &entry : new_data->column_stats) {
 			auto stats_entry = existing_data.column_stats.find(entry.first);
 			if (stats_entry == existing_data.column_stats.end()) {
@@ -393,7 +396,12 @@ void LocalTableChanges::RecomputeOutdatedStats(ClientContext &context) {
 			continue;
 		}
 		auto &table = *inlined_data->outdated_stats_table;
-		CastInlinedData(context, *inlined_data, table.GetColumns().GetColumnTypes());
+		auto column_types = table.GetColumns().GetColumnTypes();
+		if (inlined_data->data->ColumnCount() != column_types.size()) {
+			// rows that do not have the columns of the table keep the stats they came with
+			continue;
+		}
+		CastInlinedData(context, *inlined_data, column_types);
 		DuckLakeInlineData::RecomputeColumnStats(table, *inlined_data);
 	}
 }

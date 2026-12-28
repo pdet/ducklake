@@ -1,0 +1,203 @@
+# name: test/sql/rest/rest_insert_without_stats.test
+# description: Rows and files that a commit request has no statistics for are found by filters
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+# the rows ({'a': 10}, 10) and (NULL, NULL) as an Arrow stream and as a file
+statement ok
+SET VARIABLE rows = from_hex(
+    'ffffffff200100001800000000000000000000000c00180004000600080010000c0000000400010018000000000000000000000000000000' ||
+    '08000c000400080008000000000000000400000002000000180000009c000000100014000400080009000c00000010001000000010000000' ||
+    '010d0000140000001400000001000000730000000400040004000000010000001800000000000000100014000400080009000c0000001000' ||
+    '1000000010000000010200001c00000024000000010000006100000000000000080009000400080008000000200000000100000000000000' ||
+    '100014000400080009000c00000010001000000010000000010200001c000000240000000100000069000000000000000800090004000800' ||
+    '08000000200000000100000000000000ffffffffe80000001800000000000000000000000c00180004000600080010000c00000004000300' ||
+    '200000000000000028000000000000000000000000000a0018000800100014000a0000000000000002000000000000000c00000040000000' ||
+    '0000000003000000020000000000000001000000000000000200000000000000010000000000000002000000000000000100000000000000' ||
+    '0000000005000000000000000000000001000000000000000800000000000000010000000000000010000000000000000800000000000000' ||
+    '1800000000000000010000000000000020000000000000000800000000000000010000000000000001000000000000000a00000000000000' ||
+    '01000000000000000a00000000000000ffffffff00000000')
+
+statement ok
+COPY (FROM (VALUES ({'a': 10::INTEGER}, 10::INTEGER), (NULL, NULL)) v(s, i))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}.parquet' (FORMAT PARQUET, FIELD_IDS {s: {__duckdb_field_id: 1, a: 2}, i: 3})
+
+statement ok
+CREATE MACRO written(file) AS (SELECT json_object('path', file_name, 'record_count', num_rows,
+    'file_size_bytes', file_size_bytes, 'footer_size', footer_size) FROM parquet_file_metadata(file))
+
+statement ok
+SET VARIABLE file = written('{TEST_DIR}/{BASE_TEST_NAME}.parquet')
+
+# a commit whose first two requests can insert the rows
+statement ok
+CREATE MACRO part(name, type, content) AS encode(E'\r\n--part\r\nContent-Disposition: form-data; name="' || name ||
+    E'"\r\nContent-Type: ' || type || E'\r\n\r\n') || content
+
+statement ok
+CREATE MACRO send(requests) AS TABLE
+SELECT status FROM ducklake_rest_request(getvariable('rest_uri'), 'POST', '/v1/transactions/commit',
+    part('request', 'application/json', encode('{"requests": [' || requests || ']}')) ||
+    part('rows.0', 'application/vnd.apache.arrow.stream', getvariable('rows')) ||
+    part('rows.1', 'application/vnd.apache.arrow.stream', getvariable('rows')) || encode(E'\r\n--part--\r\n'),
+    content_type := 'multipart/mixed; boundary=part')
+
+# rows and a file without statistics, both with those of i alone, two inserts of rows with and without statistics
+statement ok
+SET VARIABLE stats_of_i = '{"column_id": 3, "type": {"id": "int32"}, "min_value": "10", "max_value": "10", "null_count": 1}'
+
+statement ok
+SET VARIABLE stats_of_a = '{"column_id": 2, "type": {"id": "int32"}, "min_value": "10", "max_value": "10", "null_count": 1}'
+
+statement ok
+CREATE TABLE commits AS FROM (VALUES
+    (1, '{"insert_rows": {"table_id": 1}}'),
+    (2, '{"insert_files": {"table_id": 2, "files": [' || getvariable('file') || ']}}'),
+    (3, '{"insert_rows": {"table_id": 3, "column_stats": [' || getvariable('stats_of_i') || ']}}'),
+    (4, '{"insert_files": {"table_id": 4, "files": [' ||
+        json_merge_patch(getvariable('file'), '{"column_stats": [' || getvariable('stats_of_i') || ']}') || ']}}'),
+    (5, '{"insert_rows": {"table_id": 5}}, {"insert_rows": {"table_id": 5, "column_stats": [' ||
+        getvariable('stats_of_i') || ', ' || getvariable('stats_of_a') || ']}}'),
+    (6, '{"insert_rows": {"table_id": 6, "column_stats": [' || getvariable('stats_of_i') || ', ' ||
+        getvariable('stats_of_a') || ']}}, {"insert_rows": {"table_id": 6}}')
+) v(table_id, requests)
+
+loop table_id 1 7
+
+statement ok
+CREATE TABLE lake.t{table_id} (s STRUCT(a INTEGER), i INTEGER)
+
+statement ok
+INSERT INTO lake.t{table_id} VALUES ({'a': 5}, 5), ({'a': 6}, 6)
+
+statement ok
+SET VARIABLE requests = (SELECT requests FROM commits WHERE table_id = {table_id})
+
+query I
+FROM send(getvariable('requests'))
+----
+200
+
+query IIIII
+SELECT (SELECT max(i) FROM lake.t{table_id}), EXISTS (FROM lake.t{table_id} WHERE i = 10),
+    EXISTS (FROM lake.t{table_id} WHERE i > 8), EXISTS (FROM lake.t{table_id} WHERE i IS NULL),
+    EXISTS (FROM lake.t{table_id} WHERE s.a = 10)
+----
+10	true	true	true	true
+
+endloop
+
+# the commit computes the bounds of rows, those of a file stay unknown
+query IIIII
+SELECT stats.table_id, unnest(stats.column_stats, recursive := true)
+FROM ducklake_rest_request(getvariable('rest_uri'), 'GET', '/v1/snapshots/latest?include_stats=true', ''),
+    unnest(from_json(response->'$.stats', '[{"table_id": "BIGINT", "column_stats": [{"column_id": "BIGINT",
+        "contains_null": "BOOLEAN", "min_value": "VARCHAR", "max_value": "VARCHAR"}]}]')) t(stats)
+ORDER BY ALL
+----
+1	2	true	5	10
+1	3	true	5	10
+2	2	NULL	NULL	NULL
+2	3	NULL	NULL	NULL
+3	2	true	5	10
+3	3	true	5	10
+4	2	NULL	NULL	NULL
+4	3	true	5	10
+5	2	true	5	10
+5	3	true	5	10
+6	2	true	5	10
+6	3	true	5	10
+
+loop table_id 1 5
+
+query I
+DELETE FROM lake.t{table_id} WHERE s.a = 10
+----
+1
+
+endloop
+
+# rows and a file with a column that the same commit adds, older rows have its default
+statement ok
+CREATE TABLE lake.t7 (s STRUCT(a INTEGER))
+
+statement ok
+INSERT INTO lake.t7 VALUES ({'a': 5}), ({'a': 6})
+
+query I
+FROM send('{"alter": {"entry_id": 7, "alter": {"add_column": {"column": {"column_name": "i", "column_type": {"id": "int32"},
+    "initial_default": "7"}}}}}, {"insert_rows": {"table_id": 7}}, {"insert_files": {"table_id": 7, "files": [' ||
+    getvariable('file') || ']}}')
+----
+200
+
+query II
+SELECT count(*), (SELECT count(*) FROM lake.t7 WHERE i = 10) FROM lake.t7 WHERE s.a = 10
+----
+2	2
+
+# rows with more columns than the table are refused
+statement ok
+CREATE TABLE lake.t8 (s STRUCT(a INTEGER))
+
+query I
+SELECT status = 200 FROM send('{"insert_rows": {"table_id": 8}}')
+----
+false
+
+query I
+SELECT count(*) FROM lake.t8
+----
+0
+
+# rows and a file of a GEOMETRY without its extent
+statement ok
+SET VARIABLE rows = from_hex(
+    'ffffffff280100001800000000000000000000000c00180004000600080010000c0000000400010018000000000000000000000000000000' ||
+    '08000c000400080008000000000000000400000001000000180000000000120018000400080009000c000000100014001200000014000000' ||
+    '010400001c0000001c0000001c00000001000000670000000000000004000400040000000000000002000000140000005800000000000000' ||
+    '08000c0004000800080000000800000020000000140000004152524f573a657874656e73696f6e3a6e616d65000000000c00000067656f61' ||
+    '72726f772e776b62000000000000000008000c0004000800080000000800000024000000180000004152524f573a657874656e73696f6e3a' ||
+    '6d6574616461746100000000020000007b7d000000000000ffffffffa80000001800000000000000000000000c0018000400060008001000' ||
+    '0c00000004000300200000000000000020000000000000000000000000000a0018000800100014000a000000000000000100000000000000' ||
+    '0c00000020000000000000000100000001000000000000000000000000000000000000000300000000000000000000000000000000000000' ||
+    '0000000000000000080000000000000008000000000000001500000000000000000000001500000001010000000000000000002440000000' ||
+    '0000002440000000ffffffff00000000')
+
+statement ok
+COPY (SELECT 'POINT (10 10)'::GEOMETRY AS g)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_point.parquet' (FORMAT PARQUET, FIELD_IDS {g: 1})
+
+statement ok
+SET VARIABLE file = written('{TEST_DIR}/{BASE_TEST_NAME}_point.parquet')
+
+statement ok
+CREATE TABLE lake.t9 (g GEOMETRY)
+
+statement ok
+INSERT INTO lake.t9 VALUES ('POINT (5 5)')
+
+query I
+FROM send('{"insert_rows": {"table_id": 9}}, {"insert_files": {"table_id": 9, "files": [' || getvariable('file') || ']}}')
+----
+200
+
+query I
+SELECT count(*) FROM lake.t9 WHERE g && 'POINT (10 10)'::GEOMETRY
+----
+2
