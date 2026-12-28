@@ -10528,11 +10528,12 @@ vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup
 	vector<string> written_files;
 	transaction_manager.GetWrittenFiles(written_files);
 
+	// read_blob knows the age of the files, glob sends no request for each remote file
 	auto query = StringUtil::Format(R"(SELECT filename
-FROM read_blob({DATA_PATH} || '**') files
+FROM system.main.%s({DATA_PATH} || '**') files(filename)
 WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 %s)",
-	                                filter);
+	                                older_than.empty() ? "glob" : "read_blob", filter);
 	SubstituteCatalogPlaceholders(query);
 	auto res = transaction.ExecuteRaw(query);
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
