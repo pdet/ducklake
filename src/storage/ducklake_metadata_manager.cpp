@@ -1156,6 +1156,10 @@ static string ColumnProbeSql(const vector<std::pair<string, string>> &columns) {
 	return "SELECT 1 FROM " + StringUtil::Join(sources, ", ");
 }
 
+bool DuckLakeMetadataManager::ProbeSucceeds(string query) {
+	return !Query(query)->HasError();
+}
+
 bool DuckLakeMetadataManager::HasV1_1Layout() {
 	// the first batch takes the tables away by name, the next rebuilds the snapshot table with its branch key
 	vector<std::pair<string, string>> tables {{"ducklake_snapshot", "snapshot_id"},
@@ -1166,7 +1170,7 @@ bool DuckLakeMetadataManager::HasV1_1Layout() {
 		return false;
 	}
 	vector<std::pair<string, string>> rebuilt {{"ducklake_snapshot", "branch_id"}};
-	return Query(ColumnProbeSql(rebuilt))->HasError();
+	return !ProbeSucceeds(ColumnProbeSql(rebuilt));
 }
 
 bool DuckLakeMetadataManager::HasV1_1Additions() {
@@ -1174,7 +1178,7 @@ bool DuckLakeMetadataManager::HasV1_1Additions() {
 	for (auto &added : V1_1_ADDED_COLUMNS) {
 		columns.emplace_back(added.table, added.column);
 	}
-	return !Query(ColumnProbeSql(columns))->HasError();
+	return ProbeSucceeds(ColumnProbeSql(columns));
 }
 
 void DuckLakeMetadataManager::MigrateInlinedSchemaVersions() {
@@ -3156,7 +3160,7 @@ string DuckLakeMetadataManager::MissingV2_0Step() {
 	complete_layout.emplace_back("ducklake_id_counter", "next_catalog_id");
 	complete_layout.emplace_back("ducklake_column_id_counter", "next_column_id");
 	complete_layout.emplace_back("ducklake_snapshot_remap", "branch_id");
-	if (!Query(ColumnProbeSql(complete_layout))->HasError()) {
+	if (ProbeSucceeds(ColumnProbeSql(complete_layout))) {
 		return string();
 	}
 	auto layout = ProbeV2_0Layout();
@@ -3335,7 +3339,7 @@ LEFT JOIN {METADATA_CATALOG}.ducklake_table tbl ON idt.table_id = tbl.table_id A
 		return;
 	}
 	// on a re-run one probe over all inlined tables detects an already migrated catalog
-	if (probe_renamed && !Query(renamed_probe)->HasError()) {
+	if (probe_renamed && ProbeSucceeds(renamed_probe)) {
 		return;
 	}
 	map<Identifier, vector<pair<Identifier, Identifier>>> renames;

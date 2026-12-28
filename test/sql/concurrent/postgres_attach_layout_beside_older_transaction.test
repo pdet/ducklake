@@ -1,0 +1,133 @@
+# name: test/sql/concurrent/postgres_attach_layout_beside_older_transaction.test
+# description: an older transaction that lists the Postgres tables again does not let a new DuckLake look half migrated
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+CALL postgres_execute('meta', 'DROP SCHEMA IF EXISTS layout_first, layout_new CASCADE')
+
+include test/template/postgres_wait_for.test_template
+
+foreach event begun loading listed
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE {event}')
+
+endloop
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS first (DATA_PATH '{DATA_PATH}/layout_first',
+    METADATA_SCHEMA 'layout_first', METADATA_CATALOG 'shared_metadata')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+query I
+SELECT count(*) FROM ducklake_snapshots('first')
+----
+1
+
+onlyif threadid=1
+statement ok
+FROM postgres_query('meta', 'SELECT nextval(''begun'')', use_transaction = false)
+
+onlyif threadid=0
+statement ok
+FROM postgres_query('meta', 'SELECT wait_for(''begun WHERE is_called'')', use_transaction = false)
+
+onlyif threadid=0
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS made (DATA_PATH '{DATA_PATH}/layout_new',
+    METADATA_SCHEMA 'layout_new', DUCKLAKE_VERSION '1.1')
+
+onlyif threadid=0
+statement ok
+DETACH made
+
+# the load of the options waits until the older transaction has listed the tables again
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION layout_new.is_listed() RETURNS boolean LANGUAGE sql STABLE AS $f$
+    SELECT nextval(''loading'') > 0 AND wait_for(''listed WHERE is_called'') $f$')
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE layout_new.ducklake_metadata RENAME TO metadata_rows')
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW layout_new.ducklake_metadata AS SELECT key, value, scope,
+    CASE WHEN (SELECT layout_new.is_listed()) THEN scope_id END AS scope_id FROM layout_new.metadata_rows')
+
+onlyif threadid=0
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS new (METADATA_SCHEMA 'layout_new', METADATA_CATALOG 'shared_metadata')
+
+onlyif threadid=1
+statement ok
+FROM postgres_query('meta', 'SELECT wait_for(''loading WHERE is_called'')', use_transaction = false)
+
+onlyif threadid=1
+statement ok
+CALL postgres_clear_cache()
+
+onlyif threadid=1
+query I
+SELECT count(*) FROM ducklake_snapshots('first')
+----
+1
+
+onlyif threadid=1
+statement ok
+FROM postgres_query('meta', 'SELECT nextval(''listed'')', use_transaction = false)
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+endloop
+
+query I
+SELECT count(*) FROM ducklake_snapshots('new')
+----
+1
+
+statement ok
+DETACH new
+
+statement ok
+DETACH first
+
+statement ok
+CALL postgres_execute('meta', 'DROP SCHEMA layout_first, layout_new CASCADE')
+
+foreach event begun loading listed
+
+statement ok
+CALL postgres_execute('meta', 'DROP SEQUENCE {event}')
+
+endloop
+
+statement ok
+CALL postgres_execute('meta', 'DROP FUNCTION wait_for(VARCHAR)')

@@ -17,6 +17,9 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS pg
 
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS concurrent_attach_new_shared_metadata CASCADE')
+
 foreach attached_by ducklake client
 
 loop round 0 5

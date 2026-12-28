@@ -489,26 +489,65 @@ string PostgresMetadataManager::RowCompanionRenameSql(const string &kind) const 
 	       StringUtil::Format("CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, %s);\n", SQLString(rename_index));
 }
 
+static void ListMetadataTables(DuckLakeTransaction &transaction) {
+	auto &catalog = transaction.GetCatalog();
+	auto &context = *transaction.GetConnection().context;
+	context.RunFunctionInTransaction([&]() {
+		auto &metadata_catalog = Catalog::GetCatalog(context, catalog.MetadataDatabaseName());
+		metadata_catalog.GetSchema(context, catalog.MetadataSchemaName(), OnEntryNotFound::RETURN_NULL);
+	});
+}
+
+//! Whether a schema or a column is missing in what the scanner has cached, it asks the server for a missing table
+static bool FailsOnCachedDefinitions(const QueryResult &result) {
+	if (!result.HasError()) {
+		return false;
+	}
+	auto &error = result.GetErrorObject();
+	if (error.Type() != ExceptionType::CATALOG) {
+		return error.Type() == ExceptionType::BINDER;
+	}
+	auto subtype = error.ExtraInfo().find("error_subtype");
+	return subtype == error.ExtraInfo().end() || subtype->second != "MISSING_ENTRY";
+}
+
 string PostgresMetadataManager::ConfigOptionLockSql() const {
 	// every such commit updates the version row, so of two concurrent ones the later fails or waits for the other
 	return "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value WHERE key = 'version' AND scope IS NULL;\n";
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
-	if (StringUtil::Contains(query, "{METADATA_CATALOG}")) {
+	bool reads_metadata = StringUtil::Contains(query, "{METADATA_CATALOG}");
+	if (reads_metadata) {
 		// DuckDB repeats a failed lookup and reports the aborted transaction, listing the tables first keeps the cause
-		auto &catalog = transaction.GetCatalog();
-		auto &context = *transaction.GetConnection().context;
 		try {
-			context.RunFunctionInTransaction([&]() {
-				auto &metadata_catalog = Catalog::GetCatalog(context, catalog.MetadataDatabaseName());
-				metadata_catalog.GetSchema(context, catalog.MetadataSchemaName(), OnEntryNotFound::RETURN_NULL);
-			});
+			ListMetadataTables(transaction);
 		} catch (std::exception &ex) {
 			return make_uniq<QueryResult>(ErrorData(ex));
 		}
 	}
-	return DuckLakeMetadataManager::Query(query);
+	auto result = DuckLakeMetadataManager::Query(query);
+	if (!reads_metadata || !FailsOnCachedDefinitions(*result) ||
+	    transaction.GetConnection().ExtractStatements(query).size() != 1) {
+		return result;
+	}
+	// connections share the cache, and a transaction from before a creation or migration can fill it until it ends
+	static constexpr idx_t MAX_WAIT_MS = 80;
+	for (idx_t wait_ms = 5;; wait_ms *= 2) {
+		try {
+			ClearCache();
+			ListMetadataTables(transaction);
+		} catch (std::exception &) {
+			return result;
+		}
+		result = transaction.ExecuteRaw(query);
+		if (!FailsOnCachedDefinitions(*result) || wait_ms > MAX_WAIT_MS) {
+			return result;
+		}
+#ifndef DUCKDB_NO_THREADS
+		ThreadUtil::SleepMs(wait_ms);
+#endif
+	}
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapshot, string &query) {
@@ -591,6 +630,11 @@ bool PostgresMetadataManager::MetadataExists() {
 	                                               "ON n.oid = c.relnamespace WHERE n.nspname = %s AND c.relname = "
 	                                               "'ducklake_metadata'",
 	                                               schema));
+}
+
+bool PostgresMetadataManager::ProbeSucceeds(string query) {
+	// an expected failure is not repeated
+	return !DuckLakeMetadataManager::Query(query)->HasError();
 }
 
 bool PostgresMetadataManager::MetadataSchemaExists() {
