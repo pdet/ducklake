@@ -1,0 +1,68 @@
+# name: test/sql/branches/branch_cherry_pick_dropped_lost_snapshot.test
+# description: a cherry pick through a branch drops a table with rows inlined after the catalog lost a snapshot
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.scratch (i INTEGER)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'rel')
+
+foreach name rel other
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRANCH 'rel', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+statement ok
+DROP TABLE lake.t
+
+statement ok
+INSERT INTO rel.scratch VALUES (1)
+
+# rel holds the tables of this schema version from here on
+statement ok
+FROM rel.t
+
+# the catalog loses the snapshot of this insert
+foreach table snapshot snapshot_changes inlined_data_tables
+
+statement ok
+DELETE FROM meta.ducklake_{table} WHERE branch_id = 1
+
+endloop
+
+# this commit takes the snapshot and the schema version of the lost one
+statement ok
+INSERT INTO other.t VALUES (1), (2)
+
+statement error
+CALL ducklake_cherry_pick('rel', 'main', 4)
+----
+it dropped table "t", which holds a row of the attached branch last written by snapshot 3
+
+statement ok
+DELETE FROM other.t
+
+query TTIII
+CALL ducklake_cherry_pick('rel', 'main', 4)
+----
+main	t	0	0	0
+
+include test/template/branch_write_invariants.test_template
