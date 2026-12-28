@@ -1622,6 +1622,10 @@ bool DuckLakeTransaction::RetryOnError(const string &original_message) {
 	if (StringUtil::Contains(message, "concurrent")) {
 		return true;
 	}
+	// retry on a table that another transaction alters or drops
+	if (StringUtil::Contains(message, "attempting to modify table")) {
+		return true;
+	}
 	return false;
 }
 

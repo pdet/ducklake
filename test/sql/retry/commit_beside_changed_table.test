@@ -1,0 +1,100 @@
+# name: test/sql/retry/commit_beside_changed_table.test
+# description: A commit that writes a table of the metadata which an open transaction drops is tried again
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+query I
+SELECT table_name FROM meta.ducklake_inlined_data_tables
+----
+ducklake_inlined_data_1_1
+
+# an ALTER and a flush drop the inlined data table in their commit, here the transaction of the drop stays open
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP TABLE meta.ducklake_inlined_data_1_1
+
+statement ok
+SET ducklake_max_retry_count = 1
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t FROM range(100, 120)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1
+
+statement error
+COMMIT
+----
+<REGEX>:.*Exceeded the maximum retry count of 1 set by.*Attempting to modify table "ducklake_inlined_data_1_1" but another transaction has.*
+
+# the commit was rejected, so its data file is gone
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+statement ok con1
+ROLLBACK
+
+# with more retries the commit goes through once the other transaction has ended
+statement ok
+RESET ducklake_max_retry_count
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+DROP TABLE meta.ducklake_inlined_data_1_1
+
+onlyif threadid=0
+statement ok
+SELECT sleep_ms(400)
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(200)
+
+onlyif threadid=1
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+endloop
+
+query I
+FROM dl.t ORDER BY i
+----
+1
+3

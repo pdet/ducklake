@@ -1,0 +1,69 @@
+# name: test/sql/quack/commit_beside_changed_table.test
+# description: A Quack commit that writes a table of the metadata which an open transaction drops is tried again
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS srv
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+SET ducklake_max_retry_count = 1
+
+# another session of the server holds the drop open
+statement ok
+CALL quack_query_by_name('srv', 'BEGIN')
+
+statement ok
+CALL quack_query_by_name('srv', 'DROP TABLE ducklake_inlined_data_1_1')
+
+# the server runs the commit of an INSERT
+statement error
+INSERT INTO dl.t VALUES (2)
+----
+<REGEX>:.*Exceeded the maximum retry count of 1 set by.*Attempting to modify table "ducklake_inlined_data_1_1" but another transaction has.*
+
+# the client runs a commit that creates a table
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement error
+COMMIT
+----
+<REGEX>:.*Exceeded the maximum retry count of 1 set by.*Attempting to modify table "ducklake_inlined_data_1_1" but another transaction has.*
+
+statement ok
+CALL quack_query_by_name('srv', 'ROLLBACK')
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query I
+FROM dl.t ORDER BY i
+----
+1
+3
