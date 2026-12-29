@@ -195,5 +195,24 @@ CALL ducklake_revert('lake', 18)
 ----
 view "older" was altered, replaced or dropped since, another entry has its name
 
+# snapshot 21 creates a schema and drops a view, the answer names the schema ahead of the view that comes back
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+DROP VIEW lake.large
+
+statement ok
+COMMIT
+
+query TTIII
+CALL ducklake_revert('lake', 21)
+----
+s	NULL	0	0	0
+main	large	0	0	0
+
 statement ok
 DETACH lake
