@@ -134,7 +134,32 @@ Cannot cherry pick snapshot 2 of branch "dev": this transaction inserted its row
 statement ok
 ROLLBACK
 
-# snapshot 20 reverts the pick in snapshot 18 and keeps the row that snapshot 19 changed
+# snapshot 22 brings back a row that dev does not hold, dev holds another one of snapshot 20 by its snapshot 3
+statement ok
+INSERT INTO lake.t VALUES (20), (21)
+
+loop k 0 2
+
+statement ok
+DELETE FROM lake.t WHERE i BETWEEN 20 AND 21 - {k}
+
+statement ok
+CALL ducklake_revert('lake', 19 + 2 * {k})
+
+endloop
+
+statement ok
+CALL ducklake_cherry_pick('dev', 'main', 20)
+
+statement ok
+DELETE FROM dev.t WHERE i = 20
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 22)
+----
+<REGEX>:.*Cannot cherry pick snapshot 22 of branch "main": the attached branch can hold it already by snapshot 3\n
+
+# snapshot 25 reverts the pick in snapshot 23 and keeps the row that snapshot 24 changed
 statement ok
 CALL ducklake_cherry_pick('lake', 'dev', 2)
 
@@ -142,16 +167,16 @@ statement ok
 UPDATE lake.t SET i = 12 WHERE i = 11
 
 query TTIII
-CALL ducklake_revert('lake', 18, resolve_tables => MAP {1: 'prefer_attached'})
+CALL ducklake_revert('lake', 23, resolve_tables => MAP {1: 'prefer_attached'})
 ----
 main	t	0	0	1
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 2)
 ----
-Cannot cherry pick snapshot 2 of branch "dev": the attached branch holds it already by snapshot 18, delete the rows that snapshot inserted into table "t" first to cherry pick it again
+Cannot cherry pick snapshot 2 of branch "dev": the attached branch holds it already by snapshot 23, delete the rows that snapshot inserted into table "t" first to cherry pick it again
 
-# snapshot 21 deletes that row beside an insert, the pick in snapshot 22 brings it again
+# snapshot 26 deletes that row beside an insert, the pick in snapshot 27 brings it again
 statement ok
 BEGIN
 
@@ -171,11 +196,11 @@ statement ok
 UPDATE lake.t SET i = 4 WHERE i = 3
 
 statement error
-CALL ducklake_revert('lake', 21, resolve_tables => MAP {1: 'prefer_attached'})
+CALL ducklake_revert('lake', 26, resolve_tables => MAP {1: 'prefer_attached'})
 ----
-Cannot revert snapshot 21 of branch "main": rows that it deleted from table "t" can stand there again by snapshot 22
+Cannot revert snapshot 26 of branch "main": rows that it deleted from table "t" can stand there again by snapshot 27
 
-# snapshot 24 deletes a row of the pick in 22, the expired pick in 18 cannot have brought it back
+# snapshot 29 deletes a row of the pick in 27, the expired pick in 23 cannot have brought it back
 statement ok
 BEGIN
 
@@ -192,10 +217,10 @@ statement ok
 UPDATE lake.t SET i = 6 WHERE i = 5
 
 statement ok
-CALL ducklake_expire_snapshots('lake', versions => [18])
+CALL ducklake_expire_snapshots('lake', versions => [23])
 
 query TTIII
-CALL ducklake_revert('lake', 24, resolve_tables => MAP {1: 'prefer_attached'})
+CALL ducklake_revert('lake', 29, resolve_tables => MAP {1: 'prefer_attached'})
 ----
 main	t	1	0	0
 
