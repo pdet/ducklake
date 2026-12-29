@@ -2398,6 +2398,10 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	auto layout = ProbeV2_0Layout();
 	VerifyV2_0RowCompanions(layout.rows);
 	VerifyV2_0InlinedStep(layout, from_version);
+	if (!from_dev1 && HasMetadataColumn("ducklake_table", "end_snapshot")) {
+		// an older client can have stopped ahead of this and another one have migrated to 1.1
+		MigrateGlobalSchemaVersions();
+	}
 	auto rename_query = V2_0SnapshotRenameSql(layout.additions) + V2_0FileRenameSql(layout.ranges);
 	if (!rename_query.empty()) {
 		ExecuteMigration(rename_query, false, from_version, "2.0-dev1");
