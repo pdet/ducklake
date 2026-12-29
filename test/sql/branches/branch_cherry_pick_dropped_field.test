@@ -1,0 +1,297 @@
+# name: test/sql/branches/branch_cherry_pick_dropped_field.test
+# description: a cherry pick drops the fields that its commit dropped, a value of the attached branch holds it back
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, s STRUCT(a INTEGER, b VARCHAR), l STRUCT(q INTEGER, x INTEGER)[],
+    m MAP(VARCHAR, STRUCT(v INTEGER, x INTEGER)))
+
+statement ok
+INSERT INTO lake.t SELECT i, {'a': i, 'b': 'b' || i}, [{'q': i, 'x': i}, NULL], MAP {'k': {'v': i, 'x': i}}
+FROM range(1, 5) t(i)
+
+# a map in a struct, a struct beside it and the key of a map hold a field that goes
+statement ok
+CREATE TABLE lake.k (n STRUCT(m MAP(INTEGER, STRUCT(a INTEGER, x INTEGER)), p STRUCT(a INTEGER, key INTEGER),
+    q INTEGER), m MAP(STRUCT(a INTEGER, n STRUCT(x INTEGER, y INTEGER)), INTEGER))
+
+statement ok
+INSERT INTO lake.k VALUES ({'m': MAP {1: {'a': 1, 'x': 0}}, 'p': {'a': 1, 'key': 2}, 'q': 3},
+    MAP {{'a': 1, 'n': {'x': 0, 'y': 2}}: 1})
+
+# rel inlines what it writes
+foreach name,limit dev,0 rel,10
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRANCH '{name}',
+    DATA_INLINING_ROW_LIMIT {limit})
+
+endloop
+
+# snapshots 5 and 6 of dev write values into a field and 7 renames it
+statement ok
+INSERT INTO dev.t VALUES (5, {'a': 5, 'b': 'b5'}, NULL, NULL)
+
+statement ok
+UPDATE dev.t SET s = {'a': 1, 'b': 'dev'} WHERE i = 1
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN s.b TO c
+
+# 8 drops it, gives its name to another one and changes rows
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t DROP COLUMN s.c
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN s.a TO c
+
+statement ok
+UPDATE dev.t SET s = {'c': 30} WHERE i = 3
+
+statement ok
+INSERT INTO dev.t VALUES (6, {'c': 6}, [{'q': 6, 'x': 6}], NULL)
+
+statement ok
+COMMIT
+
+# 9 to 13 drop a field in a list, in the value of two maps, in a struct and in the key of a map, 14 widens that map
+foreach table,field t,l.element.x t,m.value.x k,n.m.value.x k,n.p.key k,m.key.n.x
+
+statement ok
+ALTER TABLE dev.{table} DROP COLUMN {field}
+
+endloop
+
+statement ok
+ALTER TABLE dev.k ALTER m TYPE MAP(STRUCT(a INTEGER, n STRUCT(y INTEGER)), BIGINT)
+
+# values that the attached branch wrote into the fields beside them, a NULL and a row it deleted hold nothing back
+foreach name lake rel
+
+statement ok
+UPDATE {name}.t SET s = struct_update(s, a := 20), l = [{'q': 20, 'x': 2}, NULL] WHERE i = 2
+
+statement ok
+UPDATE {name}.t SET s = {'a': 3, 'b': NULL} WHERE i = 3
+
+statement ok
+INSERT INTO {name}.t VALUES (9, {'a': 9, 'b': 'own'}, [{'q': 9, 'x': 9}], NULL)
+
+statement ok
+DELETE FROM {name}.t WHERE i = 9
+
+statement ok
+UPDATE {name}.k SET n = struct_update(n, q := 4)
+
+endloop
+
+# main takes the values and the name one by one, rel takes them with the drops as a range
+foreach snapshot 5 6 7
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', {snapshot})
+
+endloop
+
+query TTIII
+CALL ducklake_cherry_pick('rel', 'dev', 5, end_snapshot => 10)
+----
+main	t	2	2	0
+
+# a value of its own in a field holds the call back until it is what it was where the branches parted, a map as a whole
+statement ok
+UPDATE lake.t SET s = struct_update(s, c := 'own'), l = [{'q': 20, 'x': 2}, {'q': 0, 'x': 3}],
+    m = MAP {'k': {'v': 20, 'x': 2}} WHERE i = 2
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 10)
+----
+its range to snapshot 10 dropped field "s.c" of table "t", which holds a value in a row of the attached branch last written by snapshot 15
+
+statement ok
+UPDATE lake.t SET s = struct_update(s, c := 'b2') WHERE i = 2
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 10)
+----
+its range to snapshot 10 dropped field "l.element.x" of table "t", which holds a value in a row of the attached branch last written by snapshot 16
+
+statement ok
+UPDATE lake.t SET l = [{'q': 20, 'x': 2}, NULL] WHERE i = 2
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 10)
+----
+its range to snapshot 10 dropped field "m.value.x" of table "t", which holds a value in a row of the attached branch last written by snapshot 17
+
+statement ok
+UPDATE lake.t SET m = MAP {'k': {'v': 2, 'x': 2}} WHERE i = 2
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 10)
+----
+main	t	1	1	0
+
+foreach name lake rel
+
+query ITTT
+FROM {name}.t ORDER BY i
+----
+1	{'c': 1}	[{'q': 1}, NULL]	{k={'v': 1}}
+2	{'c': 20}	[{'q': 20}, NULL]	{k={'v': 2}}
+3	{'c': 30}	[{'q': 3}, NULL]	{k={'v': 3}}
+4	{'c': 4}	[{'q': 4}, NULL]	{k={'v': 4}}
+5	{'c': 5}	NULL	NULL
+6	{'c': 6}	[{'q': 6}]	NULL
+
+query TTIII
+CALL ducklake_cherry_pick('{name}', 'dev', 11, end_snapshot => 12)
+----
+main	k	0	0	0
+
+# two keys of a map can be equal without the field, alone and beside the wider type
+foreach last 13 14
+
+statement error
+CALL ducklake_cherry_pick('{name}', 'dev', 13, end_snapshot => {last})
+----
+dropped field "m.key.n.x" of table "k", which a cherry pick does not take yet
+
+endloop
+
+query TT
+FROM {name}.k
+----
+{'m': {1={'a': 1}}, 'p': {'a': 1}, 'q': 4}	{{'a': 1, 'n': {'x': 0, 'y': 2}}=1}
+
+endloop
+
+# the COMMIT is refused where another transaction writes a row meanwhile
+query T
+SELECT changes['tables_delete_attempted'] FROM ducklake_snapshots('rel') ORDER BY snapshot_id DESC LIMIT 1
+----
+[2]
+
+# the version ahead of the pick holds the fields
+query TT
+SELECT s, m FROM lake.t AT (VERSION => 18) WHERE i < 3 ORDER BY i
+----
+{'a': 1, 'c': dev}	{k={'v': 1, 'x': 1}}
+{'a': 20, 'c': b2}	{k={'v': 2, 'x': 2}}
+
+foreach name rel dev
+
+statement ok
+DETACH {name}
+
+endloop
+
+# DuckDB 1.3 and 1.4 ended each row of a column with its last ALTER, so snapshots 22 to 25 hold some under two names
+statement ok
+CREATE TABLE lake.o AS SELECT 1 AS x, {'a': 2, 'b': 3} AS s, 4 AS u
+
+statement ok
+ALTER TABLE lake.o RENAME COLUMN s.a TO c
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.o RENAME COLUMN x TO y
+
+statement ok
+ALTER TABLE lake.o ALTER y TYPE BIGINT
+
+statement ok
+ALTER TABLE lake.o RENAME COLUMN u TO v
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE lake.o RENAME COLUMN y TO z
+
+statement ok
+ALTER TABLE lake.o DROP COLUMN s.c
+
+statement ok
+ALTER TABLE lake.o DROP COLUMN v
+
+statement ok
+UPDATE meta.ducklake_column_visibility v SET end_snapshot = (SELECT max(end_snapshot)
+FROM meta.ducklake_column_visibility WHERE column_id = v.column_id) WHERE end_snapshot > 21
+
+# the older name loads first
+statement ok
+UPDATE meta.ducklake_column SET column_order = begin_snapshot WHERE begin_snapshot > 21
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta')
+
+foreach version 21 22 24 25
+
+statement ok
+CALL ducklake_create_branch('lake', 'at_{version}', version => {version})
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{version} (METADATA_CATALOG 'meta', BRANCH 'at_{version}')
+
+endloop
+
+# the rename of the field and both drops are refused there, the rename of a column and all of them as a range are taken
+foreach version,snapshot 21,22 24,25 25,26
+
+statement error
+CALL ducklake_cherry_pick('at_{version}', 'main', {snapshot})
+----
+<REGEX>:.*it altered (field "s.a"|column "u") of table "o", which a cherry pick does not take yet\n.*
+
+endloop
+
+query TTIII
+CALL ducklake_cherry_pick('at_22', 'main', 23)
+----
+main	o	0	0	0
+
+query TI
+SELECT typeof(y), y FROM at_22.o
+----
+BIGINT	1
+
+query TTIII
+CALL ducklake_cherry_pick('at_21', 'main', 22, end_snapshot => 26)
+----
+main	o	0	0	0
+
+query IT
+SELECT z, s FROM at_21.o
+----
+1	{'b': 3}
+
+foreach name at_21 at_22 at_24 at_25 lake
+
+statement ok
+DETACH {name}
+
+endloop

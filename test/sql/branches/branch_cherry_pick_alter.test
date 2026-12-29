@@ -156,15 +156,18 @@ ranged	j	NULL
 ranged	cents	in cents
 ranged	k	ranged
 
-# DuckDB 1.3 and 1.4 ended each row of a column with its last ALTER, so snapshot 16 holds one column under two names
+# DuckDB 1.3 and 1.4 ended each row of a column with its last ALTER, so 16 and 17 hold one column under two names
 statement ok
-CREATE TABLE lake.o (a INTEGER)
+CREATE TABLE lake.o (a INTEGER, x INTEGER)
 
 statement ok
 CALL ducklake_create_branch('lake', 'old')
 
 statement ok
 ALTER TABLE lake.o RENAME COLUMN a TO b
+
+statement ok
+COMMENT ON TABLE lake.t IS 'between'
 
 statement ok
 BEGIN
@@ -179,7 +182,17 @@ statement ok
 COMMIT
 
 statement ok
-UPDATE meta.ducklake_column_visibility SET end_snapshot = 17 WHERE branch_id = 0 AND end_snapshot = 16
+UPDATE meta.ducklake_column_visibility SET end_snapshot = 18 WHERE branch_id = 0 AND end_snapshot = 16
+
+# 20 holds another column under three names
+statement ok
+ALTER TABLE lake.o RENAME COLUMN x TO y
+
+statement ok
+ALTER TABLE lake.o RENAME COLUMN y TO z
+
+statement ok
+UPDATE meta.ducklake_column_visibility SET end_snapshot = 21 WHERE branch_id = 0 AND end_snapshot IN (19, 20)
 
 # the older name loads first
 statement ok
@@ -200,11 +213,21 @@ CALL ducklake_cherry_pick('old', 'main', 16)
 ----
 main	o	0	0	0
 
-# the branch took over the name that snapshot 17 takes back
-statement error
+# the commit on another table lands between the two renames
+query TTIII
 CALL ducklake_cherry_pick('old', 'main', 17)
 ----
+main	t	0	0	0
+
+# the branch took over the name that snapshot 18 takes back, 19 and 20 put a column under three
+foreach first,last 18,18 19,20
+
+statement error
+CALL ducklake_cherry_pick('old', 'main', {first}, end_snapshot => {last})
+----
 of table "o", which a cherry pick does not take yet
+
+endloop
 
 statement ok
 DETACH old

@@ -1,0 +1,169 @@
+# name: test/sql/branches/branch_cherry_pick_renamed_field.test
+# description: a cherry pick renames the fields that its commit renamed and writes its rows under their new names
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, s STRUCT(a INTEGER, b INTEGER, l STRUCT(q INTEGER)[]),
+    m MAP(STRUCT(u INTEGER), STRUCT(v INTEGER)))
+
+statement ok
+INSERT INTO lake.t SELECT i, {'a': i * 10 + 1, 'b': i * 10 + 2, 'l': [{'q': i * 10 + 3}]},
+    MAP {{'u': i}: {'v': i * 10 + 4}} FROM range(1, 4) t(i)
+
+# rel inlines what it writes
+foreach name,limit dev,0 rel,10
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG 'meta', BRANCH '{name}',
+    DATA_INLINING_ROW_LIMIT {limit})
+
+endloop
+
+# snapshot 3 of dev hands a name on and renames fields in a list, in the key and the value of a map and what holds them
+statement ok
+BEGIN
+
+foreach from,to s.b,z s.a,b s.l.element.q,p s.l,k s,r m.key.u,x m.value.v,w
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN {from} TO {to}
+
+endloop
+
+# it gives the field that took the name, one in the list and one in the key a wider type and changes rows
+statement ok
+ALTER TABLE dev.t ALTER r TYPE STRUCT(b BIGINT, z INTEGER, k STRUCT(p BIGINT)[])
+
+statement ok
+ALTER TABLE dev.t ALTER m TYPE MAP(STRUCT(x BIGINT), STRUCT(w INTEGER))
+
+statement ok
+UPDATE dev.t SET r = {'b': 5000000000, 'z': 0, 'k': []}, m = NULL WHERE i = 1
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+statement ok
+INSERT INTO dev.t VALUES (4, {'b': 41, 'z': 42, 'k': [{'p': 6000000000}]}, MAP {{'x': 7000000000}: {'w': 44}})
+
+statement ok
+COMMIT
+
+# 5 writes a row behind another rename, 6 and 7 rename a field there and back
+statement ok
+ALTER TABLE dev.t RENAME COLUMN r.z TO y
+
+statement ok
+INSERT INTO dev.t VALUES (5, {'b': 51, 'y': 52, 'k': [{'p': 53}]}, MAP {{'x': 5}: {'w': 54}})
+
+foreach from,to r.y,x r.x,y
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN {from} TO {to}
+
+endloop
+
+# 8 changes the case of a name and 9 exchanges two
+statement ok
+BEGIN
+
+foreach from,to r.y,tmp r.tmp,Y
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN {from} TO {to}
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+foreach from,to r.b,tmp r.Y,b r.tmp,Y
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN {from} TO {to}
+
+endloop
+
+statement ok
+COMMIT
+
+# main takes the first commit alone, rel those up to 7 as a range
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	1	1	1
+
+query ITT
+FROM lake.t ORDER BY i
+----
+1	{'b': 5000000000, 'z': 0, 'k': []}	NULL
+3	{'b': 31, 'z': 32, 'k': [{'p': 33}]}	{{'x': 3}={'w': 34}}
+4	{'b': 41, 'z': 42, 'k': [{'p': 6000000000}]}	{{'x': 7000000000}={'w': 44}}
+
+query ITT
+FROM lake.t AT (VERSION => 4) WHERE i < 3 ORDER BY i
+----
+1	{'a': 11, 'b': 12, 'l': [{'q': 13}]}	{{'u': 1}={'v': 14}}
+2	{'a': 21, 'b': 22, 'l': [{'q': 23}]}	{{'u': 2}={'v': 24}}
+
+query TT rowsort
+SELECT change_type, r::VARCHAR FROM ducklake_table_changes('lake', 'main', 't', 5, 5)
+----
+delete	{'b': 21, 'z': 22, 'k': [{'p': 23}]}
+insert	{'b': 41, 'z': 42, 'k': [{'p': 6000000000}]}
+update_postimage	{'b': 5000000000, 'z': 0, 'k': []}
+update_preimage	{'b': 11, 'z': 12, 'k': [{'p': 13}]}
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 7)
+----
+its range to snapshot 7 changed no rows
+
+query TTIII
+CALL ducklake_cherry_pick('rel', 'dev', 3, end_snapshot => 7)
+----
+main	t	2	1	1
+
+query ITT
+FROM rel.t ORDER BY i
+----
+1	{'b': 5000000000, 'y': 0, 'k': []}	NULL
+3	{'b': 31, 'y': 32, 'k': [{'p': 33}]}	{{'x': 3}={'w': 34}}
+4	{'b': 41, 'y': 42, 'k': [{'p': 6000000000}]}	{{'x': 7000000000}={'w': 44}}
+5	{'b': 51, 'y': 52, 'k': [{'p': 53}]}	{{'x': 5}={'w': 54}}
+
+# the rename itself refuses a name that changes in case alone, as it does by hand
+statement error
+CALL ducklake_cherry_pick('rel', 'dev', 8)
+----
+Failed to rename field "y" to "Y" - field with this name already exists in column "r"
+
+statement error
+CALL ducklake_cherry_pick('rel', 'dev', 9)
+----
+of branch "dev": it exchanged column names of table "t", which a cherry pick does not take yet
+
+foreach name rel dev lake
+
+statement ok
+DETACH {name}
+
+endloop

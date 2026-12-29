@@ -72,6 +72,20 @@ public:
 		path.push_back(name);
 		return path;
 	}
+	//! Whether this field is part of the key of a map
+	bool InMapKey() const {
+		return parent && ((parent->type.id() == LogicalTypeId::MAP && name == "key") || parent->InMapKey());
+	}
+	//! The type of the column with this field alone in it, a map is kept whole
+	LogicalType ColumnTypeAlone() const {
+		auto result = type;
+		for (auto field = this; field->parent; field = field->parent.get()) {
+			auto &holder_type = field->parent->type;
+			bool is_map = holder_type.id() == LogicalTypeId::MAP;
+			result = is_map ? holder_type : LogicalType::ConstructNestedType(holder_type, {{field->name, result}});
+		}
+		return result;
+	}
 	const DuckLakeFieldId &GetChildByIndex(idx_t index) const;
 	optional_ptr<const DuckLakeFieldId> GetChildByName(const Identifier &name) const;
 	unique_ptr<DuckLakeFieldId> Copy() const;

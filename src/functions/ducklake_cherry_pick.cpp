@@ -887,7 +887,10 @@ static unique_ptr<LogicalOperator> FilterOwnRows(ClientContext &context, Binder 
 	auto get_value = [&](LogicalOperator &op) {
 		auto values = ColumnRefs(op);
 		if (!written && column_id.IsValid()) {
-			return std::move(values[table.GetColumnByFieldId(column_id).Physical().index]);
+			auto &field = *table.GetFieldId(column_id);
+			auto &value = values[table.GetColumn(field.TopLevelField().Name()).Physical().index];
+			// a field is compared without the fields beside it
+			return BoundCastExpression::AddCastToType(context, std::move(value), field.ColumnTypeAlone());
 		}
 		values.resize(column_count);
 		return FunctionBinder(context).BindScalarFunction(Identifier::DefaultSchema(), "row", std::move(values));
@@ -993,7 +996,7 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
                             bool keeps_order, bool removes_rows, vector<unique_ptr<LogicalOperator>> &steps) {
 	auto &open_table = commit->open_tables[table.GetTableId()];
 	auto &written_table = open_table ? *open_table : table;
-	// rows whose fields differ are read through the copy too, it has those of before
+	// rows whose fields differ are read through the copy too, it has theirs
 	auto &read_table = written_table.GetTypes() != table.GetTypes() ? written_table : table;
 	if (removes_rows) {
 		steps.push_back(PlanStepResult(binder, table,
@@ -1038,19 +1041,7 @@ static bool OrderRenames(vector<pair<QualifiedName, QualifiedName>> &renames) {
 	return true;
 }
 
-//! Whether a field below this one has another name in the other state, ALTER COLUMN TYPE matches fields by name
-static bool RenamesField(const DuckLakeFieldId &field, const DuckLakeTableEntry &other) {
-	// a version that DuckDB 1.3 wrote can hold a field under each name it had
-	if (field.Children().size() != other.GetFieldId(field.GetFieldIndex())->Children().size()) {
-		return true;
-	}
-	return std::any_of(field.Children().begin(), field.Children().end(), [&](const auto &child) {
-		auto &name = other.GetFieldId(child->GetFieldIndex())->Name();
-		return child->Name().GetIdentifierName() != name.GetIdentifierName() || RenamesField(*child, other);
-	});
-}
-
-//! The type of each column and field by its name, a version that DuckDB 1.3 wrote can hold one under each name it had
+//! The type of each column and field by its name, a version that DuckDB 1.3 or 1.4 wrote can hold one under several
 static map<FieldIndex, map<string, string>> GetFieldNames(const vector<unique_ptr<DuckLakeFieldId>> &fields) {
 	map<FieldIndex, map<string, string>> names;
 	for (auto &field : fields) {
@@ -1072,17 +1063,12 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 		refusal = StringUtil::Format("%s %s of table %s, which a %s", CommitText(commit), change, from.name, call);
 		return vector<unique_ptr<AlterInfo>>();
 	};
-	auto field_text = [](const DuckLakeFieldId &field) {
-		auto &column = field.TopLevelField();
-		return StringUtil::Format(&field == &column ? "column %s" : "a field of column %s", column.Name());
-	};
 	auto gained = to.GetNewFields(from);
 	if (!gained.empty()) {
-		auto &field = *to.GetFieldId(*gained.begin());
+		auto path = to.GetFieldId(*gained.begin())->Path();
 		if (!commit.revert) {
-			return refuse("added " + field_text(field), "");
+			return refuse("added " + FieldText(path), "");
 		}
-		auto path = field.Path();
 		vector<Identifier> parent_path(path.begin(), path.end() - 1);
 		// the commit can have renamed what held the field
 		auto new_path =
@@ -1095,13 +1081,19 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 	}
 	vector<unique_ptr<AlterInfo>> alters;
 	AlterEntryData entry(from.ParentSchema().GetQualifiedName(from.name), OnEntryNotFound::THROW_EXCEPTION);
+	// names, types and defaults are compared as they are written, equal ones can differ in the case of a name
+	auto from_names = GetFieldNames(from.GetFieldData().GetFieldIds());
 	// a column or field that goes is dropped first, a renamed one can take its name
 	for (auto &field_index : lost) {
 		auto &field = *from.GetFieldId(field_index);
+		if (from_names[field_index].size() > 1) {
+			return refuse("altered " + FieldText(field.Path()), "");
+		}
+		if (!commit.revert && field.InMapKey()) {
+			// DuckDB cannot cast a map in which two keys are equal without the field
+			return refuse("dropped " + FieldText(field.Path()), "");
+		}
 		if (&field != &field.TopLevelField()) {
-			if (!commit.revert) {
-				return refuse("dropped " + field_text(field), "");
-			}
 			alters.push_back(make_uniq<RemoveFieldInfo>(entry, field.Path(), false, false));
 			continue;
 		}
@@ -1116,38 +1108,42 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 	};
 	vector<pair<QualifiedName, QualifiedName>> renames;
 	vector<pair<QualifiedName, QualifiedName>> field_renames;
-	// names, types and defaults are compared as they are written, equal ones can differ in the case of a name
-	auto from_names = GetFieldNames(from.GetFieldData().GetFieldIds());
-	if (commit.revert) {
-		// a field has a higher id than the one that holds it, an inner one is renamed first, under the names of now
-		for (auto &new_names : GetFieldNames(to.GetFieldData().GetFieldIds())) {
-			auto &names = from_names[new_names.first];
-			auto &field = *from.GetFieldId(new_names.first);
-			if (names != new_names.second && names.size() + new_names.second.size() > 2) {
-				return refuse("altered " + FieldText(field.Path()), "",
-				              ", ALTER TABLE .. RENAME COLUMN does for its name");
-			}
-			if (!field.HasChildren() && names.begin()->second != new_names.second.begin()->second) {
+	set<FieldIndex> new_types;
+	// a field has a higher id than the one that holds it, an inner one is renamed first, under the names of now
+	for (auto &new_names : GetFieldNames(to.GetFieldData().GetFieldIds())) {
+		auto &names = from_names[new_names.first];
+		auto &field = *from.GetFieldId(new_names.first);
+		auto &column = field.TopLevelField();
+		// a pick takes the first rename of a column, which can stand under two names behind it
+		idx_t new_limit = commit.revert || &field != &column ? 1 : 2;
+		if (names != new_names.second && (names.size() > 1 || new_names.second.size() > new_limit)) {
+			return refuse("altered " + FieldText(field.Path()), "", ", ALTER TABLE .. RENAME COLUMN does for its name");
+		}
+		if (!field.HasChildren() && names.begin()->second != new_names.second.begin()->second) {
+			if (commit.revert) {
 				return refuse("changed the type of " + FieldText(field.Path()), "");
 			}
-			if (names.begin()->first != new_names.second.begin()->first && &field != &field.TopLevelField()) {
-				auto name = QualifiedName::FromPath(field.Path());
-				field_renames.emplace(field_renames.begin(), name,
-				                      name.WithName(to.GetFieldId(new_names.first)->Name()));
-			}
+			new_types.insert(column.GetFieldIndex());
 		}
+		if (names.begin()->first != new_names.second.begin()->first && &field != &column) {
+			auto name = QualifiedName::FromPath(field.Path());
+			field_renames.emplace(field_renames.begin(), name, name.WithName(to.GetFieldId(new_names.first)->Name()));
+		}
+	}
+	bool exchanged = !OrderRenames(field_renames);
+	for (auto &rename : field_renames) {
+		alters.push_back(make_uniq<RenameFieldInfo>(entry, rename.first.Path(), rename.second.Name()));
 	}
 	for (auto &new_column : to.GetColumns().Logical()) {
 		auto field_index = to.GetFieldId(new_column.Physical()).GetFieldIndex();
 		auto &new_name = new_column.Name();
-		// a revert finds a column that stands under several names by its name
-		bool by_name = commit.revert && from_names[field_index].size() > 1;
+		// a column that keeps its name is found by the name, its id can stand under several
+		bool by_name = from_names[field_index].count(new_name.GetIdentifierName()) > 0;
 		auto &column = by_name ? from.GetColumn(new_name) : from.GetColumnByFieldId(field_index);
 		vector<Identifier> path {column.Name()};
-		if (!commit.revert && column.Type().ToString() != new_column.Type().ToString()) {
-			if (RenamesField(from.GetFieldId(column.Physical()), to)) {
-				return refuse(StringUtil::Format("renamed a field of column %s", column.Name()), "");
-			}
+		// the text of a nested type holds the names of its fields, new names alone are no new type
+		bool new_type = !column.Type().IsNested() || new_types.count(field_index) > 0;
+		if (new_type && column.Type().ToString() != new_column.Type().ToString()) {
 			auto cast = make_uniq<CastExpression>(new_column.Type(), make_uniq<ColumnRefExpression>(column.Name()));
 			alters.push_back(make_uniq<ChangeColumnTypeInfo>(entry, path, new_column.Type(), std::move(cast)));
 		}
@@ -1173,11 +1169,8 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 			alters.push_back(std::move(comment));
 		}
 	}
-	if (!OrderRenames(renames) || !OrderRenames(field_renames)) {
+	if (exchanged || !OrderRenames(renames)) {
 		return refuse("exchanged column names", " yet", ", ALTER TABLE .. RENAME COLUMN does by way of a third name");
-	}
-	for (auto &rename : field_renames) {
-		alters.push_back(make_uniq<RenameFieldInfo>(entry, rename.first.Path(), rename.second.Name()));
 	}
 	auto partition = to.GetPartitionData() ? *to.GetPartitionData() : DuckLakePartition();
 	if (!FieldsMatch<const DuckLakePartition>(from.GetPartitionData(), partition)) {
@@ -1218,20 +1211,6 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 	if (!Value::NotDistinctFrom(from.comment, to.comment)) {
 		alters.push_back(
 		    make_uniq<SetCommentInfo>(CatalogType::TABLE_ENTRY, entry.qualified_name, to.comment, entry.if_not_found));
-	}
-	// a version that DuckDB 1.3 or 1.4 wrote can hold a column under each name it had
-	auto count_names = [](const DuckLakeTableEntry &table, const DuckLakeTableEntry &other) {
-		idx_t count = 0;
-		for (auto &field : table.GetFieldData().GetFieldIds()) {
-			count += other.GetFieldId(field->GetFieldIndex()) ? 1 : 0;
-		}
-		return count;
-	};
-	auto from_count = count_names(from, to);
-	auto to_count = count_names(to, from);
-	// a pick takes the first rename of a column, which adds a name to the version behind it
-	if (from_count > to_count || (commit.revert && from_count < to_count)) {
-		return refuse("altered a column with several names", ", ALTER TABLE does");
 	}
 	return alters;
 }
@@ -1521,7 +1500,7 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 			bool alters_field =
 			    dynamic_cast<RemoveFieldInfo *>(alter.get()) || dynamic_cast<RenameFieldInfo *>(alter.get());
 			if (remove || change_type || alters_field || dynamic_cast<DropNotNullInfo *>(alter.get())) {
-				// the rows go into a copy with each new type or the fields of before, without the NOT NULL that goes
+				// the rows go into a copy with the new types and fields, without the NOT NULL that goes
 				DropNotNullInfo open_column(alter->GetAlterEntryData(), {alter->GetColumnName()});
 				auto &open_alter = remove ? open_column : *alter;
 				auto &open_table = commit.open_tables[table.GetTableId()];

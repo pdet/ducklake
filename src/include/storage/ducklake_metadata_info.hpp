@@ -885,7 +885,7 @@ struct DuckLakePickedCommit {
 	bool snapshots_found = false;
 	//! Whether the call runs an ALTER, a DROP or a CREATE
 	bool runs_alters = false;
-	//! Copies of tables with each new type or the fields of before and no NOT NULL that goes, the rows go into them
+	//! Copies of tables with the new types and fields and no NOT NULL that goes, the rows go into them
 	map<TableIndex, shared_ptr<DuckLakeTableEntry>> open_tables;
 	//! The new views and macros of a cherry pick, each has to bind behind its steps
 	vector<shared_ptr<CreateInfo>> new_entries;

@@ -197,14 +197,27 @@ r	STRUCT(p STRUCT(x INTEGER, f INTEGER), y INTEGER)
 s	STRUCT(p STRUCT(x BIGINT), y VARCHAR)
 v	INTEGER
 
-foreach snapshot 9 10
-
+# 10 needs what 9 changed, the range of both renames the field and gives it the last type
 statement error
-CALL ducklake_cherry_pick('{name}', 'dev', {snapshot}, end_snapshot => 10)
+CALL ducklake_cherry_pick('{name}', 'dev', 10)
 ----
-renamed a field of column "s" of table "t", which a cherry pick does not take yet
+the columns, keys or comments of table "t" on the attached branch are not those it had before that snapshot
 
-endloop
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('{name}', 'dev', 9, end_snapshot => 10)
+----
+main	t	0	0	0
+
+query TT
+SELECT DISTINCT typeof(i), typeof(s) FROM {name}.t
+----
+BIGINT	STRUCT(p STRUCT(Z HUGEINT), y VARCHAR)
+
+statement ok
+ROLLBACK
 
 # a typed row lands behind the picks as behind the typed ALTERs
 statement ok
