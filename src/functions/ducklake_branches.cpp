@@ -88,6 +88,7 @@ static void CreateBranchExecute(ClientContext &context, TableFunctionInput &data
 	} else {
 		transaction.CreateBranch(data.name, data.from_branch, data.at_clause.get());
 	}
+	transaction.CountWrite(context);
 }
 
 static unique_ptr<FunctionData> DropBranchBind(ClientContext &context, TableFunctionBindInput &input,
@@ -108,6 +109,7 @@ static void DropBranchExecute(ClientContext &context, TableFunctionInput &data_p
 	auto &data = data_p.bind_data->Cast<DuckLakeBranchData>();
 	auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
 	transaction.DropBranch(data.name);
+	transaction.CountWrite(context);
 }
 
 static unique_ptr<FunctionData> ResetBranchBind(ClientContext &context, TableFunctionBindInput &input,
@@ -132,6 +134,7 @@ static void ResetBranchExecute(ClientContext &context, TableFunctionInput &data_
 	auto &data = data_p.bind_data->Cast<DuckLakeBranchData>();
 	auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
 	transaction.ResetBranch(data.name, *data.at_clause, data.expected_snapshot_id);
+	transaction.CountWrite(context);
 }
 
 struct DuckLakeMergeBranchData : public TableFunctionData {
@@ -219,6 +222,9 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 			row.push_back(snapshot.conflict.empty() ? Value(LogicalType::VARCHAR) : Value(snapshot.conflict));
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.rewritten_files)));
 			state.rows.push_back(std::move(row));
+		}
+		if (!data.dry_run) {
+			transaction.CountWrite(context);
 		}
 	}
 	DuckLakeBaseMetadataFunction::ScanRows(state.rows, state.offset, output);

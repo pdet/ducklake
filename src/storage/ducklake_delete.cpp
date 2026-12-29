@@ -493,6 +493,7 @@ bool DuckLakeDelete::TryDropFullyDeletedFile(ClientContext &context, DuckLakeTra
 	}
 	transaction.DropFile(table.GetTableId(), delete_file.data_file_id, data_file_info.file.path,
 	                     data_file_info.row_count, data_file_info.file.file_size_bytes);
+	transaction.CountWrite(context);
 	return true;
 }
 
@@ -610,6 +611,7 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 			// deletes from inlined data are not written to a file but pushed directly into the metadata manager
 			transaction.AddNewInlinedDeletes(table.GetTableId(), Identifier(data_file_info.file.path),
 			                                 std::move(sorted_deletes));
+			transaction.CountWrite(context);
 		}
 		return;
 	}
@@ -655,6 +657,7 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 				transaction.SetRequiresNewInlinedTable(true);
 			}
 			transaction.AddNewInlinedFileDeletes(table.GetTableId(), data_file_info.file_id.index, new_deletes.ToSet());
+			transaction.CountWrite(context);
 			return;
 		}
 	}
@@ -697,7 +700,7 @@ SinkFinalizeType DuckLakeDelete::Finalize(Pipeline &pipeline, Event &event, Clie
                                           OperatorSinkFinalizeInput &input) const {
 	auto &global_state = input.global_state.Cast<DuckLakeDeleteGlobalState>();
 	auto &transaction = DuckLakeTransaction::Get(context, table.catalog);
-	transaction.MarkDeleteAttempted(table.GetTableId());
+	transaction.MarkDeleteAttempted(context, table.GetTableId());
 	if (global_state.deleted_rows.empty()) {
 		return SinkFinalizeType::READY;
 	}

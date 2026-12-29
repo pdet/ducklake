@@ -1121,7 +1121,7 @@ DuckLakeDataFile DuckLakeFileProcessor::AddFileToTable(ParquetFileMetadata &file
 	name_map->column_maps = std::move(file.map_entries);
 
 	// we successfully mapped this file - register the name map and refer to it in the file
-	result.mapping_id = transaction.AddNameMap(std::move(name_map));
+	result.mapping_id = transaction.AddNameMap(context, std::move(name_map));
 
 	const auto partition_data = table.GetPartitionData().get();
 	// RESET PARTITIONED BY leaves a spec without fields until its commit, files added after it are not partitioned
@@ -1192,7 +1192,7 @@ static void DuckLakeAddDataFilesExecute(ClientContext &context, TableFunctionInp
 	auto &transaction = DuckLakeTransaction::Get(context, bind_data.catalog);
 	DuckLakeFileProcessor processor(transaction, context, bind_data);
 	auto files_to_add = processor.AddFiles(bind_data.paths);
-	transaction.AppendFiles(bind_data.table.GetTableId(), std::move(files_to_add));
+	transaction.AppendFiles(context, bind_data.table.GetTableId(), std::move(files_to_add));
 }
 
 TableFunctionSet DuckLakeAddDataFilesFunction::GetFunctions() {

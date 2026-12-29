@@ -301,6 +301,8 @@ public:
 	void VerifyAttachedBranchRowIn(optional_ptr<const vector<DuckLakeBranchInfo>> listed, bool allow_missing = false);
 
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);
+	//! Notes that the running query changed the transaction, a later error of the query then ends the transaction
+	void CountWrite(ClientContext &context);
 
 	void CreateEntry(unique_ptr<CatalogEntry> entry);
 	void DropEntry(ClientContext &context, CatalogEntry &entry);
@@ -328,13 +330,13 @@ public:
 	LocalFileDropResult TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id, const string &path);
 	bool HasTransactionLocalInserts(TableIndex table_id) const;
 	bool HasTransactionInlinedData(TableIndex table_id) const;
-	void AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files);
+	void AppendFiles(ClientContext &context, TableIndex table_id, vector<DuckLakeDataFile> files);
 	void AddDeletes(ClientContext &context, TableIndex table_id, vector<DuckLakeDeleteFile> files);
 	bool AddCompaction(TableIndex table_id, DuckLakeCompactionEntry entry);
 	//! Source files of the compactions recorded earlier in this transaction
 	set<DataFileIndex> GetCompactedFiles(TableIndex table_id) const;
 
-	MappingIndex AddNameMap(unique_ptr<DuckLakeNameMap> name_map);
+	MappingIndex AddNameMap(ClientContext &context, unique_ptr<DuckLakeNameMap> name_map);
 	shared_ptr<const DuckLakeNameMap> GetMappingById(MappingIndex mapping_id);
 	//! Queue a name map cache invalidation that should only be applied after this transaction commits.
 	void DeferNameMapCacheInvalidation(MappingIndex mapping_id);
@@ -361,12 +363,12 @@ public:
 	void DropTableMacro(DuckLakeTableMacroEntry &macro);
 	void DropFile(TableIndex table_id, DataFileIndex data_file_id, string path, idx_t row_count, idx_t file_size_bytes);
 	//! Record that a delete predicate was evaluated against a table, even if no rows matched
-	void MarkDeleteAttempted(TableIndex table_id);
+	void MarkDeleteAttempted(ClientContext &context, TableIndex table_id);
 
 	//! The snapshots the criterion selects that no tag protects, as the transaction sees them
 	vector<DuckLakeSnapshotInfo> ExpirableSnapshots(const DuckLakeSnapshotFilter &filter);
 	//! Expires the snapshots the criterion selects and returns them
-	vector<DuckLakeSnapshotInfo> ExpireSnapshots(const DuckLakeSnapshotFilter &filter);
+	vector<DuckLakeSnapshotInfo> ExpireSnapshots(ClientContext &context, const DuckLakeSnapshotFilter &filter);
 	//! Whether the commit writes a snapshot for the expiry of the transaction
 	bool ExpiresSnapshotsOnCommit() const;
 	void RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &files);

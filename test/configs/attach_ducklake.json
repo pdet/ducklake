@@ -1061,7 +1061,7 @@
       ]
     },
     {
-      "reason": "A write statement that fails at runtime leaves no rows in a DuckLake transaction, which stays usable; the test expects the transaction to be aborted.",
+      "reason": "A plain INSERT that fails at runtime leaves no rows in a DuckLake transaction, which stays usable; the test expects the transaction to be aborted.",
       "paths": [
         "test/sql/transactions/test_runtime_error_after_write_invalidation.test"
       ]

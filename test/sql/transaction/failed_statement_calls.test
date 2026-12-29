@@ -1,0 +1,220 @@
+# name: test/sql/transaction/failed_statement_calls.test
+# description: A statement that fails behind a call that changed a DuckLake ends a transaction that its error leaves open
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/failed_statement_calls', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.files AS SELECT i FROM range(20) r(i)
+
+statement ok
+CALL ducklake_create_tag('lake', 'tag')
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+# a deleted row to flush, files to merge and a file to rewrite
+statement ok
+DELETE FROM lake.files WHERE i = 0
+
+statement ok
+CREATE TABLE lake.pair AS SELECT i FROM range(20) r(i)
+
+statement ok
+INSERT INTO lake.pair SELECT i FROM range(20) r(i)
+
+statement ok
+CREATE TABLE lake.holes AS SELECT i FROM range(30) r(i)
+
+statement ok
+DELETE FROM lake.holes WHERE i < 20
+
+# a file to clean up
+statement ok
+CREATE TABLE lake.gone AS SELECT i FROM range(20) r(i)
+
+statement ok
+DROP TABLE lake.gone
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [9])
+
+statement ok
+COPY (SELECT 1::BIGINT AS i) TO '{TEST_DIR}/failed_statement_calls.parquet'
+
+statement ok
+SET VARIABLE added = '{TEST_DIR}/failed_statement_calls.parquet'
+
+statement ok
+SET VARIABLE file = (SELECT min(data_file) FROM ducklake_list_files('lake', 'pair'))
+
+# on an older lake an expiry that selects no snapshot leaves nothing in its transaction
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/failed_statement_calls_old.db' AS old (DATA_PATH '{TEST_DIR}/failed_statement_calls_old', DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE old.t (i INTEGER)
+
+# an error of a running statement that the policy below counts as syntactic
+statement ok
+CREATE MACRO fail(n) AS list_reduce(CASE WHEN n < 0 THEN [1] ELSE []::INTEGER[] END, lambda a, b : a + b)
+
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+foreach call set_option('lake','parquet_compression','zstd') set_commit_message('lake','me','half') create_tag('lake','new') replace_tag('lake','tag',version=>2) drop_tag('lake','tag') set_tag_expiry('lake','tag','2100-01-01'::TIMESTAMPTZ) create_branch('lake','new') drop_branch('lake','dev') reset_branch('lake','dev',version=>1) merge_branch('lake','dev') rebase_branch('lake','dev') add_data_files('lake','files',getvariable('added')) remove_data_files('lake','pair',getvariable('file')) merge_adjacent_files('lake') rewrite_data_files('lake',delete_threshold=>0) flush_inlined_data('lake') expire_snapshots('lake',versions=>[2]) expire_snapshots('old',versions=>[0]) cleanup_old_files('lake',cleanup_all=>true)
+
+statement ok
+BEGIN
+
+statement error
+SELECT fail(count(*)) FROM ducklake_{call}
+----
+empty input list
+
+statement error
+SELECT 42
+----
+Current transaction is aborted
+
+statement ok
+COMMIT
+
+endloop
+
+# a filter query runs its call on a connection of its own, within the statement that fails
+statement ok
+SET VARIABLE filtered = [{'filename': getvariable('added'), 'filter_query':
+    'SELECT 0::BIGINT, 1::BIGINT, NULL::BIT FROM ducklake_flush_inlined_data(''lake'')'}]
+
+statement ok
+BEGIN
+
+statement error
+SELECT fail(count(*)) FROM read_parquet(getvariable('filtered'))
+----
+empty input list
+
+statement error
+SELECT 42
+----
+Current transaction is aborted
+
+statement ok
+COMMIT
+
+# an import fails in its third statement, behind the call of its first one
+statement ok
+EXPORT DATABASE '{TEST_DIR}/failed_statement_calls_import'
+
+foreach call ducklake_merge_adjacent_files(''lake'') read_parquet(getvariable(''filtered''))
+
+statement ok
+COPY (SELECT 'SET VARIABLE a = (SELECT count(*) FROM {call}); SET VARIABLE b = 1; SET VARIABLE c = fail(1);')
+TO '{TEST_DIR}/failed_statement_calls_import/schema.sql' (FORMAT csv, HEADER false, DELIMITER '|', QUOTE '', ESCAPE '')
+
+statement ok
+BEGIN
+
+statement error
+IMPORT DATABASE '{TEST_DIR}/failed_statement_calls_import'
+----
+empty input list
+
+statement error
+SELECT 42
+----
+Current transaction is aborted
+
+statement ok
+COMMIT
+
+endloop
+
+# a call that finds nothing to change leaves the transaction open
+foreach call expire_snapshots('old',versions=>[77]) cleanup_old_files('old',cleanup_all=>true) flush_inlined_data('lake',table_name=>'pair') merge_branch('lake','dev',dry_run=>true)
+
+statement ok
+BEGIN
+
+statement error
+SELECT fail(count(*)) FROM ducklake_{call}
+----
+empty input list
+
+query I
+SELECT 42
+----
+42
+
+statement ok
+COMMIT
+
+endloop
+
+# a query that fails behind a flush leaves the transaction open
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement error
+SELECT fail(count(*)) FROM lake.files
+----
+empty input list
+
+query I
+SELECT count(*) FROM lake.files
+----
+19
+
+statement ok
+ROLLBACK
+
+query I
+SELECT max(snapshot_id) FROM ducklake_snapshots('lake')
+----
+11
+
+# a lake in memory is reached behind a closed external access whatever the catalog of the other one
+statement ok
+ATTACH 'ducklake::memory:' AS memory_lake (DATA_PATH '{TEST_DIR}/failed_statement_calls_memory')
+
+statement ok
+CREATE TABLE memory_lake.t (i BIGINT)
+
+statement ok
+COPY (SELECT 2::BIGINT AS i) TO '{TEST_DIR}/failed_statement_calls_refused.parquet'
+
+statement ok
+SET allowed_paths = ['{TEST_DIR}/failed_statement_calls.parquet']
+
+statement ok
+SET enable_external_access = false
+
+# the name map of a file is added before the next file is refused
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_add_data_files('memory_lake', 't', [getvariable('added'), '{TEST_DIR}/failed_statement_calls_refused.parquet'])
+----
+Cannot access file
+
+statement ok
+COMMIT
+
+query I
+SELECT max(snapshot_id) FROM ducklake_snapshots('memory_lake')
+----
+1

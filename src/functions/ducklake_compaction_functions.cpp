@@ -184,6 +184,7 @@ SinkFinalizeType DuckLakeCompaction::Finalize(Pipeline &pipeline, Event &event, 
 		}
 		return SinkFinalizeType::NO_OUTPUT_POSSIBLE;
 	}
+	transaction.CountWrite(context);
 	return SinkFinalizeType::READY;
 }
 

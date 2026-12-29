@@ -121,7 +121,9 @@ void DuckLakeCleanupExecute(ClientContext &context, TableFunctionInput &data_p, 
 		fs.RemoveFiles(paths);
 		if (data.type == CleanupType::OLD_FILES) {
 			// If we are removing old files, we need to remove them from the catalog
-			DuckLakeTransaction::Get(context, data.catalog).RemoveFilesScheduledForCleanup(data.files);
+			auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
+			transaction.RemoveFilesScheduledForCleanup(data.files);
+			transaction.CountWrite(context);
 		}
 		state.executed = true;
 	}

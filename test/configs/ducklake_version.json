@@ -82,7 +82,8 @@
         "test/sql/tags/sqlite_wal_tags_replace.test",
         "test/sql/tags/tags_time_travel.test",
         "test/sql/tags/tags_transaction.test",
-        "test/sql/tags/tags_row_collation.test"
+        "test/sql/tags/tags_row_collation.test",
+        "test/sql/transaction/failed_statement_calls.test"
       ]
     },
     {

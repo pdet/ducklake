@@ -47,6 +47,7 @@ static void CreateTagExecute(ClientContext &context, TableFunctionInput &data_p,
 	auto &data = data_p.bind_data->Cast<DuckLakeSnapshotTagData>();
 	auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
 	transaction.CreateSnapshotTag(data.name, data.snapshot_id, data.expires_at);
+	transaction.CountWrite(context);
 }
 
 static unique_ptr<FunctionData> ReplaceTagBind(ClientContext &context, TableFunctionBindInput &input,
@@ -64,6 +65,7 @@ static void ReplaceTagExecute(ClientContext &context, TableFunctionInput &data_p
 	auto &data = data_p.bind_data->Cast<DuckLakeSnapshotTagData>();
 	auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
 	transaction.ReplaceSnapshotTag(data.name, data.snapshot_id, data.expected_snapshot_id);
+	transaction.CountWrite(context);
 }
 
 static unique_ptr<FunctionData> DropTagBind(ClientContext &context, TableFunctionBindInput &input,
@@ -78,6 +80,7 @@ static void DropTagExecute(ClientContext &context, TableFunctionInput &data_p, D
 	auto &data = data_p.bind_data->Cast<DuckLakeSnapshotTagData>();
 	auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
 	transaction.DropSnapshotTag(data.name);
+	transaction.CountWrite(context);
 }
 
 static unique_ptr<FunctionData> SetTagExpiryBind(ClientContext &context, TableFunctionBindInput &input,
@@ -98,6 +101,7 @@ static void SetTagExpiryExecute(ClientContext &context, TableFunctionInput &data
 	auto &data = data_p.bind_data->Cast<DuckLakeSnapshotTagData>();
 	auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
 	transaction.SetSnapshotTagExpiry(data.name, data.expires_at);
+	transaction.CountWrite(context);
 }
 
 static unique_ptr<FunctionData> TagsBind(ClientContext &context, TableFunctionBindInput &input,

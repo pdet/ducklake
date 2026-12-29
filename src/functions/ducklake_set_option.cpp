@@ -105,6 +105,7 @@ void DuckLakeSetOptionExecute(ClientContext &context, TableFunctionInput &data_p
 	auto &bind_data = data_p.bind_data->Cast<DuckLakeSetOptionData>();
 	auto &transaction = DuckLakeTransaction::Get(context, bind_data.catalog);
 	transaction.SetConfigOption(bind_data.option);
+	transaction.CountWrite(context);
 }
 
 DuckLakeSetOptionFunction::DuckLakeSetOptionFunction()

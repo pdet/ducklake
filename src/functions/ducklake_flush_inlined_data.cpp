@@ -212,7 +212,7 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 	}
 
 	bool wrote_files = !global_state.written_files.empty();
-	transaction.AppendFiles(global_state.table.GetTableId(), std::move(global_state.written_files));
+	transaction.AppendFiles(context, global_state.table.GetTableId(), std::move(global_state.written_files));
 	transaction.MarkInlinedDataForDeletion(inlined_table, snapshot.snapshot_id, wrote_files, std::move(rehomed_ends));
 	return SinkFinalizeType::READY;
 }

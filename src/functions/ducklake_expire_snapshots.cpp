@@ -92,7 +92,7 @@ void DuckLakeExpireSnapshotsExecute(ClientContext &context, TableFunctionInput &
 			state.rows = data.rows;
 		} else {
 			auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
-			for (auto &snapshot : transaction.ExpireSnapshots(data.filter)) {
+			for (auto &snapshot : transaction.ExpireSnapshots(context, data.filter)) {
 				state.rows.push_back(DuckLakeSnapshotsFunction::GetSnapshotValues(snapshot));
 			}
 		}

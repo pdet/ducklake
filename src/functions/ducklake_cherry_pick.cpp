@@ -144,6 +144,7 @@ public:
 			ThrowChangedNoRows(commit);
 		}
 		transaction.AddPickedCommit(commit);
+		transaction.CountWrite(context);
 		return SinkFinalizeType::READY;
 	}
 

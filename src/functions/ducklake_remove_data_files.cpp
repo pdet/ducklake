@@ -64,6 +64,7 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 				}
 				// the file keeps serving older snapshots, it is only ended at the commit snapshot
 				transaction.DropFile(table_id, file.file_id, file.file.path, file.row_count, file.file.file_size_bytes);
+				transaction.CountWrite(context);
 				found = true;
 				break;
 			}

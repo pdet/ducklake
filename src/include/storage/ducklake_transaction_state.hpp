@@ -609,7 +609,7 @@ public:
 	//! The commits of branches this transaction picked
 	vector<DuckLakePickedCommit> picked_commits;
 	//! The cherry picks whose steps began to run and that this transaction has not recorded
-	idx_t picks_in_flight = 0;
+	atomic<idx_t> picks_in_flight {0};
 	//! The query that planned a cherry pick
 	DuckLakeClientQuery pick_query;
 	//! The queries that bound a function or a scan a cherry pick shares no statement with, one a client, by its name

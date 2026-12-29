@@ -1,0 +1,242 @@
+# name: test/sql/transaction/failed_statement_writes.test
+# description: A statement that changed a DuckLake before it failed ends a transaction that other errors leave open
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/failed_statement_writes', DATA_INLINING_ROW_LIMIT 10)
+
+# the rows of files are in a data file, the rows of inlined are in the catalog
+statement ok
+CREATE TABLE lake.files AS SELECT i FROM range(20) r(i)
+
+statement ok
+CREATE TABLE lake.inlined AS SELECT i FROM range(5) r(i)
+
+# an error of a running statement that the policy below counts as syntactic
+statement ok
+CREATE MACRO fail(n) AS list_reduce(CASE WHEN n < 0 THEN [1] ELSE []::INTEGER[] END, lambda a, b : a + b)
+
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+# a query that fails has created its table before it reads a row
+statement ok
+BEGIN
+
+statement error
+CREATE TABLE lake.new AS SELECT fail(i) FROM range(3) r(i)
+----
+empty input list
+
+statement error
+SELECT 42
+----
+Current transaction is aborted
+
+statement ok
+COMMIT
+
+# the replaced table keeps its rows, also where its new definition is refused
+statement ok
+BEGIN
+
+statement error
+CREATE OR REPLACE TABLE lake.files AS SELECT fail(i) FROM range(3) r(i)
+----
+empty input list
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement error
+CREATE OR REPLACE TABLE lake.files(j INTEGER) SORTED BY (k)
+----
+not found
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM lake.files
+----
+20
+
+# a statement that creates several entries has created the first of them before it reaches a name that is taken
+statement ok
+ATTACH ':memory:' AS a_schema
+
+statement ok
+CREATE SCHEMA a_schema.half
+
+statement ok
+ATTACH ':memory:' AS a_macro
+
+statement ok
+CREATE MACRO a_macro.half() AS 42
+
+statement ok
+ATTACH ':memory:' AS a_view
+
+statement ok
+CREATE VIEW a_view.half AS SELECT 42 AS i
+
+foreach source a_schema a_macro a_view
+
+statement ok
+CREATE VIEW {source}.inlined AS SELECT 42 AS i
+
+statement ok
+BEGIN
+
+statement error
+COPY FROM DATABASE {source} TO lake (SCHEMA)
+----
+already exists
+
+statement ok
+COMMIT
+
+endloop
+
+# some or all rows of a data file, of the catalog and of the transaction are deleted before the statement fails
+foreach table files inlined new_files new_inlined
+
+foreach last 1 12 100
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.new_files AS SELECT i FROM range(20) r(i)
+
+statement ok
+CREATE TABLE lake.new_inlined AS SELECT i FROM range(5) r(i)
+
+statement error
+WITH d AS (DELETE FROM lake.{table} WHERE i <= {last}) SELECT fail(count(*)) FROM d
+----
+empty input list
+
+statement error
+SELECT 42
+----
+Current transaction is aborted
+
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+# rows of the catalog and of a data file are inserted before the statement fails
+foreach rows 1 20
+
+statement ok
+BEGIN
+
+statement error
+WITH n AS (INSERT INTO lake.files SELECT i FROM range({rows}) r(i)) SELECT fail(count(*)) FROM n
+----
+empty input list
+
+statement error
+SELECT 42
+----
+Current transaction is aborted
+
+statement ok
+COMMIT
+
+endloop
+
+query III
+SELECT (SELECT count(*) FROM lake.files), (SELECT count(*) FROM lake.inlined), (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+----
+20	5	2
+
+# the error of a statement that changed nothing leaves the transaction open
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.inlined VALUES (5)
+
+statement error
+INSERT INTO lake.files SELECT fail(i) FROM range(3) r(i)
+----
+empty input list
+
+statement error
+WITH d AS (DELETE FROM lake.files WHERE i > 100) SELECT fail(count(*)) FROM d
+----
+empty input list
+
+statement error
+CREATE TABLE lake.files(j INTEGER)
+----
+already exists
+
+statement ok
+COMMIT
+
+query II
+SELECT (SELECT count(*) FROM lake.files), (SELECT count(*) FROM lake.inlined)
+----
+20	6
+
+# the statement of a connection that joined a transaction ends it for the connection that began it
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.inlined VALUES (6)
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+statement ok con2
+JOIN TRANSACTION '{txid}'
+
+statement ok con2
+SET current_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+# a query that fails keeps what the other connection wrote
+statement error con2
+SELECT fail(count(*)) FROM lake.files
+----
+empty input list
+
+query I
+SELECT count(*) FROM lake.inlined
+----
+7
+
+statement error con2
+WITH d AS (DELETE FROM lake.inlined) SELECT fail(count(*)) FROM d
+----
+empty input list
+
+statement error
+SELECT 42
+----
+Current transaction is aborted
+
+statement ok
+COMMIT
+
+statement ok con2
+COMMIT

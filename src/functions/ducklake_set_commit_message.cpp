@@ -35,6 +35,7 @@ void DuckLakeSetCommitMessageExecute(ClientContext &context, TableFunctionInput 
 	auto &bind_data = data_p.bind_data->Cast<DuckLakeSetCommitMessageData>();
 	auto &transaction = DuckLakeTransaction::Get(context, bind_data.catalog);
 	transaction.SetCommitMessage(bind_data.snapshot_commit_info);
+	transaction.CountWrite(context);
 }
 
 DuckLakeSetCommitMessage::DuckLakeSetCommitMessage()

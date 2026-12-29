@@ -54,6 +54,37 @@ INSERT INTO dev.u VALUES (5)
 statement ok
 UPDATE dev.t SET v = 'none' WHERE i = 99
 
+# a statement that fails behind the first such delete on a table ends a transaction that its error leaves open
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dev.u WHERE i = 7
+
+statement error
+WITH d AS (DELETE FROM dev.u WHERE i = 7)
+SELECT list_reduce(CASE WHEN count(*) < 0 THEN [1] ELSE []::INTEGER[] END, lambda a, b : a + b) FROM d
+----
+empty input list
+
+statement ok
+INSERT INTO dev.t VALUES (3, 'three')
+
+statement error
+WITH d AS (DELETE FROM dev.t WHERE i = 7)
+SELECT list_reduce(CASE WHEN count(*) < 0 THEN [1] ELSE []::INTEGER[] END, lambda a, b : a + b) FROM d
+----
+empty input list
+
+statement ok
+COMMIT
+
+statement ok
+RESET default_transaction_invalidation_policy
+
 statement ok
 DETACH dev
 

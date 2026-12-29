@@ -1324,7 +1324,7 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 		                     file.file_size_bytes);
 	}
 	if (parameters.delete_attempted) {
-		transaction.MarkDeleteAttempted(table_id);
+		transaction.MarkDeleteAttempted(context, table_id);
 	}
 }
 
@@ -1406,13 +1406,14 @@ void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
 	for (auto &mapping : parameters.name_maps) {
 		auto client_id = mapping.mapping_id.index;
 		mapping.table_id = table.GetTableId();
-		name_map_ids[client_id] = transaction.AddNameMap(DuckLakeNameMap::FromColumnMapping(std::move(mapping)));
+		name_map_ids[client_id] =
+		    transaction.AddNameMap(context, DuckLakeNameMap::FromColumnMapping(std::move(mapping)));
 	}
 	for (auto &file : parameters.files) {
 		RemapNameMap(file);
 		RemapPartition(table, file);
 	}
-	transaction.AppendFiles(table.GetTableId(), std::move(parameters.files));
+	transaction.AppendFiles(context, table.GetTableId(), std::move(parameters.files));
 }
 
 string DuckLakeRESTCommit::VerifyBranchChange(const string &branch_name) {

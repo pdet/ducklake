@@ -298,6 +298,29 @@ FROM main_state()
 ----
 9	0	0	0
 
+# a statement that fails after its call picked a commit ends the transaction
+statement ok
+BEGIN
+
+statement error
+SELECT list_reduce(CASE WHEN count(*) < 0 THEN [1] ELSE []::INTEGER[] END, lambda a, b : a + b)
+FROM ducklake_cherry_pick('lake', 'dev', 8)
+----
+empty input list
+
+statement error
+SELECT count(*) FROM lake.t
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+COMMIT
+
+query IIII
+FROM main_state()
+----
+9	0	0	0
+
 # a call that is explained runs no step and a call that lands is recorded, their transaction commits
 statement ok
 BEGIN

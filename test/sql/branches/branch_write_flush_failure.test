@@ -95,4 +95,53 @@ SELECT count(*), (SELECT count(*) FROM dl.u) FROM dl.t
 ----
 100	100
 
+# a statement that is refused behind the plan of its flush ends the transaction, also where the flush moved nothing
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement error
+INSERT INTO dl.u SELECT 1 FROM ducklake_flush_inlined_data('dev') RETURNING i
+----
+RETURNING clause not yet supported
+
+statement error
+SELECT 42
+----
+Current transaction is aborted
+
+statement ok
+COMMIT
+
+# a statement that fails behind its flush while it runs keeps every deletion
+statement ok
+DELETE FROM dev.t WHERE i BETWEEN 8 AND 11
+
+statement ok
+BEGIN
+
+statement error
+SELECT list_reduce(CASE WHEN count(*) < 0 THEN [1] ELSE []::INTEGER[] END, lambda a, b : a + b)
+FROM ducklake_flush_inlined_data('dev')
+----
+empty input list
+
+statement error
+SELECT 42
+----
+Current transaction is aborted
+
+statement ok
+COMMIT
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1
+----
+4
+
 include test/template/branch_write_invariants.test_template
