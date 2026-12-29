@@ -462,8 +462,8 @@ public:
 			// a pick names what the commit does to the row, a revert what the commit did to it
 			auto updated = commit->revert ? "updated" : "updates";
 			auto removed = commit->revert ? "inserted" : "deletes";
-			auto stays_gone =
-			    commit->revert ? " and prefer_revert does not bring back" : " and prefer_commit does not bring back";
+			auto stays_gone = StringUtil::Format(" and %s does not bring back",
+			                                     PickAnswerName(DuckLakePickAnswer::PREFER_COMMIT, commit->revert));
 			DuckLakeTransaction::ThrowCannotCherryPick(
 			    commit->At(gstate.refused_snapshot),
 			    StringUtil::Format("it %s row %d of table \"%s\", which the attached branch %s%s",
@@ -1800,8 +1800,9 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		auto table_id = table.GetTableId();
 		auto &inserts = copies[table_id];
 		bool inserts_inlined = tables_inserted_inlined.count(table_id) > 0;
-		if (commit->revert && (inserts_inlined || changes.tables_deleted_inlined.count(table_id) > 0)) {
-			// the scans of a pick list the inlined data tables of its chain themselves
+		if (commit->revert &&
+		    (!commit->answers.empty() || inserts_inlined || changes.tables_deleted_inlined.count(table_id) > 0)) {
+			// the scans of a pick list the inlined data tables of its chain themselves, the look of an answer does not
 			CheckInlinedDataTables(transaction, *commit, table);
 		}
 		bool writes_rows = written_tables.count(table_id) > 0;
@@ -1869,7 +1870,8 @@ static map<TableIndex, DuckLakePickAnswer> BindPickAnswers(const TableFunctionBi
 		}
 		if (!taken) {
 			throw BinderException("The resolve_tables option of a %s must map table ids to '%s' or 'prefer_attached'",
-			                      revert ? "revert" : "cherry pick", revert ? "prefer_revert" : "prefer_commit");
+			                      revert ? "revert" : "cherry pick",
+			                      PickAnswerName(DuckLakePickAnswer::PREFER_COMMIT, revert));
 		}
 	}
 	return answers;

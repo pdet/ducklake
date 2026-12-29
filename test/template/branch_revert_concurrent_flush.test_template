@@ -269,3 +269,56 @@ o	[(1, 10), (2, 20), (3, 30), (4, 40)]
 u	[(1, 10), (2, 20), (3, 30), (4, 40)]
 x	NULL
 y	[(2, 20)]
+
+# 30 updates a row of o and deletes the one row of a file of f, the revert of 30 brings that row back inlined
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.o SET a = 21 WHERE id = 2
+
+statement ok
+DELETE FROM lake.f WHERE id = 7
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE lake.o SET a = 22 WHERE id = 2
+
+query TTIII
+CALL ducklake_revert('lake', 30, resolve_tables => MAP {1: 'prefer_attached'})
+----
+main	o	0	0	0
+main	f	1	0	0
+
+statement ok
+ALTER TABLE lake.f ALTER id DROP NOT NULL
+
+statement ok
+INSERT INTO lake.f VALUES (8, 80)
+
+# the look for an earlier revert of 30 would miss that row behind the flush
+statement ok con1
+BEGIN
+
+query I con1
+SELECT id FROM lake.current_snapshot()
+----
+34
+
+statement ok con2
+CALL ducklake_flush_inlined_data('lake', table_name => 'f')
+
+query I con2
+SELECT count(*) FROM lake.f
+----
+9
+
+statement error con1
+CALL ducklake_revert('lake', 30, resolve_tables => MAP {1: 'prefer_attached'})
+----
+another transaction has dropped an inlined data table of table "f", call it again in a new transaction
+
+statement ok con1
+COMMIT

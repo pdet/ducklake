@@ -901,7 +901,7 @@ struct DuckLakePickedCommit {
 	DuckLakeSnapshotCommit commit_info;
 	//! The commits behind it that its call picks with it as one range, oldest first, none for a call of one commit
 	vector<DuckLakePickedCommit> range;
-	//! The tables the call inserted rows into, set once it ran
+	//! The tables the call inserted rows into, set once it ran, for the look of a revert those it can insert into
 	set<TableIndex> inserted_tables;
 	//! The answers of the resolve_tables option by table
 	map<TableIndex, DuckLakePickAnswer> answers;
