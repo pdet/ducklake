@@ -18,7 +18,7 @@ statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS pg
 
 statement ok
-CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS attach_cache_clear, attach_cache_clear_v10 CASCADE')
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS attach_cache_clear, "Attach_Cache_Clear", attach_cache_clear_v10 CASCADE')
 
 statement ok
 CREATE MACRO cache_clears() AS (
@@ -96,7 +96,8 @@ DETACH dl2
 statement ok
 DETACH dl
 
-# a DuckLake in another metadata database shares no commits with the one that had the name of its metadata catalog
+# a DuckLake in another metadata database shares no commits with the one that had the name of its metadata catalog,
+# so at most the attach itself clears the cache
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{DATA_PATH}/attach_cache_clear_file', METADATA_SCHEMA 'attach_cache_clear', METADATA_CATALOG 'replaced_meta')
 
@@ -119,9 +120,51 @@ SELECT i FROM dl.t
 42
 
 query I
+SELECT cache_clears() <= 1
+----
+true
+
+statement ok
+DETACH dl
+
+# two DuckLakes of one metadata catalog whose schemas differ only in case share no commits either
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl2 (DATA_PATH '{DATA_PATH}/attach_cache_clear_upper', METADATA_SCHEMA 'Attach_Cache_Clear')
+
+statement ok
+CREATE TABLE dl2.u AS SELECT 43 AS j
+
+statement ok
+DETACH dl2
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS client_meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/attach_cache_clear', METADATA_SCHEMA 'attach_cache_clear', METADATA_CATALOG 'client_meta')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl2 (DATA_PATH '{DATA_PATH}/attach_cache_clear_upper', METADATA_SCHEMA 'Attach_Cache_Clear', METADATA_CATALOG 'client_meta')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+loop i 0 2
+
+query II
+SELECT i, j FROM dl.t, dl2.u
+----
+42	43
+
+endloop
+
+query I
 SELECT cache_clears()
 ----
-1
+0
+
+statement ok
+DETACH dl2
 
 statement ok
 DETACH dl
@@ -160,4 +203,4 @@ statement ok
 CALL disable_logging()
 
 statement ok
-CALL postgres_execute('pg', 'DROP SCHEMA attach_cache_clear, attach_cache_clear_v10 CASCADE')
+CALL postgres_execute('pg', 'DROP SCHEMA attach_cache_clear, "Attach_Cache_Clear", attach_cache_clear_v10 CASCADE')
