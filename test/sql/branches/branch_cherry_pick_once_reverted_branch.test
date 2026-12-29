@@ -130,7 +130,7 @@ CALL ducklake_cherry_pick('side', 'main', 16)
 statement error
 CALL ducklake_cherry_pick('side', 'main', 7)
 ----
-Cannot cherry pick snapshot 7 of branch "main": the attached branch holds it already by snapshot 5, delete the rows that snapshot inserted into table "t" first to cherry pick it again
+Cannot cherry pick snapshot 7 of branch "main": the attached branch can hold it already by snapshot 5
 
 # snapshot 19 of main deletes rows of both tables, no scan reads over another chain which it deleted inline
 statement ok
@@ -249,7 +249,7 @@ COMMIT
 statement error
 CALL ducklake_cherry_pick('last', 'main', 29)
 ----
-Cannot cherry pick snapshot 29 of branch "main": the attached branch holds it already by snapshot 27
+Cannot cherry pick snapshot 29 of branch "main": the attached branch can hold it already by snapshot 27
 
 # snapshot 5 of side holds a revert of snapshot 15, which the open transaction takes back as well
 statement ok

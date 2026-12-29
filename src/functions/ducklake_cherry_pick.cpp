@@ -951,6 +951,9 @@ static string CopyRefusal(const DuckLakePickedInserts &inserts, const DuckLakePi
 		    inserts.exact ? "brings" : "can bring", snapshot_id, table_name,
 		    copy.finds_rows && copy.exact ? "still holds" : "can still hold");
 		way_on = ", delete them first to cherry pick it";
+	} else if (copy.finds_rows && inserts.brought_back) {
+		// the row it finds can be one that another commit brought back
+		refusal = StringUtil::Format("the attached branch can hold it already by snapshot %d", snapshot_id);
 	} else if (copy.finds_rows) {
 		refusal = StringUtil::Format("the attached branch %s it already by snapshot %d", exact ? "holds" : "can hold",
 		                             snapshot_id);
