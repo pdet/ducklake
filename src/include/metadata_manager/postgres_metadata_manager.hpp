@@ -48,6 +48,7 @@ public:
 	unordered_set<string> ListInlinedDeletionTables() override;
 	void MigrateInlinedDataTypes() override;
 	bool IsRetryableCommitError(const string &message) const override;
+	string CommitErrorHint(const string &message) const override;
 	unique_ptr<QueryResult> LockSnapshots(bool short_wait) override;
 	void RefuseLockWaits() override;
 	bool IsLockTimeout(const ErrorData &error) const override;
@@ -59,6 +60,7 @@ public:
 	string HoldSnapshotSql(const string &condition) const override;
 	string HoldForkSql(idx_t branch_id, const string &snapshot_condition) const override;
 	string ConfigOptionLockSql() const override;
+	string BoundedLockWaitSql(const string &statements) const override;
 	string RowCompanionRenameSql(const string &kind) const override;
 
 	using DuckLakeMetadataManager::Query;
@@ -95,6 +97,10 @@ protected:
 	bool MaterializeStatsCTEs() const override;
 	string CastValueToTarget(const Value &value, const LogicalType &type) override;
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
+
+private:
+	//! The raw error of the last query of Execute, empty where it succeeded
+	string executed_error;
 };
 
 } // namespace duckdb
