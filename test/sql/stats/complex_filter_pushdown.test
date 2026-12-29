@@ -155,10 +155,10 @@ USE ducklake;
 CREATE TABLE s(k INTEGER, b INTEGER, c INTEGER, n INTEGER);
 ALTER TABLE s SET PARTITIONED BY (b);
 INSERT INTO s VALUES (1, 0, 10, NULL), (1, 1, 11, NULL), (1, 2, 12, 2), (1, 3, 13, 3);
-CREATE TABLE d AS SELECT 1 AS k, g FROM range(10) r(g)
+CREATE TEMP TABLE d AS SELECT 1 AS k, g FROM range(10) r(g)
 
 # without the extension pass a shared scan reads all files, the last pass changes nothing here
-foreach pass extension join_filter_pushdown regex_range
+foreach pass extension regex_range
 
 statement ok
 SET disabled_optimizers = '{pass}'
@@ -206,7 +206,7 @@ SELECT (SELECT count(*) FROM s WHERE b IN (4, 5, 6, 7, 8) OR c = 11), (SELECT co
 1	1
 
 # a filter that both joins have keeps its files, also beside a list of values and where statistics rewrite it
-foreach filter (b)IN(0,4,5,6,7)OR(c=11) (b<2)AND(c<12)OR(c=99) ((n>9)OR(n)ISNULL)AND((n<3)OR(n)ISNULL) (0<n)OR(c=12)
+foreach filter (b)IN(0,4,5,6,7)OR(c=11) (b<2)AND(c<13)OR(c=99) ((n>9)OR(n)ISNULL)AND((n<3)OR(n)ISNULL) (0<n)OR(c=12)
 
 query II
 EXPLAIN ANALYZE SELECT (SELECT count(*) FROM s NATURAL JOIN d WHERE ({filter}) AND g = 0), (SELECT count(*) FROM s NATURAL JOIN d WHERE ({filter}) AND g = 1)

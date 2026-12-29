@@ -97,13 +97,14 @@ analyzed_plan	<REGEX>:.*Total Files Read: 1.*
 
 statement ok
 CALL enable_logging('DuckLakeMetadata');
-FROM (SELECT i, sum(j) FROM dl.t WHERE i = 5 OR j = 7 GROUP BY i) JOIN (SELECT i, sum(j) FROM dl.t WHERE i = 5 OR j = 7 GROUP BY i) USING (i)
+FROM (SELECT i, sum(j) FROM dl.t WHERE i = 5 OR j = 7 GROUP BY i) JOIN (SELECT i, sum(j) FROM dl.t WHERE i = 5 OR j = 7 GROUP BY i) USING (i);
+WITH m AS MATERIALIZED (SELECT * FROM dl.t WHERE i = 5 OR j = 7) FROM m JOIN m n USING (i)
 
-# equal aggregates share a scan and the files that it listed for the plan
+# equal aggregates share a scan and the files that it listed for the plan, a CTE of the user lists its files once
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_data_file %'
 ----
-2
+3
 
 query I
 SELECT COUNT(*) FROM dl.t
