@@ -2579,11 +2579,10 @@ void DuckLakeTransaction::CheckNamedBranch(const vector<DuckLakeBranchInfo> &bra
 	NoteBranch(branch);
 	// the client can have found the name over another attach of this DuckLake
 	for (auto &opened : manager.Cast<DuckLakeTransactionManager>().GetTransactionsOf(meta_transaction)) {
-		if (!opened->ducklake_catalog.SharesDuckLake(ducklake_catalog)) {
-			continue;
-		}
+		// an attach that is still initialized found no name yet
 		auto first_id = opened->GetNamedBranch(branch.name);
-		if (!first_id.IsValid() || first_id.GetIndex() == branch.branch_id) {
+		if (!first_id.IsValid() || first_id.GetIndex() == branch.branch_id ||
+		    !opened->ducklake_catalog.SharesDuckLake(ducklake_catalog)) {
 			continue;
 		}
 		auto first = DuckLakeBranchChain::FindBranch(branches, first_id.GetIndex());
