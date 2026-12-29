@@ -188,6 +188,8 @@ struct DuckLakeReadHead {
 	DuckLakeReadTime read_time;
 	//! The commit times of the snapshots that were read with the head
 	map<idx_t, Value> commit_times;
+	//! The snapshot of the last known schema version floor, its row is read with the head
+	optional_idx floor_snapshot;
 
 	//! Whether both reads found the snapshot with the same commit time
 	bool SharesCommit(const DuckLakeReadHead &other, idx_t shared_snapshot) const;
@@ -532,14 +534,15 @@ public:
 		return commit_attempt_lock;
 	}
 
-	//! The lowest version when a commit raises the schema version, see RemoveLostInlinedRows
-	//! Invalid until this attach committed a snapshot
-	optional_idx SchemaVersionFloor() const {
+	//! The floor of the last commit of this attach, it holds as long as its snapshot has the same row
+	DuckLakeSchemaVersionFloor SchemaVersionFloor() const {
 		lock_guard<mutex> guard(commit_lock);
 		return schema_version_floor;
 	}
-	//! A commit on a catalog that this DuckLake forgot since tells nothing about the one it keeps
-	void SetSchemaVersionFloor(const DuckLakeTransaction &transaction, idx_t schema_version);
+	void SetSchemaVersionFloor(DuckLakeSchemaVersionFloor floor) {
+		lock_guard<mutex> guard(commit_lock);
+		schema_version_floor = std::move(floor);
+	}
 
 	//! Connects to the REST server that serves the metadata, for REST catalogs
 	void ConnectREST();
@@ -767,7 +770,7 @@ private:
 	//! Shared by the attempts of commits, the retry of an expiry holds it alone
 	StorageLock commit_attempt_lock;
 	//! See SchemaVersionFloor, guarded by commit_lock
-	optional_idx schema_version_floor;
+	DuckLakeSchemaVersionFloor schema_version_floor;
 	//! Optional callback for instrumenting metadata queries
 	QueryCallback query_callback;
 	//! Set once this DuckLake is registered

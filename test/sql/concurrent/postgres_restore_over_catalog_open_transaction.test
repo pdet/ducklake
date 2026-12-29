@@ -1,0 +1,88 @@
+# name: test/sql/concurrent/postgres_restore_over_catalog_open_transaction.test
+# description: a transaction that is open during a restore over a PostgreSQL catalog removes what a lost commit left
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/postgres_restore_over_catalog.test_template
+
+foreach isolation repeatable_read read_committed
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS restored_beside, restored_beside_backup CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA restored_beside_backup')
+
+onlyif isolation=repeatable_read
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{isolation}',
+    METADATA_SCHEMA 'restored_beside')
+
+onlyif isolation=read_committed
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{isolation}',
+    METADATA_SCHEMA 'restored_beside', META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(100)
+
+statement ok
+CREATE TABLE lake.other (i INTEGER)
+
+statement ok
+INSERT INTO lake.other VALUES (0)
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_beside'', ''restored_beside_backup'')')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS second (METADATA_SCHEMA 'restored_beside', METADATA_CATALOG 'second_meta')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO lake.other VALUES (1)
+
+statement ok
+DELETE FROM second.t WHERE i < 5
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_beside_backup'', ''restored_beside'', ''in_place'')')
+
+# the commit takes the number of the lost one
+statement ok con1
+COMMIT
+
+query I
+SELECT count(DISTINCT i) FROM lake.t
+----
+100
+
+query I
+SELECT i FROM lake.other ORDER BY i
+----
+0
+1
+
+statement ok
+DETACH second
+
+statement ok
+DETACH lake
+
+endloop

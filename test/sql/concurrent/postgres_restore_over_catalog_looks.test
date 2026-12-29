@@ -1,0 +1,220 @@
+# name: test/sql/concurrent/postgres_restore_over_catalog_looks.test
+# description: an attach looks again for what a restore over a PostgreSQL catalog left once the snapshot it looked at has another row
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/postgres_restore_over_catalog.test_template
+
+# no commit is sent again
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CREATE MACRO looks() AS (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE query LIKE '%pg_catalog.pg_class lost%')
+
+foreach attached main version_1.0 read_committed dev
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS restored_looks, restored_looks_backup CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA restored_looks_backup')
+
+onlyif attached<>version_1.0
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS setup (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{attached}',
+    METADATA_SCHEMA 'restored_looks')
+
+onlyif attached=version_1.0
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS setup (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{attached}',
+    METADATA_SCHEMA 'restored_looks', DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE setup.t AS SELECT range AS i FROM range(100)
+
+statement ok
+CREATE TABLE setup.n (i INTEGER)
+
+foreach way clean data_only row_by_row
+
+statement ok
+CREATE TABLE setup.{way} (i INTEGER)
+
+endloop
+
+onlyif attached=dev
+statement ok
+CALL ducklake_create_branch('setup', 'dev')
+
+# main and dev have snapshots with the same numbers
+loop i 0 20
+
+statement ok
+INSERT INTO setup.n VALUES ({i})
+
+endloop
+
+statement ok
+DETACH setup
+
+foreach lake first second
+
+onlyif attached<>dev&&attached<>read_committed
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {lake} (METADATA_SCHEMA 'restored_looks', METADATA_CATALOG '{lake}_meta')
+
+onlyif attached=read_committed
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {lake} (METADATA_SCHEMA 'restored_looks', METADATA_CATALOG '{lake}_meta',
+    META_ISOLATION_LEVEL 'READ COMMITTED')
+
+onlyif attached=dev
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {lake} (METADATA_SCHEMA 'restored_looks', METADATA_CATALOG '{lake}_meta',
+    BRANCH 'dev')
+
+endloop
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the row of the snapshot below the first commit tells the later ones that no restore came, at READ COMMITTED a restore
+# can come between the start of a transaction and its commit
+loop i 1 4
+
+statement ok
+INSERT INTO first.n VALUES ({i})
+
+query I
+SELECT looks() = if('{attached}' = 'read_committed', {i}, 1)
+----
+true
+
+endloop
+
+# an expiry removes that row, but not the one that dev continues from
+statement ok
+CALL ducklake_expire_snapshots('second', older_than => now())
+
+statement ok
+CALL truncate_duckdb_logs()
+
+loop i 0 2
+
+statement ok
+INSERT INTO first.n VALUES ({i})
+
+endloop
+
+query I
+SELECT looks() = CASE '{attached}' WHEN 'read_committed' THEN 2 WHEN 'dev' THEN 0 ELSE 1 END
+----
+true
+
+foreach way clean data_only row_by_row
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA restored_looks_backup CASCADE; CREATE SCHEMA restored_looks_backup', prepare = false)
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_looks'', ''restored_looks_backup'')')
+
+# first never reads the commits that the restore takes back
+statement ok
+DELETE FROM second.t WHERE i < 5
+
+onlyif attached<>dev
+statement ok
+ALTER TABLE second.{way} ADD COLUMN lost INTEGER
+
+onlyif attached=dev
+statement ok
+INSERT INTO second.{way} VALUES (0)
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_looks_backup'', ''restored_looks'', ''{way}'')', use_transaction = false)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+loop i 1 4
+
+statement ok
+INSERT INTO first.n VALUES ({i})
+
+query II
+SELECT count(DISTINCT i), looks() = if('{attached}' = 'read_committed', {i}, 1) FROM first.t
+----
+100	true
+
+endloop
+
+# the restore left the inlined table of the lost commit, a new one does not take its name
+onlyif attached<>dev
+statement ok
+ALTER TABLE first.{way} ADD COLUMN d DOUBLE DEFAULT 2.5
+
+statement ok
+INSERT INTO first.{way} (i) VALUES (1)
+
+onlyif attached<>dev
+query II
+SELECT * FROM first.{way}
+----
+1	2.5
+
+onlyif attached=dev
+query I
+SELECT * FROM first.{way}
+----
+1
+
+endloop
+
+# a view has no row version, so each commit looks
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE restored_looks.ducklake_snapshot RENAME TO snapshot_rows;
+CREATE VIEW restored_looks.ducklake_snapshot AS SELECT * FROM restored_looks.snapshot_rows', prepare = false)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+loop i 0 2
+
+statement ok
+INSERT INTO first.n VALUES ({i})
+
+endloop
+
+query II
+SELECT count(DISTINCT i), looks() FROM first.t
+----
+100	2
+
+foreach lake first second
+
+statement ok
+DETACH {lake}
+
+endloop
+
+endloop

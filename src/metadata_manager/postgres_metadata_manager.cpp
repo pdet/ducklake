@@ -627,7 +627,7 @@ ORDER BY c.relname, a.attnum)",
 	return ProbeMetadataColumnsFromListing(PostgresQuery(remote_query));
 }
 
-idx_t PostgresMetadataManager::RemoveLostInlinedRows(optional_idx snapshot_id) {
+DuckLakeSchemaVersionFloor PostgresMetadataManager::RemoveLostInlinedRows(optional_idx snapshot_id) {
 	// a restore creates the tables of its backup in the order of their names, so a table it left has a lower oid
 	// a restore of the data alone creates none, it is ruled out where two commits wrote the last two snapshots
 	auto schema = SQLString::ToString(transaction.GetCatalog().MetadataSchemaName().GetIdentifierName());
@@ -637,33 +637,46 @@ idx_t PostgresMetadataManager::RemoveLostInlinedRows(optional_idx snapshot_id) {
 	// not a self join of pg_class, which is slow while its statistics are older than the tables
 	auto remote_query = StringUtil::Format(R"(
 WITH written_by AS (
-  SELECT (SELECT xmin FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id = id%s) AS snapshot,
+  SELECT id, (SELECT xmin FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id = id%s) AS snapshot,
          (SELECT xmin FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id = id%s) AS changes
   FROM (VALUES (%s, NULL::xid), (%s - 1, NULL)) AS last_two(id, xmin)
+), left_tables AS (
+  SELECT lost.relname
+  FROM pg_catalog.pg_class lost
+  WHERE lost.relnamespace = (SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = %s) AND lost.relkind = 'r'
+    AND lost.relname ~ '^ducklake_inlined_(data_[0-9]+_[0-9]+(_[0-9]+)?|delete_[0-9]+)$'
+    AND (starts_with(lost.relname, 'ducklake_inlined_data')
+         OR lost.oid < (SELECT restored.oid FROM pg_catalog.pg_class restored
+                        WHERE restored.relname = 'ducklake_column' AND restored.relnamespace = lost.relnamespace)
+         OR (SELECT count(DISTINCT snapshot::text) FROM written_by WHERE snapshot = changes) < 2)
+  EXCEPT SELECT table_name FROM {METADATA_CATALOG}.ducklake_inlined_data_tables
 )
-SELECT lost.relname
-FROM pg_catalog.pg_class lost
-WHERE lost.relnamespace = (SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = %s) AND lost.relkind = 'r'
-  AND lost.relname ~ '^ducklake_inlined_(data_[0-9]+_[0-9]+(_[0-9]+)?|delete_[0-9]+)$'
-  AND (starts_with(lost.relname, 'ducklake_inlined_data')
-       OR lost.oid < (SELECT restored.oid FROM pg_catalog.pg_class restored
-                      WHERE restored.relname = 'ducklake_column' AND restored.relnamespace = lost.relnamespace)
-       OR (SELECT count(DISTINCT snapshot::text) FROM written_by WHERE snapshot = changes) < 2)
-EXCEPT SELECT table_name FROM {METADATA_CATALOG}.ducklake_inlined_data_tables
+SELECT relname, (SELECT snapshot::text FROM written_by WHERE id = %s)
+FROM (VALUES (1)) AS one_row LEFT JOIN left_tables ON TRUE
 ORDER BY relname ASC)",
-	                                       lineage, lineage, snapshot, snapshot, schema);
+	                                       lineage, lineage, snapshot, snapshot, schema, snapshot);
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	auto tables = DuckLakeMetadataManager::Query(PostgresQuery(remote_query));
 	tables->ThrowIfError("Failed to list the inlined tables that a restore of the DuckLake catalog left: ");
-	idx_t schema_version_floor = 0;
+	// at READ COMMITTED a restore can come between the head read of a transaction and its commit
+	const bool keeps_version = !MetadataCatalogIsReadCommitted();
+	DuckLakeSchemaVersionFloor floor;
 	string removals;
 	for (auto &row : *tables) {
+		if (keeps_version && !row.IsNull(1)) {
+			floor.snapshot_id = snapshot_id;
+			floor.row_version = row.GetValue<string>(1);
+		}
+		if (row.IsNull(0)) {
+			// no table is left
+			break;
+		}
 		auto table_name = row.GetValue<Identifier>(0);
 		idx_t schema_version;
 		optional_idx branch_id;
 		if (ParseInlinedTableName(table_name.GetIdentifierName(), schema_version, branch_id).IsValid()) {
-			schema_version_floor = MaxValue(schema_version_floor, schema_version + 1);
+			floor.schema_version = MaxValue(floor.schema_version, schema_version + 1);
 			removals += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE NOT EXISTS (SELECT 1 FROM "
 			                               "{METADATA_CATALOG}.ducklake_inlined_data_tables WHERE table_name = %s);",
 			                               table_name, SQLString(table_name.GetIdentifierName()));
@@ -677,7 +690,7 @@ ORDER BY relname ASC)",
 		    table_name, transaction.GetCatalog().SupportsBranching() ? " AND s.branch_id = lost.branch_id" : "");
 	}
 	if (removals.empty()) {
-		return schema_version_floor;
+		return floor;
 	}
 	auto removed = Execute(DuckLakeSnapshot(), removals);
 	if (removed->HasError()) {
@@ -688,7 +701,7 @@ ORDER BY relname ASC)",
 		error.Throw(conflict ? "Transaction conflict in the inlined rows that a restore of the DuckLake catalog left: "
 		                     : "Failed to remove the inlined rows that a restore of the DuckLake catalog left: ");
 	}
-	return schema_version_floor;
+	return floor;
 }
 
 DuckLakeCommitOutcome PostgresMetadataManager::ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
@@ -759,6 +772,16 @@ string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	return PostgresQuery(remote_query);
+}
+
+string PostgresMetadataManager::RowVersionColumn(const DuckLakeBranchChain &chain, optional_idx snapshot_id) const {
+	if (!snapshot_id.IsValid()) {
+		return string();
+	}
+	// a view in place of the table has no xmin, its subquery takes the NULL of the outer one
+	return StringUtil::Format(", (SELECT (SELECT xmin FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id = "
+	                          "id%s)::TEXT FROM (VALUES (%llu, NULL::xid)) AS last_look(id, xmin))",
+	                          BranchLineageFilter(chain), snapshot_id.GetIndex());
 }
 
 string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot,

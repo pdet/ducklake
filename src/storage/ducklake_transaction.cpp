@@ -906,7 +906,6 @@ const LocalTableChanges &DuckLakeTransaction::GetLocalChanges() const {
 }
 
 void DuckLakeTransaction::Start() {
-	known_schema_version_floor = ducklake_catalog.SchemaVersionFloor();
 }
 
 void DuckLakeTransaction::UndoConfigOptions() {
@@ -1867,12 +1866,14 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.get_snapshot = [&]() {
 		return GetSnapshot();
 	};
-	idx_t schema_version_floor = 0;
+	DuckLakeSchemaVersionFloor schema_version_floor;
 	context.remove_lost_inlined_rows = [&]() {
-		schema_version_floor = known_schema_version_floor.IsValid()
-		                           ? known_schema_version_floor.GetIndex()
+		auto &known_floor = metadata_manager->SchemaVersionFloor();
+		// a restore of the catalog can come between two attempts
+		schema_version_floor = known_floor.snapshot_id.IsValid() && !retries_commit
+		                           ? known_floor
 		                           : metadata_manager->RemoveLostInlinedRows(transaction_snapshot.snapshot_id);
-		return schema_version_floor;
+		return schema_version_floor.schema_version;
 	};
 	vector<DuckLakeSnapshotInfo> committed_expiry;
 	bool expired_by_statements = false;
@@ -2054,8 +2055,6 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		}
 	};
 	context.prepare_retry = [&]() {
-		// a restore of the catalog can come between two attempts
-		known_schema_version_floor = optional_idx();
 		option_lock_failed = false;
 		drops_inlined_tables = false;
 		snapshots_locked = false;
@@ -2103,7 +2102,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	                                 const vector<DuckLakeTableInfo> &new_inlined_data_tables_result) {
 		// a table that gets its first inlined rows raises the version by one
 		auto schema_version = snapshot.schema_version;
-		auto raised_from = MaxValue(schema_version + 1, schema_version_floor) - 1;
+		auto raised_from = MaxValue(schema_version + 1, schema_version_floor.schema_version) - 1;
 		snapshot.schema_version = raised_from;
 		auto batch_query =
 		    metadata_manager->WriteNewInlinedData(client_context, snapshot, transaction_snapshot, new_data, new_tables,
@@ -2213,7 +2212,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		committed_snapshot.snapshot_id = snapshot_id;
 		committed_snapshot.next_catalog_id = next_catalog_id;
 		committed_snapshot.next_file_id = next_file_id;
-		ducklake_catalog.SetSchemaVersionFloor(*this, schema_version_floor);
+		ducklake_catalog.SetSchemaVersionFloor(schema_version_floor);
 		ducklake_catalog.AdvanceColumnsWithValues(snapshot_id);
 	};
 	context.set_entry_oids = [&](const ducklake_entry_oids_t &oids) {
@@ -3505,10 +3504,6 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 		if (retries_commit && generation != catalog_generation) {
 			// what the changes were made on can be forgotten by now, so nobody shares what the commit loads
 			generation = ducklake_catalog.EndStateRead();
-		}
-		if (generation != catalog_generation) {
-			// the floor at the start was that of a catalog that is forgotten since
-			known_schema_version_floor = optional_idx();
 		}
 		catalog_generation = generation;
 	} else if (branch_checked_query != GetActiveQuery()) {

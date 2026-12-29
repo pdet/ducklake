@@ -1,5 +1,5 @@
 # name: test/sql/concurrent/postgres_restore_over_catalog_open_attach.test
-# description: an attach that stays open during a restore over a PostgreSQL catalog removes what its lost commits left
+# description: an attach that stays open during a restore over a PostgreSQL catalog removes what the lost commits left
 # group: [concurrent]
 
 require ducklake

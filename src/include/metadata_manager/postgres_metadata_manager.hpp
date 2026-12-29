@@ -53,7 +53,7 @@ public:
 	bool IsLockTimeout(const ErrorData &error) const override;
 	DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
 	                                        const vector<string> &created_files) override;
-	idx_t RemoveLostInlinedRows(optional_idx snapshot_id = optional_idx()) override;
+	DuckLakeSchemaVersionFloor RemoveLostInlinedRows(optional_idx snapshot_id = optional_idx()) override;
 	bool ProbeMetadataColumns() override;
 	string ConfigOptionLockSql() const override;
 	string BoundedLockWaitSql(const string &statements) const override;
@@ -78,6 +78,7 @@ public:
 protected:
 	string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain,
 	                              optional_ptr<const DuckLakeReadHead> head) const override;
+	string RowVersionColumn(const DuckLakeBranchChain &chain, optional_idx snapshot_id) const override;
 	string SnapshotTimeSql() const override {
 		// the server's clock, as NOW() is the start of the metadata transaction
 		return "clock_timestamp()";

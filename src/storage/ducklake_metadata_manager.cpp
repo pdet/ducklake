@@ -9666,13 +9666,17 @@ SnapshotChangeInfo DuckLakeMetadataManager::GetSnapshotAndStatsAndChanges(
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::ParseSnapshot(QueryResult &result,
                                                                     optional_ptr<string> catalog_version,
-                                                                    optional_ptr<map<idx_t, Value>> commit_times) {
+                                                                    optional_ptr<map<idx_t, Value>> commit_times,
+                                                                    optional_ptr<string> row_version) {
 	unique_ptr<DuckLakeSnapshot> snapshot;
 	bool read_twice = false;
 	for (auto &row : result) {
 		auto snapshot_id = row.GetValue<idx_t>(0);
 		if (commit_times) {
 			commit_times->emplace(snapshot_id, row.GetBaseValue(6));
+		}
+		if (row_version && result.ColumnCount() > 7 && !row.IsNull(7)) {
+			*row_version = row.GetValue<string>(7);
 		}
 		if (snapshot && snapshot_id <= snapshot->snapshot_id) {
 			read_twice = read_twice || snapshot_id == snapshot->snapshot_id;
@@ -9746,13 +9750,14 @@ string DuckLakeMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain
 	if (!head) {
 		return branching ? HeadSnapshotQuery(chain.Predicate("")) : LatestSnapshotQuery();
 	}
+	auto extra_columns = ", snapshot_time" + RowVersionColumn(chain, head->floor_snapshot);
 	if (!head->first_id.IsValid()) {
-		return branching ? HeadSnapshotQuery(chain.Predicate(""), ", snapshot_time")
-		                 : LatestSnapshotQuery(", NULL, snapshot_time");
+		return branching ? HeadSnapshotQuery(chain.Predicate(""), extra_columns)
+		                 : LatestSnapshotQuery(", NULL" + extra_columns);
 	}
 	auto filter = StringUtil::Format("snapshot_id >= %llu", head->first_id.GetIndex());
-	return branching ? SnapshotsQuery(", branch_id, snapshot_time", "(" + chain.Predicate("") + ") AND " + filter)
-	                 : SnapshotsQuery(", NULL, snapshot_time", filter);
+	return branching ? SnapshotsQuery(", branch_id" + extra_columns, "(" + chain.Predicate("") + ") AND " + filter)
+	                 : SnapshotsQuery(", NULL" + extra_columns, filter);
 }
 
 string DuckLakeMetadataManager::MainSnapshotFilter() const {
@@ -9842,6 +9847,8 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::TryGetSnapshot(optional_id
 	auto &catalog = transaction.GetCatalog();
 	DuckLakeReadHead head;
 	head.first_id = first_id;
+	auto last_floor = catalog.SchemaVersionFloor();
+	head.floor_snapshot = last_floor.snapshot_id;
 	head.read_time.begin = catalog.BeginStateRead();
 	auto result = Query(GetLatestSnapshotQuery(catalog.AttachedChain(), head));
 	head.read_time.end = catalog.EndStateRead();
@@ -9855,13 +9862,16 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::TryGetSnapshot(optional_id
 		catalog.VerifyAttachedChain(LoadBranches());
 	}
 	string catalog_version;
-	auto snapshot = ParseSnapshot(*result, &catalog_version, &head.commit_times);
+	string row_version;
+	auto snapshot = ParseSnapshot(*result, &catalog_version, &head.commit_times, &row_version);
 	if (!snapshot) {
 		// a catalog that was put back to a backup, or an older state, can end below the snapshots that were looked at
 		return first_id.IsValid() ? TryGetSnapshot(optional_idx()) : nullptr;
 	}
 	head.snapshot_id = snapshot->snapshot_id;
 	head_generation = catalog.SetLastReadHead(std::move(head));
+	// a restore over the catalog can leave inlined rows of commits that this attach did not read
+	schema_version_floor = row_version == last_floor.row_version ? last_floor : DuckLakeSchemaVersionFloor();
 	auto attached_version = DuckLakeVersionToString(transaction.GetCatalog().GetDuckLakeVersion());
 	if (!catalog_version.empty() && catalog_version != attached_version) {
 		throw InvalidInputException("The catalog was migrated by another connection from version %s to %s, reattach "

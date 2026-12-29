@@ -1,6 +1,7 @@
 # put_tables(source, target, way) puts the tables of a schema into another one, a table that only the other schema has stays
 # clean creates them anew in the order of their names as pg_restore --clean does, the other ways fill them as --data-only
 # data_only does that in one transaction, table_by_table and row_by_row in one for each table or row
+# in_place deletes the old rows, which does not wait for open transactions that have read the tables
 # in_groups takes one for each table, but writes the snapshots along with their changes
 # resumed stopped before the newest snapshot, then one transaction writes all that is missing
 statement ok
@@ -17,6 +18,8 @@ BEGIN
     FOR item IN SELECT tablename FROM pg_tables WHERE schemaname = source ORDER BY tablename LOOP
         IF way = ''clean'' THEN
             EXECUTE format(''CREATE TABLE %I.%I (LIKE %I.%I INCLUDING ALL)'', target, item, source, item);
+        ELSIF way = ''in_place'' THEN
+            EXECUTE format(''DELETE FROM %I.%I'', target, item);
         ELSE
             EXECUTE format(''TRUNCATE %I.%I'', target, item);
         END IF;
