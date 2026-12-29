@@ -867,8 +867,19 @@ struct DuckLakeSnapshotCommit {
 	bool is_commit_info_set = false;
 };
 
-//! What a cherry pick leaves of a row that the attached branch does not hold as the commit found it
-enum class DuckLakePickAnswer : uint8_t { PREFER_COMMIT, PREFER_ATTACHED, BOTH };
+//! What a cherry pick leaves of a row that the attached branch does not hold as the commit found it, as flags
+enum class DuckLakePickAnswer : uint8_t {
+	PREFER_COMMIT = 1,
+	PREFER_ATTACHED = 2,
+	BOTH = 4,
+	//! These join the changes of both sides too, and one side wins where the row cannot keep both
+	BOTH_PREFER_COMMIT = BOTH | PREFER_COMMIT,
+	BOTH_PREFER_ATTACHED = BOTH | PREFER_ATTACHED
+};
+
+inline bool AnswerHolds(DuckLakePickAnswer answer, DuckLakePickAnswer flag) {
+	return (static_cast<uint8_t>(answer) & static_cast<uint8_t>(flag)) != 0;
+}
 
 inline const char *PickAnswerName(DuckLakePickAnswer answer) {
 	switch (answer) {
@@ -876,6 +887,10 @@ inline const char *PickAnswerName(DuckLakePickAnswer answer) {
 		return "prefer_commit";
 	case DuckLakePickAnswer::PREFER_ATTACHED:
 		return "prefer_attached";
+	case DuckLakePickAnswer::BOTH_PREFER_COMMIT:
+		return "both_prefer_commit";
+	case DuckLakePickAnswer::BOTH_PREFER_ATTACHED:
+		return "both_prefer_attached";
 	default:
 		return "both";
 	}

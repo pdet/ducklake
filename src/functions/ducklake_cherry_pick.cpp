@@ -293,6 +293,9 @@ public:
 //! The columns of a row that the check of a table looks at, the values that an updated row keeps stand behind them
 static constexpr idx_t VERDICT_COLUMNS = 6;
 
+//! The way out where a row cannot keep the changes of both sides
+static constexpr const char *ONE_SIDE_WINS = ", 'both_prefer_commit' or 'both_prefer_attached' lets one side win";
+
 //! Takes the ids that the rows of a check return, those of snapshots or of fields with a value
 using found_rows_t = std::function<void(ClientContext &, const set<idx_t> &)>;
 
@@ -394,10 +397,13 @@ public:
 		auto held = chunk.data[1].Values<bool>();
 		auto same = chunk.data[2].Values<bool>();
 		auto updated = chunk.data[3].Values<bool>();
-		// the snapshot of the commit that found it, and the first column with a value that BOTH cannot keep
+		// the snapshot of the commit that found it, and the first contested column of a row that cannot land joined
 		auto snapshot_ids = chunk.data[4].Values<int64_t>();
 		auto conflicts = chunk.data[5].Values<string_t>();
 		auto answer = resolved ? resolved->answer : nullopt;
+		bool joins_changes = answer && AnswerHolds(*answer, DuckLakePickAnswer::BOTH);
+		bool prefers_commit = answer && AnswerHolds(*answer, DuckLakePickAnswer::PREFER_COMMIT);
+		bool prefers_attached = answer && AnswerHolds(*answer, DuckLakePickAnswer::PREFER_ATTACHED);
 		SelectionVector landing(chunk.size());
 		idx_t landing_count = 0;
 		for (idx_t row_idx = 0; row_idx < chunk.size(); row_idx++) {
@@ -417,16 +423,13 @@ public:
 				landing.set_index(landing_count++, row_idx);
 				continue;
 			}
+			// a row that the commit deletes cannot keep the change of the attached branch
+			bool joined = joins_changes && row_updated && !conflicts[row_idx].IsValid();
+			bool lands = row_held && (prefers_commit || joined);
 			// the new version of a row the attached branch does not hold is not written, it could stand there twice
-			bool settled = answer && (answer == DuckLakePickAnswer::PREFER_ATTACHED || row_held || !row_updated);
-			bool joins_changes = answer == DuckLakePickAnswer::BOTH && row_held;
-			if (joins_changes) {
-				// a row that the commit deletes cannot keep the change of the attached branch
-				settled = row_updated && !conflicts[row_idx].IsValid();
-			}
-			if (settled) {
+			if (lands || prefers_attached || (answer && !row_held && !row_updated)) {
 				gstate.answer_taken = true;
-				if (answer != DuckLakePickAnswer::PREFER_ATTACHED && row_held) {
+				if (lands) {
 					landing.set_index(landing_count++, row_idx);
 				}
 				continue;
@@ -439,7 +442,8 @@ public:
 			gstate.refused_snapshot = snapshot_id;
 			gstate.refused_row_held = row_held;
 			gstate.refused_row_updated = row_updated;
-			gstate.refused_column = joins_changes && row_updated ? conflicts[row_idx].GetValue().GetString() : string();
+			bool column_refused = joins_changes && row_held && row_updated;
+			gstate.refused_column = column_refused ? conflicts[row_idx].GetValue().GetString() : string();
 		}
 		gstate.row_count += landing_count;
 		if (resolved && landing_count > 0) {
@@ -473,8 +477,8 @@ public:
 			DuckLakeTransaction::ThrowCannotCherryPick(
 			    *commit,
 			    StringUtil::Format("it changes row %d of table \"%s\" in %s, where the attached branch holds another "
-			                       "value",
-			                       gstate.refused_row.GetIndex(), table_name, gstate.refused_column));
+			                       "value%s",
+			                       gstate.refused_row.GetIndex(), table_name, gstate.refused_column, ONE_SIDE_WINS));
 		}
 		if (gstate.refused_row.IsValid()) {
 			// a pick names what the commit does to the row, a revert what the commit did to it
@@ -482,8 +486,10 @@ public:
 			auto removed = commit->revert ? "inserted" : "deletes";
 			string not_settled;
 			if (resolved && resolved->answer) {
-				not_settled = StringUtil::Format(" and '%s' does not %s", PickAnswerName(*resolved->answer),
-				                                 gstate.refused_row_held ? "delete" : "bring back");
+				not_settled = StringUtil::Format(
+				    " and '%s' does not %s%s", PickAnswerName(*resolved->answer),
+				    gstate.refused_row_held ? "delete" : "bring back",
+				    gstate.refused_row_held ? ONE_SIDE_WINS : ", 'both_prefer_attached' leaves it deleted");
 			}
 			DuckLakeTransaction::ThrowCannotCherryPick(
 			    commit->At(gstate.refused_snapshot),
@@ -1010,7 +1016,9 @@ static unique_ptr<LogicalOperator> PlanPickedCheck(ClientContext &context, Binde
 	auto rows = JoinRowIds(context, binder, JoinType::LEFT, std::move(removed_rows), *removed[column_count],
 	                       std::move(attached_rows), *attached[column_count]);
 	auto keeps_values = resolved && !resolved->kept_columns.empty();
-	bool joins_changes = resolved && resolved->answer == DuckLakePickAnswer::BOTH;
+	auto answer = resolved ? resolved->answer : nullopt;
+	bool joins_changes = answer && AnswerHolds(*answer, DuckLakePickAnswer::BOTH);
+	bool prefers_attached = answer && AnswerHolds(*answer, DuckLakePickAnswer::PREFER_ATTACHED);
 	vector<unique_ptr<Expression>> written;
 	vector<unique_ptr<Expression>> known;
 	unique_ptr<Expression> stays;
@@ -1060,10 +1068,14 @@ static unique_ptr<LogicalOperator> PlanPickedCheck(ClientContext &context, Binde
 		return make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(left),
 		                                             std::move(right));
 	};
+	auto negation = [](unique_ptr<Expression> child) -> unique_ptr<Expression> {
+		return make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_NOT, LogicalType::BOOLEAN, std::move(child));
+	};
 	Value no_conflict(LogicalType::VARCHAR);
 	vector<unique_ptr<Expression>> kept_values;
 	vector<unique_ptr<Expression>> same_values;
 	vector<unique_ptr<Expression>> conflicts;
+	vector<unique_ptr<Expression>> taken_changes;
 	for (idx_t i = 0; i < column_count; i++) {
 		auto &column = table.GetFieldId(PhysicalIndex(i));
 		auto types = SplitColumnType(column, picked.unknown_fields);
@@ -1087,9 +1099,15 @@ static unique_ptr<LogicalOperator> PlanPickedCheck(ClientContext &context, Binde
 					lands.push_back(left_alone->Copy());
 					lands.push_back(is_same(column.Type(), value, found, true));
 					lands.push_back(is_same(column.Type(), value, *written[i], true));
+					auto keeps_both =
+					    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(lands));
+					if (prefers_attached) {
+						auto takes_change = conjunction(negation(std::move(stays_attached)), keeps_both->Copy());
+						stays_attached = negation(takes_change->Copy());
+						taken_changes.push_back(std::move(takes_change));
+					}
 					conflicts.push_back(make_uniq<BoundCaseExpression>(
-					    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(lands)),
-					    make_uniq<BoundConstantExpression>(no_conflict),
+					    std::move(keeps_both), make_uniq<BoundConstantExpression>(no_conflict),
 					    make_uniq<BoundConstantExpression>(Value(FieldText(column)))));
 				} else {
 					// it did not know some fields, the value stays where neither side changed the others
@@ -1118,8 +1136,15 @@ static unique_ptr<LogicalOperator> PlanPickedCheck(ClientContext &context, Binde
 		    make_uniq<BoundConstantExpression>(Value::BIGINT(NumericCast<int64_t>(commit->snapshot.snapshot_id))));
 	}
 	conflicts.push_back(make_uniq<BoundConstantExpression>(no_conflict));
-	verdict.push_back(make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, LogicalType::VARCHAR,
-	                                                     std::move(conflicts)));
+	unique_ptr<Expression> conflict = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE,
+	                                                                     LogicalType::VARCHAR, std::move(conflicts));
+	if (!taken_changes.empty()) {
+		// a row that takes a change of the commit lands although other ones give way
+		conflict = make_uniq<BoundCaseExpression>(
+		    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(taken_changes)),
+		    make_uniq<BoundConstantExpression>(no_conflict), std::move(conflict));
+	}
+	verdict.push_back(std::move(conflict));
 	D_ASSERT(verdict.size() == VERDICT_COLUMNS);
 	for (auto &kept_value : kept_values) {
 		verdict.push_back(std::move(kept_value));
@@ -1516,7 +1541,8 @@ static void PlanLackingFieldCheck(ClientContext &context, Binder &binder, DuckLa
 		                                 field.Parent() ? "field" : "column")
 		            : string(", which the attached branch does not have");
 		if (commit->answers.count(table.GetTableId()) > 0) {
-			text += ", so the answer 'both' cannot keep it";
+			text +=
+			    ", so the answer 'both' cannot keep it, 'both_prefer_commit' or 'both_prefer_attached' leaves it out";
 		} else if (commit->range.empty()) {
 			text += ", 'prefer_commit' or 'prefer_attached' for the table in resolve_tables leaves it out";
 		}
@@ -1850,7 +1876,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		};
 		auto answer = commit->answers.find(table_id);
 		bool has_answer = answer != commit->answers.end();
-		bool joins_changes = has_answer && answer->second == DuckLakePickAnswer::BOTH;
+		bool joins_changes = has_answer && AnswerHolds(answer->second, DuckLakePickAnswer::BOTH);
 		// an updated row keeps what the attached branch holds in the columns and fields the commit did not know
 		auto kept_columns = writes_rows ? entry.kept_columns : vector<idx_t>();
 		if (writes_rows && joins_changes) {
@@ -1877,7 +1903,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		if (removes_rows && !has_answer) {
 			plan_check();
 		}
-		if (lacks_columns && (!has_answer || joins_changes) && !commit->revert) {
+		if (lacks_columns && (!has_answer || answer->second == DuckLakePickAnswer::BOTH) && !commit->revert) {
 			PlanLackingFieldCheck(context, binder, transaction, commit, entry, removes_rows, steps);
 		}
 		PlanPickedTable(context, binder, transaction, commit, table, writes_rows, !commit->revert && inserts_inlined,
@@ -1903,7 +1929,8 @@ static map<TableIndex, DuckLakePickAnswer> BindPickAnswers(const TableFunctionBi
 		auto &word = StructValue::GetChildren(entry)[1];
 		bool taken = false;
 		for (auto answer :
-		     {DuckLakePickAnswer::PREFER_COMMIT, DuckLakePickAnswer::PREFER_ATTACHED, DuckLakePickAnswer::BOTH}) {
+		     {DuckLakePickAnswer::PREFER_COMMIT, DuckLakePickAnswer::PREFER_ATTACHED, DuckLakePickAnswer::BOTH,
+		      DuckLakePickAnswer::BOTH_PREFER_COMMIT, DuckLakePickAnswer::BOTH_PREFER_ATTACHED}) {
 			if (table_id >= 0 && !word.IsNull() &&
 			    StringUtil::CIEquals(StringValue::Get(word), PickAnswerName(answer))) {
 				answers[TableIndex(NumericCast<idx_t>(table_id))] = answer;
@@ -1912,7 +1939,7 @@ static map<TableIndex, DuckLakePickAnswer> BindPickAnswers(const TableFunctionBi
 		}
 		if (!taken) {
 			throw BinderException("The resolve_tables option of a cherry pick must map table ids to 'prefer_commit', "
-			                      "'prefer_attached' or 'both'");
+			                      "'prefer_attached', 'both', 'both_prefer_commit' or 'both_prefer_attached'");
 		}
 	}
 	return answers;

@@ -1,0 +1,312 @@
+# Needs lake without inlining, meta, {DUCKLAKE_CONNECTION}, {DATA_PATH}, {limit}
+
+# the row ids are the values of id
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER, b VARCHAR, c INTEGER)
+
+statement ok
+INSERT INTO lake.t SELECT i, 1, 'found', CASE WHEN i <> 9 THEN 1 END FROM range(16) r(i)
+
+# dev continues from snapshot 2 of main, its first commit is snapshot 3
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT {limit})
+
+# 3 changes the rows 0 to 4, 8, 9 and 15, deletes 5 and 7 and inserts one
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET b = 'dev' WHERE id = 0
+
+statement ok
+UPDATE dev.t SET a = 10 WHERE id IN (1, 4, 8)
+
+statement ok
+UPDATE dev.t SET a = 10, b = 'dev' WHERE id IN (3, 15)
+
+statement ok
+UPDATE dev.t SET a = 10, b = NULL WHERE id = 2
+
+statement ok
+UPDATE dev.t SET a = NULL, c = 10 WHERE id = 9
+
+statement ok
+DELETE FROM dev.t WHERE id IN (5, 7)
+
+statement ok
+INSERT INTO dev.t VALUES (100, 1, 'dev', 1)
+
+statement ok
+COMMIT
+
+# 4 changes a row that main deletes and one that main changes, 5 a column that main changes too
+statement ok
+UPDATE dev.t SET b = 'dev' WHERE id IN (6, 10)
+
+statement ok
+UPDATE dev.t SET a = 10 WHERE id = 11
+
+# 6 changes a row that main leaves alone, 7 one in which main changes another column and writes row 11 as it is
+statement ok
+UPDATE dev.t SET a = 10 WHERE id = 12
+
+statement ok
+UPDATE dev.t SET b = CASE id WHEN 13 THEN 'dev' ELSE b END WHERE id IN (11, 13)
+
+# 8 deletes a row that main changes and one that main leaves alone
+statement ok
+DELETE FROM dev.t WHERE id IN (13, 14)
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET a = 20 WHERE id IN (0, 1, 2, 5, 9, 10, 11, 13)
+
+statement ok
+UPDATE lake.t SET a = 20, c = 20 WHERE id = 3
+
+statement ok
+UPDATE lake.t SET a = 10, c = 20 WHERE id = 4
+
+statement ok
+UPDATE lake.t SET a = 10, b = 'main' WHERE id = 15
+
+statement ok
+DELETE FROM lake.t WHERE id IN (6, 7)
+
+statement ok
+COMMIT
+
+# both keeps no row in which the two sides changed one column to different values
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3, resolve_tables => MAP {1: 'both'})
+----
+Cannot cherry pick snapshot 3 of branch "dev": it changes row 1 of table "t" in column "a", where the attached branch holds another value, 'both_prefer_commit' or 'both_prefer_attached' lets one side win
+
+# the attached branch wins, row 1 keeps nothing of the commit and stays as it is, row 15 keeps a
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, resolve_tables => MAP {1: 'both_prefer_attached'})
+----
+main	t	1	7	0
+
+query IITI
+SELECT * FROM lake.t WHERE id < 10 OR id >= 15 ORDER BY id
+----
+0	20	dev	1
+1	20	found	1
+2	20	NULL	1
+3	20	dev	20
+4	10	found	20
+5	20	found	1
+8	10	found	1
+9	20	found	10
+15	10	main	1
+100	1	dev	1
+
+statement ok
+ROLLBACK
+
+# or the commit wins
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, resolve_tables => MAP {1: 'both_prefer_commit'})
+----
+main	t	1	8	1
+
+query IITI
+SELECT * FROM lake.t WHERE id < 10 OR id >= 15 ORDER BY id
+----
+0	20	dev	1
+1	10	found	1
+2	10	NULL	1
+3	10	dev	20
+4	10	found	20
+8	10	found	1
+9	NULL	found	10
+15	10	dev	1
+100	1	dev	1
+
+statement ok
+ROLLBACK
+
+# a row that main deleted stays deleted, the commit does not bring it back
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_commit'})
+----
+Cannot cherry pick snapshot 4 of branch "dev": it updates row 6 of table "t", which the attached branch does not hold and 'prefer_commit' does not bring back, 'both_prefer_attached' leaves it deleted
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'both_prefer_commit'})
+----
+Cannot cherry pick snapshot 4 of branch "dev": it updates row 6 of table "t", which the attached branch does not hold and 'both_prefer_commit' does not bring back, 'both_prefer_attached' leaves it deleted
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'both_prefer_attached'})
+----
+main	t	0	1	0
+
+query IITI
+SELECT * FROM lake.t WHERE id IN (6, 10)
+----
+10	20	dev	1
+
+statement ok
+ROLLBACK
+
+# a commit of which nothing is left is refused
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: 'both_prefer_attached'})
+----
+Cannot cherry pick snapshot 5 of branch "dev": the answers in resolve_tables leave none of its changes
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: 'both_prefer_commit'})
+----
+main	t	0	1	0
+
+query IITI
+SELECT * FROM lake.t WHERE id = 11
+----
+11	10	found	1
+
+statement ok
+ROLLBACK
+
+# a row that the commit deletes and main changed goes or stays, one that main left alone goes
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8, resolve_tables => MAP {1: 'both'})
+----
+Cannot cherry pick snapshot 8 of branch "dev": it deletes row 13 of table "t", which the attached branch holds with other values and 'both' does not delete, 'both_prefer_commit' or 'both_prefer_attached' lets one side win
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8, resolve_tables => MAP {1: 'both_prefer_commit'})
+----
+main	t	0	0	2
+
+query I
+SELECT count(*) FROM lake.t WHERE id IN (13, 14)
+----
+0
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8, resolve_tables => MAP {1: 'both_prefer_attached'})
+----
+main	t	0	0	1
+
+query IITI
+SELECT * FROM lake.t WHERE id IN (13, 14)
+----
+13	20	found	1
+
+statement ok
+ROLLBACK
+
+foreach answer both both_prefer_commit both_prefer_attached
+
+# rows that need no answer take none
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6, resolve_tables => MAP {1: '{answer}'})
+----
+resolve_tables has an answer for table "t", which needs none
+
+# a row that keeps both changes and one that the commit wrote as it was are the same with each of the words
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7, resolve_tables => MAP {1: '{answer}'})
+----
+main	t	0	2	0
+
+query IITI
+SELECT * FROM lake.t WHERE id IN (11, 13) ORDER BY id
+----
+11	20	found	1
+13	20	dev	1
+
+statement ok
+ROLLBACK
+
+endloop
+
+# the snapshot of the pick records both and the side that wins
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, resolve_tables => MAP {1: 'BOTH_prefer_attached'})
+----
+main	t	1	7	0
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5 AND branch_id = 0
+----
+inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.3,deleted_from_table:1:1.3,resolved_prefer_attached:1,resolved_both:1
+
+query TT
+SELECT changes['tables_resolved_both'], changes['tables_resolved_prefer_attached'] FROM lake.snapshots()
+WHERE snapshot_id = 5
+----
+[1]	[1]
+
+query ITITI
+SELECT id, change_type, a, b, c FROM lake.table_changes('t', 5, 5) ORDER BY ALL ASC
+----
+0	update_postimage	20	dev	1
+0	update_preimage	20	found	1
+2	update_postimage	20	NULL	1
+2	update_preimage	20	found	1
+3	update_postimage	20	dev	20
+3	update_preimage	20	found	20
+4	update_postimage	10	found	20
+4	update_preimage	10	found	20
+8	update_postimage	10	found	1
+8	update_preimage	1	found	1
+9	update_postimage	20	found	10
+9	update_preimage	20	found	NULL
+15	update_postimage	10	main	1
+15	update_preimage	10	main	1
+100	insert	1	dev	1
+
+# main as the source of a pick onto dev
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 4, resolve_tables => MAP {1: 'both_prefer_attached'})
+----
+main	t	0	5	0
+
+query IITI
+SELECT * FROM dev.t WHERE id < 12 OR id = 15 ORDER BY id
+----
+0	20	dev	1
+1	10	found	1
+2	10	NULL	1
+3	10	dev	20
+4	10	found	20
+6	1	dev	1
+8	10	found	1
+9	NULL	found	10
+10	20	dev	1
+11	10	found	1
+15	10	dev	1

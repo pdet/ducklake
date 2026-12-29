@@ -2638,7 +2638,12 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 			AddPickedChangeInfo(changes_made, later, changes);
 		}
 		for (auto &answer : commit.answers) {
-			pick_answers[answer.second].insert(answer.first);
+			for (auto flag :
+			     {DuckLakePickAnswer::PREFER_COMMIT, DuckLakePickAnswer::PREFER_ATTACHED, DuckLakePickAnswer::BOTH}) {
+				if (AnswerHolds(answer.second, flag)) {
+					pick_answers[flag].insert(answer.first);
+				}
+			}
 		}
 	}
 	for (auto &answer : pick_answers) {

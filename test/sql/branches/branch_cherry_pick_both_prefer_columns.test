@@ -1,0 +1,186 @@
+# name: test/sql/branches/branch_cherry_pick_both_prefer_columns.test
+# description: one side wins where a row cannot keep the changes of both, each side has columns and fields of its own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the row ids are the values of id
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER, s STRUCT(p INTEGER, q INTEGER))
+
+statement ok
+INSERT INTO lake.t SELECT i, 1, {'p': 1, 'q': 1} FROM range(6) r(i)
+
+# dev continues from snapshot 2 of main, its first commit is snapshot 3
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN c INTEGER
+
+# 4 changes two columns that main has and one that it lacks, 5 changes the lacking one alone
+statement ok
+UPDATE dev.t SET a = 10, s = {'p': 10, 'q': 1}, c = 2 WHERE id IN (0, 1, 4, 5)
+
+statement ok
+UPDATE dev.t SET c = 2 WHERE id IN (2, 3)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN x VARCHAR
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN s.r VARCHAR DEFAULT 'r'
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE lake.t SET x = 'main' WHERE id IN (0, 2)
+
+statement ok
+UPDATE lake.t SET a = 20, s = {'p': 1, 'q': 20, 'r': 'R'}, x = 'main' WHERE id = 1
+
+statement ok
+UPDATE lake.t SET s = {'p': 1, 'q': 20, 'r': 'R'} WHERE id = 4
+
+statement ok
+UPDATE lake.t SET a = 20 WHERE id = 5
+
+# the value of a column that main lacks has no place beside both
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: 'both'})
+----
+Cannot cherry pick snapshot 5 of branch "dev": it writes column "c" of table "t", which the attached branch does not have, so the answer 'both' cannot keep it, 'both_prefer_commit' or 'both_prefer_attached' leaves it out
+
+# the words that name a side leave it out, a struct is one value and a column that dev lacks stays as it is
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'both_prefer_commit'})
+----
+main	t	0	4	0
+
+query IITT
+SELECT * FROM lake.t ORDER BY id
+----
+0	10	{'p': 10, 'q': 1, 'r': r}	main
+1	10	{'p': 10, 'q': 1, 'r': r}	main
+2	1	{'p': 1, 'q': 1, 'r': r}	main
+3	1	{'p': 1, 'q': 1, 'r': r}	NULL
+4	10	{'p': 10, 'q': 1, 'r': r}	NULL
+5	10	{'p': 10, 'q': 1, 'r': r}	NULL
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'both_prefer_attached'})
+----
+main	t	0	3	0
+
+query IITT
+SELECT * FROM lake.t ORDER BY id
+----
+0	10	{'p': 10, 'q': 1, 'r': r}	main
+1	20	{'p': 1, 'q': 20, 'r': R}	main
+2	1	{'p': 1, 'q': 1, 'r': r}	main
+3	1	{'p': 1, 'q': 1, 'r': r}	NULL
+4	10	{'p': 1, 'q': 20, 'r': R}	NULL
+5	20	{'p': 10, 'q': 1, 'r': r}	NULL
+
+statement ok
+ROLLBACK
+
+foreach answer both_prefer_commit both_prefer_attached
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: '{answer}'})
+----
+main	t	0	2	0
+
+query IITT
+SELECT * FROM lake.t WHERE id IN (2, 3) ORDER BY id
+----
+2	1	{'p': 1, 'q': 1, 'r': r}	main
+3	1	{'p': 1, 'q': 1, 'r': r}	NULL
+
+statement ok
+ROLLBACK
+
+endloop
+
+# each table of a commit takes the answer of its own
+statement ok
+CREATE TABLE lake.u AS SELECT 1 AS a, 1 AS b
+
+statement ok
+CREATE TABLE lake.v AS FROM lake.u
+
+statement ok
+CALL ducklake_create_branch('lake', 'two')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE two.u SET a = 10, b = 10
+
+statement ok
+UPDATE two.v SET a = 10, b = 10
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE lake.u SET a = 20
+
+statement ok
+UPDATE lake.v SET a = 20
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'two', 11, resolve_tables => MAP {2: 'prefer_commit', 3: 'both_prefer_attached'})
+----
+main	u	0	1	0
+main	v	0	1	0
+
+query IIII
+SELECT * FROM lake.u, lake.v
+----
+10	10	20	10
+
+statement ok
+DETACH two
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

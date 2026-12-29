@@ -65,7 +65,7 @@ foreach answers {1:'main'} {1:'prefer_branch'} {1:'prefer_commits'} {1:NULL} {-1
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {answers})
 ----
-The resolve_tables option of a cherry pick must map table ids to 'prefer_commit', 'prefer_attached' or 'both'
+The resolve_tables option of a cherry pick must map table ids to 'prefer_commit', 'prefer_attached', 'both', 'both_prefer_commit' or 'both_prefer_attached'
 
 endloop
 
