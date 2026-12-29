@@ -57,7 +57,7 @@ public:
 	string ConfigOptionLockSql() const override;
 	string RowCompanionRenameSql(const string &kind) const override;
 
-	void RemoveLostMigration(DuckLakeVersion catalog_version) override;
+	void RemoveLostMigration(DuckLakeVersion catalog_version, bool reuses_metadata_database) override;
 
 	using DuckLakeMetadataManager::Query;
 	unique_ptr<QueryResult> Query(string &query) override;

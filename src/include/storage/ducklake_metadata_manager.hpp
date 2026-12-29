@@ -337,7 +337,7 @@ public:
 		return 0;
 	}
 	//! Drops the tables that a restore of a catalog of this version left, a migration would take them for its own
-	virtual void RemoveLostMigration(DuckLakeVersion catalog_version) {
+	virtual void RemoveLostMigration(DuckLakeVersion catalog_version, bool reuses_metadata_database) {
 	}
 	//! Whether a commit that was sent and failed is in the catalog, the unique names of its created files identify it
 	virtual DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,

@@ -278,6 +278,7 @@ void DuckLakeInitializer::CheckMetadataCatalogName(DuckLakeTransaction &transact
 	}
 	// ATTACH OR REPLACE may reuse an attached catalog and its cached table definitions.
 	metadata_cache_stale = true;
+	reuses_metadata_database = true;
 }
 
 void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
@@ -367,7 +368,6 @@ void DuckLakeInitializer::InitializeNewDuckLake(DuckLakeTransaction &transaction
 
 void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction) {
 	migrating = false;
-	const bool clear_cache = metadata_cache_stale && options.automatic_migration;
 	// load the data path from the existing duck lake
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto metadata = metadata_manager.LoadDuckLake();
@@ -399,6 +399,28 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 			if (catalog_version < target_version) {
 				VerifyCanChangeLayout();
 				metadata_cache_stale = true;
+			}
+			if (catalog_version == DuckLakeVersion::V2_0_DEV1 && target_version == DuckLakeVersion::V2_0_DEV1) {
+				// one dev version, so the shape of the catalog tells which of its steps are missing
+				missing_step = metadata_manager.MissingV2_0Step();
+				if (!missing_step.empty() && !options.automatic_migration) {
+					throw InvalidInputException(
+					    "DuckLake catalog version is %s, but the catalog lacks %s. To "
+					    "automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.",
+					    tag.value, missing_step);
+				}
+				if (!missing_step.empty()) {
+					VerifyCanChangeLayout();
+					metadata_cache_stale = true;
+				}
+			}
+			if (catalog_version == DuckLakeVersion::V1_1 && target_version == DuckLakeVersion::V1_1 &&
+			    !metadata_manager.HasV1_1Layout()) {
+				// the batches of the migration to 2.0 commit with the version still 1.1
+				throw InvalidInputException(
+				    "DuckLake catalog version is %s, but a migration to 2.0-dev1 has begun on it. To "
+				    "automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.",
+				    tag.value);
 			}
 		}
 		if (tag.key == "data_path") {
@@ -433,37 +455,11 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 	}
 	for (auto &tag : metadata.tags) {
 		if (tag.key == "version" && !metadata_manager.IsRemote()) {
-			if (clear_cache) {
-				// a migration needs the layout of now, an attach whose options do not match leaves the cache as it is
-				metadata_manager.ClearCache();
-			}
-			if (catalog_version == DuckLakeVersion::V2_0_DEV1 && target_version == DuckLakeVersion::V2_0_DEV1) {
-				// one dev version, so the shape of the catalog tells which of its steps are missing
-				missing_step = metadata_manager.MissingV2_0Step();
-				if (!missing_step.empty() && !options.automatic_migration) {
-					throw InvalidInputException(
-					    "DuckLake catalog version is %s, but the catalog lacks %s. To "
-					    "automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.",
-					    tag.value, missing_step);
-				}
-				if (!missing_step.empty()) {
-					VerifyCanChangeLayout();
-					metadata_cache_stale = true;
-				}
-			}
-			if (catalog_version == DuckLakeVersion::V1_1 && target_version == DuckLakeVersion::V1_1 &&
-			    !metadata_manager.HasV1_1Layout()) {
-				// the batches of the migration to 2.0 commit with the version still 1.1
-				throw InvalidInputException(
-				    "DuckLake catalog version is %s, but a migration to 2.0-dev1 has begun on it. To "
-				    "automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.",
-				    tag.value);
-			}
 			// every check passed, migrate the catalog to the target version
 			migrating = catalog_version < target_version || !missing_step.empty();
 			if (migrating) {
 				transaction.MarkCatalogMigrated();
-				metadata_manager.RemoveLostMigration(catalog_version);
+				metadata_manager.RemoveLostMigration(catalog_version, reuses_metadata_database);
 			}
 			if (catalog_version == DuckLakeVersion::V0_1) {
 				metadata_manager.MigrateV01();

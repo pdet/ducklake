@@ -49,6 +49,8 @@ private:
 	DuckLakeCatalog &catalog;
 	DuckLakeOptions &options;
 	bool migrating = false;
+	//! Whether the metadata database was attached before, its cached table definitions then outlive a rollback
+	bool reuses_metadata_database = false;
 	//! Whether creation, migration, or catalog reuse requires clearing the metadata cache.
 	bool metadata_cache_stale = false;
 };

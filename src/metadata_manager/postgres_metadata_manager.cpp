@@ -644,7 +644,7 @@ ORDER BY lost.relname ASC)",
 	return schema_version_floor;
 }
 
-void PostgresMetadataManager::RemoveLostMigration(DuckLakeVersion catalog_version) {
+void PostgresMetadataManager::RemoveLostMigration(DuckLakeVersion catalog_version, bool reuses_metadata_database) {
 	if (catalog_version == DuckLakeVersion::V2_0_DEV1) {
 		return;
 	}
@@ -722,6 +722,13 @@ ORDER BY tablename ASC)",
 		return drops;
 	};
 	if (!drop_query().empty()) {
+		if (reuses_metadata_database) {
+			// the next attempt would take the inlined data tables that a refused one renamed for migrated ones
+			throw InvalidInputException(
+			    "A restore of the DuckLake catalog left tables of a later version in it. The migration that drops them "
+			    "needs a metadata database that is not attached yet, DETACH %s first",
+			    SQLIdentifier::ToString(transaction.GetCatalog().MetadataDatabaseName()));
+		}
 		ResetProbedColumns();
 		// another client that drops the same tables or migrates the catalog holds a lock that this one waits for
 		// releasing the transaction would commit the attach too, and a refused migration would leave it behind

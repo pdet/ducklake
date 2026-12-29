@@ -19,15 +19,15 @@ ATTACH '{DUCKLAKE_CONNECTION}' AS pg
 
 include test/template/postgres_restore_over_catalog.test_template
 
-foreach schema second_attach second_attach_backup second_attach_client second_attach_current second_attach_current_client
+foreach schema second_attach second_attach_backup second_attach_client
 
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS {schema} CASCADE')
 
-endloop
-
 statement ok
-CALL postgres_execute('pg', 'CREATE SCHEMA second_attach;CREATE SCHEMA second_attach_backup', prepare = false)
+CALL postgres_execute('pg', 'CREATE SCHEMA {schema}')
+
+endloop
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -38,25 +38,6 @@ CREATE TABLE lake.t AS SELECT range AS i FROM range(3)
 
 statement ok
 CALL postgres_execute('pg', 'CALL put_tables(''second_attach'', ''second_attach_backup'')')
-
-statement ok
-DETACH lake
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_SCHEMA 'second_attach_current')
-
-statement ok
-DETACH lake
-
-# the migration refuses the inlined rows in each of its attempts
-statement ok
-SET ducklake_max_retry_count = 1
-
-foreach attached_before nothing metadata_of_lake
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'second_attach', DUCKLAKE_VERSION '1.0')
 
 statement ok
 CALL ducklake_flush_inlined_data('lake')
@@ -73,10 +54,22 @@ DETACH lake
 statement ok
 CALL postgres_execute('pg', 'CALL put_tables(''second_attach_backup'', ''second_attach'')')
 
-# a metadata database that the client attached itself stays attached through every attempt
-onlyif attached_before=metadata_of_lake
+# the migration refuses the inlined rows in each of its attempts
+statement ok
+SET ducklake_max_retry_count = 1
+
+# a database that the client has attached keeps the columns that a refused attempt renamed
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS metadata_of_lake
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'second_attach',
+    METADATA_CATALOG 'metadata_of_lake', AUTOMATIC_MIGRATION TRUE)
+----
+DETACH metadata_of_lake first
+
+statement ok
+DETACH metadata_of_lake
 
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'second_attach',
@@ -85,12 +78,10 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'second_attach'
 holds rows and the migration to 2.0 converts no inlined rows
 
 # nothing of the refused attach stays, so another lake takes its names
-onlyif attached_before=nothing
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_other',
     METADATA_CATALOG 'metadata_of_lake')
 
-onlyif attached_before=nothing
 statement ok
 DETACH lake
 
@@ -118,40 +109,53 @@ SELECT list(i ORDER BY i) FROM lake.t
 statement ok
 DETACH lake
 
-endloop
+# a refused migration leaves what an open transaction has made anew in the attached database as it is
+statement ok
+CALL postgres_execute('pg', 'CREATE TABLE second_attach_client.remade(i INTEGER, j INTEGER)')
 
-# an attach that is refused for its options hides nothing that an open transaction has created in the database
-foreach schema second_attach second_attach_current
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_client',
+    METADATA_SCHEMA 'second_attach_client', DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS metadata_of_lake
 
 statement ok client
 BEGIN
 
 statement ok client
-CREATE SCHEMA metadata_of_lake.{schema}_client
-
-statement error
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_other',
-    METADATA_SCHEMA '{schema}', METADATA_CATALOG 'metadata_of_lake', AUTOMATIC_MIGRATION TRUE)
-----
-does not match existing data path
+DROP TABLE metadata_of_lake.second_attach_client.remade
 
 statement ok client
-CREATE TABLE metadata_of_lake.{schema}_client.t AS SELECT 7 AS i
+CREATE TABLE metadata_of_lake.second_attach_client.remade(j INTEGER, i INTEGER)
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'second_attach_client',
+    METADATA_CATALOG 'metadata_of_lake', AUTOMATIC_MIGRATION TRUE)
+----
+holds rows and the migration to 2.0 converts no inlined rows
+
+statement ok client
+INSERT INTO metadata_of_lake.second_attach_client.remade VALUES (4, 5)
 
 statement ok client
 COMMIT
 
-query I
-SELECT i FROM metadata_of_lake.{schema}_client.t
+query II
+SELECT j, i FROM metadata_of_lake.second_attach_client.remade
 ----
-7
-
-endloop
+4	5
 
 statement ok
 DETACH metadata_of_lake
 
-foreach schema second_attach second_attach_backup second_attach_client second_attach_current second_attach_current_client
+foreach schema second_attach second_attach_backup second_attach_client
 
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA {schema} CASCADE')
