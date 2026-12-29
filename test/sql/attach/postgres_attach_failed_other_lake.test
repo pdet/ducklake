@@ -147,5 +147,33 @@ attach_failed_b
 statement ok
 DETACH dl
 
+# a transaction goes on where the ATTACH that replaces its DuckLake names the extension in another way
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (META_SCHEMA 'attach_failed_b')
+
+statement ok reader
+BEGIN
+
+statement ok reader
+CALL ducklake_set_commit_message('dl', 'reader', 'nothing')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH replace('ducklake:{DUCKLAKE_CONNECTION}', 'postgres:', 'postgres_scanner:') AS dl (
+    META_SCHEMA 'attach_failed_b')
+
+query I reader
+FROM dl.t
+----
+attach_failed_b
+
+statement ok reader
+COMMIT
+
+statement ok
+DETACH dl
+
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA attach_failed_a, attach_failed_b CASCADE')

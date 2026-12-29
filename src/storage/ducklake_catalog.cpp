@@ -2217,8 +2217,9 @@ void DuckLakeCatalog::VerifyMetadataDatabase(AttachedDatabase &metadata_database
 		                               !other.metadata_database_oid.IsValid() &&
 		                               other.MetadataDatabaseName() == MetadataDatabaseName();
 		if ((attaches_database || other.metadata_database_oid == metadata_database.oid) &&
-		    (in_memory || other_target || other.MetadataType() != MetadataType() ||
-		     other.registered_metadata_path != registered_metadata_path)) {
+		    (in_memory || other_target || other.registered_metadata_path != registered_metadata_path ||
+		     ExtensionHelper::ApplyExtensionAlias(other.MetadataType()) !=
+		         ExtensionHelper::ApplyExtensionAlias(MetadataType()))) {
 			is_replaced = true;
 		}
 	}
