@@ -2930,6 +2930,7 @@ void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit) {
 		                      StringUtil::Format("snapshot %d, the snapshot before it, was expired", snapshot_id - 1));
 	}
 	commit.snapshots_found = true;
+	metadata_manager.AddUnlistedInserts(commit);
 }
 
 void DuckLakeTransaction::CheckPickedSource(const DuckLakePickedCommit &commit) {

@@ -16,6 +16,8 @@
 #include "duckdb/common/type_visitor.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "common/ducklake_types.hpp"
+#include "common/parquet_file_scanner.hpp"
+#include "storage/ducklake_multi_file_reader.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "duckdb.hpp"
@@ -6375,6 +6377,65 @@ AND ',' || regexp_replace(changes.changes_made, '"[^"]*"', '', 'g') || ',' LIKE 
 	                          first_snapshot, last_snapshot,
 	                          BranchLineageFilter(chain, "changes") + BranchLineageFilter(chain, "snap"),
 	                          table_id.index);
+}
+
+//! Whether a data file holds a row that the snapshot wrote
+static bool HoldsRowOfSnapshot(ClientContext &context, const DuckLakeFileData &file, idx_t snapshot_id) {
+	ParquetFileScanner scanner(context, file, true);
+	auto snapshot_column = DuckLakeMultiFileReader::FindColumnByFieldId(
+	    scanner.GetColumns(), MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID);
+	if (!snapshot_column.IsValid()) {
+		// the read of its rows refuses such a file
+		return true;
+	}
+	auto snapshot = Value::BIGINT(NumericCast<int64_t>(snapshot_id));
+	auto filters = make_uniq<TableFilterSet>();
+	filters->PushFilter(ProjectionIndex(0),
+	                    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, std::move(snapshot)));
+	scanner.SetFilters(std::move(filters));
+	scanner.SetColumnIds({snapshot_column.GetIndex()});
+	DataChunk chunk;
+	chunk.Initialize(context, {LogicalType::BIGINT});
+	return scanner.Scan(chunk);
+}
+
+void DuckLakeMetadataManager::AddUnlistedInserts(DuckLakePickedCommit &commit) {
+	// DuckDB 1.3.0, 1.3.1 and 1.3.2 wrote main alone and did not list the inserts of the rows they inlined
+	static const unordered_set<string> CREATED_BY {"DuckDB 71c5c07cdd", "DuckDB 2063dda3e6", "DuckDB 0b83e5d2f6"};
+	auto created_by = transaction.GetCatalog().GetConfigOption<string>("created_by", {}, "");
+	if (commit.snapshot.branch_id != 0 || CREATED_BY.count(created_by) == 0) {
+		return;
+	}
+	// the lists of later releases are whole, the first name that only they write shows where their commits begin
+	auto query = StringUtil::Format(R"(
+SELECT data.table_id, data.path, data.path_is_relative, data.file_size_bytes, data.encryption_key,
+       data.partial_max > data.begin_snapshot
+FROM %s data
+WHERE data.begin_snapshot <= {SNAPSHOT_ID} AND COALESCE(data.partial_max, data.begin_snapshot) >= {SNAPSHOT_ID}
+AND NOT EXISTS (
+	SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id <= {SNAPSHOT_ID}
+	AND regexp_matches(regexp_replace(changes_made, '"[^"]*"', '', 'g'), 'inline|merge_adjacent'))
+ORDER BY data.data_file_id ASC;)",
+	                                DataFileSource(WritesFileVisibilityEvents(), commit.chain, "{METADATA_CATALOG}"));
+	auto result = Query(commit.snapshot, query);
+	result->ThrowIfError("Failed to list the data files of a cherry pick from DuckLake: ");
+	for (auto &row : *result) {
+		TableIndex table_id(row.GetValue<idx_t>(0));
+		auto insert = "inserted_into_table:" + to_string(table_id.index);
+		if (StringUtil::Contains("," + commit.changes_made + ",", "," + insert + ",")) {
+			continue;
+		}
+		DuckLakeFileData file;
+		file.path = FromRelativePath(table_id, ReadPath(row, 1));
+		file.file_size_bytes = row.GetValue<idx_t>(3);
+		ReadEncryptionKey(row, 4, file.encryption_key);
+		// a file of several snapshots can span the commit without a row of it
+		if (OptBoolFalse(row, 5) &&
+		    !HoldsRowOfSnapshot(*transaction.GetConnection().context, file, commit.snapshot.snapshot_id)) {
+			continue;
+		}
+		commit.changes_made += (commit.changes_made.empty() ? "" : ",") + insert;
+	}
 }
 
 vector<DuckLakeFileListExtendedEntry>
