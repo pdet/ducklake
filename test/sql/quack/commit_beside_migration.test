@@ -67,7 +67,8 @@ CALL quack_query_by_name('server', 'ROLLBACK')
 
 # no commit gets in once the migration has sent what it sends ahead of the next version
 statement ok
-SET VARIABLE ahead_of_version = (SELECT DISTINCT regexp_extract(query, '\(''\w+'', ''(.*)UPDATE [^;]*1\.1-dev1', 1, 's')
+SET VARIABLE ahead_of_version = (
+    SELECT DISTINCT replace(regexp_extract(query, '\(''\w+'', ''(.*)UPDATE [^;]*1\.1-dev1', 1, 's'), '''''', '''')
     FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%1.1-dev1%')
 
 statement ok
