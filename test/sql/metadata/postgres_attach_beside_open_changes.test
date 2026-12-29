@@ -19,7 +19,8 @@ ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
 
 statement ok
 CALL postgres_execute('shared_metadata',
-    'DROP SCHEMA IF EXISTS open_changes, open_changes_old, open_changes_client, open_changes_writer CASCADE')
+    'DROP SCHEMA IF EXISTS open_changes, open_changes_old, open_changes_new, open_changes_client, open_changes_writer
+     CASCADE')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/open_changes', METADATA_SCHEMA 'open_changes')
@@ -186,6 +187,53 @@ SELECT w.i, c.i, c.j FROM shared_metadata.open_changes_writer.t w, shared_metada
 ----
 7	8	9
 
+# a transaction that lists the tables again hides a DuckLake that is newer than it, the tables it has changed stay
+statement ok writer
+BEGIN
+
+statement ok writer
+DROP TABLE shared_metadata.open_changes_client.t
+
+statement ok writer
+CREATE TABLE shared_metadata.open_changes_client.t (j INTEGER, i INTEGER)
+
+statement ok writer
+ALTER TABLE shared_metadata.open_changes_client.other ADD COLUMN j INTEGER
+
 statement ok
-CALL postgres_execute('shared_metadata',
-    'DROP SCHEMA open_changes, open_changes_old, open_changes_client, open_changes_writer CASCADE')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/open_changes_new',
+    METADATA_SCHEMA 'open_changes_new', METADATA_CATALOG 'shared_metadata')
+
+query I writer
+SELECT count(*) FROM shared_metadata.open_changes_client.t
+----
+0
+
+statement error
+FROM ducklake_snapshots('lake')
+----
+schema "open_changes_new" does not exist
+
+statement ok writer
+INSERT INTO shared_metadata.open_changes_client.t VALUES (10, 11)
+
+statement ok writer
+INSERT INTO shared_metadata.open_changes_client.other VALUES (12, 13)
+
+statement ok writer
+COMMIT
+
+query IIII
+SELECT c.i, c.j, o.i, o.j FROM shared_metadata.open_changes_client.t c, shared_metadata.open_changes_client.other o
+WHERE o.i > 6
+----
+11	10	12	13
+
+query I
+SELECT count(*) FROM ducklake_snapshots('lake')
+----
+1
+
+statement ok
+CALL postgres_execute('shared_metadata', 'DROP SCHEMA open_changes, open_changes_old, open_changes_new,
+    open_changes_client, open_changes_writer CASCADE')
