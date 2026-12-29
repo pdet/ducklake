@@ -1,0 +1,41 @@
+# name: test/sql/rest/rest_branch_name_read_over_attach.test
+# description: a REST client refuses a drop by a name whose branch was replaced since it read the branch over an attach
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t(i INTEGER)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS at_dev (BRANCH 'dev')
+
+statement ok
+BEGIN
+
+statement ok
+FROM at_dev.t
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'dev')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+statement error
+CALL ducklake_drop_branch('dl', 'dev')
+----
+Transaction conflict - attempting to use branch with name dev - but another transaction has dropped, merged, rebased or reset it already
+
+statement ok
+ROLLBACK
+
+include test/template/rest_teardown.test_template

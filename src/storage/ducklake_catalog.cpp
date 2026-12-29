@@ -381,6 +381,8 @@ void DuckLakeCatalog::ConnectREST() {
 	}
 	// the branch that the client names to the server, none for main
 	auto branch_name = StringUtil::CIEquals(options.branch_name, "main") ? string() : options.branch_name;
+	// the server serves each branch of the DuckLake under a path of its own
+	metadata_target = {DuckLakeRESTClient::ServerAddress(url), string(), string(), metadata_type};
 	auto client = make_uniq<DuckLakeRESTClient>(GetDatabase(), std::move(url), std::move(token));
 	// the server tells the client the prefix of the catalog, and which requests it supports
 	client->Discover(catalog_name, branch_name);
