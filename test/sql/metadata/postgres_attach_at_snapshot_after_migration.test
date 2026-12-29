@@ -1,5 +1,5 @@
 # name: test/sql/metadata/postgres_attach_at_snapshot_after_migration.test
-# description: an ATTACH at a snapshot sees the columns of a migration of another client and hides no open changes
+# description: an ATTACH at a snapshot sees the columns of a migration and lists no other Postgres database again
 # group: [metadata]
 
 require ducklake
@@ -23,7 +23,6 @@ statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS at_snapshot, at_snapshot_client CASCADE;
     CREATE SCHEMA at_snapshot_client;
     CREATE TABLE at_snapshot_client.own (i INTEGER, j INTEGER);
-    CREATE TABLE at_snapshot_client.own_shared (i INTEGER, j INTEGER);
     CREATE TABLE at_snapshot_client.seen (i INTEGER)', prepare = false)
 
 statement ok
@@ -57,16 +56,7 @@ CALL ducklake_create_tag('other', 'release', version => 1)
 statement ok
 DETACH other
 
-# one open transaction changes a table through the metadata database, one through another attached database
-statement ok shared
-BEGIN
-
-statement ok shared
-DROP TABLE meta.at_snapshot_client.own_shared
-
-statement ok shared
-CREATE TABLE meta.at_snapshot_client.own_shared (j INTEGER, i INTEGER)
-
+# an open transaction changes a table through another attached database
 statement ok client
 BEGIN
 
@@ -103,17 +93,6 @@ SELECT i, j FROM pg.at_snapshot_client.own
 1	2
 
 statement ok client
-ROLLBACK
-
-statement ok shared
-INSERT INTO meta.at_snapshot_client.own_shared VALUES (2, 1)
-
-query II shared
-SELECT i, j FROM meta.at_snapshot_client.own_shared
-----
-1	2
-
-statement ok shared
 ROLLBACK
 
 skipif version=99

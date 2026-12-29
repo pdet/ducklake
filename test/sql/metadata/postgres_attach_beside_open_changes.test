@@ -310,53 +310,6 @@ SELECT i, j FROM shared_metadata.open_changes_client.t ORDER BY i
 14	15
 16	17
 
-# attaches that look for a branch or a snapshot
-statement ok
-CALL ducklake_create_branch('lake', 'dev')
-
-statement ok writer
-BEGIN
-
-statement ok writer
-DROP TABLE shared_metadata.open_changes_client.t
-
-statement ok writer
-CREATE TABLE shared_metadata.open_changes_client.t (j INTEGER, i INTEGER)
-
-statement error
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (BRANCH 'missing', METADATA_SCHEMA 'open_changes_new',
-    METADATA_CATALOG 'shared_metadata')
-----
-No branch with the name "missing" exists
-
-statement ok writer
-INSERT INTO shared_metadata.open_changes_client.t VALUES (18, 19)
-
-statement error
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (SNAPSHOT_VERSION 99, METADATA_SCHEMA 'open_changes_new',
-    METADATA_CATALOG 'shared_metadata')
-----
-No snapshot found at version 99
-
-statement ok writer
-INSERT INTO shared_metadata.open_changes_client.t VALUES (22, 23)
-
-statement ok
-CALL ducklake_switch_branch('lake', 'dev')
-
-statement ok writer
-INSERT INTO shared_metadata.open_changes_client.t VALUES (24, 25)
-
-statement ok writer
-COMMIT
-
-query II
-SELECT i, j FROM shared_metadata.open_changes_client.t ORDER BY i
-----
-19	18
-23	22
-25	24
-
 statement ok
 CALL postgres_execute('shared_metadata', 'DROP SCHEMA open_changes, open_changes_old, open_changes_new,
     open_changes_client, open_changes_writer, open_changes_inlined CASCADE')

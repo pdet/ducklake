@@ -1,0 +1,121 @@
+# name: test/sql/metadata/postgres_attach_beside_older_transaction.test
+# description: an older transaction that reads on behind an ATTACH does not hide a table that was created again since
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+SET ducklake_max_retry_count = 0
+
+foreach attach branch snapshot switch refused
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS older_transaction CASCADE')
+
+skipif attach=refused
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{attach}',
+    METADATA_SCHEMA 'older_transaction')
+
+onlyif attach=refused
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{attach}',
+    METADATA_SCHEMA 'older_transaction', DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+skipif attach=refused
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+DETACH lake
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TABLE older_transaction.own (i INTEGER, j INTEGER);
+    CREATE TABLE older_transaction.read_before (i INTEGER);
+    CREATE TABLE older_transaction.read_behind (i INTEGER)', prepare = false)
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+onlyif attach=switch
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', METADATA_SCHEMA 'older_transaction')
+
+statement ok older
+BEGIN
+
+query I older
+SELECT count(*) FROM meta.older_transaction.read_before
+----
+0
+
+statement ok
+DROP TABLE meta.older_transaction.own
+
+statement ok
+CREATE TABLE meta.older_transaction.own (j INTEGER, i INTEGER)
+
+onlyif attach=branch
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', METADATA_SCHEMA 'older_transaction',
+    BRANCH 'dev')
+
+onlyif attach=snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', METADATA_SCHEMA 'older_transaction',
+    SNAPSHOT_VERSION 1)
+
+onlyif attach=switch
+statement ok
+CALL ducklake_switch_branch('lake', 'dev')
+
+onlyif attach=refused
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', METADATA_SCHEMA 'older_transaction',
+    AUTOMATIC_MIGRATION TRUE)
+----
+holds rows and the migration to 2.0 converts no inlined rows
+
+query I older
+SELECT count(*) FROM meta.older_transaction.read_behind
+----
+0
+
+statement ok
+INSERT INTO meta.older_transaction.own VALUES (4, 5)
+
+query II
+SELECT j, i FROM postgres_query('pg', 'SELECT j, i FROM older_transaction.own')
+----
+4	5
+
+statement ok older
+COMMIT
+
+skipif attach=refused
+statement ok
+DETACH lake
+
+statement ok
+DETACH DATABASE IF EXISTS meta
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA older_transaction CASCADE')

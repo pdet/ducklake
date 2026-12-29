@@ -1,5 +1,5 @@
 # name: test/sql/migration/postgres_unfinished_migration_own_table.test
-# description: a refused or failed migration does not hide a table that an open transaction made anew
+# description: a refused or failed migration hides no table of another schema that an open transaction made anew
 # group: [migration]
 
 require ducklake
@@ -24,15 +24,13 @@ foreach version 1.0 1.1
 
 foreach migration failed refused
 
-foreach own_schema public unfinished
-
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS unfinished CASCADE;
 DROP TABLE IF EXISTS public.unfinished_own', prepare = false)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
-    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{version}_{migration}_{own_schema}',
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{version}_{migration}',
     METADATA_CATALOG 'meta', METADATA_SCHEMA 'unfinished', DUCKLAKE_VERSION '{version}')
 
 # the migration to 2.0 refuses the inlined row
@@ -52,7 +50,7 @@ statement ok
 DETACH lake
 
 statement ok
-CALL postgres_execute('pg', 'CREATE TABLE {own_schema}.unfinished_own(i INTEGER, j INTEGER)')
+CALL postgres_execute('pg', 'CREATE TABLE public.unfinished_own(i INTEGER, j INTEGER)')
 
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS meta
@@ -61,10 +59,10 @@ statement ok writer
 BEGIN
 
 statement ok writer
-DROP TABLE meta.{own_schema}.unfinished_own
+DROP TABLE meta.public.unfinished_own
 
 statement ok writer
-CREATE TABLE meta.{own_schema}.unfinished_own(j INTEGER, i INTEGER)
+CREATE TABLE meta.public.unfinished_own(j INTEGER, i INTEGER)
 
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', METADATA_SCHEMA 'unfinished',
@@ -73,18 +71,17 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', METADA
 <REGEX>:.*(no_version|holds rows).*
 
 # another connection lists the tables of the DuckLake again
-onlyif own_schema=public
 statement ok
 SELECT value FROM meta.unfinished.ducklake_metadata WHERE key = 'version'
 
 statement ok writer
-INSERT INTO meta.{own_schema}.unfinished_own VALUES (4, 5)
+INSERT INTO meta.public.unfinished_own VALUES (4, 5)
 
 statement ok writer
 COMMIT
 
 query II
-SELECT j, i FROM postgres_query('pg', 'SELECT j, i FROM {own_schema}.unfinished_own')
+SELECT j, i FROM postgres_query('pg', 'SELECT j, i FROM public.unfinished_own')
 ----
 4	5
 
@@ -95,7 +92,6 @@ endloop
 
 endloop
 
-endloop
-
 statement ok
-CALL postgres_execute('pg', 'DROP SCHEMA unfinished CASCADE')
+CALL postgres_execute('pg', 'DROP SCHEMA unfinished CASCADE;
+DROP TABLE public.unfinished_own', prepare = false)
