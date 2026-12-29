@@ -16,6 +16,7 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/function/partition_stats.hpp"
+#include "duckdb/function/scalar/generic_functions.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/query_profiler.hpp"
@@ -293,7 +294,7 @@ static void SplitConstantOrNull(unique_ptr<Expression> &filter) {
 	if (filter->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
 		ExpressionIterator::EnumerateChildren(*filter, SplitConstantOrNull);
 	} else if (filter->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
-	           filter->Cast<BoundFunctionExpression>().Function().GetName() == "constant_or_null") {
+	           filter->Cast<BoundFunctionExpression>().Function().GetName() == ConstantOrNullFun::Name) {
 		auto children = std::move(filter->Cast<BoundFunctionExpression>().GetChildrenMutable());
 		for (idx_t i = 1; i < children.size(); i++) {
 			children[i] = ExpressionFilter::CreateNullCheckExpression(std::move(children[i]),
@@ -309,9 +310,10 @@ static void PruneFiles(Optimizer &optimizer, unique_ptr<LogicalOperator> &op) {
 	while (source.get()->type == LogicalOperatorType::LOGICAL_FILTER) {
 		source = source.get()->children[0];
 	}
-	// joins that share an aggregate or a list of values have equal filters below it
+	// joins that share an aggregate, a window or a filter above a list of values have equal filters below it
 	if (CTEInlining::IsAggregateOrWindow(*source.get()) ||
-	    (source.get()->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+	    (op->type == LogicalOperatorType::LOGICAL_FILTER &&
+	     source.get()->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 	     source.get()->Cast<LogicalComparisonJoin>().join_type == JoinType::MARK)) {
 		return;
 	}

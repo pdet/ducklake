@@ -199,6 +199,12 @@ EXPLAIN ANALYZE SELECT (SELECT sum(b) FROM (SELECT * FROM s WHERE b = 0 OR c = 1
 ----
 analyzed_plan	<REGEX>:.*__common_subplan.*Total Files Skipped: 1\D.*
 
+# a list of values that both sides share lies below their filters
+query II
+SELECT (SELECT count(*) FROM s WHERE b IN (4, 5, 6, 7, 8) OR c = 11), (SELECT count(*) FROM s WHERE b IN (4, 5, 6, 7, 8) OR c = 12)
+----
+1	1
+
 # a filter that both joins have keeps its files, also beside a list of values and where statistics rewrite it
 foreach filter (b)IN(0,4,5,6,7)OR(c=11) (b<2)AND(c<12)OR(c=99) ((n>9)OR(n)ISNULL)AND((n<3)OR(n)ISNULL) (0<n)OR(c=12)
 
