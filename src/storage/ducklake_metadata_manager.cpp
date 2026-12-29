@@ -9870,8 +9870,12 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::TryGetSnapshot(optional_id
 	}
 	head.snapshot_id = snapshot->snapshot_id;
 	head_generation = catalog.SetLastReadHead(std::move(head));
-	// a restore over the catalog can leave inlined rows of commits that this attach did not read
-	schema_version_floor = row_version == last_floor.row_version ? last_floor : DuckLakeSchemaVersionFloor();
+	if (row_version == last_floor.row_version) {
+		schema_version_floor = last_floor;
+	} else if (!transaction.ExpiredSnapshotsInMetadataTransaction()) {
+		// a restore over the catalog can leave inlined rows of commits that this attach did not read
+		schema_version_floor = DuckLakeSchemaVersionFloor();
+	}
 	auto attached_version = DuckLakeVersionToString(transaction.GetCatalog().GetDuckLakeVersion());
 	if (!catalog_version.empty() && catalog_version != attached_version) {
 		throw InvalidInputException("The catalog was migrated by another connection from version %s to %s, reattach "
