@@ -1,0 +1,27 @@
+# name: test/sql/branches/branch_cherry_pick_both_other_columns_inlined.test
+# description: inlined rows of a commit join the changes of an attached branch with other columns
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+set variable limit 10
+
+include test/template/branch_cherry_pick_both_other_columns.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

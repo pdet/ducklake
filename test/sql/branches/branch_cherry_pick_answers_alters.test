@@ -138,7 +138,7 @@ DELETE FROM lake.t WHERE id = 2
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_commit'})
 ----
-it updates row 2 of table "t", which the attached branch does not hold and prefer_commit does not bring back
+it updates row 2 of table "t", which the attached branch does not hold and 'prefer_commit' does not bring back
 
 statement ok
 ROLLBACK

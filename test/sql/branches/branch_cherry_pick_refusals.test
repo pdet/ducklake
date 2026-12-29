@@ -1315,7 +1315,7 @@ ALTER TABLE lake.{name} DROP COLUMN {column}
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 11)
 ----
-<REGEX>:.*11 of branch "dev": it writes column "[sc]" of table "[tn]", which the attached branch does not have, an answer.*
+<REGEX>:.*11 of branch "dev": it writes column "[sc]" of table "[tn]", which the attached branch does not have, 'prefer_commit'.*
 
 statement ok
 ROLLBACK
@@ -1386,7 +1386,7 @@ ALTER TABLE lake.t ADD COLUMN s VARCHAR
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 6)
 ----
-of branch "dev": it writes column "s" of table "t", which is not the column of that name on the attached branch, an answer for the table in resolve_tables leaves it out
+of branch "dev": it writes column "s" of table "t", which is not the column of that name on the attached branch, 'prefer_commit' or 'prefer_attached' for the table in resolve_tables leaves it out
 
 statement ok
 ROLLBACK

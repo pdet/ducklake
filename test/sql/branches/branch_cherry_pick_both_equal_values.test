@@ -1,0 +1,160 @@
+# name: test/sql/branches/branch_cherry_pick_both_equal_values.test
+# description: a cherry pick that joins the changes of both sides keeps a change that the session takes for none
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the row ids are the values of id
+statement ok
+CREATE TABLE lake.t (id INTEGER, a VARCHAR, b VARCHAR, d DOUBLE, i INTERVAL)
+
+statement ok
+INSERT INTO lake.t SELECT i, 'a', 'b', 0.0, INTERVAL '30 days' FROM range(12) r(i)
+
+# dev continues from snapshot 2 of main, its first commit is snapshot 3
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# 3 changes values to equal ones, 4 updates a row in which main does so
+statement ok
+UPDATE dev.t SET a = 'A', d = '-0.0'::DOUBLE, i = INTERVAL '1 month' WHERE id = 0
+
+statement ok
+UPDATE dev.t SET b = 'dev' WHERE id = 1
+
+# 5 to 8 change such a value of main, 9 deletes its row
+statement ok
+UPDATE dev.t SET a = 'c' WHERE id = 2
+
+statement ok
+UPDATE dev.t SET a = 'c' WHERE id = 3
+
+statement ok
+UPDATE dev.t SET d = 1.0 WHERE id = 4
+
+statement ok
+UPDATE dev.t SET i = INTERVAL '14 days' WHERE id = 5
+
+statement ok
+DELETE FROM dev.t WHERE id = 6
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET b = 'main' WHERE id = 0
+
+statement ok
+UPDATE lake.t SET a = 'A', d = '-0.0'::DOUBLE, i = INTERVAL '1 month' WHERE id IN (1, 3, 4, 5, 6)
+
+statement ok
+UPDATE lake.t SET a = 'C' WHERE id = 2
+
+statement ok
+COMMIT
+
+# the values are compared as they are stored, the collation of the session has no say
+foreach collation NOCASE BINARY
+
+statement ok
+SET default_collation = '{collation}'
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, resolve_tables => MAP {1: 'both'})
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'both'})
+----
+main	t	0	1	0
+
+query ITTTT
+SELECT id, a, b, d::VARCHAR, i FROM lake.t WHERE id IN (0, 1) ORDER BY id
+----
+0	A	main	-0.0	1 month
+1	A	dev	-0.0	1 month
+
+statement ok
+ROLLBACK
+
+# both sides wrote the letter c, each in a case of its own
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: 'both'})
+----
+it changes row 2 of table "t" in column "a", where the attached branch holds another value
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6, resolve_tables => MAP {1: 'both'})
+----
+it changes row 3 of table "t" in column "a", where the attached branch holds another value
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7, resolve_tables => MAP {1: 'both'})
+----
+it changes row 4 of table "t" in column "d", where the attached branch holds another value
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8, resolve_tables => MAP {1: 'both'})
+----
+it changes row 5 of table "t" in column "i", where the attached branch holds another value
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9, resolve_tables => MAP {1: 'both'})
+----
+it deletes row 6 of table "t", which the attached branch holds with other values and 'both' does not delete
+
+endloop
+
+# without an answer the comparison of the session decides, the rows of the commit take the place of those of main
+statement ok
+SET default_collation = 'NOCASE'
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+main	t	0	0	1
+
+query ITTTT
+SELECT id, a, b, d::VARCHAR, i FROM lake.t WHERE id IN (1, 6) ORDER BY id
+----
+1	a	dev	0.0	30 days
+
+statement ok
+ROLLBACK
+
+statement ok
+RESET default_collation
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

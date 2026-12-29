@@ -442,7 +442,7 @@ Cannot cherry pick snapshot 16 of branch "main": table 3 does not exist on the a
 statement error
 CALL ducklake_cherry_pick('dev', 'main', 18)
 ----
-of branch "main": it writes column "c" of table "u", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+of branch "main": it writes column "c" of table "u", which the attached branch does not have, 'prefer_commit' or 'prefer_attached' for the table in resolve_tables leaves it out
 
 statement error
 CALL ducklake_cherry_pick('dev', 'main', 99)

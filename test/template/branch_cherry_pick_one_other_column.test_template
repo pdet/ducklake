@@ -342,7 +342,7 @@ it updates row 1 of table "equal_values", which the attached branch holds with o
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 15)
 ----
-it writes column "b" of table "equal_values", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+it writes column "b" of table "equal_values", which the attached branch does not have, 'prefer_commit' or 'prefer_attached' for the table in resolve_tables leaves it out
 
 # while main holds a row as the commit found it where the session says so
 query TTIII
@@ -370,7 +370,7 @@ SELECT * FROM lake.equal_values ORDER BY id
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 16)
 ----
-it writes column "d" of table "equal_values", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+it writes column "d" of table "equal_values", which the attached branch does not have, 'prefer_commit' or 'prefer_attached' for the table in resolve_tables leaves it out
 
 # snapshot 44 of rel deletes the row that a pick wrote and picks its commit again, the pick of both lands
 statement ok

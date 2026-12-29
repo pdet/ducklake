@@ -108,6 +108,26 @@ SELECT (SELECT count(*) FROM (SELECT rowid, id, a FROM lake.t WHERE id < 20000 E
 ----
 0	0	3000
 
+# snapshot 5 of dev changes the other column of every fifth row, main holds other values of a in some of these rows
+statement ok
+UPDATE dev.t SET id = id + 100000 WHERE id % 5 = 1 AND id < 20000
+
+statement ok
+CREATE TABLE both_changes AS
+    SELECT rowid AS row_id, id + CASE WHEN id % 5 = 1 AND id % 7 <> 3 AND id < 20000 THEN 100000 ELSE 0 END AS id, a
+    FROM lake.t
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: 'both'})
+----
+main	t	0	2058	0
+
+query II
+SELECT (SELECT count(*) FROM (SELECT rowid, id, a FROM lake.t EXCEPT ALL FROM both_changes)),
+    (SELECT count(*) FROM (FROM both_changes EXCEPT ALL SELECT rowid, id, a FROM lake.t))
+----
+0	0
+
 statement ok
 DETACH dev
 

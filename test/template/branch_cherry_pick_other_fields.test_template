@@ -199,7 +199,7 @@ ROLLBACK
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 9)
 ----
-it writes field "z" of column "s" of table "t", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+it writes field "z" of column "s" of table "t", which the attached branch does not have, 'prefer_commit' or 'prefer_attached' for the table in resolve_tables leaves it out
 
 statement ok
 BEGIN
@@ -328,7 +328,7 @@ ROLLBACK
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 19)
 ----
-it writes field "k"."element"."z" of column "m" of table "t", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+it writes field "k"."element"."z" of column "m" of table "t", which the attached branch does not have, 'prefer_commit' or 'prefer_attached' for the table in resolve_tables leaves it out
 
 statement ok
 BEGIN
@@ -353,7 +353,7 @@ ALTER TABLE lake.t ADD COLUMN s.z VARCHAR
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 9)
 ----
-it writes field "z" of column "s" of table "t", which is not the field of that name on the attached branch, an answer for the table in resolve_tables leaves it out
+it writes field "z" of column "s" of table "t", which is not the field of that name on the attached branch, 'prefer_commit' or 'prefer_attached' for the table in resolve_tables leaves it out
 
 # the picks land
 query TTIII

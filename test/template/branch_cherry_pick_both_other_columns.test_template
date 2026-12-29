@@ -1,0 +1,189 @@
+# Needs lake without inlining, {DUCKLAKE_CONNECTION}, {DATA_PATH}, {limit}
+
+# the row ids are the values of id
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER, b VARCHAR, s STRUCT(p INTEGER, q INTEGER))
+
+statement ok
+INSERT INTO lake.t SELECT i, 1, 'found', {'p': 1, 'q': 1} FROM range(12) r(i)
+
+# dev continues from snapshot 2 of main, its first commit is snapshot 3
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT {limit})
+
+statement ok
+UPDATE dev.t SET a = 10 WHERE id IN (0, 1)
+
+# 4 changes one field of a struct
+statement ok
+UPDATE dev.t SET s = {'p': 10, 'q': 1} WHERE id = 2
+
+# behind a column of its own, 6 writes its default and 7 another value
+statement ok
+ALTER TABLE dev.t ADD COLUMN c INTEGER DEFAULT 1
+
+statement ok
+UPDATE dev.t SET a = 10 WHERE id = 3
+
+statement ok
+UPDATE dev.t SET a = 10, c = 2 WHERE id = 4
+
+# 8 and 9 change a struct and a column beside it, 10 a struct again, main fills a field of its own in each row
+statement ok
+UPDATE dev.t SET s = {'p': 10, 'q': 10} WHERE id = 5
+
+statement ok
+UPDATE dev.t SET a = 10 WHERE id = 6
+
+statement ok
+UPDATE dev.t SET s = {'p': 10, 'q': 1} WHERE id = 7
+
+# 12 stands behind the drop of a field that the file of the row still holds
+statement ok
+ALTER TABLE dev.t DROP COLUMN s.q
+
+statement ok
+UPDATE dev.t SET a = 10 WHERE id = 8
+
+# 13 updates a row that main leaves alone, 14 inserts one
+statement ok
+UPDATE dev.t SET a = 10, c = 2 WHERE id = 9
+
+statement ok
+INSERT INTO dev.t (id, c) VALUES (12, 2)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN x INTEGER DEFAULT 7
+
+statement ok
+UPDATE lake.t SET b = 'main', x = 70 WHERE id IN (0, 3, 4, 8)
+
+statement ok
+UPDATE lake.t SET b = 'main', s = {'p': 1, 'q': 20} WHERE id IN (1, 2)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN a TYPE BIGINT
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN s.r VARCHAR DEFAULT 'r'
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE lake.t SET b = 'main', s = {'p': 1, 'q': 1, 'r': 'R'} WHERE id IN (5, 6, 7)
+
+# a column that the commit did not know keeps its value, as does one that the commit left alone
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, resolve_tables => MAP {1: 'both'})
+----
+main	t	0	2	0
+
+query IITTI
+SELECT * FROM lake.t WHERE id IN (0, 1) ORDER BY id
+----
+0	10	main	{'p': 1, 'q': 1, 'r': r}	70
+1	10	main	{'p': 1, 'q': 20, 'r': r}	7
+
+statement ok
+ROLLBACK
+
+# a struct is one value, each side changed another field of it
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'both'})
+----
+it changes row 2 of table "t" in column "s", where the attached branch holds another value
+
+# so is one with a field that the commit did not know
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8, resolve_tables => MAP {1: 'both'})
+----
+it changes row 5 of table "t" in column "s", where the attached branch holds another value
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9, resolve_tables => MAP {1: 'both'})
+----
+main	t	0	1	0
+
+query IITTI
+SELECT * FROM lake.t WHERE id IN (6) ORDER BY id
+----
+6	10	main	{'p': 1, 'q': 1, 'r': R}	7
+
+statement ok
+ROLLBACK
+
+# a field that only equals the default it was added with is a value of main
+statement ok
+SET default_collation = 'NOCASE'
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 10, resolve_tables => MAP {1: 'both'})
+----
+it changes row 7 of table "t" in column "s", where the attached branch holds another value
+
+statement ok
+RESET default_collation
+
+# a field that dev dropped ahead of the commit keeps its value
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 12, resolve_tables => MAP {1: 'both'})
+----
+main	t	0	1	0
+
+query IITTI
+SELECT * FROM lake.t WHERE id IN (8) ORDER BY id
+----
+8	10	main	{'p': 1, 'q': 1, 'r': r}	70
+
+statement ok
+ROLLBACK
+
+# the default of a column that main lacks is no value of the commit
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6, resolve_tables => MAP {1: 'both'})
+----
+main	t	0	1	0
+
+query IITTI
+SELECT * FROM lake.t WHERE id IN (3) ORDER BY id
+----
+3	10	main	{'p': 1, 'q': 1, 'r': r}	70
+
+statement ok
+ROLLBACK
+
+# a value of the commit there has no place, whether main changed the row or not
+foreach snapshot 7 13 14
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', {snapshot}, resolve_tables => MAP {1: 'both'})
+----
+it writes column "c" of table "t", which the attached branch does not have, so the answer 'both' cannot keep it
+
+endloop

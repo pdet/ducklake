@@ -884,7 +884,7 @@ CALL quack_query('{DUCKLAKE_CONNECTION}', put_back(23))
 statement error
 CALL ducklake_cherry_pick('lake', 'dev7', 24)
 ----
-<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 24 of branch "dev7": it writes column "a" of table "t7", which the attached branch does not have, an answer for the table in resolve_tables leaves it out\n
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 24 of branch "dev7": it writes column "a" of table "t7", which the attached branch does not have, 'prefer_commit' or 'prefer_attached' for the table in resolve_tables leaves it out\n
 
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', expire_row(23))

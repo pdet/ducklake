@@ -196,7 +196,7 @@ ROLLBACK
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 9)
 ----
-it writes column "c" of table "t", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+it writes column "c" of table "t", which the attached branch does not have, 'prefer_commit' or 'prefer_attached' for the table in resolve_tables leaves it out
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 9)
@@ -239,7 +239,7 @@ ROLLBACK
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 13)
 ----
-it writes column "c" of table "t", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+it writes column "c" of table "t", which the attached branch does not have, 'prefer_commit' or 'prefer_attached' for the table in resolve_tables leaves it out
 
 # a range that leaves the column as it found it needs no answer
 statement ok
@@ -304,7 +304,7 @@ ALTER TABLE lake.t ADD COLUMN c VARCHAR
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 9)
 ----
-it writes column "c" of table "t", which is not the column of that name on the attached branch, an answer for the table in resolve_tables leaves it out
+it writes column "c" of table "t", which is not the column of that name on the attached branch, 'prefer_commit' or 'prefer_attached' for the table in resolve_tables leaves it out
 
 # main drops b, a refusal names the first of two columns whatever the row
 statement ok
@@ -318,13 +318,13 @@ its range to snapshot 9 writes column "b" of table "t", which the attached branc
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 3)
 ----
-it writes column "b" of table "t", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+it writes column "b" of table "t", which the attached branch does not have, 'prefer_commit' or 'prefer_attached' for the table in resolve_tables leaves it out
 
 # 9 leaves b as it found it and writes c
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 9)
 ----
-it writes column "c" of table "t", which is not the column of that name on the attached branch, an answer for the table in resolve_tables leaves it out
+it writes column "c" of table "t", which is not the column of that name on the attached branch, 'prefer_commit' or 'prefer_attached' for the table in resolve_tables leaves it out
 
 statement ok
 BEGIN

@@ -867,11 +867,18 @@ struct DuckLakeSnapshotCommit {
 	bool is_commit_info_set = false;
 };
 
-//! Whose version of a row a cherry pick leaves where the attached branch does not hold it as the commit found it
-enum class DuckLakePickAnswer : uint8_t { PREFER_COMMIT, PREFER_ATTACHED };
+//! What a cherry pick leaves of a row that the attached branch does not hold as the commit found it
+enum class DuckLakePickAnswer : uint8_t { PREFER_COMMIT, PREFER_ATTACHED, BOTH };
 
 inline const char *PickAnswerName(DuckLakePickAnswer answer) {
-	return answer == DuckLakePickAnswer::PREFER_COMMIT ? "prefer_commit" : "prefer_attached";
+	switch (answer) {
+	case DuckLakePickAnswer::PREFER_COMMIT:
+		return "prefer_commit";
+	case DuckLakePickAnswer::PREFER_ATTACHED:
+		return "prefer_attached";
+	default:
+		return "both";
+	}
 }
 
 //! A commit as a cherry pick reads it in the lineage of a named branch or a revert in the lineage of its attach

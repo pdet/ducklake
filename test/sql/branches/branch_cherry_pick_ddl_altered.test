@@ -169,7 +169,7 @@ Cannot cherry pick snapshot 23 of branch "dev": it holds the change created_tabl
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 7)
 ----
-of branch "dev": it writes column "k" of table "t", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+of branch "dev": it writes column "k" of table "t", which the attached branch does not have, 'prefer_commit' or 'prefer_attached' for the table in resolve_tables leaves it out
 
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 13)

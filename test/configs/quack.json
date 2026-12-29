@@ -772,6 +772,8 @@
         "test/sql/branches/branch_cherry_pick_answers_inlined_commits.test",
         "test/sql/branches/branch_cherry_pick_one_other_column_inlined.test",
         "test/sql/branches/branch_cherry_pick_other_columns_inlined.test",
+        "test/sql/branches/branch_cherry_pick_both_changes_inlined.test",
+        "test/sql/branches/branch_cherry_pick_both_other_columns_inlined.test",
         "test/sql/branches/branch_cherry_pick_other_fields_inlined.test",
         "test/sql/branches/branch_revert_other_columns_inlined.test",
         "test/sql/branches/branch_cherry_pick_alter_inlined.test",

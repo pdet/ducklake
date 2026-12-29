@@ -228,12 +228,12 @@ main	v	0	1	0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 14)
 ----
-it writes column "var" of table "v", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+it writes column "var" of table "v", which the attached branch does not have, 'prefer_commit' or 'prefer_attached' for the table in resolve_tables leaves it out
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 15)
 ----
-it writes column "flt" of table "v", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+it writes column "flt" of table "v", which the attached branch does not have, 'prefer_commit' or 'prefer_attached' for the table in resolve_tables leaves it out
 
 # a map has to have the same fields and types on both sides
 statement error

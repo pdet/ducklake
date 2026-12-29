@@ -145,6 +145,7 @@ Value DuckLakeSnapshotsFunction::ChangesMadeToValue(const string &changes_made) 
 	                 "tables_resolved_prefer_commit");
 	PushIDChangeList(change_keys, change_values, other_changes.tables_resolved_prefer_attached,
 	                 "tables_resolved_prefer_attached");
+	PushIDChangeList(change_keys, change_values, other_changes.tables_resolved_both, "tables_resolved_both");
 	PushIDChangeList(change_keys, change_values, other_changes.dropped_views, "views_dropped");
 	PushIDChangeList(change_keys, change_values, other_changes.dropped_scalar_macros, "scalar_macros_dropped");
 	PushIDChangeList(change_keys, change_values, other_changes.dropped_table_macros, "table_macros_dropped");
