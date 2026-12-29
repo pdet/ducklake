@@ -198,6 +198,9 @@ UPDATE meta.ducklake_column_visibility SET end_snapshot = 21 WHERE branch_id = 0
 statement ok
 UPDATE meta.ducklake_column SET column_order = begin_snapshot WHERE begin_snapshot > 13
 
+statement ok
+CALL ducklake_create_branch('lake', 'own', from_branch => 'old')
+
 foreach name rel dev lake
 
 statement ok
@@ -207,6 +210,21 @@ endloop
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (METADATA_CATALOG 'meta', BRANCH 'old', DATA_INLINING_ROW_LIMIT 0)
+
+# a branch that renamed the column by itself does not take the name
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (METADATA_CATALOG 'meta', BRANCH 'own', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE own.o RENAME COLUMN a TO own_a
+
+statement error
+CALL ducklake_cherry_pick('own', 'main', 16)
+----
+the attached branch does not hold table "o" as it was before that snapshot
+
+statement ok
+DETACH own
 
 query TTIII
 CALL ducklake_cherry_pick('old', 'main', 16)

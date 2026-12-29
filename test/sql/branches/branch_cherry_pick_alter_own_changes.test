@@ -1,0 +1,491 @@
+# name: test/sql/branches/branch_cherry_pick_alter_own_changes.test
+# description: a cherry pick lands an ALTER on a table that the attached branch altered in other things, under its names
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (k INTEGER, b INTEGER, c INTEGER, e VARCHAR, s STRUCT(a INTEGER, b INTEGER, d INTEGER,
+    n STRUCT(x INTEGER)), l STRUCT(a INTEGER, b INTEGER)[], m MAP(STRUCT(x INTEGER), STRUCT(a INTEGER, b INTEGER)))
+
+statement ok
+CREATE TABLE lake.u (b INTEGER, c INTEGER DEFAULT 1, d INTEGER, e INTEGER, f INTEGER, s STRUCT(a INTEGER),
+    r STRUCT(a INTEGER, b INTEGER))
+
+statement ok
+CREATE TABLE lake.o (b INTEGER, c INTEGER) PARTITIONED BY (bucket(4, b)) SORTED BY (b + c)
+
+statement ok
+CREATE TABLE lake.p (b INTEGER, c INTEGER)
+
+statement ok
+CREATE TABLE lake.f (k INTEGER, "S""1" STRUCT(a INTEGER, b INTEGER), r STRUCT(a INTEGER, b INTEGER))
+
+statement ok
+INSERT INTO lake.t VALUES (1, 10, 100, 'x', {'a': 1, 'b': 2, 'd': 3, 'n': {'x': 4}}, [{'a': 4, 'b': 5}],
+    MAP {{'x': 8}: {'a': 6, 'b': 7}})
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 7 of dev inserts a row that main takes ahead of its own changes
+statement ok
+INSERT INTO dev.t VALUES (2, 20, 200, 'y', {'a': 1, 'b': 2, 'd': 3, 'n': {'x': 4}}, [], NULL)
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+main	t	1	0	0
+
+# snapshot 8 changes all that a column has but its name and sets both keys
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t ALTER b TYPE BIGINT
+
+statement ok
+ALTER TABLE dev.t ALTER b SET NOT NULL
+
+statement ok
+ALTER TABLE dev.t ALTER b SET DEFAULT 5
+
+statement ok
+COMMENT ON COLUMN dev.t.b IS 'by dev'
+
+statement ok
+ALTER TABLE dev.t SET PARTITIONED BY (bucket(4, b))
+
+statement ok
+ALTER TABLE dev.t SET SORTED BY (b DESC)
+
+statement ok
+COMMIT
+
+# snapshot 9 widens fields in a struct, a list and a map, two of them in one column
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t ALTER s TYPE STRUCT(a BIGINT, b INTEGER, d INTEGER, n STRUCT(x BIGINT))
+
+statement ok
+ALTER TABLE dev.t ALTER l TYPE STRUCT(a BIGINT, b INTEGER)[]
+
+statement ok
+ALTER TABLE dev.t ALTER m TYPE MAP(STRUCT(x BIGINT), STRUCT(a BIGINT, b INTEGER))
+
+statement ok
+COMMIT
+
+# snapshot 10 gives new names, 11 drops a column and a field
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN s.n.x TO y
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN l.element.a TO a2
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN s TO s2
+
+statement ok
+ALTER TABLE dev.t RENAME COLUMN c TO c2
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t DROP COLUMN c2
+
+statement ok
+ALTER TABLE dev.t DROP COLUMN s2.d
+
+statement ok
+COMMIT
+
+# snapshots 12 and 13 set a comment and take it back beside the name of the table
+statement ok
+COMMENT ON TABLE dev.t IS 'by dev'
+
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON TABLE dev.t IS NULL
+
+statement ok
+ALTER TABLE dev.t RENAME TO t2
+
+statement ok
+COMMIT
+
+# main alters all else, what the commits name has another name on main or stands beside other fields
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN b TO own_b
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN s.a TO own_a
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN s.n TO own_n
+
+statement ok
+ALTER TABLE lake.t DROP COLUMN s.b
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN s.own_n.z INTEGER
+
+statement ok
+ALTER TABLE lake.t DROP COLUMN l.element.b
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN l.element.z INTEGER
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN m.key.z INTEGER
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN m.value.b TO own_b
+
+statement ok
+ALTER TABLE lake.t DROP COLUMN e
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN z INTEGER DEFAULT 9
+
+statement ok
+ALTER TABLE lake.t ALTER k TYPE BIGINT
+
+statement ok
+COMMENT ON TABLE lake.t IS 'own'
+
+statement ok
+COMMIT
+
+foreach snapshot 8 9 10
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', {snapshot})
+----
+main	t	0	0	0
+
+endloop
+
+# the row that main took holds back what goes, where main lacks a column of dev no row of dev stands for it
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+it dropped column "c2" of table "t", which holds a value in a row of the attached branch last written by
+
+statement ok
+UPDATE lake.t SET c2 = NULL, s2 = {'own_a': s2.own_a, 'd': NULL, 'own_n': s2.own_n} WHERE k = 2
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+main	t	0	0	0
+
+# the comment of main is what the first of the two commits touches and what the range leaves alone
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+the attached branch does not hold the comment of table "t" as it was before that snapshot
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 12, end_snapshot => 13)
+----
+main	t	0	0	0
+
+query TTTTT
+SELECT column_name, data_type, is_nullable, column_default, comment FROM duckdb_columns()
+WHERE database_name = 'lake' AND table_name = 't2' ORDER BY column_index
+----
+k	BIGINT	true	NULL	NULL
+own_b	BIGINT	false	CAST(5 AS BIGINT)	by dev
+s2	STRUCT(own_a BIGINT, own_n STRUCT(y BIGINT, z INTEGER))	true	NULL	NULL
+l	STRUCT(a2 BIGINT, z INTEGER)[]	true	NULL	NULL
+m	MAP(STRUCT(x BIGINT, z INTEGER), STRUCT(a BIGINT, own_b INTEGER))	true	NULL	NULL
+z	INTEGER	true	9	NULL
+
+query T
+SELECT t2 FROM lake.t2 ORDER BY k
+----
+{'k': 1, 'own_b': 10, 's2': {'own_a': 1, 'own_n': {'y': 4, 'z': NULL}}, 'l': [{'a2': 4, 'z': NULL}], 'm': {{'x': 8, 'z': NULL}={'a': 6, 'own_b': 7}}, 'z': 9}
+{'k': 2, 'own_b': 20, 's2': {'own_a': 1, 'own_n': {'y': 4, 'z': NULL}}, 'l': [], 'm': NULL, 'z': 9}
+
+query TT
+SELECT comment, (SELECT max(expression) FROM meta.ducklake_sort_expression WHERE expression LIKE 'own%')
+FROM duckdb_tables() WHERE database_name = 'lake' AND table_name = 't2'
+----
+own	own_b
+
+# each of the snapshots 14 to 24 touches what main altered by itself, the first makes the same change
+statement ok
+ALTER TABLE dev.u RENAME COLUMN b TO b2
+
+statement ok
+ALTER TABLE dev.u ALTER c SET DEFAULT 5
+
+statement ok
+COMMENT ON COLUMN dev.u.d IS 'by dev'
+
+statement ok
+ALTER TABLE dev.u ALTER e SET NOT NULL
+
+statement ok
+ALTER TABLE dev.u DROP COLUMN f
+
+statement ok
+ALTER TABLE dev.u DROP COLUMN s
+
+statement ok
+ALTER TABLE dev.u ALTER r TYPE STRUCT(a BIGINT, b INTEGER)
+
+statement ok
+ALTER TABLE dev.u SET PARTITIONED BY (c)
+
+statement ok
+ALTER TABLE dev.u SET SORTED BY (c)
+
+statement ok
+COMMENT ON TABLE dev.u IS 'by dev'
+
+statement ok
+ALTER TABLE dev.u RENAME TO u2
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.u RENAME COLUMN b TO b2
+
+statement ok
+ALTER TABLE lake.u ALTER c TYPE BIGINT
+
+statement ok
+COMMENT ON COLUMN lake.u.d IS 'own'
+
+statement ok
+ALTER TABLE lake.u DROP COLUMN e
+
+statement ok
+ALTER TABLE lake.u ALTER f SET NOT NULL
+
+statement ok
+ALTER TABLE lake.u ADD COLUMN s.z INTEGER
+
+statement ok
+ALTER TABLE lake.u DROP COLUMN r.a
+
+statement ok
+ALTER TABLE lake.u SET PARTITIONED BY (d)
+
+statement ok
+ALTER TABLE lake.u SET SORTED BY (d)
+
+statement ok
+COMMENT ON TABLE lake.u IS 'own'
+
+statement ok
+ALTER TABLE lake.u RENAME TO own_u
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+the attached branch does not hold column "b" of table "own_u" as it was before that snapshot
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+the attached branch does not hold column "c" of table "own_u" as it was before that snapshot
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+the attached branch does not hold column "d" of table "own_u" as it was before that snapshot
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 17)
+----
+the attached branch does not hold column "e" of table "own_u" as it was before that snapshot
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 18)
+----
+the attached branch does not hold column "f" of table "own_u" as it was before that snapshot
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 19)
+----
+the attached branch does not hold field "s.z" of table "own_u" as it was before that snapshot
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 20)
+----
+the attached branch does not hold field "a" of table "own_u" as it was before that snapshot
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 21)
+----
+the attached branch does not hold the partition key of table "own_u" as it was before that snapshot
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 22)
+----
+the attached branch does not hold the sort key of table "own_u" as it was before that snapshot
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 23)
+----
+the attached branch does not hold the comment of table "own_u" as it was before that snapshot
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 24)
+----
+of branch "dev": table "u" has the name "own_u" on the attached branch
+
+# main lets the columns go that a key named, the name of one is that of another column then, and renames a field
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.o SET PARTITIONED BY (c)
+
+statement ok
+ALTER TABLE lake.o SET SORTED BY (c)
+
+statement ok
+ALTER TABLE lake.o DROP COLUMN b
+
+statement ok
+ALTER TABLE lake.p DROP COLUMN b
+
+statement ok
+ALTER TABLE lake.p RENAME COLUMN c TO b
+
+statement ok
+ALTER TABLE lake.f DROP COLUMN "S""1".a
+
+statement ok
+ALTER TABLE lake.f RENAME COLUMN r.b TO own_b
+
+statement ok
+COMMIT
+
+# snapshot 25 comments on a column beside keys that main does not have any more, 28 sorts beside fields it has not
+statement ok
+COMMENT ON COLUMN dev.o.c IS 'by dev'
+
+statement ok
+ALTER TABLE dev.p SET SORTED BY (b)
+
+statement ok
+ALTER TABLE dev.p SET PARTITIONED BY (b)
+
+statement ok
+ALTER TABLE dev.f SET SORTED BY (k)
+
+statement ok
+ALTER TABLE dev.f SET SORTED BY (k, ("s""1").a)
+
+statement ok
+ALTER TABLE dev.f SET SORTED BY ((r).a)
+
+statement ok
+ALTER TABLE dev.f SET SORTED BY ((r).b)
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 25)
+----
+main	o	0	0	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 28)
+----
+main	f	0	0	0
+
+# a key that names what main dropped or renamed, in any case, is not set, a column that took the name is not meant
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 26)
+----
+the attached branch does not hold column "b" of table "p" as it was before that snapshot
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 27)
+----
+the attached branch does not hold table "p" as it was before that snapshot
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 29)
+----
+the attached branch does not hold field "a" of table "f" as it was before that snapshot
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 31)
+----
+the attached branch does not hold field "r.own_b" of table "f" as it was before that snapshot
+
+# the rows of a commit still ask for the same columns beside its ALTERs
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.f VALUES (1, NULL, NULL)
+
+statement ok
+COMMENT ON TABLE dev.f IS 'by dev'
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 32)
+----
+the columns of table "f" on the attached branch are not the columns it had
+
+# a column that main dropped is as it was in its comment and its default too
+statement ok
+COMMENT ON COLUMN dev.u2.e IS 'by dev'
+
+statement ok
+ALTER TABLE dev.u2 ALTER e SET DEFAULT 1
+
+foreach snapshot 33 34
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', {snapshot})
+----
+the attached branch does not hold column "e" of table "own_u" as it was before that snapshot
+
+endloop
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

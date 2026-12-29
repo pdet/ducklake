@@ -108,12 +108,12 @@ CALL ducklake_revert('lake', 1)
 statement error
 CALL ducklake_revert('lake', 3)
 ----
-<REGEX>:.*revert snapshot 3 of branch "main": table "u" was altered since, undo that first\n.*
+<REGEX>:.*revert snapshot 3 of branch "main": column "b" of table "u" was altered since, undo that first\n.*
 
 statement error
 CALL ducklake_revert('lake', 4)
 ----
-<REGEX>:.*revert snapshot 4 of branch "main": table "u" was altered since, undo that first\n.*
+<REGEX>:.*revert snapshot 4 of branch "main": column "b" of table "u" was altered since, undo that first\n.*
 
 # a row change beside another kind is refused by the other kind
 statement error

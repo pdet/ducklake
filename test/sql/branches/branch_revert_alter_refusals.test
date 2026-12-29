@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_alter_refusals.test
-# description: a revert refuses an ALTER that no ALTER of its own undoes and a table that a later commit altered
+# description: a revert refuses an ALTER that no ALTER of its own undoes and one of a thing that a later commit altered
 # group: [branches]
 
 require ducklake
@@ -77,15 +77,22 @@ ALTER TABLE lake.c RENAME COLUMN old TO b
 statement ok
 COMMIT
 
-statement error
+# no later commit touches the column of 3, snapshot 5 drops the field of 4
+statement ok
+BEGIN
+
+query TTIII
 CALL ducklake_revert('lake', 3)
 ----
-<REGEX>:.*table "t" was altered since, undo that first\n.*
+main	t	0	0	0
+
+statement ok
+ROLLBACK
 
 statement error
 CALL ducklake_revert('lake', 4)
 ----
-<REGEX>:.*table "t" was altered since, undo that first\n.*
+<REGEX>:.*field "k" of table "t" was altered since, undo that first\n.*
 
 statement error
 CALL ducklake_revert('lake', 5)
@@ -100,9 +107,9 @@ CALL ducklake_revert('lake', 6)
 statement error
 CALL ducklake_revert('lake', 10)
 ----
-<REGEX>:.*table "t" was altered since, undo that first or alter the table by a statement\n.*
+<REGEX>:.*the comment of table "t" was altered since, undo that first or alter the table by a statement\n.*
 
-# snapshot 14 renames a column, a later ALTER of the table holds its revert back until a statement takes it back
+# snapshot 14 renames a column, a later column with its old name holds its revert back, other ALTERs do not
 statement ok
 CREATE TABLE lake.r (i INTEGER, v VARCHAR DEFAULT {'k': now()}::VARCHAR)
 
@@ -130,18 +137,23 @@ onlyif since=name
 statement ok
 ALTER TABLE lake.r RENAME TO R
 
-skipif since=name
+onlyif since=column
 statement error
 CALL ducklake_revert('lake', 14)
 ----
-table "r" was altered since, undo that first or alter the table by a statement
+Catalog Error: Column with name "i" already exists!
 
-# the text names the table as it is called now
-onlyif since=name
-statement error
+skipif since=column
+statement ok
+BEGIN
+
+skipif since=column
+statement ok
 CALL ducklake_revert('lake', 14)
-----
-table "R" was altered since, undo that first or alter the table by a statement
+
+skipif since=column
+statement ok
+ROLLBACK
 
 onlyif since=default
 statement ok

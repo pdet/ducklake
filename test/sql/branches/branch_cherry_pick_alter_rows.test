@@ -128,17 +128,17 @@ ALTER TABLE {name}.t RENAME TO moved
 statement ok
 CREATE TABLE {name}.t (i INTEGER, j INTEGER, k INTEGER NOT NULL)
 
-# each of the two altered tables has to stand as it stood ahead of the commit
+# what the commit altered has to stand in each of the two tables as it stood ahead of it
 statement ok
 BEGIN
 
 statement ok
-ALTER TABLE {name}.moved ALTER i SET NOT NULL
+ALTER TABLE {name}.moved ALTER j SET DEFAULT 9
 
 statement error
 CALL ducklake_cherry_pick('{name}', 'dev', 4)
 ----
-the columns, keys or comments of table "moved" on the attached branch are not those it had before that snapshot
+the attached branch does not hold column "j" of table "moved" as it was before that snapshot
 
 statement ok
 ROLLBACK
@@ -147,12 +147,31 @@ statement ok
 BEGIN
 
 statement ok
-ALTER TABLE {name}.s.u ALTER a SET NOT NULL
+ALTER TABLE {name}.s.u ALTER a SET DEFAULT 9
 
 statement error
 CALL ducklake_cherry_pick('{name}', 'dev', 4)
 ----
-the columns, keys or comments of table "u" on the attached branch are not those it had before that snapshot
+the attached branch does not hold column "a" of table "u" as it was before that snapshot
+
+statement ok
+ROLLBACK
+
+# another NOT NULL or comment does not hold it back, its rows neither
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE {name}.moved ALTER i SET NOT NULL
+
+statement ok
+COMMENT ON TABLE {name}.s.u IS 'own'
+
+query TTIII rowsort
+CALL ducklake_cherry_pick('{name}', 'dev', 4)
+----
+main	moved	1	0	1
+s	u	1	0	0
 
 statement ok
 ROLLBACK

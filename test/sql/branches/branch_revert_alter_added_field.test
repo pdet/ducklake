@@ -137,25 +137,41 @@ CALL ducklake_revert('lake', 13)
 ----
 it added field "m.key.x" of table "k", which holds a value in a row last written by snapshot 14
 
-# a field that a later commit renamed or added is told ahead of the value
+# a later name of the field is told ahead of the value, one of the field beside it and a new one are not
+statement ok
+ALTER TABLE lake.k RENAME COLUMN m.key.x TO y
+
+statement error
+CALL ducklake_revert('lake', 13)
+----
+field "m.key.y" of table "k" was altered since, undo that first
+
+statement ok
+ALTER TABLE lake.k RENAME COLUMN m.key.y TO x
+
 statement ok
 ALTER TABLE lake.k RENAME COLUMN m.key.a TO b
 
-statement error
-CALL ducklake_revert('lake', 13)
-----
-table "k" was altered since, undo that first
-
 statement ok
-ALTER TABLE lake.k RENAME COLUMN m.key.b TO a
-
-statement ok
-ALTER TABLE lake.k ADD COLUMN m.key.b INTEGER
+ALTER TABLE lake.k ADD COLUMN m.key.a INTEGER
 
 statement error
 CALL ducklake_revert('lake', 13)
 ----
-table "k" was altered since, undo that first
+it added field "m.key.x" of table "k", which holds a value in a row last written by snapshot 14
+
+statement ok
+DELETE FROM lake.k
+
+query TTIII
+CALL ducklake_revert('lake', 13)
+----
+main	k	0	0	0
+
+query T
+SELECT data_type FROM duckdb_columns() WHERE database_name = 'lake' AND table_name = 'k'
+----
+MAP(STRUCT(b INTEGER, a INTEGER), INTEGER)
 
 statement ok
 DETACH lake

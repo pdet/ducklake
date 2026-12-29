@@ -74,12 +74,12 @@ statement ok
 BEGIN
 
 statement ok
-COMMENT ON TABLE lake.orders IS 'since'
+ALTER TABLE lake.orders ALTER v SET DEFAULT 'since'
 
 statement error
 CALL ducklake_revert('lake', 6)
 ----
-<REGEX>:.*table "orders" was altered since, undo that first\n.*
+<REGEX>:.*column "v" of table "orders" was altered since, undo that first\n.*
 
 statement ok
 ROLLBACK

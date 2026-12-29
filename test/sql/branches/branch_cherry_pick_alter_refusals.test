@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_alter_refusals.test
-# description: a cherry pick refuses an ALTER it does not take yet and a table that is not the one its ALTERs began with
+# description: a cherry pick refuses an ALTER it does not take yet and one of a thing that main altered by itself
 # group: [branches]
 
 require ducklake
@@ -70,25 +70,19 @@ CALL ducklake_cherry_pick('lake', 'dev', 4)
 ----
 of branch "dev": it exchanged column names of table "t", which a cherry pick does not take yet
 
-# the table of main has to be the one ahead of the commit, a default of its own holds back the comment
+# a default that main set by itself holds back the one of snapshot 6
 statement ok
 ALTER TABLE lake.u ALTER i SET DEFAULT 1
 
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', 5)
+CALL ducklake_cherry_pick('lake', 'dev', 6)
 ----
-the columns, keys or comments of table "u" on the attached branch are not those it had before that snapshot
+the attached branch does not hold column "i" of table "u" as it was before that snapshot
 
 statement ok
 ALTER TABLE lake.u ALTER i DROP DEFAULT
 
-# the comment that was left out holds back the default behind it
-statement error
-CALL ducklake_cherry_pick('lake', 'dev', 6)
-----
-the columns, keys or comments of table "u" on the attached branch are not those it had before that snapshot
-
-# so does each other part of the table that main changed
+# nothing that main altered by itself holds back the comment
 foreach own name null comment key sort type column field
 
 statement ok
@@ -126,10 +120,10 @@ onlyif own=field
 statement ok
 ALTER TABLE lake.u ADD COLUMN s.own INTEGER
 
-statement error
+query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 5)
 ----
-the columns, keys or comments of table "u" on the attached branch are not those it had before that snapshot
+main	u	0	0	0
 
 statement ok
 ROLLBACK
@@ -157,7 +151,7 @@ SELECT count(*) FROM ducklake_cherry_pick('lake', 'dev', 5), range(2)
 ----
 Binder Error: ducklake_cherry_pick: stands alone in its statement where it picks an ALTER, a CREATE or a DROP
 
-# the comment of snapshot 5 typed by hand leads to snapshot 6 as well, a pick that came already is refused
+# a pick that came already is refused, so is one of a change that a statement made
 statement ok
 COMMENT ON TABLE lake.u IS 'by dev'
 
@@ -166,14 +160,15 @@ CALL ducklake_cherry_pick('lake', 'dev', 6)
 ----
 main	u	0	0	0
 
-foreach snapshot 5 6
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+the attached branch does not hold the comment of table "u" as it was before that snapshot
 
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', {snapshot})
+CALL ducklake_cherry_pick('lake', 'dev', 6)
 ----
-the columns, keys or comments of table "u" on the attached branch are not those it had before that snapshot
-
-endloop
+the attached branch does not hold column "i" of table "u" as it was before that snapshot
 
 query TT
 SELECT t.comment, column_default FROM duckdb_tables() t JOIN duckdb_columns() USING (database_name, table_oid)
@@ -206,20 +201,28 @@ of branch "dev": it added field "s.b" of table "u", which a cherry pick does not
 statement ok
 ALTER TABLE dev.u RENAME TO "U"
 
-# main lacks the field of 8, so none of the later ALTERs of the table lands
-foreach commit 9 11 12
-
+# main lacks the field of 8, so the field of 9 gets no other name, the column and the table do
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', {commit})
+CALL ducklake_cherry_pick('lake', 'dev', 9)
 ----
-the columns, keys or comments of table "u" on the attached branch are not those it had before that snapshot
+the attached branch does not hold field "b" of table "u" as it was before that snapshot
 
-endloop
+statement ok
+BEGIN
 
-statement error
+query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 12)
 ----
-the columns, keys or comments of table "u" on the attached branch are not those it had before that snapshot
+main	u	0	0	0
+
+query T
+SELECT column_name FROM duckdb_columns() WHERE database_name = 'lake' AND table_name = 'U'
+----
+j
+s
+
+statement ok
+ROLLBACK
 
 # 13 and 14 of dev create a view and comment on it, another writer can list a view or an unknown id as a table
 statement ok
@@ -254,14 +257,14 @@ FROM lake.v
 ----
 1
 
-# 15 of dev drops a field and 16 the table, another writer can list that as an ALTER
+# 15 of dev drops the field that main lacks and 16 the table, another writer can list that as an ALTER
 statement ok
-ALTER TABLE dev."U" DROP COLUMN s.a
+ALTER TABLE dev."U" DROP COLUMN s.c
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 15)
 ----
-the columns, keys or comments of table "u" on the attached branch are not those it had before that snapshot
+the attached branch does not hold field "c" of table "u" as it was before that snapshot
 
 statement ok
 DROP TABLE dev."U"

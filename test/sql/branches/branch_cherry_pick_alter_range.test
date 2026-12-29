@@ -94,7 +94,7 @@ amount	false
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 7)
 ----
-snapshot 3 of branch "dev": the columns, keys or comments of table "t" on the attached branch are not those it had
+3 of branch "dev": the attached branch does not hold column "amount" of table "t" as it was before that snapshot
 
 # a kind that is not taken is told of the range
 statement error

@@ -119,17 +119,17 @@ SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 6
 ----
 inserted_into_table:1,altered_table:1
 
-# an ALTER of the calling transaction alters the table since the commit as one of a later commit does
+# an ALTER of the calling transaction alters the column since the commit as one of a later commit does
 statement ok
 BEGIN
 
 statement ok
-COMMENT ON TABLE lake.t IS 'a table'
+ALTER TABLE lake.t RENAME COLUMN v TO x
 
 statement error
 CALL ducklake_revert('lake', 6)
 ----
-revert snapshot 6 of branch "main": table "t" was altered since, undo that first or alter the table by a statement
+6 of branch "main": column "v" of table "t" was altered since, undo that first or alter the table by a statement
 
 statement ok
 ROLLBACK

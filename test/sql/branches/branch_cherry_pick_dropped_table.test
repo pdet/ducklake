@@ -134,7 +134,7 @@ COMMENT ON TABLE lake.t IS 'own'
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 10)
 ----
-the columns, keys or comments of table "t" on the attached branch are not those it had before that snapshot
+the attached branch does not hold the comment of table "t" as it was before that snapshot
 
 statement ok
 COMMENT ON TABLE lake.t IS NULL

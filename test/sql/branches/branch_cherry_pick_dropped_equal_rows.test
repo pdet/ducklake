@@ -1,0 +1,105 @@
+# name: test/sql/branches/branch_cherry_pick_dropped_equal_rows.test
+# description: rows that read as equal do not stand for each other in a picked drop where the tables differ
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+loop i 1 7
+
+statement ok
+CREATE TABLE lake.t{i} (id INTEGER, s STRUCT(b INTEGER, c INTEGER), note VARCHAR)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# dev adds a column to t3, widens one of t4 and a field of t5, the field goes behind the row
+statement ok
+ALTER TABLE dev.t3 ADD COLUMN region VARCHAR
+
+statement ok
+ALTER TABLE dev.t4 ALTER id TYPE DOUBLE
+
+statement ok
+ALTER TABLE dev.t5 ALTER s TYPE STRUCT(b DOUBLE, c INTEGER)
+
+statement ok
+INSERT INTO dev.t3 VALUES (7, {'b': 1, 'c': 1}, 'x', 'EU')
+
+foreach i 1 2 4 5 6
+
+statement ok
+INSERT INTO dev.t{i} VALUES (7.4, {'b': 1.4, 'c': 1}, 'x')
+
+endloop
+
+statement ok
+ALTER TABLE dev.t5 DROP COLUMN s.b
+
+# snapshots 17 to 22
+loop i 1 7
+
+statement ok
+ALTER TABLE dev.t{i} DROP COLUMN note
+
+endloop
+
+# main writes other rows and drops what tells them from those of dev, t6 has a column of its own
+statement ok
+INSERT INTO lake.t1 VALUES (7, {'b': 2, 'c': 1}, 'x')
+
+statement ok
+INSERT INTO lake.t2 VALUES (8, {'b': 2, 'c': 2}, 'x')
+
+loop i 3 7
+
+statement ok
+INSERT INTO lake.t{i} VALUES (7, {'b': 1, 'c': 1}, 'x')
+
+endloop
+
+statement ok
+ALTER TABLE lake.t1 DROP COLUMN s.b
+
+statement ok
+ALTER TABLE lake.t2 DROP COLUMN id
+
+statement ok
+ALTER TABLE lake.t2 DROP COLUMN s
+
+statement ok
+ALTER TABLE lake.t6 ADD COLUMN own INTEGER DEFAULT 5
+
+foreach snapshot 17 18 19 20 21
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', {snapshot})
+----
+<REGEX>:.*it dropped column "note" of table "t.", which holds a value in a row of the attached branch last written.*
+
+endloop
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 22)
+----
+main	t6	0	0	0
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

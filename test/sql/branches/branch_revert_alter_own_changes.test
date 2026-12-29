@@ -1,0 +1,245 @@
+# name: test/sql/branches/branch_revert_alter_own_changes.test
+# description: a revert undoes an ALTER beside later ones of other things of the table, one of the same holds it back
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (k INTEGER, b INTEGER, c INTEGER DEFAULT 3, s STRUCT(a INTEGER, b INTEGER), l STRUCT(a INTEGER)[])
+
+statement ok
+CREATE TABLE lake.u (b INTEGER, c INTEGER, d INTEGER DEFAULT 1, s STRUCT(a INTEGER))
+
+statement ok
+INSERT INTO lake.t VALUES (1, 10, 100, {'a': 1, 'b': 2}, [{'a': 3}])
+
+# snapshot 4 alters each kind of thing that a revert takes, 5 alters all else, also the type of a column it renamed
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN b TO b2
+
+statement ok
+ALTER TABLE lake.t ALTER c SET DEFAULT 4
+
+statement ok
+ALTER TABLE lake.t ALTER c SET NOT NULL
+
+statement ok
+COMMENT ON COLUMN lake.t.c IS 'new'
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN s.a TO a2
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN l.element.y INTEGER
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN y INTEGER
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (c)
+
+statement ok
+ALTER TABLE lake.t SET SORTED BY (b2)
+
+statement ok
+COMMENT ON TABLE lake.t IS 'new'
+
+statement ok
+ALTER TABLE lake.t RENAME TO t2
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t2 ALTER b2 TYPE BIGINT
+
+statement ok
+ALTER TABLE lake.t2 ALTER b2 SET DEFAULT 5
+
+statement ok
+ALTER TABLE lake.t2 RENAME COLUMN c TO own_c
+
+statement ok
+ALTER TABLE lake.t2 RENAME COLUMN s.b TO own_b
+
+statement ok
+ALTER TABLE lake.t2 ALTER s TYPE STRUCT(a2 BIGINT, own_b INTEGER)
+
+statement ok
+ALTER TABLE lake.t2 RENAME COLUMN s TO own_s
+
+statement ok
+ALTER TABLE lake.t2 ADD COLUMN l.element.z INTEGER
+
+statement ok
+ALTER TABLE lake.t2 DROP COLUMN k
+
+statement ok
+ALTER TABLE lake.t2 ADD COLUMN z INTEGER DEFAULT 9
+
+statement ok
+COMMIT
+
+query TTIII
+CALL ducklake_revert('lake', 4)
+----
+main	t2	0	0	0
+
+query TTTTT
+SELECT column_name, data_type, is_nullable, column_default, comment FROM duckdb_columns()
+WHERE database_name = 'lake' AND table_name = 't' ORDER BY column_index
+----
+b	BIGINT	true	CAST(5 AS BIGINT)	NULL
+own_c	INTEGER	true	3	NULL
+own_s	STRUCT(a BIGINT, own_b INTEGER)	true	NULL	NULL
+l	STRUCT(a INTEGER, z INTEGER)[]	true	NULL	NULL
+z	INTEGER	true	9	NULL
+
+query T
+SELECT t FROM lake.t
+----
+{'b': 10, 'own_c': 100, 'own_s': {'a': 1, 'own_b': 2}, 'l': [{'a': 3, 'z': NULL}], 'z': 9}
+
+query T
+SELECT comment FROM duckdb_tables() WHERE database_name = 'lake' AND table_name = 't'
+----
+NULL
+
+# no key names a column any more
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t DROP COLUMN b
+
+statement ok
+ALTER TABLE lake.t DROP COLUMN own_c
+
+statement ok
+ROLLBACK
+
+# each of the snapshots 7 to 12 alters one thing that 13 alters again, a default is taken back by hand
+statement ok
+ALTER TABLE lake.u RENAME COLUMN b TO b2
+
+statement ok
+ALTER TABLE lake.u ALTER d SET DEFAULT 2
+
+statement ok
+ALTER TABLE lake.u ADD COLUMN y INTEGER
+
+statement ok
+ALTER TABLE lake.u RENAME COLUMN s.a TO a2
+
+statement ok
+ALTER TABLE lake.u SET SORTED BY (c)
+
+statement ok
+COMMENT ON TABLE lake.u IS 'new'
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.u RENAME COLUMN b2 TO b3
+
+statement ok
+ALTER TABLE lake.u ALTER d SET DEFAULT 1
+
+statement ok
+ALTER TABLE lake.u ALTER y SET DEFAULT 3
+
+statement ok
+ALTER TABLE lake.u RENAME COLUMN s.a2 TO a3
+
+statement ok
+ALTER TABLE lake.u SET SORTED BY (d)
+
+statement ok
+COMMENT ON TABLE lake.u IS 'later'
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_revert('lake', 7)
+----
+column "b2" of table "u" was altered since, undo that first or alter the table by a statement
+
+statement error
+CALL ducklake_revert('lake', 8)
+----
+column "d" of table "u" was altered since, undo that first or alter the table by a statement
+
+statement error
+CALL ducklake_revert('lake', 9)
+----
+column "y" of table "u" was altered since, undo that first
+
+statement error
+CALL ducklake_revert('lake', 10)
+----
+field "s.a3" of table "u" was altered since, undo that first or alter the table by a statement
+
+statement error
+CALL ducklake_revert('lake', 11)
+----
+the sort key of table "u" was altered since, undo that first or alter the table by a statement
+
+statement error
+CALL ducklake_revert('lake', 12)
+----
+the comment of table "u" was altered since, undo that first or alter the table by a statement
+
+# behind the revert of the later commit they land
+query TTIII
+CALL ducklake_revert('lake', 13)
+----
+main	u	0	0	0
+
+query TTIII
+CALL ducklake_revert('lake', 7, end_snapshot => 12)
+----
+main	u	0	0	0
+
+# what rests on an ALTER that is undone ends as behind the typed statement
+statement ok
+ALTER TABLE lake.u ADD COLUMN y INTEGER
+
+statement ok
+ALTER TABLE lake.u SET PARTITIONED BY (y)
+
+statement ok
+ALTER TABLE lake.u RENAME COLUMN c TO c2
+
+statement ok
+ALTER TABLE lake.u ADD COLUMN c INTEGER
+
+statement error
+CALL ducklake_revert('lake', 16)
+----
+Catalog Error: Cannot drop column "y" - the table is partitioned by this column. Reset or change the partitioning on this table in order to drop this column
+
+statement error
+CALL ducklake_revert('lake', 18)
+----
+Catalog Error: Column with name "c" already exists!
+
+statement ok
+DETACH lake

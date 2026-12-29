@@ -201,12 +201,12 @@ statement ok
 COMMIT
 
 statement ok
-COMMENT ON TABLE lake.t_base IS 'since'
+ALTER TABLE lake.t_base RENAME TO t_since
 
 statement error
 CALL ducklake_revert('lake', 15)
 ----
-<REGEX>:.*table "t_base" was altered since, undo that first\n.*
+<REGEX>:.*the name of table "t_since" was altered since, undo that first\n.*
 
 statement ok
 CALL ducklake_revert('lake', 16)
@@ -415,12 +415,12 @@ statement ok
 COMMIT
 
 statement ok
-COMMENT ON TABLE lake.t_base IS 'since'
+ALTER TABLE lake.t_base RENAME TO t_since
 
 statement error
 CALL ducklake_revert('lake', 41)
 ----
-table "t_base" was altered since, undo that first or alter the table by a statement
+the name of table "t_since" was altered since, undo that first or alter the table by a statement
 
 statement ok
 DETACH lake

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_ddl_altered.test
-# description: a cherry pick refuses a column of a branch and what comes behind one, rows land beside the same columns
+# description: a cherry pick refuses a column of a branch and what touches it, rows land beside the same columns
 # group: [branches]
 
 require ducklake
@@ -120,7 +120,7 @@ COMMIT
 
 include test/template/branch_write_invariants.test_template
 
-# main takes no new column, drops none that it lacks and behind them takes no other type
+# main takes no new column, drops none that it lacks and takes a type behind them, under its own name
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 6)
 ----
@@ -129,27 +129,51 @@ snapshot 6 of branch "dev": it added column "k" of table "t", which a cherry pic
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 8)
 ----
-snapshot 8 of branch "dev": the columns, keys or comments of table "t" on the attached branch are not those it had
+snapshot 8 of branch "dev": the attached branch does not hold column "k" of table "t" as it was before that snapshot
 
-statement error
+statement ok
+BEGIN
+
+statement ok
 CALL ducklake_cherry_pick('dl', 'dev', 12)
+
+query I
+SELECT sum(j) FROM dl.t WHERE typeof(j) = 'BIGINT'
 ----
-snapshot 12 of branch "dev": the columns, keys or comments of table "t" on the attached branch are not those it had
+30
+
+statement ok
+ROLLBACK
 
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 14)
 ----
 snapshot 14 of branch "dev": it added column "b" of table "t", which a cherry pick does not take yet
 
-# main lacks the default of snapshot 15, so no later ALTER of the table lands, 18 and 19 set its keys and 23 renames it
-foreach snapshot 17 18 19 20 21 23 25
+# main lacks the default of 15, the later ALTERs of the table land all the same, 18 and 19 set its keys, 23 renames it
+statement ok
+BEGIN
 
-statement error
+foreach snapshot 17 18 19 20 21 23
+
+statement ok
 CALL ducklake_cherry_pick('dl', 'dev', {snapshot})
-----
-of branch "dev": the columns, keys or comments of table "n" on the attached branch are not those it had before that snapshot
 
 endloop
+
+query II
+SELECT i, j FROM dl.nn
+----
+1	10
+
+statement ok
+ROLLBACK
+
+# the comment of 25 takes the place of one that main lacks
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 25)
+----
+of branch "dev": the attached branch does not hold the comment of table "n" as it was before that snapshot
 
 # the rows that dev wrote and deleted behind a new column, another name or another type do not land
 foreach snapshot 7 11 13
