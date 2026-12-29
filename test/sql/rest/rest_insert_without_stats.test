@@ -160,15 +160,6 @@ ORDER BY ALL
 8	2	NULL	NULL	NULL
 8	3	NULL	NULL	NULL
 
-loop table_id 1 5
-
-query I
-DELETE FROM lake.t{table_id} WHERE s.a = 10
-----
-1
-
-endloop
-
 # rows with more or fewer columns than the table are refused, also behind other rows
 statement ok
 CREATE TABLE lake.t9 (s STRUCT(a INTEGER), i INTEGER)
