@@ -56,13 +56,15 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
     BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
 
 # the statements an attach logged in their order, quotes undoubled and the capped segments of its chain as a token
+# the look for tables that a restore left is none of them
 statement ok
 CREATE MACRO attach_statements(attach, fork) AS TABLE
 SELECT row_number() OVER (ORDER BY timestamp) AS position,
        regexp_replace(regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g'),
     '\(([a-z_]+\.)?"?_?[a-z_]*branch_id"? = 0 AND ([a-z_]+\.)?"?[a-z_]*snapshot[a-z_]*"? <= ' || fork || '\)',
     'CAPPED', 'g') AS query
-FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = attach
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = attach AND query NOT LIKE '%pg_catalog.pg_class lost%'
 
 # the statements of the commit batches an attach logged, in their order
 statement ok

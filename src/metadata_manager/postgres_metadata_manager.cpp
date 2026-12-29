@@ -632,18 +632,32 @@ ORDER BY c.relname, a.attnum)",
 	return ProbeMetadataColumnsFromListing(PostgresQuery(remote_query));
 }
 
-idx_t PostgresMetadataManager::RemoveLostInlinedRows() {
+idx_t PostgresMetadataManager::RemoveLostInlinedRows(optional_idx snapshot_id) {
 	// a restore creates the tables of its backup in the order of their names, so a table it left has a lower oid
+	// a restore of the data alone creates none, it is ruled out where two commits wrote the last two snapshots
 	auto schema = SQLString::ToString(transaction.GetCatalog().MetadataSchemaName().GetIdentifierName());
+	auto snapshot = DuckLakeUtil::OptionalIdxOrNull(snapshot_id);
+	auto lineage = BranchLineageFilter();
+	// a view in place of a table has no xmin, its subquery takes the NULL of the outer one
 	auto remote_query = StringUtil::Format(R"(
+WITH written_by AS (
+  SELECT (SELECT xmin FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id = id%s) AS snapshot,
+         (SELECT xmin FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id = id%s) AS changes
+  FROM (VALUES (%s, NULL::xid), (%s - 1, NULL)) AS last_two(id, xmin)
+)
 SELECT lost.relname
 FROM pg_catalog.pg_class lost
-JOIN pg_catalog.pg_class restored ON restored.relnamespace = lost.relnamespace AND restored.oid > lost.oid
+JOIN pg_catalog.pg_class restored ON restored.relnamespace = lost.relnamespace
 JOIN pg_catalog.pg_namespace n ON n.oid = lost.relnamespace
 WHERE n.nspname = %s AND lost.relkind = 'r' AND restored.relname = 'ducklake_column'
-  AND lost.relname ~ '^ducklake_inlined_(data_[0-9]+_[0-9]+|delete_[0-9]+)$'
-ORDER BY lost.relname ASC)",
-	                                       schema);
+  AND lost.relname ~ '^ducklake_inlined_(data_[0-9]+_[0-9]+(_[0-9]+)?|delete_[0-9]+)$'
+  AND (starts_with(lost.relname, 'ducklake_inlined_data') OR lost.oid < restored.oid
+       OR (SELECT count(DISTINCT snapshot::text) FROM written_by WHERE snapshot = changes) < 2)
+EXCEPT SELECT table_name FROM {METADATA_CATALOG}.ducklake_inlined_data_tables
+ORDER BY relname ASC)",
+	                                       lineage, lineage, snapshot, snapshot, schema);
+	SubstituteCatalogPlaceholders(remote_query,
+	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	auto tables = DuckLakeMetadataManager::Query(PostgresQuery(remote_query));
 	tables->ThrowIfError("Failed to list the inlined tables that a restore of the DuckLake catalog left: ");
 	idx_t schema_version_floor = 0;
@@ -651,7 +665,8 @@ ORDER BY lost.relname ASC)",
 	for (auto &row : *tables) {
 		auto table_name = row.GetValue<Identifier>(0);
 		idx_t schema_version;
-		if (ParseInlinedTableName(table_name.GetIdentifierName(), schema_version).IsValid()) {
+		optional_idx branch_id;
+		if (ParseInlinedTableName(table_name.GetIdentifierName(), schema_version, branch_id).IsValid()) {
 			schema_version_floor = MaxValue(schema_version_floor, schema_version + 1);
 			removals += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE NOT EXISTS (SELECT 1 FROM "
 			                               "{METADATA_CATALOG}.ducklake_inlined_data_tables WHERE table_name = %s);",

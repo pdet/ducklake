@@ -1,15 +1,39 @@
-# put_tables(source, target) creates the tables of a schema anew in another one in the order of their names, as
-# pg_restore --clean does, a table that only the other schema has stays
+# put_tables(source, target, way) puts the tables of a schema into another one, a table that only the other schema has stays
+# clean creates them anew in the order of their names as pg_restore --clean does, the other ways fill them as --data-only
+# data_only does that in one transaction, table_by_table and row_by_row in one for each table or row
+# in_groups takes one for each table, but writes the snapshots along with their changes
+# resumed stopped before the newest snapshot, then one transaction writes all that is missing
 statement ok
-CALL postgres_execute('pg', 'CREATE PROCEDURE put_tables(source TEXT, target TEXT) LANGUAGE plpgsql AS $p$
+CALL postgres_execute('pg', 'CREATE PROCEDURE put_tables(source TEXT, target TEXT, way TEXT DEFAULT ''clean'') LANGUAGE plpgsql AS $p$
 DECLARE
     item TEXT;
+    place TID;
 BEGIN
-    FOR item IN SELECT tablename FROM pg_tables WHERE schemaname = source LOOP
-        EXECUTE format(''DROP TABLE IF EXISTS %I.%I'', target, item);
-    END LOOP;
+    IF way = ''clean'' THEN
+        FOR item IN SELECT tablename FROM pg_tables WHERE schemaname = source LOOP
+            EXECUTE format(''DROP TABLE IF EXISTS %I.%I'', target, item);
+        END LOOP;
+    END IF;
     FOR item IN SELECT tablename FROM pg_tables WHERE schemaname = source ORDER BY tablename LOOP
-        EXECUTE format(''CREATE TABLE %I.%I (LIKE %I.%I INCLUDING ALL)'', target, item, source, item);
-        EXECUTE format(''INSERT INTO %I.%I SELECT * FROM %I.%I'', target, item, source, item);
+        IF way = ''clean'' THEN
+            EXECUTE format(''CREATE TABLE %I.%I (LIKE %I.%I INCLUDING ALL)'', target, item, source, item);
+        ELSE
+            EXECUTE format(''TRUNCATE %I.%I'', target, item);
+        END IF;
+        IF way = ''row_by_row'' THEN
+            FOR place IN EXECUTE format(''SELECT ctid FROM %I.%I ORDER BY ctid'', source, item) LOOP
+                EXECUTE format(''INSERT INTO %I.%I SELECT * FROM %I.%I WHERE ctid = $1'', target, item, source, item) USING place;
+                COMMIT;
+            END LOOP;
+        ELSE
+            IF way = ''resumed'' AND item = ''ducklake_snapshot'' THEN
+                EXECUTE format(''INSERT INTO %I.%I SELECT * FROM %I.%I ORDER BY snapshot_id DESC OFFSET 1'', target, item, source, item);
+                COMMIT;
+            END IF;
+            EXECUTE format(''INSERT INTO %I.%I SELECT * FROM %I.%I ON CONFLICT DO NOTHING'', target, item, source, item);
+        END IF;
+        IF way = ''table_by_table'' OR (way = ''in_groups'' AND item <> ''ducklake_snapshot'') THEN
+            COMMIT;
+        END IF;
     END LOOP;
 END $p$')

@@ -54,7 +54,7 @@ public:
 	bool IsLockTimeout(const ErrorData &error) const override;
 	DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
 	                                        const vector<string> &created_files) override;
-	idx_t RemoveLostInlinedRows() override;
+	idx_t RemoveLostInlinedRows(optional_idx snapshot_id = optional_idx()) override;
 	bool ProbeMetadataColumns() override;
 	string SnapshotIdentitySql() const override;
 	string ConfigOptionLockSql() const override;

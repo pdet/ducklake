@@ -339,8 +339,9 @@ public:
 	//! Whether the catalog rejected the commit with the error: it rolled back, so the commit is not in it
 	bool IsCatalogRejection(const string &message) const;
 	//! Removes the rows that its backup does not hold from the inlined tables that a restore of the catalog left
+	//! Looks into every table of deletions unless two commits wrote the given snapshot and the one before it
 	//! Returns the first schema version above those in the names of these tables
-	virtual idx_t RemoveLostInlinedRows() {
+	virtual idx_t RemoveLostInlinedRows(optional_idx snapshot_id = optional_idx()) {
 		return 0;
 	}
 	//! Whether a commit that was sent and failed is in the catalog, the unique names of its created files identify it
