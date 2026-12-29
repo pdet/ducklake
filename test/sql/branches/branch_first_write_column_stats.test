@@ -1,0 +1,188 @@
+# name: test/sql/branches/branch_first_write_column_stats.test
+# description: the first rows of main write the column stats of a table that a branch has written before
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+foreach name inserted inlined added flushed merged picked stored stored_inlined stored_flushed
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach branch dev load
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+foreach name inserted inlined added flushed
+
+statement ok
+INSERT INTO dev.{name} VALUES (1000)
+
+endloop
+
+statement ok
+INSERT INTO dev.picked FROM range(20)
+
+statement ok
+SET VARIABLE picked = (SELECT max(snapshot_id) FROM ducklake_snapshots('dev'))
+
+statement ok
+INSERT INTO load.merged FROM range(20)
+
+# main inserts into a file, inserts inlined rows, adds a column ahead of its rows, inserts beside a flush of another
+# table, picks a commit and merges a branch
+statement ok
+INSERT INTO dl.inserted FROM range(20)
+
+statement ok
+INSERT INTO dl.inlined VALUES (0), (19)
+
+statement ok
+ALTER TABLE dl.added ADD COLUMN j INTEGER DEFAULT 5
+
+statement ok
+INSERT INTO dl.added SELECT range, range FROM range(20)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+INSERT INTO dl.flushed VALUES (0), (19)
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_cherry_pick('dl', 'dev', getvariable('picked'))
+
+statement ok
+CALL ducklake_merge_branch('dl', 'load')
+
+query IIII
+SELECT table_name, column_id, min_value, max_value
+FROM meta.ducklake_table_column_stats JOIN meta.ducklake_table USING (table_id)
+ORDER BY ALL
+----
+added	1	0	19
+added	2	0	19
+flushed	1	0	19
+inlined	1	0	19
+inserted	1	0	19
+merged	1	0	19
+picked	1	0	19
+
+foreach name inserted inlined added flushed merged picked
+
+query II
+SELECT min(i), max(i) FROM dl.{name}
+----
+0	19
+
+query II
+EXPLAIN ANALYZE SELECT min(i), max(i) FROM dl.{name}
+----
+analyzed_plan	<!REGEX>:.*TABLE_SCAN.*
+
+query II
+EXPLAIN ANALYZE SELECT * FROM dl.{name} WHERE i > 19
+----
+analyzed_plan	<REGEX>:.*EMPTY_RESULT.*
+
+endloop
+
+# a stored count can be too low, such a table holds rows and stays without column stats
+statement ok
+INSERT INTO dl.stored FROM range(20)
+
+foreach name stored_inlined stored_flushed
+
+statement ok
+INSERT INTO dl.{name} VALUES (0), (19)
+
+endloop
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+WHERE table_id IN (SELECT table_id FROM meta.ducklake_table WHERE table_name LIKE 'stored%')
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 0
+WHERE table_id IN (SELECT table_id FROM meta.ducklake_table WHERE table_name LIKE 'stored%')
+
+foreach name dl dev load
+
+statement ok
+DETACH {name}
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+foreach name stored stored_inlined
+
+statement ok
+INSERT INTO dl.{name} VALUES (100)
+
+query II
+SELECT min(i), max(i) FROM dl.{name} WHERE i < 100
+----
+0	19
+
+endloop
+
+# a flush without a row to write leaves the deleted rows stored
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.stored_flushed
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'stored_flushed')
+
+statement ok
+INSERT INTO dl.stored_flushed VALUES (100)
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats JOIN meta.ducklake_table USING (table_id)
+WHERE table_name LIKE 'stored%'
+----
+0
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'stored_flushed')
+
+query II
+SELECT min(i), max(i) FROM dl.stored_flushed
+----
+100	100

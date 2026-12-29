@@ -1,0 +1,79 @@
+# name: test/sql/branches/branch_first_write_lock_postgres.test
+# description: the first rows of main do not wait for a lock on the tables that tell whether main stores a row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c lock_timeout=20s''' AS dl (
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+foreach name registry inlined files visibility
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c lock_timeout=20s''' AS dev (
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach name registry inlined files visibility
+
+statement ok
+INSERT INTO dev.{name} VALUES (1000)
+
+endloop
+
+# an INSERT that writes a data file writes to the tables of the files itself, so it inlines its rows there
+foreach name,locked,rows registry,ducklake_inlined_data_tables,20 inlined,ducklake_inlined_data_2_2,20 files,ducklake_data_file,5 visibility,ducklake_file_visibility,5
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL postgres_execute('pg', 'LOCK TABLE {locked} IN ACCESS EXCLUSIVE MODE')
+
+statement ok
+SET VARIABLE started = get_current_timestamp()
+
+statement ok
+INSERT INTO dl.{name} FROM range({rows})
+
+query I
+SELECT get_current_timestamp() - getvariable('started') < INTERVAL 15 SECOND
+----
+true
+
+statement ok con2
+ROLLBACK
+
+query II
+SELECT count(*) = {rows}, min(i) FROM dl.{name}
+----
+true	0
+
+endloop
+
+# without an answer the table stays without column stats
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats
+----
+0

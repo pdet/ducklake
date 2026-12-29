@@ -189,10 +189,13 @@ SELECT id FROM dl.moved ORDER BY id DESC LIMIT 1
 ----
 9001
 
-query I
-SELECT count(*) FROM meta.ducklake_table_column_stats
+# the row that main inserted into the emptied table brought its column stats
+query II
+SELECT table_name, count(*)
+FROM meta.ducklake_table_column_stats JOIN (SELECT DISTINCT table_id, table_name FROM meta.ducklake_table) USING (table_id)
+GROUP BY ALL
 ----
-0
+both	1
 
 # every file an event of main names has its row and stands on disk behind the merges
 include test/template/branch_merge_named_files.test_template

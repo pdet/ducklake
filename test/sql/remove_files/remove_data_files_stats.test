@@ -200,10 +200,12 @@ CALL ducklake_remove_data_files('ducklake', 't2', getvariable('t2_file'))
 statement ok
 COMMIT
 
-# (the column stats of t were cleared above and are not recreated by later inserts)
+# (the column stats of t were cleared above, the first insert behind its last file wrote them new)
 query IIIII
 SELECT table_id, min_value, max_value, min_is_exact::BOOLEAN, max_is_exact::BOOLEAN FROM dl.ducklake_table_column_stats ORDER BY table_id, column_id
 ----
+1	50	59	true	true
+1	e50	e59	true	true
 2	1000	1009	true	true
 
 query III

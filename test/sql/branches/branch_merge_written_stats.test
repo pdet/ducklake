@@ -94,7 +94,7 @@ SELECT table_name, record_count, next_row_id, file_size_bytes > 0,
 FROM meta.ducklake_table_stats s JOIN (SELECT DISTINCT table_id, table_name FROM meta.ducklake_table) USING (table_id)
 ORDER BY table_name
 ----
-both	1	2	true	0
+both	1	2	true	1
 emptied	NULL	3	NULL	1
 ended	4	5	true	1
 first	0	2	false	0
@@ -110,7 +110,7 @@ SELECT table_name, record_count, next_row_id, file_size_bytes > 0,
 FROM meta.ducklake_table_stats s JOIN (SELECT DISTINCT table_id, table_name FROM meta.ducklake_table) USING (table_id)
 ORDER BY table_name
 ----
-both	2	2	true	0
+both	2	2	true	1
 emptied	NULL	3	true	1
 ended	3	5	true	0
 first	2	2	true	2
@@ -123,6 +123,7 @@ FROM meta.ducklake_table_column_stats JOIN (SELECT DISTINCT table_id, table_name
     USING (table_id)
 ORDER BY table_name, column_id
 ----
+both	1	100
 emptied	NULL	NULL
 first	5	7
 first	five	five
@@ -179,6 +180,7 @@ FROM meta.ducklake_table_column_stats JOIN (SELECT DISTINCT table_id, table_name
     USING (table_id)
 ORDER BY table_name, column_id
 ----
+both	1	200
 emptied	NULL	NULL
 first	5	9
 first	five	nine

@@ -577,6 +577,8 @@
         "test/sql/branches/branch_fork_expiry.test",
         "test/sql/branches/branch_fork_protection.test",
         "test/sql/branches/branch_functions_id_counters.test",
+        "test/sql/branches/branch_first_write_beside_flush.test",
+        "test/sql/branches/branch_first_write_column_stats.test",
         "test/sql/branches/branch_identity_partition_pruning.test",
         "test/sql/branches/branch_ids.test",
         "test/sql/branches/branch_ids_hand_rows.test",

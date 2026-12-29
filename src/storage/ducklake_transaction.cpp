@@ -2059,6 +2059,11 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.query_metadata = [&](string q) {
 		return metadata_manager->Query(q);
 	};
+	context.try_query_metadata = [&](string q) {
+		// the view of a Postgres transaction still registers a table that is gone, and a failed read ends it
+		return metadata_manager->DroppedTablesStayReadable() ? metadata_manager->Query(q)
+		                                                     : metadata_manager->TryQueryAtHead(q);
+	};
 	context.execute_in_transaction = [&](string q) {
 		return metadata_manager->ExecuteDropInTransaction(q);
 	};

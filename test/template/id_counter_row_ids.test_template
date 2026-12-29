@@ -808,10 +808,12 @@ SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER 
 2	1	3
 3	1	3
 
-# main inserted column statistics for v, which it held no stats of, none for u, and those of t went with a dropped file
+# main wrote column statistics with its first rows of u and v behind dev and of t behind the delete of every row
 query II
 SELECT table_id, count(*) FROM meta.ducklake_table_column_stats GROUP BY table_id ORDER BY table_id
 ----
+1	1
+2	1
 3	1
 
 query II

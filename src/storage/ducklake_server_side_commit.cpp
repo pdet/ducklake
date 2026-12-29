@@ -689,6 +689,7 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 		// Snapshot-scoped placeholders are absent on this path; empty snapshot is a no-op.
 		return Query(std::move(q), DuckLakeSnapshot());
 	};
+	ctx.try_query_metadata = ctx.query_metadata;
 	ctx.query_metadata_with_snapshot = [this](DuckLakeSnapshot snapshot, string q) {
 		return Query(std::move(q), snapshot);
 	};

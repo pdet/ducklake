@@ -1,0 +1,157 @@
+# name: test/sql/branches/branch_first_write_beside_flush.test
+# description: the first rows of main commit beside a flush that drops an inlined data table which their transaction knows
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+foreach name dl beside
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS files (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name superseded registered read dropped other
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+# the change of a table by an attach without inlining registers no inlined data table
+foreach table dl.superseded files.registered files.read dl.dropped
+
+statement ok
+ALTER TABLE {table} ADD COLUMN j INTEGER
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach name superseded registered read dropped
+
+statement ok
+INSERT INTO dev.{name} VALUES (1000, 1000)
+
+endloop
+
+# each transaction knows the first inlined data table of its table, which is empty and dropped by a flush
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.superseded SELECT range, range FROM range(20)
+
+statement ok con2
+CALL ducklake_flush_inlined_data('beside', table_name => 'other')
+
+# the flush wrote no snapshot, so the first attempt of the commit goes through
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement ok con1
+COMMIT
+
+statement ok
+RESET ducklake_max_retry_count
+
+statement ok con3
+BEGIN
+
+query I con3
+SELECT count(*) FROM dl.other
+----
+0
+
+statement ok con3
+INSERT INTO dl.registered VALUES (0, 0), (19, 19)
+
+statement ok con4
+BEGIN
+
+query I con4
+SELECT count(*) FROM dl.read
+----
+0
+
+statement ok con4
+INSERT INTO dl.read VALUES (0, 0), (19, 19)
+
+foreach name registered read
+
+statement ok con2
+INSERT INTO beside.{name} VALUES (5, 5)
+
+endloop
+
+statement ok con2
+CALL ducklake_flush_inlined_data('beside', table_name => 'other')
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables
+WHERE table_name IN ('ducklake_inlined_data_1_1', 'ducklake_inlined_data_2_2')
+----
+0
+
+statement ok con3
+COMMIT
+
+statement ok con4
+COMMIT
+
+query IIII
+SELECT table_name, column_id, min_value, max_value
+FROM meta.ducklake_table_column_stats JOIN meta.ducklake_table USING (table_id)
+ORDER BY ALL
+----
+read	1	0	19
+read	2	0	19
+registered	1	0	19
+registered	2	0	19
+superseded	1	0	19
+superseded	2	0	19
+
+query III
+SELECT count(*), min(i), max(i) FROM dl.superseded
+----
+20	0	19
+
+foreach name registered read
+
+query III
+SELECT count(*), min(i), max(i) FROM dl.{name}
+----
+3	0	19
+
+endloop
+
+# a drop of the table is told as a conflict
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.dropped VALUES (0, 0)
+
+statement ok con2
+DROP TABLE beside.dropped
+
+statement error con1
+COMMIT
+----
+another transaction has dropped it

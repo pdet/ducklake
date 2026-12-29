@@ -118,6 +118,8 @@ struct DuckLakeCommitContext {
 	// LCOV_EXCL_STOP
 	//! Runs a metadata-DB query during post-commit cleanup.
 	std::function<unique_ptr<QueryResult>(string)> query_metadata;
+	//! Runs a query that may fail, the metadata transaction stays usable then.
+	std::function<unique_ptr<QueryResult>(string)> try_query_metadata;
 	//! The data path of a table the transaction snapshot sees, empty if the caller does not know it
 	std::function<string(TableIndex)> get_table_path = [](TableIndex) {
 		return string();

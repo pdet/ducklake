@@ -3080,6 +3080,38 @@ static optional_ptr<DuckLakeTableStats> GetCurrentTableStats(TableIndex table_id
 	return entry->second.get();
 }
 
+//! Whether the stats of the table have no count and no column stats, as behind the first write of a branch
+static bool HasNoColumnStatsYet(const DuckLakeTableStats &stats, const DuckLakeCommitContext &context) {
+	return context.SupportsBranching() && stats.column_stats.empty() && !stats.record_count_unknown &&
+	       stats.record_count == 0;
+}
+
+//! Whether main can store a row of the table, also an inlined one that was deleted since
+static bool CanStoreRows(TableIndex table_id, const DuckLakeCommitContext &context) {
+	auto live_files = context.try_query_metadata(DuckLakeMetadataManager::LiveDataFileCountQuery(table_id));
+	if (live_files->HasError()) {
+		return true;
+	}
+	for (auto &row : *live_files) {
+		if (row.GetValue<idx_t>(0) > 0) {
+			return true;
+		}
+	}
+	auto names = context.try_query_metadata(DuckLakeMetadataManager::GetInlinedTableNamesSql(
+	    table_id, context.SupportsRowVisibility(), DuckLakeBranchChain::Main()));
+	if (names->HasError()) {
+		return true;
+	}
+	for (auto &row : *names) {
+		auto rows =
+		    context.try_query_metadata(DuckLakeMetadataManager::InlinedTableHasRowsQuery(row.GetValue<Identifier>(0)));
+		if (rows->HasError() || rows->begin() != rows->end()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static string WriteGlobalTableStatsSql(TableIndex table_id, DuckLakeNewGlobalStats &new_globals,
                                        bool clear_column_stats, const DuckLakeCommitContext &context) {
 	if (clear_column_stats) {
@@ -3301,6 +3333,11 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		DuckLakeNewGlobalStats new_globals;
 		shared_ptr<DuckLakeTableStats> current_stats_pin;
 		auto current_stats = GetCurrentTableStats(table_id, dl_stats.get(), context, current_stats_pin);
+		if ((!current_stats || current_stats->column_stats.empty()) && inlined_table_ids.count(table_id) &&
+		    !CanStoreRows(table_id, context)) {
+			// main registers an inlined data table ahead of its first row
+			inlined_table_ids.erase(table_id);
+		}
 		// bounds that covered an ended file of main may describe no row any more, as after a drop of files
 		bool clear_column_stats =
 		    !ended_files[table_id].empty() || altered_tables.find(table_id) != altered_tables.end();
@@ -3431,7 +3468,7 @@ string DuckLakeTransactionState::WriteAddedFieldStats(const vector<DuckLakeAdded
 	for (auto &entry : added_fields) {
 		shared_ptr<DuckLakeTableStats> current_stats_pin;
 		auto current_stats = GetCurrentTableStats(entry.table_id, dl_stats, context, current_stats_pin);
-		if (!current_stats) {
+		if (!current_stats || HasNoColumnStatsYet(*current_stats, context)) {
 			// the first insert writes the statistics of every column
 			continue;
 		}
@@ -3684,7 +3721,10 @@ DuckLakeTransactionState::GetNewDataFiles(string &batch_query, DuckLakeCommitSta
 		if (keeps_stats) {
 			current_stats = GetCurrentTableStats(table_id, dl_stats, context, current_stats_pin);
 		}
-		if (current_stats) {
+		// written new only where main stores no row, the count can be too low
+		bool writes_new_stats =
+		    current_stats && HasNoColumnStatsYet(*current_stats, context) && !CanStoreRows(table_id, context);
+		if (current_stats && !writes_new_stats) {
 			InitializeGlobalStats(table_id, *current_stats, new_globals);
 		}
 		auto dropped_row_count = GetDroppedRowCount(table_id, attempt_dropped_file_stats);
