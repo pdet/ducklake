@@ -999,8 +999,6 @@
         "test/sql/concurrent/column_id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/id_counter_concurrent_sqlite.test",
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
-        "test/sql/concurrent/head_read_beside_client_table_postgres.test",
-        "test/sql/concurrent/head_read_second_loss_postgres.test",
         "test/sql/concurrent/head_read_beside_loss_postgres.test",
         "test/sql/concurrent/name_map_read_beside_loss_postgres.test",
         "test/sql/concurrent/head_read_behind_loss_postgres.test",

@@ -9825,15 +9825,11 @@ map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableI
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
-	auto snapshot = TryGetSnapshot();
+	auto snapshot = TryGetSnapshot(transaction.GetCatalog().HeadReadStart());
 	if (!snapshot) {
 		throw InvalidInputException("No snapshot found in DuckLake");
 	}
 	return snapshot;
-}
-
-unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::TryGetSnapshot() {
-	return TryGetSnapshot(transaction.GetCatalog().HeadReadStart());
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::TryGetSnapshot(optional_idx first_id) {
@@ -9859,7 +9855,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::TryGetSnapshot(optional_id
 		return first_id.IsValid() ? TryGetSnapshot(optional_idx()) : nullptr;
 	}
 	head.snapshot_id = snapshot->snapshot_id;
-	head_generation = catalog.SetLastReadHead(*this, std::move(head));
+	head_generation = catalog.SetLastReadHead(std::move(head));
 	auto attached_version = DuckLakeVersionToString(transaction.GetCatalog().GetDuckLakeVersion());
 	if (!catalog_version.empty() && catalog_version != attached_version) {
 		throw InvalidInputException("The catalog was migrated by another connection from version %s to %s, reattach "

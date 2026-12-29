@@ -365,10 +365,6 @@ public:
 
 	virtual void ClearCache() {
 	}
-	//! Whether the definitions of the metadata tables are kept from one transaction to the next
-	virtual bool CachesMetadataTables() const {
-		return false;
-	}
 	//! Whether a table that a commit creates is only found once the cache is cleared
 	virtual bool NewTablesRequireCacheClear() const {
 		return true;
@@ -933,8 +929,6 @@ public:
 	static SnapshotChangeInfo ParseSnapshotAndStatsAndChanges(QueryResult &result, SnapshotAndStats &current_snapshot,
 	                                                          const DuckLakeBranchChain &chain);
 	virtual unique_ptr<DuckLakeSnapshot> GetSnapshot();
-	//! Reads the head as well, no snapshot where the attached branch has none
-	unique_ptr<DuckLakeSnapshot> TryGetSnapshot();
 	//! The generation of the catalog that the last head read saw
 	idx_t HeadGeneration() const {
 		return head_generation;
@@ -1448,11 +1442,10 @@ protected:
 	enum class FileListType : uint8_t { SCAN, EXTENDED };
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
-	//! The query for the newest snapshot a chain reads. For a read head it also reads the commit times of the snapshots
-	//! from first_id on.
+	//! The query for the newest snapshot a chain reads, for a head with the commit times of the snapshots from first_id
 	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain,
 	                                      optional_ptr<const DuckLakeReadHead> head = nullptr) const;
-	//! Looks for the head among the snapshots from first_id on, then among all of them
+	//! Looks for the head among the snapshots from first_id on, then among all of them, no snapshot where there is none
 	unique_ptr<DuckLakeSnapshot> TryGetSnapshot(optional_idx first_id);
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
