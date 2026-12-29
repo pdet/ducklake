@@ -147,5 +147,44 @@ CALL ducklake_revert('lake', 18)
 ----
 it created table "c", which holds a row last written by snapshot 19
 
+# snapshot 20 exchanges two names beside a created table, no statement is named, the next to type would be a DROP TABLE
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t RENAME TO t_between
+
+statement ok
+ALTER TABLE lake.c RENAME TO t
+
+statement ok
+ALTER TABLE lake.t_between RENAME TO c
+
+statement ok
+CREATE TABLE lake.e AS SELECT 1 AS i
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_revert('lake', 20)
+----
+<REGEX>:.*it exchanged table names, which a revert does not undo yet\n.*
+
+# the last write into a table that goes is told ahead of a row of the commit that changed before it
+statement ok
+CREATE TABLE lake.f AS SELECT 1 AS i
+
+statement ok
+UPDATE lake.f SET i = 2
+
+statement ok
+INSERT INTO lake.f VALUES (3)
+
+statement error
+CALL ducklake_revert('lake', 21)
+----
+it created table "f", which holds a row last written by snapshot 23
+
 statement ok
 DETACH lake
