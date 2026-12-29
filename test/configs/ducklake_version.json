@@ -593,7 +593,6 @@
         "test/sql/branches/branch_merge_children_refusals.test",
         "test/sql/branches/branch_merge_children_reset.test",
         "test/sql/branches/branch_merge_resolve_children_dropped.test",
-        "test/sql/branches/branch_merge_resolve_children_inlined.test",
         "test/sql/branches/branch_merge_into_parent_resolve_children.test",
         "test/sql/branches/branch_merge_into_parent_resolve_unread_rows.test",
         "test/sql/branches/branch_merge_resolve_children.test",
