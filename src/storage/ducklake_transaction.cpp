@@ -83,17 +83,16 @@ static void ForEachDeleteFile(TABLE_CHANGES &table_changes, FUNC &&callback) {
 	}
 }
 
-void LocalTableDataChanges::AddWrittenFiles(vector<string> &data_files, vector<string> &other_files,
-                                            bool include_added_files) const {
+void LocalTableDataChanges::AddWrittenFiles(vector<string> &files, bool include_added_files) const {
 	for (auto &file : new_data_files) {
 		if (include_added_files || file.created_by_ducklake) {
-			data_files.push_back(file.file_name);
+			files.push_back(file.file_name);
 		}
 	}
-	ForEachDeleteFile(*this, [&](const DuckLakeDeleteFile &file) { other_files.push_back(file.file_name); });
+	ForEachDeleteFile(*this, [&](const DuckLakeDeleteFile &file) { files.push_back(file.file_name); });
 	for (auto &compaction : compactions) {
 		for (auto &file : compaction.written_files) {
-			other_files.push_back(file.file_name);
+			files.push_back(file.file_name);
 		}
 	}
 }
@@ -110,15 +109,15 @@ bool LocalTableChanges::HasChanges() const {
 }
 
 void LocalTableChanges::CleanupFiles(DatabaseInstance &db) {
-	auto &fs = FileSystem::GetFileSystem(db);
 	lock_guard<mutex> guard(lock);
+	vector<string> written_files;
+	for (auto &entry : changes) {
+		entry.second.AddWrittenFiles(written_files, false);
+	}
+	// an object store removes many files with one request, files that stay are left to an orphan cleanup
+	DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(db), written_files);
 	for (auto &entry : changes) {
 		auto &table_changes = entry.second;
-		vector<string> written_files;
-		table_changes.AddWrittenFiles(written_files, written_files, false);
-		for (auto &file_name : written_files) {
-			fs.TryRemoveFile(file_name);
-		}
 		table_changes.new_data_files.clear();
 		table_changes.new_delete_files.clear();
 		table_changes.compactions.clear();
@@ -150,7 +149,7 @@ void LocalTableChanges::AddPendingFile(const string &path) {
 void LocalTableChanges::GetWrittenFiles(vector<string> &result, bool include_added_files) const {
 	lock_guard<mutex> guard(lock);
 	for (auto &entry : changes) {
-		entry.second.AddWrittenFiles(result, result, include_added_files);
+		entry.second.AddWrittenFiles(result, include_added_files);
 	}
 	result.insert(result.end(), pending_files.begin(), pending_files.end());
 }
@@ -742,15 +741,9 @@ void LocalTableChanges::CleanupFiles(ClientContext &context, TableIndex table_id
 	auto table_entry = changes.find(table_id);
 	if (table_entry != changes.end()) {
 		auto &fs = FileSystem::GetFileSystem(context);
-		vector<string> data_files;
-		vector<string> other_files;
-		table_entry->second.AddWrittenFiles(data_files, other_files, false);
-		for (auto &file_name : data_files) {
-			fs.RemoveFile(file_name);
-		}
-		for (auto &file_name : other_files) {
-			fs.TryRemoveFile(file_name);
-		}
+		vector<string> written_files;
+		table_entry->second.AddWrittenFiles(written_files, false);
+		fs.RemoveFiles(written_files);
 		changes.erase(table_entry);
 	}
 }

@@ -1,0 +1,77 @@
+# name: test/sql/transaction/written_files_not_removed.test
+# description: A DROP, a ROLLBACK and a failed COMMIT keep their outcome when a written file is gone or cannot be removed
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CREATE TABLE lake.dropped (i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.created AS SELECT 1 AS i
+
+statement ok
+INSERT INTO lake.created VALUES (2)
+
+# a COPY that replaces the directory of the table removes the files of this transaction
+statement ok
+COPY (SELECT 3 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/created' (FORMAT parquet, PER_THREAD_OUTPUT, OVERWRITE)
+
+statement ok
+INSERT INTO lake.created VALUES (4)
+
+statement ok
+DROP TABLE lake.created
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/created/ducklake-*.parquet')
+----
+0
+
+statement ok
+SET ducklake_max_retry_count = 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO lake.t VALUES (1)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO lake.dropped VALUES (1)
+
+statement ok
+DROP TABLE lake.dropped
+
+# no written file can be removed from here on
+statement ok
+SET disabled_filesystems = 'LocalFileSystem'
+
+statement ok con1
+ROLLBACK
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*attempting to insert into table.*but another transaction has dropped it.*

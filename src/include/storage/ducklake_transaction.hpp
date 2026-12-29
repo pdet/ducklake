@@ -110,7 +110,7 @@ struct LocalTableDataChanges {
 	bool IsEmpty() const;
 	//! Whether the changes add data files or inlined rows to the table
 	bool HasNewData() const;
-	void AddWrittenFiles(vector<string> &data_files, vector<string> &other_files, bool include_added_files) const;
+	void AddWrittenFiles(vector<string> &files, bool include_added_files) const;
 };
 
 class LocalTableChangeIterationHelper {

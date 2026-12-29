@@ -1,0 +1,88 @@
+# name: test/sql/transaction/written_files_removal_requests.test
+# description: The files of a dropped table and of a rolled back transaction are removed from an object store together
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+require-env S3_TEST_SERVER_AVAILABLE 1
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO lake.t SELECT i, i % 4 FROM range(40) r(i)
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.dropped (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE lake.dropped SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO lake.dropped SELECT i, i % 8 FROM range(80) r(i)
+
+statement ok
+DELETE FROM lake.dropped WHERE i < 16
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+20
+
+statement ok
+CALL enable_logging('HTTP', storage => 'memory')
+
+statement ok
+DROP TABLE lake.dropped
+
+query II
+SELECT request.type, count(*) FROM duckdb_logs_parsed('HTTP') GROUP BY ALL
+----
+POST	1
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+4
+
+statement ok
+CREATE TABLE lake.u AS SELECT i FROM lake.t
+
+statement ok
+INSERT INTO lake.t SELECT i, i % 4 FROM range(40, 80) r(i)
+
+statement ok
+DELETE FROM lake.t WHERE i % 10 < 4
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+17
+
+statement ok
+ROLLBACK
+
+query II
+SELECT count(*), (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')) FROM lake.t
+----
+40	4
