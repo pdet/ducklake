@@ -601,8 +601,7 @@ static bool AnswerAggregates(DuckLakeRESTRequest &request, DuckLakeTableEntry &t
 	return all_answered;
 }
 
-//! Reads the files and the inlined rows of a table, and reads them again if a flush moved some of them meanwhile. The
-//! statement that looks for a flushed file reads the partition values of the files too
+//! Reads the files and the inlined rows of a table, again for as long as a flush moved rows between the two reads
 static void ReadBesideFlushes(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
                               DuckLakeSnapshot snapshot, vector<DuckLakeFileListEntry> &files,
                               const std::function<void(bool read_partitions)> &read) {
@@ -646,7 +645,7 @@ static void ReadBesideFlushes(DuckLakeRESTRequest &request, DuckLakeTableEntry &
 				    request.catalog->GetName().GetIdentifierName());
 			}
 			if (transaction.HasLatestSnapshot()) {
-				// a request that read no head checks its branch at its end
+				// reading the head again checks the branch, a request that read none checks it at its end
 				transaction.SetSnapshot(*metadata_manager.GetSnapshot());
 			}
 		}

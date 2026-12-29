@@ -193,6 +193,20 @@ statement ok
 INSERT INTO answers SELECT 'inlined reads', count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE catalog = 'dl_dev' AND contains(query, 'ducklake_inlined_data_visibility')
 
+# so does a request at a fixed snapshot of main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_then (METADATA_CATALOG 'then_meta', SNAPSHOT_VERSION {head})
+
+statement ok
+FROM ducklake_rest_serve('dl_then', port := regexp_extract('{rest_uri}', ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok
+FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl_then/tables/2/scan', '{}')
+
+statement ok
+INSERT INTO answers SELECT 'fixed reads', count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dl_then' AND contains(query, 'ducklake_inlined_data_2_')
+
 # a request for the head of dev lists the branches once, one that reads the catalog or a fixed snapshot behind it twice
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_fixed (METADATA_CATALOG 'fixed_meta', BRANCH 'dev',
@@ -287,6 +301,7 @@ deleted	[1, 2, 3, 4]
 dropped	The branch "dev" that DuckLake "dl_dev" is attached at was dropped
 failed	Failed to get extended data file list from DuckLake: Table with name ducklake_data_file does not exist!
 file reads	2
+fixed reads	1
 inlined reads	1
 inserted	[1, 2, 3, 4]
 published	[1, 1, 0]
