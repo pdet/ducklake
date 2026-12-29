@@ -490,19 +490,6 @@ string PostgresMetadataManager::RowCompanionRenameSql(const string &kind) const 
 	       StringUtil::Format("CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, %s);\n", SQLString(rename_index));
 }
 
-static string PostgresQuery(const string &remote_query) {
-	return StringUtil::Format("SELECT * FROM postgres_query({METADATA_CATALOG_NAME_LITERAL}, %s)",
-	                          SQLString(remote_query));
-}
-
-static bool ServerHasRows(DuckLakeMetadataManager &metadata_manager, const string &remote_query) {
-	// the connections of a process share the cache of the scanner, which lists what another one creates or rolled back
-	auto query = PostgresQuery(remote_query);
-	auto result = metadata_manager.Query(query);
-	result->ThrowIfError("Failed to probe DuckLake metadata: ");
-	return result->RowCount() > 0;
-}
-
 static void LoadMetadataTables(DuckLakeTransaction &transaction) {
 	auto &catalog = transaction.GetCatalog();
 	auto &context = *transaction.GetConnection().context;
@@ -527,13 +514,16 @@ static bool FailsOnCachedDefinitions(const QueryResult &result) {
 
 //! Whether another transaction has dropped or altered a table and is still open, it holds this lock until it ends
 static bool OtherTransactionChangesTable(DuckLakeMetadataManager &metadata_manager) {
-	return ServerHasRows(metadata_manager, R"(
+	string query = R"(SELECT * FROM postgres_query({METADATA_CATALOG_NAME_LITERAL}, '
 SELECT 1
 FROM pg_catalog.pg_locks l
 JOIN pg_catalog.pg_class c ON c.oid = l.relation
 JOIN pg_catalog.pg_database d ON d.oid = l.database
-WHERE d.datname = current_database() AND l.mode = 'AccessExclusiveLock' AND l.granted AND l.pid <> pg_backend_pid()
-LIMIT 1)");
+WHERE d.datname = current_database() AND l.mode = ''AccessExclusiveLock'' AND l.granted AND l.pid <> pg_backend_pid()
+LIMIT 1'))";
+	auto result = metadata_manager.Query(query);
+	result->ThrowIfError("Failed to read the open changes of the metadata database: ");
+	return result->RowCount() > 0;
 }
 
 string PostgresMetadataManager::ConfigOptionLockSql() const {
@@ -646,6 +636,19 @@ void PostgresMetadataManager::ClearCache() {
 	}
 	auto result = transaction.ExecuteRaw("CALL postgres_clear_cache();");
 	result->ThrowIfError("Failed to clear the PostgreSQL metadata cache: ");
+}
+
+static string PostgresQuery(const string &remote_query) {
+	return StringUtil::Format("SELECT * FROM postgres_query({METADATA_CATALOG_NAME_LITERAL}, %s)",
+	                          SQLString(remote_query));
+}
+
+static bool ServerHasRows(DuckLakeMetadataManager &metadata_manager, const string &remote_query) {
+	// the connections of a process share the cache of the scanner, which lists what another one creates or rolled back
+	auto query = PostgresQuery(remote_query);
+	auto result = metadata_manager.Query(query);
+	result->ThrowIfError("Failed to probe DuckLake metadata: ");
+	return result->RowCount() > 0;
 }
 
 bool PostgresMetadataManager::MetadataExists() {
