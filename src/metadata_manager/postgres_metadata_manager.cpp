@@ -672,6 +672,20 @@ bool PostgresMetadataManager::ProbeSucceeds(string query) {
 	return !DuckLakeMetadataManager::Query(query)->HasError();
 }
 
+bool PostgresMetadataManager::HasMetadataColumns(const vector<std::pair<string, string>> &columns, bool cache_stale) {
+	if (!cache_stale) {
+		return DuckLakeMetadataManager::HasMetadataColumns(columns, cache_stale);
+	}
+	// the server lists the columns for the transaction that asks
+	ResetProbedColumns();
+	for (auto &column : columns) {
+		if (!HasMetadataColumn(column.first, column.second)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void PostgresMetadataManager::VerifyCreation(ClientContext &client, bool has_explicit_schema) {
 	auto &catalog = transaction.GetCatalog();
 	auto &schema = catalog.MetadataSchemaName();

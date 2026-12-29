@@ -1369,7 +1369,7 @@ public:
 	//! The first step of 2.0 the catalog lacks, empty for a complete layout
 	string MissingV2_0Step(bool cache_stale);
 	//! Whether the catalog has all of these columns, a stale cache can hold the tables of a rolled back migration
-	bool HasMetadataColumns(const vector<std::pair<string, string>> &columns, bool cache_stale);
+	virtual bool HasMetadataColumns(const vector<std::pair<string, string>> &columns, bool cache_stale);
 	bool HasMetadataColumn(const string &table, const string &column);
 	//! The columns of a table of the metadata schema in their order, none where it does not exist
 	const vector<Identifier> &GetMetadataColumns(const string &table);

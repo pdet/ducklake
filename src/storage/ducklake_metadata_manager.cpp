@@ -1161,16 +1161,7 @@ bool DuckLakeMetadataManager::ProbeSucceeds(string query) {
 }
 
 bool DuckLakeMetadataManager::HasMetadataColumns(const vector<std::pair<string, string>> &columns, bool cache_stale) {
-	if (!cache_stale) {
-		return ProbeSucceeds(ColumnProbeSql(columns));
-	}
-	ResetProbedColumns();
-	for (auto &column : columns) {
-		if (!HasMetadataColumn(column.first, column.second)) {
-			return false;
-		}
-	}
-	return true;
+	return ProbeSucceeds(ColumnProbeSql(columns));
 }
 
 bool DuckLakeMetadataManager::HasV1_1Layout(bool cache_stale) {
