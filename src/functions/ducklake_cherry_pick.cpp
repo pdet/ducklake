@@ -1064,7 +1064,7 @@ static map<FieldIndex, map<string, string>> GetFieldNames(const vector<unique_pt
 	return names;
 }
 
-//! The ALTERs from one state of a table to another, or none and the refusal of what they do not cover
+//! The ALTERs from one state of a table, or from the attached one, to another, or none and the refusal of the rest
 static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commit, const DuckLakeTableEntry &from,
                                                const DuckLakeTableEntry &to, string &refusal, bool attached = false) {
 	auto lost = from.GetNewFields(to);
@@ -1173,9 +1173,8 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 		auto field_index = to.GetFieldId(new_column.Physical()).GetFieldIndex();
 		auto &new_name = new_column.Name();
 		if (!from.GetFieldId(field_index)) {
-			auto dropped = new_column.ToSQLString() + new_column.Comment().ToSQLString() + sort_text(field_index) +
-			               to_string(not_null_to.count(new_name));
-			renames.emplace_back(Identifier(dropped), new_name);
+			auto dropped = new_column.ToSQLString() + new_column.Comment().ToSQLString() + sort_text(field_index);
+			renames.emplace_back(Identifier(dropped + to_string(not_null_to.count(new_name))), new_name);
 			continue;
 		}
 		// a column that keeps its name is found by the name, its id can stand under several
@@ -1592,7 +1591,7 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 							DuckLakeTransaction::ThrowCannotCherryPick(
 							    commit, StringUtil::Format("%s changed the type of column %s of table %s by way of "
 							                               "another one, which a cherry pick does not take yet",
-							                               CommitText(commit), alter->GetColumnName(), from.name));
+							                               CommitText(commit), alter->GetColumnName(), table.name));
 						}
 					}
 				}

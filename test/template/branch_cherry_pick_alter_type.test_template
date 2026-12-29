@@ -251,6 +251,24 @@ ALTER TABLE lake.t ALTER i TYPE DOUBLE
 statement ok
 COMMIT
 
+# the refusal names the column and the table as the attached branch has them
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE rel.t RENAME COLUMN i TO own_i
+
+statement ok
+ALTER TABLE rel.t RENAME TO own_t
+
+statement error
+CALL ducklake_cherry_pick('rel', 'main', 16)
+----
+it changed the type of column "own_i" of table "own_t" by way of another one, which a cherry pick does not take yet
+
+statement ok
+ROLLBACK
+
 # by way of FLOAT the default is another DOUBLE than at once, by way of BIGINT it is the same FLOAT
 statement error
 CALL ducklake_cherry_pick('rel', 'main', 16)

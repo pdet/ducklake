@@ -220,7 +220,7 @@ ALTER TABLE lake.r RENAME TO r_next
 statement error
 CALL ducklake_revert('lake', 19)
 ----
-<REGEX>:.*table "r_next" was altered since, undo that first\n.*
+<REGEX>:.*the name of table "r_next" was altered since, undo that first\n.*
 
 statement ok
 CALL ducklake_revert('lake', 20)
