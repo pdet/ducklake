@@ -274,6 +274,11 @@ public:
 	DuckLakeCherryPickFunction();
 };
 
+class DuckLakeCherryPickConflictsFunction : public TableFunction {
+public:
+	DuckLakeCherryPickConflictsFunction();
+};
+
 class DuckLakeRevertFunction : public TableFunction {
 public:
 	DuckLakeRevertFunction();

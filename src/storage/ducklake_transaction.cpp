@@ -3135,12 +3135,17 @@ void DuckLakeTransaction::BindWithoutPick(ClientContext &context, const string &
 	queries.emplace_back(context);
 }
 
-void DuckLakeTransaction::BeginPick(const DuckLakePickedCommit &commit) {
+void DuckLakeTransaction::CheckNotPicked(const DuckLakePickedCommit &commit) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	auto picked_commit = commit.revert ? optional_idx() : state->InsertsPicked(commit);
 	if (picked_commit.IsValid()) {
 		ThrowCannotCherryPick(commit.At(picked_commit.GetIndex()), "this transaction picked it already");
 	}
+}
+
+void DuckLakeTransaction::BeginPick(const DuckLakePickedCommit &commit) {
+	CheckNotPicked(commit);
+	lock_guard<mutex> guard(snapshot_tag_lock);
 	state->picks_in_flight[commit.FunctionName()]++;
 }
 

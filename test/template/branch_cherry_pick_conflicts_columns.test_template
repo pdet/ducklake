@@ -1,0 +1,159 @@
+# Needs lake without inlining, meta, {DUCKLAKE_CONNECTION}, {DATA_PATH}, {limit}
+
+# the row ids are the values of id
+statement ok
+CREATE TABLE lake.t (id INTEGER, gone INTEGER, a INTEGER, s STRUCT(p INTEGER, q INTEGER))
+
+statement ok
+INSERT INTO lake.t SELECT i, 1, 1, {'p': 1, 'q': 1} FROM range(8) r(i)
+
+# dev continues from snapshot 2 of main, its first commit is snapshot 3
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT {limit})
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN c INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN s.r INTEGER
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN s.z INTEGER
+
+statement ok
+COMMIT
+
+# 4 inserts the rows 8 to 10, the last two without a value of their own for c, the last one without one for s.r
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (8, NULL, 1, NULL, 2), (9, NULL, 1, {'p': 1, 'q': 1, 'r': 3, 'z': NULL}, 7),
+    (10, NULL, 1, {'p': 1, 'q': 1, 'r': NULL, 'z': NULL}, 7)
+
+# it writes c in the rows 0 to 2, s.r in 3 and 4, and the value that c was added with in 6
+statement ok
+UPDATE dev.t SET c = 2 WHERE id = 0
+
+statement ok
+UPDATE dev.t SET c = 2, a = 10, gone = 10 WHERE id IN (1, 2)
+
+statement ok
+UPDATE dev.t SET s = {'p': 10, 'q': 1, 'r': 3, 'z': NULL} WHERE id IN (3, 4)
+
+statement ok
+UPDATE dev.t SET s = {'p': 10, 'q': 1, 'r': NULL, 'z': NULL} WHERE id = 7
+
+statement ok
+UPDATE dev.t SET a = 10 WHERE id = 5
+
+statement ok
+UPDATE dev.t SET c = 7 WHERE id = 6
+
+statement ok
+COMMIT
+
+# 5 inserts alone, 6 leaves the value of c that 4 wrote
+statement ok
+INSERT INTO dev.t VALUES (11, NULL, 1, NULL, 2)
+
+statement ok
+UPDATE dev.t SET a = 10 WHERE id = 0
+
+query TTT
+SELECT commit_change, conflicting_columns, answers FROM ducklake_cherry_pick_conflicts('lake', 'dev', 5)
+----
+insert	[c]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+
+query I
+SELECT count(*) FROM ducklake_cherry_pick_conflicts('lake', 'dev', 6)
+----
+0
+
+# a value for a column or a field that main lacks needs an answer, in a row main left alone and in an inserted one too
+query ITTTT
+SELECT rowid, commit_change, attached_row, conflicting_columns, answers
+FROM ducklake_cherry_pick_conflicts('lake', 'dev', 4) ORDER BY rowid ASC
+----
+0	update	same	[c]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+1	update	same	[c]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+2	update	same	[c]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+3	update	same	[s]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+4	update	same	[s]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+8	insert	NULL	[c]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+9	insert	NULL	[s]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t DROP COLUMN gone
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN a TO b
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN s TO st
+
+statement ok
+UPDATE lake.t SET b = 20 WHERE id = 1
+
+statement ok
+UPDATE lake.t SET st = {'p': 20, 'q': 1} WHERE id IN (4, 5, 7)
+
+statement ok
+DELETE FROM lake.t WHERE id = 2
+
+statement ok
+COMMIT
+
+# a column has its name on main where main has it, and stands once where both sides changed it and a field is lacking
+query ITTTT
+SELECT rowid, commit_change, attached_row, conflicting_columns, answers
+FROM ducklake_cherry_pick_conflicts('lake', 'dev', 4) ORDER BY rowid ASC
+----
+0	update	same	[c]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+1	update	differs	[gone, b, c]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+2	update	missing	NULL	[prefer_attached, both_prefer_attached]
+3	update	same	[st]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+4	update	differs	[st]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+5	update	differs	[]	[prefer_commit, prefer_attached, both, both_prefer_commit, both_prefer_attached]
+7	update	differs	[st]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+8	insert	NULL	[c]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+9	insert	NULL	[st]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+
+foreach word prefer_attached both_prefer_attached
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: '{word}'})
+
+statement ok
+ROLLBACK
+
+endloop
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: 'both'})
+----
+it writes column "c" of table "t", which the attached branch does not have, so the answer 'both' cannot keep it
+
+# main has the column now, but it is another one of the same name
+statement ok
+ALTER TABLE lake.t ADD COLUMN c INTEGER DEFAULT 7
+
+query IT
+SELECT rowid, conflicting_columns FROM ducklake_cherry_pick_conflicts('lake', 'dev', 4) WHERE rowid IN (0, 8)
+ORDER BY rowid ASC
+----
+0	[c]
+8	[c]

@@ -773,17 +773,9 @@ EXPLAIN CALL ducklake_cherry_pick('lake', 'fix', 22)
 ----
 physical_plan	<!REGEX>:.*Ducklake Insert.*
 
-# a plan the engine serializes for a check holds the name of the extension in each operator of a pick, none is read back
+# the operators of a pick cannot be serialized, the engine passes over them when it checks its serializer
 statement ok
 SET debug_verify_serializer = true
-
-statement error
-CALL ducklake_cherry_pick('lake', 'fix', 21)
-----
-No deserialization method exists for extension: ducklake
-
-statement ok
-RESET debug_verify_serializer
 
 # two picks that rest on each other share a transaction, the second deletes the version the first wrote
 statement ok
@@ -809,6 +801,9 @@ SELECT id, a, s FROM lake.m ORDER BY id
 
 statement ok
 ROLLBACK
+
+statement ok
+RESET debug_verify_serializer
 
 query II
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(id ORDER BY id) FROM lake.m)

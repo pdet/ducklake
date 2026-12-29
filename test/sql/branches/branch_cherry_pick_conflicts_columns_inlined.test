@@ -1,0 +1,27 @@
+# name: test/sql/branches/branch_cherry_pick_conflicts_columns_inlined.test
+# description: the list of a cherry pick names the columns the attached branch lacks, the commit wrote inlined rows
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+set variable limit 10
+
+include test/template/branch_cherry_pick_conflicts_columns.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

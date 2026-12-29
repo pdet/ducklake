@@ -200,6 +200,11 @@ CALL ducklake_cherry_pick('v10', 'dev', 1)
 DuckLake 1.0 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
 
 statement error
+FROM ducklake_cherry_pick_conflicts('v10', 'dev', 1)
+----
+DuckLake 1.0 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
 CALL ducklake_revert('v10', 1)
 ----
 Invalid Input Error: DuckLake 1.0 does not support reverting snapshots - attach with AUTOMATIC_MIGRATION set to TRUE

@@ -1,0 +1,52 @@
+# name: test/sql/branches/branch_cherry_pick_conflicts.test
+# description: a list of the rows a cherry pick lands with an answer alone, the commit wrote data files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+set variable limit 0
+
+include test/template/branch_cherry_pick_conflicts.test_template
+
+include test/template/branch_write_invariants.test_template
+
+# a saved view that names a commit of its branch keeps the branch from a merge, which gives the commit another number
+statement ok
+CREATE VIEW fix.contested AS FROM ducklake_cherry_pick_conflicts('lake', 'fix', 7)
+
+statement error
+CALL ducklake_merge_branch('lake', 'fix')
+----
+the view "contested" of the branch reads a table at a version above that snapshot
+
+statement ok
+DETACH fix
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake
+
+# a read only attach can call it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', READ_ONLY)
+
+query IT
+SELECT rowid, answers FROM ducklake_cherry_pick_conflicts('lake', 'dev', 7)
+----
+10	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+
+statement ok
+DETACH lake

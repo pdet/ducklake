@@ -1,0 +1,226 @@
+# Needs lake without inlining, meta, {DUCKLAKE_CONNECTION}, {DATA_PATH}, {limit}
+
+# the row ids of these rows are the values of id, row 12 of t holds NULLs alone
+statement ok
+CREATE TABLE lake.t AS SELECT CASE WHEN i < 12 THEN i::INTEGER END AS id, CASE WHEN i < 11 THEN 1 END AS a,
+    CASE WHEN i < 12 THEN 'found' END AS b FROM range(13) r(i)
+
+statement ok
+CREATE SCHEMA lake.Other
+
+statement ok
+CREATE TABLE lake.Other.U (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO lake.Other.U SELECT i, 1 FROM range(3) r(i)
+
+# dev continues from snapshot 4 of main, its first commit is snapshot 5
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT {limit})
+
+# 5 updates the rows 0 to 4, 7 and 11, deletes 5, 6, 8 and 12 and inserts one, and it changes two rows of U
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET b = 'dev' WHERE id IN (0, 1, 11)
+
+statement ok
+UPDATE dev.t SET a = 10, b = 'dev' WHERE id = 2
+
+statement ok
+UPDATE dev.t SET a = 10 WHERE id IN (3, 4, 7)
+
+statement ok
+DELETE FROM dev.t WHERE id IN (5, 6, 8) OR id IS NULL
+
+statement ok
+INSERT INTO dev.t VALUES (100, 1, 'dev')
+
+statement ok
+UPDATE dev.Other.U SET a = 10 WHERE id IN (0, 1)
+
+statement ok
+COMMIT
+
+# 6 changes a row in which main changes another column, 7 a column that main changes too, each beside a row it inserts
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET b = 'dev' WHERE id = 9
+
+statement ok
+INSERT INTO dev.Other.U VALUES (6, 6)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET a = 10 WHERE id = 10
+
+statement ok
+INSERT INTO dev.Other.U VALUES (7, 7)
+
+statement ok
+COMMIT
+
+# 8 inserts alone
+statement ok
+INSERT INTO dev.t VALUES (108, 1, 'dev')
+
+# main holds each row as the commit found it, so no pick needs an answer
+query I
+SELECT count(*) FROM ducklake_cherry_pick_conflicts('lake', 'dev', 5)
+----
+0
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET a = 20 WHERE id IN (0, 3, 5, 9, 10)
+
+statement ok
+UPDATE lake.t SET a = 20, b = 'main' WHERE id = 2
+
+statement ok
+UPDATE lake.t SET a = 10, b = 'main' WHERE id = 4
+
+statement ok
+UPDATE lake.t SET b = 'FOUND' WHERE id = 7
+
+statement ok
+UPDATE lake.t SET b = 'dev' WHERE id = 11
+
+statement ok
+DELETE FROM lake.t WHERE id IN (1, 6) OR id IS NULL
+
+statement ok
+UPDATE lake.Other.U SET a = 20 WHERE id = 1
+
+statement ok
+COMMIT
+
+# a row stands for each row that lands with an answer alone, row 8 of t and row 0 of U land without one
+query ITTITTTT
+SELECT * FROM ducklake_cherry_pick_conflicts('lake', 'dev', 5) ORDER BY table_id ASC, rowid ASC
+----
+1	main	t	0	update	differs	[]	[prefer_commit, prefer_attached, both, both_prefer_commit, both_prefer_attached]
+1	main	t	1	update	missing	NULL	[prefer_attached, both_prefer_attached]
+1	main	t	2	update	differs	[a, b]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+1	main	t	3	update	differs	[a]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+1	main	t	4	update	differs	[]	[prefer_commit, prefer_attached, both, both_prefer_commit, both_prefer_attached]
+1	main	t	5	delete	differs	NULL	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+1	main	t	6	delete	missing	NULL	[prefer_commit, prefer_attached, both, both_prefer_commit, both_prefer_attached]
+1	main	t	7	update	differs	[]	[prefer_commit, prefer_attached, both, both_prefer_commit, both_prefer_attached]
+1	main	t	11	update	differs	[]	[prefer_commit, prefer_attached, both, both_prefer_commit, both_prefer_attached]
+1	main	t	12	delete	missing	NULL	[prefer_commit, prefer_attached, both, both_prefer_commit, both_prefer_attached]
+3	Other	U	1	update	differs	[a]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+
+query ITTT
+SELECT rowid, commit_change, conflicting_columns, answers FROM ducklake_cherry_pick_conflicts('lake', 'dev', 6)
+----
+9	update	[]	[prefer_commit, prefer_attached, both, both_prefer_commit, both_prefer_attached]
+
+query ITTT
+SELECT rowid, commit_change, conflicting_columns, answers FROM ducklake_cherry_pick_conflicts('lake', 'dev', 7)
+----
+10	update	[a]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+
+query I
+SELECT count(*) FROM ducklake_cherry_pick_conflicts('lake', 'dev', 8)
+----
+0
+
+query II
+WITH conflicts AS NOT MATERIALIZED (FROM ducklake_cherry_pick_conflicts('lake', 'dev', 7))
+SELECT count(*), any_value(rowid) FROM conflicts WHERE rowid >= (SELECT min(rowid) FROM conflicts)
+----
+1	10
+
+# a value that the session takes for the one the commit found needs no answer
+statement ok
+SET default_collation = 'NOCASE'
+
+query I
+SELECT rowid FROM ducklake_cherry_pick_conflicts('lake', 'dev', 5) WHERE rowid IN (7, 11)
+----
+11
+
+statement ok
+RESET default_collation
+
+# the call wrote nothing
+query I
+SELECT id FROM lake.current_snapshot()
+----
+6
+
+# a word settles a table where every row for it lists the word, 8 needs none and lands with an empty map
+foreach commit,word 5,prefer_attached 5,both_prefer_attached 6,prefer_commit 6,prefer_attached 6,both 6,both_prefer_commit 6,both_prefer_attached 7,prefer_commit 7,prefer_attached 7,both_prefer_commit 7,both_prefer_attached 8,both
+
+statement ok
+SET VARIABLE answers = map_from_entries(ARRAY(
+    SELECT DISTINCT (table_id, '{word}') FROM ducklake_cherry_pick_conflicts('lake', 'dev', {commit})))
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', {commit}, resolve_tables => getvariable('answers'))
+
+statement ok
+ROLLBACK
+
+endloop
+
+foreach commit,word 5,prefer_commit 5,both 5,both_prefer_commit 7,both
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', {commit}, resolve_tables => MAP {1: '{word}'})
+----
+of table "t"
+
+endloop
+
+# the call sees the changes of its transaction, row 3 is as the commit found it again
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET a = 1 WHERE id = 3
+
+statement ok
+DELETE FROM lake.t WHERE id = 0
+
+query ITT
+SELECT rowid, attached_row, answers FROM ducklake_cherry_pick_conflicts('lake', 'dev', 5) WHERE rowid IN (0, 3)
+----
+0	missing	[prefer_attached, both_prefer_attached]
+
+statement ok
+ROLLBACK
+
+# a write of the statement can read it, another branch can be the target
+statement ok
+CALL ducklake_create_branch('lake', 'fix')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fix (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'fix', DATA_INLINING_ROW_LIMIT {limit})
+
+statement ok
+DELETE FROM fix.t WHERE rowid IN (SELECT rowid FROM ducklake_cherry_pick_conflicts('fix', 'dev', 7))
+
+query ITTT
+SELECT rowid, attached_row, conflicting_columns, answers FROM ducklake_cherry_pick_conflicts('fix', 'dev', 7)
+----
+10	missing	NULL	[prefer_attached, both_prefer_attached]

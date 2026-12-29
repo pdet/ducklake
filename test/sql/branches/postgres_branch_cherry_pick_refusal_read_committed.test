@@ -109,6 +109,11 @@ CALL ducklake_cherry_pick('lake', 'dev', 4)
 ----
 <REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
 
+statement error
+FROM ducklake_cherry_pick_conflicts('lake', 'dev', 4)
+----
+Not implemented Error: A DuckLake whose metadata catalog reads at READ COMMITTED does not support cherry picking yet
+
 # so is the attach that names no level on the metadata catalog lake opened
 statement error
 CALL ducklake_cherry_pick('shared', 'dev', 3)
