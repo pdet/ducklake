@@ -82,7 +82,8 @@ CALL postgres_execute('meta', 'CREATE VIEW layout_new.ducklake_metadata AS SELEC
 
 onlyif threadid=0
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS new (METADATA_SCHEMA 'layout_new', METADATA_CATALOG 'shared_metadata')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS new (DATA_PATH '{DATA_PATH}/layout_new', METADATA_SCHEMA 'layout_new',
+    METADATA_CATALOG 'shared_metadata')
 
 onlyif threadid=1
 statement ok

@@ -117,11 +117,10 @@ DETACH DATABASE IF EXISTS meta
 
 endloop
 
-# the older transaction has listed the tables without the DuckLake, another one has changed a table and is still open
-foreach attach branch snapshot missing switch
-
+# an older transaction has listed the schemas without the DuckLake, an ATTACH that could not create one is refused
 statement ok
-CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS older_transaction, older_transaction_client CASCADE;
+CALL postgres_execute('pg', 'DROP SCHEMA older_transaction CASCADE;
+    DROP SCHEMA IF EXISTS older_transaction_client CASCADE;
     CREATE SCHEMA older_transaction_client;
     CREATE TABLE older_transaction_client.own (i INTEGER, j INTEGER);
     CREATE TABLE older_transaction_client.read_before (i INTEGER);
@@ -139,7 +138,7 @@ SELECT count(*) FROM meta.older_transaction_client.read_before
 0
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_unlisted_{attach}',
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_unlisted',
     METADATA_SCHEMA 'older_transaction')
 
 statement ok
@@ -151,19 +150,6 @@ CALL ducklake_create_branch('lake', 'dev')
 statement ok
 DETACH lake
 
-onlyif attach=switch
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', METADATA_SCHEMA 'older_transaction')
-
-onlyif attach=switch
-statement ok
-CALL postgres_clear_cache()
-
-query I older
-SELECT count(*) FROM meta.older_transaction_client.read_before
-----
-0
-
 statement ok client
 BEGIN
 
@@ -173,26 +159,27 @@ DROP TABLE meta.older_transaction_client.own
 statement ok client
 CREATE TABLE meta.older_transaction_client.own (j INTEGER, i INTEGER)
 
-onlyif attach=branch
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_unlisted_{attach}',
-    METADATA_CATALOG 'meta', METADATA_SCHEMA 'older_transaction', BRANCH 'dev')
+# the refusal waits for no lock of the DuckLake
+statement ok client
+CALL postgres_execute('meta', 'LOCK TABLE older_transaction.ducklake_metadata IN ACCESS EXCLUSIVE MODE',
+    prepare = false)
 
-onlyif attach=snapshot
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_unlisted_{attach}',
-    METADATA_CATALOG 'meta', METADATA_SCHEMA 'older_transaction', SNAPSHOT_VERSION 1)
-
-onlyif attach=missing
 statement error
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', METADATA_SCHEMA 'older_transaction',
-    SNAPSHOT_VERSION 99)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', METADATA_SCHEMA 'older_transaction')
 ----
-No snapshot found at version 99
+Metadata catalog "meta" has cached the Postgres schemas without "older_transaction": run CALL postgres_clear_cache()
 
-onlyif attach=switch
-statement ok
-CALL ducklake_switch_branch('lake', 'dev')
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_unlisted',
+    METADATA_CATALOG 'meta', METADATA_SCHEMA 'older_transaction', BRANCH 'dev')
+----
+Metadata catalog "meta" has cached the Postgres schemas without "older_transaction": run CALL postgres_clear_cache()
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_unlisted',
+    METADATA_CATALOG 'meta', METADATA_SCHEMA 'older_transaction', SNAPSHOT_VERSION 1)
+----
+Metadata catalog "meta" has cached the Postgres schemas without "older_transaction": run CALL postgres_clear_cache()
 
 query I older
 SELECT count(*) FROM meta.older_transaction_client.read_behind
@@ -213,20 +200,20 @@ SELECT j, i FROM postgres_query('pg', 'SELECT j, i FROM older_transaction_client
 statement ok older
 COMMIT
 
-skipif attach=missing
+statement ok
+CALL postgres_clear_cache()
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', METADATA_SCHEMA 'older_transaction',
+    BRANCH 'dev')
+
 query I
 SELECT i FROM lake.t
 ----
 1
 
-skipif attach=missing
 statement ok
 DETACH lake
-
-statement ok
-DETACH DATABASE IF EXISTS meta
-
-endloop
 
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA older_transaction, older_transaction_client CASCADE')

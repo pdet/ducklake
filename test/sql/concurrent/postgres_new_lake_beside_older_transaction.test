@@ -94,6 +94,12 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS new (READ_ONLY, METADATA_SCHEMA 'besi
 ----
 Invalid Input Error: Metadata catalog "read_only_metadata" has cached the Postgres schemas without "beside_older_ro"
 
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS new (DATA_PATH '{DATA_PATH}/beside_older_ro',
+    METADATA_SCHEMA 'beside_older_ro', METADATA_CATALOG 'read_only_metadata')
+----
+Invalid Input Error: Metadata catalog "read_only_metadata" has cached the Postgres schemas without "beside_older_ro"
+
 statement ok
 CALL postgres_clear_cache()
 

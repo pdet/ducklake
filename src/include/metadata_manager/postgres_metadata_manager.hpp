@@ -71,9 +71,7 @@ public:
 	void BeginLoad(ClientContext &client, bool can_create) override;
 	bool MetadataSchemaExists() override;
 	//! Adds the schema of the DuckLake to the cache, which a transaction from before its creation can have filled
-	void CacheMetadataSchema();
-	//! Identifies the schema of the DuckLake in the cache, which lists it anew once it was cleared
-	optional_idx CachedMetadataSchema();
+	void CacheMetadataSchema(bool can_add);
 	bool HasMetadataColumns(const vector<std::pair<string, string>> &columns, bool cache_stale) override;
 	vector<Identifier> ProbeInlinedColumns(const Identifier &table_name) override;
 	vector<string> GetMetadataTableNames() override;
@@ -103,11 +101,8 @@ protected:
 private:
 	//! The raw error of the last query of Execute, empty where it succeeded
 	string executed_error;
-	//! Whether the attach can create a DuckLake, it then refreshes the cached tables of all schemas
+	//! Whether the attach can create a DuckLake, it then adds the schema of one that the cache lacks
 	bool can_create = false;
-	//! The metadata connection that has added the schema of the DuckLake to the cache, and the schema there
-	optional_idx schema_added_by;
-	optional_idx added_schema;
 };
 
 } // namespace duckdb
