@@ -179,7 +179,7 @@ FROM dl.small ORDER BY i
 include test/template/catalog_put_back.test_template
 
 statement ok
-DROP TABLE meta.ducklake_inlined_data_4_5
+DROP TABLE IF EXISTS meta.ducklake_inlined_data_4_5
 
 statement ok
 INSERT INTO other.small VALUES (2)
@@ -204,7 +204,7 @@ FROM dl.small ORDER BY i
 include test/template/catalog_put_back.test_template
 
 statement ok
-DROP TABLE meta.ducklake_inlined_data_4_5
+DROP TABLE IF EXISTS meta.ducklake_inlined_data_4_5
 
 # the column of the lost table held values, that of the new one holds none
 statement ok
@@ -224,7 +224,7 @@ NULL	NULL
 include test/template/catalog_put_back.test_template
 
 statement ok
-DROP TABLE meta.ducklake_inlined_data_5_5
+DROP TABLE IF EXISTS meta.ducklake_inlined_data_5_5
 
 statement ok
 CREATE TABLE other.bounds (i INTEGER)

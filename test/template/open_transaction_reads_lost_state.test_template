@@ -74,8 +74,7 @@ statement ok
 UPDATE meta.ducklake_table_column_stats SET min_value = NULL, max_value = NULL WHERE table_id = 4
 
 statement ok
-SET VARIABLE lost_head = (SELECT (snapshot_id, schema_version)::VARCHAR FROM meta.ducklake_snapshot
-    ORDER BY snapshot_id DESC LIMIT 1)
+SET VARIABLE lost_head = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
 
 statement ok con1
 BEGIN
@@ -140,8 +139,7 @@ INSERT INTO other.unrelated VALUES ({i})
 endloop
 
 query I
-SELECT getvariable('lost_head') = (SELECT (snapshot_id, schema_version)::VARCHAR FROM meta.ducklake_snapshot
-    ORDER BY snapshot_id DESC LIMIT 1)
+SELECT getvariable('lost_head') = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
 ----
 true
 

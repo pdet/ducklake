@@ -668,9 +668,9 @@ string PostgresMetadataManager::SnapshotIdentitySql() const {
 }
 
 string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain,
-                                                       optional_ptr<const DuckLakeReadHead> known_head) const {
+                                                       optional_ptr<const DuckLakeReadHead> head) const {
 	// one statement of the server reads the head of the chain from one state at any isolation level
-	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery(chain, known_head);
+	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery(chain, head);
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	return PostgresQuery(remote_query);

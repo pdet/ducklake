@@ -1,0 +1,73 @@
+# name: test/sql/metadata/attach_after_lost_snapshot_drop_schema.test
+# description: A dropped schema takes its newest table along where its attach read a snapshot that the catalog lost
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+ATTACH ':memory:' AS backup
+
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_tag
+
+statement ok
+CREATE TABLE backup.{table} AS FROM meta.{table}
+
+endloop
+
+# snapshot 3 is lost, dl keeps the schemas it loaded for it
+statement ok
+COMMENT ON TABLE dl.t IS 'lost'
+
+query I
+FROM dl.t
+----
+1
+
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_id_counter ducklake_tag
+
+statement ok
+DELETE FROM meta.{table}
+
+statement ok
+INSERT INTO meta.{table} FROM backup.{table}
+
+endloop
+
+# another attach takes the schema version again
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE other.s.own (i INTEGER)
+
+statement ok
+DROP SCHEMA dl.s CASCADE
+
+# a table that is left without its schema keeps every later attach from loading the lake
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS later (METADATA_CATALOG 'meta')
+
+query II
+SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = 'later'
+----
+main	t
+
+query I
+FROM later.t
+----
+1
