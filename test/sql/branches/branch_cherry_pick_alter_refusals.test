@@ -21,7 +21,7 @@ statement ok
 CREATE TABLE lake.t (a INTEGER, b INTEGER)
 
 statement ok
-CREATE TABLE lake.u (i INTEGER)
+CREATE TABLE lake.u (i INTEGER, s STRUCT(a INTEGER))
 
 statement ok
 CALL ducklake_create_branch('lake', 'dev')
@@ -89,7 +89,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 6)
 the columns, keys or comments of table "u" on the attached branch are not those it had before that snapshot
 
 # so does each other part of the table that main changed
-foreach own name null comment key sort type column
+foreach own name null comment key sort type column field
 
 statement ok
 BEGIN
@@ -121,6 +121,10 @@ ALTER TABLE lake.u ALTER i TYPE BIGINT
 onlyif own=column
 statement ok
 ALTER TABLE lake.u ADD COLUMN own INTEGER
+
+onlyif own=field
+statement ok
+ALTER TABLE lake.u ADD COLUMN s.own INTEGER
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 5)
@@ -177,9 +181,9 @@ WHERE database_name = 'lake' AND column_name = 'i'
 ----
 by dev	8
 
-# 8 of dev adds a field to a column, which is not taken either, and 9 renames that field
+# 7 of dev writes a row of another table, 8 adds a field, which is not taken either, and 9 renames that field
 statement ok
-ALTER TABLE dev.u ADD COLUMN s STRUCT(a INTEGER)
+INSERT INTO dev.w VALUES (1)
 
 statement ok
 ALTER TABLE dev.u ADD COLUMN s.b INTEGER
@@ -202,7 +206,7 @@ of branch "dev": it added field "s.b" of table "u", which a cherry pick does not
 statement ok
 ALTER TABLE dev.u RENAME TO "U"
 
-# main lacks the column of 7, so none of the later ALTERs of the table lands
+# main lacks the field of 8, so none of the later ALTERs of the table lands
 foreach commit 9 11 12
 
 statement error
