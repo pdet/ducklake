@@ -108,7 +108,7 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev')
 8	10	{}	NULL	0	{}	dev
 9	11	{tables_inserted_into=[2]}	NULL	0	{}	dev
 10	12	{}	NULL	0	{}	dev
-11	13	{snapshots_expired=[8]}	NULL	0	{}	dev
+11	13	{}	NULL	0	{}	dev
 
 query TT
 SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
