@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_refusals_table.test
-# description: a revert is refused when its table is gone, its columns moved or a file numbers rows for a transaction
+# description: a revert is refused when its table is gone or a file numbers rows for a transaction, other columns land
 # group: [branches]
 
 require ducklake
@@ -21,38 +21,34 @@ CREATE TABLE lake.c AS SELECT * FROM (VALUES (1, 'a'), (2, 'b')) r(i, v)
 statement ok
 INSERT INTO lake.c VALUES (10, 'x')
 
-# behind a column that snapshot 3 adds the revert of snapshot 2 is refused for the whole table
+# the snapshots 3 to 6 add a column and drop it, rename one and take the name back, behind each the revert of 2 lands
 statement ok
-ALTER TABLE lake.c ADD COLUMN b INTEGER
+SET VARIABLE changes = ['ADD COLUMN b INTEGER', 'DROP COLUMN b', 'RENAME COLUMN v TO w', 'RENAME COLUMN w TO v']
 
-statement error
+foreach change <variable:changes>
+
+statement ok
+ALTER TABLE lake.c {change}
+
+statement ok
+BEGIN
+
+query TTIII
 CALL ducklake_revert('lake', 2)
 ----
-snapshot 2 of branch "main": the columns of table "c" on the attached branch are not the columns it had at that snapshot
+main	c	0	0	1
 
-# snapshot 4 drops the column again, the table has the columns of snapshot 2 and the call binds
-statement ok
-ALTER TABLE lake.c DROP COLUMN b
-
-statement ok
-DESCRIBE SELECT * FROM ducklake_revert('lake', 2)
-
-# behind a renamed column it is refused, behind the old name it binds
-statement ok
-ALTER TABLE lake.c RENAME COLUMN v TO w
-
-statement error
-CALL ducklake_revert('lake', 2)
+query I
+SELECT list(i ORDER BY i) FROM lake.c
 ----
-snapshot 2 of branch "main": the columns of table "c" on the attached branch are not the columns it had at that snapshot
+[1, 2]
 
 statement ok
-ALTER TABLE lake.c RENAME COLUMN w TO v
+ROLLBACK
 
-statement ok
-DESCRIBE SELECT * FROM ducklake_revert('lake', 2)
+endloop
 
-# a new name of the table and a new default of a column pass, the table is found by its id
+# a new name of the table and a new default of a column pass too, the table is found by its id
 statement ok
 ALTER TABLE lake.c RENAME TO c2
 
@@ -70,17 +66,23 @@ SELECT i, v FROM lake.c2 ORDER BY i
 1	a
 2	b
 
-# snapshot 10 inserts a row, behind the new type of a column that snapshot 11 sets its revert is refused
+# snapshot 10 inserts a row, behind the wider type of a column that snapshot 11 sets its revert lands and is taken back
 statement ok
 INSERT INTO lake.c2 VALUES (11, 'y')
 
 statement ok
 ALTER TABLE lake.c2 ALTER COLUMN i TYPE BIGINT
 
-statement error
+statement ok
+BEGIN
+
+query TTIII
 CALL ducklake_revert('lake', 10)
 ----
-Cannot revert snapshot 10 of branch "main": the columns of table "c2" on the attached branch are not the columns it had
+main	c2	0	0	1
+
+statement ok
+ROLLBACK
 
 # snapshot 13 inserts into a second table, snapshot 14 drops a column and snapshot 15 adds one of its name
 statement ok
@@ -89,22 +91,27 @@ CREATE TABLE lake.g AS SELECT * FROM (VALUES (1, 'a')) r(i, v)
 statement ok
 INSERT INTO lake.g VALUES (10, 'x')
 
+# behind the dropped column the revert lands, behind another one of the name too, each is taken back
 statement ok
-ALTER TABLE lake.g DROP COLUMN v
+SET VARIABLE changes = ['DROP COLUMN v', 'ADD COLUMN v VARCHAR']
 
-statement error
+foreach change <variable:changes>
+
+statement ok
+ALTER TABLE lake.g {change}
+
+statement ok
+BEGIN
+
+query TTIII
 CALL ducklake_revert('lake', 13)
 ----
-Cannot revert snapshot 13 of branch "main": the columns of table "g" on the attached branch are not the columns it had
+main	g	0	0	1
 
-# the column of the old name is another column
 statement ok
-ALTER TABLE lake.g ADD COLUMN v VARCHAR
+ROLLBACK
 
-statement error
-CALL ducklake_revert('lake', 13)
-----
-Cannot revert snapshot 13 of branch "main": the columns of table "g" on the attached branch are not the columns it had
+endloop
 
 # snapshot 17 inserts into a third table, which snapshot 18 drops
 statement ok

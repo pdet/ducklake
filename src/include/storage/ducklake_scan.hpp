@@ -71,6 +71,8 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	unique_ptr<DuckLakeBranchChain> chain;
 	//! Whether the call of such a scan runs ALTERs behind it, not written by the serializer
 	bool runs_alters = false;
+	//! Whether the table entry has other columns than the snapshot of such a scan, not written by the serializer
+	bool other_columns = false;
 	//! Whether the files before a delete file date the rows it copied, set for a revert, not written by the serializer
 	bool dated_by_earlier_files = false;
 

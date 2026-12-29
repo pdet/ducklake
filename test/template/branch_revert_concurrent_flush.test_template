@@ -164,11 +164,11 @@ CALL ducklake_revert('lake', 9)
 ----
 another transaction has dropped an inlined data table of table "y", call it again in a new transaction
 
-# the new column of u refuses 12 in a new transaction too, it is named ahead of the inlined data table of y
+# 12 inserted into y and u, the column that u has since is no reason, the inlined data table of y is
 statement error con3
 CALL ducklake_revert('lake', 12)
 ----
-the columns of table "u" on the attached branch are not the columns it had at that snapshot
+another transaction has dropped an inlined data table of table "y", call it again in a new transaction
 
 statement ok con1
 COMMIT

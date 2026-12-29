@@ -18,7 +18,7 @@ statement ok
 CREATE TABLE lake.t (i INTEGER, v VARCHAR)
 
 statement ok
-CREATE TABLE lake.u (k INTEGER)
+CREATE TABLE lake.u (k INTEGER, w INTEGER)
 
 statement ok
 CREATE TABLE lake.gone (k INTEGER)
@@ -55,7 +55,7 @@ DELETE FROM dev.t WHERE i = 1
 loop k 8 10
 
 statement ok
-INSERT INTO dev.u VALUES ({k})
+INSERT INTO dev.u VALUES ({k}, {k})
 
 endloop
 
@@ -153,21 +153,21 @@ DELETE FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 14
 statement ok
 DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 14
 
-# main inserts into u at 7 and 9, creates a tag at 8 and a branch at 10, alters u at 11 and drops gone at 12
+# main inserts into u at 7 and 9, creates a tag at 8 and a branch at 10, drops a column of u at 11 and gone at 12
 statement ok
-INSERT INTO lake.u VALUES (7)
+INSERT INTO lake.u VALUES (7, NULL)
 
 statement ok
 CALL ducklake_create_tag('lake', 'v1')
 
 statement ok
-INSERT INTO lake.u VALUES (9)
+INSERT INTO lake.u VALUES (9, NULL)
 
 statement ok
 CALL ducklake_create_branch('lake', 'side')
 
 statement ok
-ALTER TABLE lake.u ADD COLUMN w INTEGER
+ALTER TABLE lake.u DROP COLUMN w
 
 statement ok
 DROP TABLE lake.gone
@@ -184,7 +184,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inl (DATA_PATH '{DATA_PATH}/{BASE_TES
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
-INSERT INTO inl.u VALUES (14, NULL)
+INSERT INTO inl.u VALUES (14)
 
 query TTI
 SELECT schema_name, table_name, rows_flushed FROM ducklake_flush_inlined_data('inl')
@@ -195,7 +195,7 @@ statement ok
 DETACH inl
 
 statement ok
-INSERT INTO lake.u VALUES (16, NULL)
+INSERT INTO lake.u VALUES (16)
 
 # root is branch 4 by hand, it has no parent, so its snapshots 0 and 1 are its own and its lineage holds no column of t
 statement ok
@@ -314,11 +314,11 @@ SELECT * FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6) p, duckl
 ----
 Binder Error: ducklake_cherry_pick: one call per statement, call it again for the next commit
 
-# the checks of a second call stand at its bind and answer first, main altered the table that commit 8 of dev wrote
+# the checks of a second call stand at its bind and answer first, main dropped the table that commit 10 of dev wrote
 statement error
-SELECT * FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6), ducklake_cherry_pick('lake', 'dev', 8)
+SELECT * FROM ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6), ducklake_cherry_pick('lake', 'dev', 10)
 ----
-<REGEX>:.*snapshot 8 of branch "dev": the columns of table "u".*are not the columns it had at that snapshot\n.*
+<REGEX>:.*snapshot 10 of branch "dev": table 3 does not exist on the attached branch\n.*
 
 # a statement that deletes rows of the lake scans its target, so a range inside it is refused beside that scan
 statement error
@@ -633,7 +633,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 10, end_snapshot => 13)
 ----
 Cannot cherry pick snapshot 12 of branch "dev": it holds the change merge_adjacent:1, only inserts
 
-# a table that main dropped and a table that main altered refuse the range, the text names its first commit
+# a table and a column that main dropped refuse the range, the text names its first commit
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 10, end_snapshot => 11)
 ----
@@ -642,13 +642,13 @@ CALL ducklake_cherry_pick('lake', 'dev', 10, end_snapshot => 11)
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 9)
 ----
-Invalid Input Error: Cannot cherry pick snapshot 8 of branch "dev": the columns of table "u" on the attached branch
+<REGEX>:.*snapshot 8 of branch "dev": its range to snapshot 9 writes column "w" of table "u", which the attached branch does not have\n
 
 # snapshots 8 and 9 alone insert into u, the text names the first commit of the range, which deletes from t
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 7, end_snapshot => 9)
 ----
-<REGEX>:.*snapshot 7 of branch "dev": the columns of table "u".*are not the columns it had at that snapshot\n
+<REGEX>:.*snapshot 7 of branch "dev": its range to snapshot 9 writes column "w" of table "u", which the attached branch does not have\n
 
 # the first snapshot of a branch without a parent has none before it, a range from it is told the columns as its pick is
 statement error

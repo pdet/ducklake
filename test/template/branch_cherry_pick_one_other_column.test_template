@@ -1,0 +1,423 @@
+# Needs lake without inlining, {DUCKLAKE_CONNECTION}, {DATA_PATH}, {limit}
+
+# the row ids are the values of id
+statement ok
+CREATE TABLE lake.wider AS SELECT i::INTEGER AS id, 1 AS a FROM range(3) r(i)
+
+statement ok
+CREATE TABLE lake.renamed AS SELECT i::INTEGER AS id, 1 AS a FROM range(3) r(i)
+
+statement ok
+CREATE TABLE lake.each_side AS SELECT i::INTEGER AS id, 1 AS a FROM range(3) r(i)
+
+statement ok
+CREATE TABLE lake.map_key AS SELECT i::INTEGER AS id, 1 AS a,
+    {'k': MAP {{'p': 1, 'z': 1}: 1, {'p': 1, 'z': 2}: 2}, 'w': 1} AS s FROM range(4) r(i)
+
+# each row holds one key twice behind this, which PostgreSQL and SQLite cannot read back from an inlined row
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 0, table_name => 'map_key')
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.map_key DROP COLUMN s.k.key.z
+
+statement ok
+CREATE TABLE lake.equal_defaults AS SELECT i::INTEGER AS id, {'p': 1} AS s FROM range(3) r(i)
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE lake.other_fields AS SELECT i::INTEGER AS id, 1 AS a, {'r': {'p': 1}, 'w': 1} AS s, [{'p': 1}] AS l
+FROM range(3) r(i)
+
+statement ok
+CREATE TABLE lake.equal_values AS SELECT i::INTEGER AS id, 1 AS a, 'a' AS b, 0.0::DOUBLE AS d,
+    {'p': 'a', 'i': INTERVAL 30 DAY} AS s FROM range(5) r(i)
+
+statement ok
+CREATE TABLE lake.other_names AS SELECT i::INTEGER AS id, {'p': 1, 'q': 2} AS s FROM range(3) r(i)
+
+# dev continues from snapshot 8 of main, its snapshot 9 adds a column
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT {limit})
+
+statement ok
+ALTER TABLE dev.each_side ADD COLUMN d MAP(INTEGER, INTEGER)
+
+# 10 writes to five tables, 11 to 13 each update a row that main writes too
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.wider SET a = 10 WHERE id = 1
+
+statement ok
+INSERT INTO dev.wider (id, a) VALUES (3, 3)
+
+statement ok
+UPDATE dev.renamed SET a = 10 WHERE id = 1
+
+statement ok
+INSERT INTO dev.renamed (id, a) VALUES (3, 3)
+
+statement ok
+UPDATE dev.each_side SET a = 10 WHERE id = 1
+
+statement ok
+INSERT INTO dev.each_side (id, a) VALUES (3, 3)
+
+statement ok
+UPDATE dev.other_fields SET a = 10 WHERE id = 2
+
+statement ok
+UPDATE dev.other_names SET s = {'p': 10, 'q': 100} WHERE id = 1
+
+statement ok
+INSERT INTO dev.other_names VALUES (3, {'p': 3, 'q': 30})
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE dev.map_key SET a = 10 WHERE id = 1
+
+statement ok
+UPDATE dev.other_fields SET a = 10 WHERE id = 1
+
+statement ok
+UPDATE dev.equal_values SET s = {'p': 'A', 'i': INTERVAL 30 DAY} WHERE id = 1
+
+# 14 changes a struct that main gives a field, 15 and 16 write columns that main drops
+statement ok
+UPDATE dev.equal_values SET s = {'p': 'a', 'i': INTERVAL 1 MONTH} WHERE id = 0
+
+statement ok
+UPDATE dev.equal_values SET b = 'A' WHERE id = 2
+
+statement ok
+UPDATE dev.equal_values SET d = '-0.0'::DOUBLE WHERE id = 2
+
+# 17 and 18 change what a struct holds beside a field that both sides keep, 19 and 20 rows that main changes there
+statement ok
+UPDATE dev.map_key SET s = {'k': MAP {{'p': 1}: 10}, 'w': 1} WHERE id = 0
+
+statement ok
+UPDATE dev.other_fields SET s = {'r': NULL, 'w': 1} WHERE id = 0
+
+statement ok
+UPDATE dev.map_key SET a = 10 WHERE id = 2
+
+statement ok
+UPDATE dev.map_key SET s = {'k': MAP {{'p': 1}: 10}, 'w': 1} WHERE id = 3
+
+# 21 updates two rows in which main changes the case of a text
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.equal_values SET a = 10 WHERE id = 3
+
+statement ok
+UPDATE dev.equal_values SET s = {'p': 'b', 'i': INTERVAL 30 DAY} WHERE id = 4
+
+statement ok
+COMMIT
+
+# 22 updates a row in which main writes a value that equals a default, 23 deletes one
+statement ok
+UPDATE dev.equal_defaults SET s = {'p': 2} WHERE id = 0
+
+statement ok
+DELETE FROM dev.equal_defaults WHERE id = 1
+
+# main widens a column, renames one, adds one, adds a field beside a map and replaces the only field of each struct
+statement ok
+ALTER TABLE lake.wider ALTER COLUMN a TYPE BIGINT
+
+statement ok
+ALTER TABLE lake.renamed RENAME COLUMN a TO b
+
+statement ok
+ALTER TABLE lake.each_side ADD COLUMN x MAP(INTEGER, INTEGER)
+
+statement ok
+UPDATE lake.each_side SET x = MAP {1: 7} WHERE id = 1
+
+statement ok
+ALTER TABLE lake.map_key ADD COLUMN s.x INTEGER
+
+statement ok
+UPDATE lake.map_key SET s = {'k': s.k, 'w': 1, 'x': 7} WHERE id = 1
+
+statement ok
+UPDATE lake.map_key SET s = {'k': s.k, 'w': 5, 'x': NULL} WHERE id = 2
+
+statement ok
+UPDATE lake.map_key SET s = {'k': MAP {{'p': 1}: 5}, 'w': 1, 'x': NULL} WHERE id = 3
+
+statement ok
+ALTER TABLE lake.other_fields ADD COLUMN s.r.x INTEGER
+
+statement ok
+ALTER TABLE lake.other_fields DROP COLUMN s.r.p
+
+statement ok
+ALTER TABLE lake.other_fields ADD COLUMN l.element.x INTEGER
+
+statement ok
+ALTER TABLE lake.other_fields DROP COLUMN l.element.p
+
+statement ok
+UPDATE lake.other_fields SET s = {'r': {'x': 7}, 'w': 1}, l = [{'x': 7}] WHERE id = 1
+
+statement ok
+ALTER TABLE lake.equal_values ADD COLUMN s.x INTEGER
+
+statement ok
+UPDATE lake.equal_values SET s = {'p': 'a', 'i': INTERVAL 30 DAY, 'x': 7} WHERE id = 1
+
+statement ok
+UPDATE lake.equal_values SET s = {'p': 'A', 'i': INTERVAL 30 DAY, 'x': CASE id WHEN 3 THEN 7 END} WHERE id > 2
+
+statement ok
+ALTER TABLE lake.equal_values DROP COLUMN b
+
+statement ok
+ALTER TABLE lake.equal_values DROP COLUMN d
+
+statement ok
+ALTER TABLE lake.equal_defaults ADD COLUMN s.x INTERVAL DEFAULT '30 days'
+
+statement ok
+ALTER TABLE lake.equal_defaults ADD COLUMN d DOUBLE DEFAULT 0.0
+
+statement ok
+UPDATE lake.equal_defaults SET s = {'p': 1, 'x': INTERVAL 1 MONTH} WHERE id = 0
+
+statement ok
+UPDATE lake.equal_defaults SET d = '-0.0'::DOUBLE WHERE id = 1
+
+# one field takes the name that another one had
+statement ok
+ALTER TABLE lake.other_names RENAME COLUMN s.p TO r
+
+statement ok
+ALTER TABLE lake.other_names RENAME COLUMN s.q TO p
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	wider	1	1	0
+main	renamed	1	1	0
+main	each_side	1	1	0
+main	other_fields	0	1	0
+main	other_names	1	1	0
+
+query II
+SELECT * FROM lake.wider ORDER BY id
+----
+0	1
+1	10
+2	1
+3	3
+
+query II
+SELECT * FROM lake.renamed ORDER BY id
+----
+0	1
+1	10
+2	1
+3	3
+
+query IIT
+SELECT * FROM lake.each_side ORDER BY id
+----
+0	1	NULL
+1	10	{1=7}
+2	1	NULL
+3	3	NULL
+
+query IT
+SELECT * FROM lake.other_names ORDER BY id
+----
+0	{'r': 1, 'p': 2}
+1	{'r': 10, 'p': 100}
+2	{'r': 1, 'p': 2}
+3	{'r': 3, 'p': 30}
+
+# a struct that got a field and one that kept none of its fields stay where the commit left them
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+main	map_key	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+main	other_fields	0	1	0
+
+# and take the value of the commit where it changed them, unless main changed the struct of the row as well
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 17)
+----
+main	map_key	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 18)
+----
+main	other_fields	0	1	0
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 19)
+----
+it updates row 2 of table "map_key", which the attached branch holds with other values
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 20)
+----
+it updates row 3 of table "map_key", which the attached branch holds with other values
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 20, resolve_tables => MAP {4: 'prefer_commit'})
+----
+main	map_key	0	1	0
+
+query IIT
+SELECT id, a, s::VARCHAR FROM lake.map_key ORDER BY id
+----
+0	1	{'k': {{'p': 1}=10}, 'w': 1, 'x': NULL}
+1	10	{'k': {{'p': 1}=1, {'p': 1}=2}, 'w': 1, 'x': 7}
+2	1	{'k': {{'p': 1}=1, {'p': 1}=2}, 'w': 5, 'x': NULL}
+3	1	{'k': {{'p': 1}=10}, 'w': 1, 'x': NULL}
+
+query IITT
+SELECT * FROM lake.other_fields ORDER BY id
+----
+0	1	{'r': NULL, 'w': 1}	[{'x': NULL}]
+1	10	{'r': {'x': 7}, 'w': 1}	[{'x': 7}]
+2	10	{'r': {'x': NULL}, 'w': 1}	[{'x': NULL}]
+
+# a map has to have the same fields on both sides
+statement ok
+ALTER TABLE lake.map_key ADD COLUMN s.k.key.x INTEGER
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 19)
+----
+the columns of table "map_key" on the attached branch are not the columns it had at that snapshot, field "k" of column "s" is a map with other fields or types
+
+# what main wrote into a column or field that the commit did not know counts though the session takes it as the default
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 22)
+----
+it updates row 0 of table "equal_defaults", which the attached branch holds with other values
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 23)
+----
+it deletes row 1 of table "equal_defaults", which the attached branch holds with other values
+
+# main changed the case of a text, a change between two values is one though the session takes them as equal
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 21)
+----
+it updates row 3 of table "equal_values", which the attached branch holds with other values
+
+statement ok
+SET default_collation = 'NOCASE'
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+it updates row 1 of table "equal_values", which the attached branch holds with other values
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+it writes column "b" of table "equal_values", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+
+# while main holds a row as the commit found it where the session says so
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 21)
+----
+main	equal_values	0	2	0
+
+statement ok
+RESET default_collation
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+main	equal_values	0	1	0
+
+query IIT
+SELECT * FROM lake.equal_values ORDER BY id
+----
+0	1	{'p': a, 'i': 1 month, 'x': NULL}
+1	1	{'p': a, 'i': 30 days, 'x': 7}
+2	1	{'p': a, 'i': 30 days, 'x': NULL}
+3	10	{'p': A, 'i': 30 days, 'x': 7}
+4	1	{'p': b, 'i': 30 days, 'x': NULL}
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+it writes column "d" of table "equal_values", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+
+# snapshot 44 of rel deletes the row that a pick wrote and picks its commit again, the pick of both lands
+statement ok
+INSERT INTO dev.wider VALUES (4, 4)
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 24)
+----
+main	wider	1	0	0
+
+statement ok
+CALL ducklake_create_branch('lake', 'rel')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rel (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rel', DATA_INLINING_ROW_LIMIT {limit})
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM rel.wider WHERE id = 4
+
+query TTIII
+CALL ducklake_cherry_pick('rel', 'dev', 24)
+----
+main	wider	1	0	0
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE lake.wider ADD COLUMN x INTEGER
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'rel', 44)
+----
+main	wider	1	0	1
+
+query III
+SELECT * FROM lake.wider ORDER BY id
+----
+0	1	NULL
+1	10	NULL
+2	1	NULL
+3	3	NULL
+4	4	NULL
+
+statement ok
+DETACH rel

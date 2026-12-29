@@ -1,0 +1,361 @@
+# name: test/sql/branches/branch_cherry_pick_other_columns_types.test
+# description: a cherry pick lands on columns with a wider type, the other direction names the column and both types
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, tiny TINYINT, num INTEGER, big BIGINT, flt FLOAT, dcm DECIMAL(4,1), day DATE,
+    sec TIMESTAMP_S, st STRUCT(f SMALLINT))
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t SELECT i, i, i, i, i + 0.1, i + 0.5, DATE '2020-01-01' + i::INTEGER,
+    (DATE '2020-01-01' + i::INTEGER)::TIMESTAMP_S, {'f': i} FROM range(4) r(i)
+
+statement ok
+CREATE TABLE lake.v AS SELECT i::INTEGER AS id, 1 AS a, 0.0::FLOAT AS flt,
+    CASE WHEN i = 3 THEN 1::VARIANT ELSE {'n': i, 's': 'text'}::VARIANT END AS var,
+    MAP {{'k': 1}: 1::BIGINT} AS m FROM range(4) r(i)
+
+statement ok
+COMMIT
+
+# the default that this column was added with takes the wider type from its text
+statement ok
+ALTER TABLE lake.t ADD COLUMN added FLOAT DEFAULT 0.1
+
+# dev continues from snapshot 3 of main, its snapshot 4 inserts, updates and deletes a row
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (10, 7, 7, 7, 7.1, 7.5, '2020-01-07', '2020-01-07 10:00:00', {'f': 7}, 7)
+
+statement ok
+UPDATE dev.t SET tiny = 8, num = 8, big = 8, flt = 8.1, dcm = 8.5, day = '2020-01-08', sec = '2020-01-08 10:00:00',
+    st = {'f': 8}, added = 8 WHERE id = 1
+
+statement ok
+DELETE FROM dev.t WHERE id = 2
+
+statement ok
+COMMIT
+
+# 5 widens a column of dev and 6 inserts behind it, 7 to 9 add a column, insert a row and drop the column
+statement ok
+ALTER TABLE dev.t ALTER COLUMN num TYPE BIGINT
+
+statement ok
+INSERT INTO dev.t (id, num) VALUES (11, 1)
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN w INTEGER
+
+statement ok
+INSERT INTO dev.t (id, num) VALUES (12, 2)
+
+statement ok
+ALTER TABLE dev.t DROP COLUMN w
+
+# 10 widens a field and 11 inserts behind it, 12 inserts a day that no TIMESTAMP holds
+statement ok
+ALTER TABLE dev.t ALTER COLUMN st TYPE STRUCT(f INTEGER)
+
+statement ok
+INSERT INTO dev.t (id, st) VALUES (13, {'f': 3})
+
+statement ok
+INSERT INTO dev.t (id, day) VALUES (14, '5000000-01-01')
+
+# 13 leaves the values of v that main drops, 14 and 15 write others that have the same text or compare as equal
+statement ok
+UPDATE dev.v SET a = 2 WHERE id = 1
+
+statement ok
+UPDATE dev.v SET var = '1'::VARIANT WHERE id = 3
+
+statement ok
+UPDATE dev.v SET flt = '-0.0'::FLOAT WHERE id = 2
+
+# 16 changes a map, 18 another column behind a field of its own in the keys
+statement ok
+UPDATE dev.v SET m = MAP {{'k': 2}: 2} WHERE id = 0
+
+statement ok
+ALTER TABLE dev.v ADD COLUMN m.key.z INTEGER
+
+statement ok
+UPDATE dev.v SET a = 3 WHERE id = 0
+
+statement ok
+DELETE FROM dev.v WHERE id = 3
+
+# a type that does not hold every value of the commit refuses it ahead of every read of rows
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+the columns of table "t" on the attached branch are not the columns it had at that snapshot, column "num" has the type INTEGER and not BIGINT
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (contains(query, 'ducklake_column')) > 0,
+    count(*) FILTER (contains(query, 'ducklake_data_file') OR contains(query, 'inlined_data'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+# a range that alters the table itself asks for the types ahead of it
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7, end_snapshot => 9)
+----
+the columns of table "t" on the attached branch are not the columns it had before that snapshot, column "num" has the type INTEGER and not BIGINT
+
+# main widens each column but id, a field that it has not widened yet is named by its column
+statement ok
+ALTER TABLE lake.t ALTER COLUMN tiny TYPE SMALLINT
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN num TYPE DOUBLE
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN big TYPE HUGEINT
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN flt TYPE DOUBLE
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN dcm TYPE DECIMAL(10,2)
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN day TYPE TIMESTAMP
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN sec TYPE TIMESTAMP
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+the columns of table "t" on the attached branch are not the columns it had at that snapshot, field "f" of column "st" has the type SMALLINT and not INTEGER
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN st TYPE STRUCT(f INTEGER)
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN added TYPE DOUBLE
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	1	1	1
+
+query IIIIIITTTI
+SELECT * FROM lake.t ORDER BY id
+----
+0	0	0.0	0	0.10000000149011612	0.50	2020-01-01 00:00:00	2020-01-01 00:00:00	{'f': 0}	0.1
+1	8	8.0	8	8.100000381469727	8.50	2020-01-08 00:00:00	2020-01-08 10:00:00	{'f': 8}	8.0
+3	3	3.0	3	3.0999999046325684	3.50	2020-01-04 00:00:00	2020-01-04 00:00:00	{'f': 3}	0.1
+10	7	7.0	7	7.099999904632568	7.50	2020-01-07 00:00:00	2020-01-07 10:00:00	{'f': 7}	7.0
+
+query IIIIITTTI
+SELECT DISTINCT typeof(tiny), typeof(num), typeof(big), typeof(flt), typeof(dcm), typeof(day), typeof(sec),
+    typeof(st), typeof(added) FROM lake.t
+----
+SMALLINT	DOUBLE	HUGEINT	DOUBLE	DECIMAL(10,2)	TIMESTAMP	TIMESTAMP	STRUCT(f INTEGER)	DOUBLE
+
+# main takes what dev writes with a type between the two
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+main	t	1	0	0
+
+query II
+SELECT id, num FROM lake.t WHERE id = 11
+----
+11	1.0
+
+# a value that the wider type cannot hold ends the call as it ends a read of the table
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+failed to cast column "day" from type DATE to TIMESTAMP
+
+# dev does not take the row back that main wrote with its types
+statement ok
+INSERT INTO lake.t (id, num) VALUES (20, 1.5)
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 16)
+----
+the columns of table "t" on the attached branch are not the columns it had at that snapshot, column "tiny" has the type TINYINT and not SMALLINT
+
+# a value that an update leaves is no value of its commit, whatever a VARIANT looks like in the file it wrote
+statement ok
+ALTER TABLE lake.v DROP COLUMN var
+
+statement ok
+ALTER TABLE lake.v DROP COLUMN flt
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+main	v	0	1	0
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+----
+it writes column "var" of table "v", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+it writes column "flt" of table "v", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+
+# a map has to have the same fields and types on both sides
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 18)
+----
+the columns of table "v" on the attached branch are not the columns it had at that snapshot, column "m" is a map with other fields or types
+
+statement ok
+ALTER TABLE lake.v ALTER COLUMN m TYPE MAP(STRUCT(k BIGINT), BIGINT)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+the columns of table "v" on the attached branch are not the columns it had at that snapshot, column "m" is a map with other fields or types
+
+# no answer helps there, also where the commit only deletes rows, and a revert is refused as well
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 19, resolve_tables => MAP {2: 'prefer_commit'})
+----
+the columns of table "v" on the attached branch are not the columns it had at that snapshot, column "m" is a map with other fields or types
+
+statement error
+CALL ducklake_revert('lake', 19)
+----
+the columns of table "v" on the attached branch are not the columns it had at that snapshot, column "m" is a map with other fields or types
+
+query IIT
+SELECT * FROM lake.v ORDER BY id
+----
+0	1	{{'k': 1}=1}
+1	2	{{'k': 1}=1}
+2	1	{{'k': 1}=1}
+3	1	{{'k': 1}=1}
+
+# a file without field ids and a name map is read by the places of its columns, which the attached branch does not have
+statement ok
+CREATE TABLE lake.f (a INTEGER, b INTEGER, c INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'other')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE other.f DROP COLUMN a
+
+statement ok
+COPY (SELECT 20::INTEGER AS b, 30::INTEGER AS c) TO '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet'
+
+statement ok
+CALL ducklake_add_data_files('other', 'f', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'other', 23)
+----
+main	f	1	0	0
+
+query III
+FROM lake.f
+----
+NULL	20	30
+
+statement ok
+ROLLBACK
+
+statement ok
+UPDATE meta.ducklake_data_file SET mapping_id = NULL WHERE mapping_id IS NOT NULL
+
+query II
+FROM other.f
+----
+20	30
+
+statement error
+CALL ducklake_cherry_pick('lake', 'other', 23)
+----
+it has neither field ids nor a name map, and table "f" has other columns on the attached branch
+
+# with the same columns it lands
+statement ok
+ALTER TABLE lake.f DROP COLUMN a
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'other', 23)
+----
+main	f	1	0	0
+
+query II
+FROM lake.f
+----
+20	30
+
+# a revert takes no such file either
+statement ok
+CALL ducklake_add_data_files('lake', 'f', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
+
+statement ok
+UPDATE meta.ducklake_data_file SET mapping_id = NULL WHERE mapping_id IS NOT NULL
+
+statement ok
+DELETE FROM lake.f
+
+statement ok
+ALTER TABLE lake.f DROP COLUMN b
+
+statement error
+CALL ducklake_revert('lake', 26)
+----
+it has neither field ids nor a name map, and table "f" has other columns on the attached branch
+
+statement ok
+DETACH other
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

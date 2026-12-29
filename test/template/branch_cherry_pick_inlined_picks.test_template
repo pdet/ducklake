@@ -180,26 +180,25 @@ SELECT count(*), sum(i), count(w) FROM lake.t
 ----
 50	6955	0
 
-# the columns of t on main are not those of the commits of dev, the column check refuses a pick ahead of every read
+# with the row of its first pick deleted the inlined commit lands beside the new column, both are taken back
 statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+BEGIN
 
-statement error
+statement ok
+DELETE FROM lake.t WHERE i = 100
+
+query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 10)
 ----
-of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+main	t	1	0	0
 
-statement ok
-CALL disable_logging()
-
-query II
-SELECT count(*) FILTER (contains(query, 'ducklake_column')) > 0, count(*) FILTER (contains(query, 'inlined_data'))
-FROM duckdb_logs_parsed('DuckLakeMetadata')
+query ITI
+SELECT i, v, w FROM lake.t WHERE i = 100
 ----
-true	0
+100	small	NULL
 
 statement ok
-CALL truncate_duckdb_logs()
+ROLLBACK
 
 statement ok
 INSERT INTO lake.t VALUES (400, 'behind the change', 7)
@@ -216,11 +215,25 @@ SELECT i, w, v FROM lake.s WHERE i IN (12, 52, 200, 300) ORDER BY i
 200	3	g200
 300	4	h300
 
-# the rename changed the columns of s on main, an inlined commit into s is refused the same way
-statement error
+# an inlined commit into s lands under the new name of its column the same way
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.s WHERE i = 100
+
+query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 11)
 ----
-of branch "dev": the columns of table "s" on the attached branch are not the columns it had at that snapshot
+main	s	1	0	0
+
+query IIT
+SELECT i, w, v FROM lake.s WHERE i = 100
+----
+100	2	small s
+
+statement ok
+ROLLBACK
 
 statement ok
 INSERT INTO lake.s VALUES (400, 'behind the change', 8)

@@ -81,17 +81,9 @@ CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 9)
 ----
 Cannot cherry pick snapshot 8 of branch "dev": its range to snapshot 9 added column "w" of table "t", which a cherry pick
 
-# the column is gone again at 10, so the row of 9 asks for the columns the table had ahead of 8
+# the column is gone again at 10, so the row of 9 lands with the columns the table had ahead of 8, one renamed by main
 statement ok
 ALTER TABLE lake.t RENAME COLUMN amount TO own
-
-statement error
-CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 10)
-----
-of branch "dev": the columns of table "t" on the attached branch are not the columns it had before that snapshot
-
-statement ok
-ALTER TABLE lake.t RENAME COLUMN own TO amount
 
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 10)
@@ -99,7 +91,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 10)
 main	t	1	0	0
 
 query II
-SELECT i, amount FROM lake.t ORDER BY i
+SELECT i, own FROM lake.t ORDER BY i
 ----
 1	10
 2	0

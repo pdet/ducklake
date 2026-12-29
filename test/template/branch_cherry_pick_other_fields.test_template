@@ -1,0 +1,394 @@
+# Needs lake without inlining, meta, {DUCKLAKE_CONNECTION}, {DATA_PATH}, {limit}
+
+# the row ids are the values of id, the last row has no struct
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER, s STRUCT(p INTEGER, q INTEGER), l STRUCT(p INTEGER, q INTEGER)[],
+    m STRUCT(k STRUCT(p INTEGER, q INTEGER)[]), n STRUCT(r STRUCT(p INTEGER, q INTEGER), w INTEGER))
+
+statement ok
+INSERT INTO lake.t SELECT i, i, {'p': i, 'q': i}, [{'p': i, 'q': i}], {'k': [{'p': i, 'q': i}]},
+    {'r': {'p': i, 'q': i}, 'w': i} FROM range(8) r(i)
+
+statement ok
+INSERT INTO lake.t (id, a) VALUES (8, 8)
+
+# dev continues from snapshot 3 of main, its first commit is snapshot 4
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT {limit})
+
+# 4 updates another column of two rows, 5 the struct of a row, 6 deletes one and 7 inserts two
+statement ok
+UPDATE dev.t SET a = 10 WHERE id IN (1, 8)
+
+statement ok
+UPDATE dev.t SET s = {'p': 5, 'q': 5} WHERE id = 2
+
+statement ok
+DELETE FROM dev.t WHERE id = 3
+
+statement ok
+INSERT INTO dev.t (id, s, l) VALUES (100, {'p': 1, 'q': 1}, [{'p': 1, 'q': 1}, NULL]), (101, NULL, [])
+
+# behind a field of its own, 9 writes a value there, 10 takes it back and 11 changes the fields beside it
+statement ok
+ALTER TABLE dev.t ADD COLUMN s.z INTEGER
+
+statement ok
+UPDATE dev.t SET s = {'p': 4, 'q': 4, 'z': 9} WHERE id = 4
+
+statement ok
+UPDATE dev.t SET s = {'p': 4, 'q': 4, 'z': NULL} WHERE id = 4
+
+statement ok
+UPDATE dev.t SET s = {'p': 50, 'q': 5, 'z': NULL} WHERE id = 5
+
+# behind the drop of fields that main keeps, 15 updates another column, 16 the fields beside them and 17 deletes a row
+statement ok
+ALTER TABLE dev.t DROP COLUMN s.p
+
+statement ok
+ALTER TABLE dev.t DROP COLUMN l.element.p
+
+statement ok
+ALTER TABLE dev.t DROP COLUMN n.r.p
+
+statement ok
+UPDATE dev.t SET a = 60 WHERE id = 6
+
+statement ok
+UPDATE dev.t SET s = {'q': 70, 'z': NULL} WHERE id = 7
+
+statement ok
+DELETE FROM dev.t WHERE id = 0
+
+# behind a field of its own in a list, 19 writes a value there and 20 changes a field beside it
+statement ok
+ALTER TABLE dev.t ADD COLUMN m.k.element.z INTEGER
+
+statement ok
+UPDATE dev.t SET m = {'k': [{'p': 5, 'q': 5, 'z': 9}]} WHERE id = 5
+
+statement ok
+UPDATE dev.t SET m = {'k': [{'p': 55, 'q': 5, 'z': 9}]} WHERE id = 5
+
+# main adds a column with the name of the field of dev and a field to each struct, and writes the fields in three rows
+statement ok
+ALTER TABLE lake.t ADD COLUMN z INTEGER
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN s.x INTEGER
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN l.element.x INTEGER DEFAULT 6
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN m.k.element.x INTEGER
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN n.r.x INTEGER
+
+statement ok
+UPDATE lake.t SET s = {'p': id, 'q': id, 'x': 7}, l = [{'p': id, 'q': id, 'x': 7}],
+    m = {'k': [{'p': id, 'q': id, 'x': 7}]}, n = {'r': {'p': id, 'q': id, 'x': 7}, 'w': id} WHERE id IN (1, 2, 3)
+
+# an update of another column keeps the fields that the commit did not know, at every depth
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	0	2	0
+
+query IITTTT
+SELECT id, a, s, l, m, n FROM lake.t WHERE id IN (1, 8) ORDER BY id
+----
+1	10	{'p': 1, 'q': 1, 'x': 7}	[{'p': 1, 'q': 1, 'x': 7}]	{'k': [{'p': 1, 'q': 1, 'x': 7}]}	{'r': {'p': 1, 'q': 1, 'x': 7}, 'w': 1}
+8	10	NULL	NULL	NULL	NULL
+
+statement ok
+ROLLBACK
+
+# where main changed a field that both know, prefer_commit writes the struct of the commit though it left it alone
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET s = {'p': 11, 'q': 1, 'x': 7} WHERE id = 1
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	0	2	0
+
+query IITT
+SELECT id, a, s, l FROM lake.t WHERE id IN (1, 8) ORDER BY id
+----
+1	10	{'p': 1, 'q': 1, 'x': NULL}	[{'p': 1, 'q': 1, 'x': 7}]
+8	10	NULL	NULL
+
+statement ok
+ROLLBACK
+
+# where the commit writes the struct as well the row counts as changed
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+it updates row 2 of table "t", which the attached branch holds with other values
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	0	1	0
+
+query IITTTT
+SELECT id, a, s, l, m, n FROM lake.t WHERE id IN (2) ORDER BY id
+----
+2	2	{'p': 5, 'q': 5, 'x': NULL}	[{'p': 2, 'q': 2, 'x': 7}]	{'k': [{'p': 2, 'q': 2, 'x': 7}]}	{'r': {'p': 2, 'q': 2, 'x': 7}, 'w': 2}
+
+statement ok
+ROLLBACK
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+it deletes row 3 of table "t", which the attached branch holds with other values
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	0	0	1
+
+query IT
+SELECT id, s FROM lake.t WHERE id IN (2, 3) ORDER BY id
+----
+2	{'p': 2, 'q': 2, 'x': 7}
+
+statement ok
+ROLLBACK
+
+# inserted structs read the default of a field, a NULL stays
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+main	t	2	0	0
+
+query ITT
+SELECT id, s, l FROM lake.t WHERE id > 8 ORDER BY id
+----
+100	{'p': 1, 'q': 1, 'x': NULL}	[{'p': 1, 'q': 1, 'x': 6}, NULL]
+101	NULL	[]
+
+statement ok
+ROLLBACK
+
+# a value for a field that main lacks needs an answer, one that the commit takes away does not
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+it writes field "z" of column "s" of table "t", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9, resolve_tables => MAP {1: 'prefer_attached'})
+----
+main	t	0	1	0
+
+query IT
+SELECT id, s FROM lake.t WHERE id IN (4) ORDER BY id
+----
+4	{'p': 4, 'q': 4, 'x': NULL}
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10)
+----
+main	t	0	1	0
+
+query IT
+SELECT id, s FROM lake.t WHERE id IN (4) ORDER BY id
+----
+4	{'p': 4, 'q': 4, 'x': NULL}
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9, end_snapshot => 10)
+----
+main	t	0	1	0
+
+query IT
+SELECT id, s FROM lake.t WHERE id IN (4) ORDER BY id
+----
+4	{'p': 4, 'q': 4, 'x': NULL}
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+main	t	0	1	0
+
+query IT
+SELECT id, s FROM lake.t WHERE id IN (5) ORDER BY id
+----
+5	{'p': 50, 'q': 5, 'x': NULL}
+
+statement ok
+ROLLBACK
+
+# the fields that dev dropped stay beside an update of another column and go with a deleted row
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+main	t	0	1	0
+
+query IITTTT
+SELECT id, a, s, l, m, n FROM lake.t WHERE id IN (6) ORDER BY id
+----
+6	60	{'p': 6, 'q': 6, 'x': NULL}	[{'p': 6, 'q': 6, 'x': 6}]	{'k': [{'p': 6, 'q': 6, 'x': NULL}]}	{'r': {'p': 6, 'q': 6, 'x': NULL}, 'w': 6}
+
+statement ok
+ROLLBACK
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 16)
+----
+it updates row 7 of table "t", which the attached branch holds with other values
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 15, end_snapshot => 16)
+----
+it updates row 7 of table "t", which the attached branch holds with other values
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 16, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	0	1	0
+
+query IT
+SELECT id, s FROM lake.t WHERE id IN (7) ORDER BY id
+----
+7	{'p': NULL, 'q': 70, 'x': NULL}
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 17)
+----
+main	t	0	0	1
+
+query IT
+SELECT id, s FROM lake.t WHERE id IN (0, 1) ORDER BY id
+----
+1	{'p': 1, 'q': 1, 'x': 7}
+
+statement ok
+ROLLBACK
+
+# a refusal names a field by its path, an update beside it that leaves the value lands
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 19)
+----
+it writes field "k"."element"."z" of column "m" of table "t", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 20)
+----
+main	t	0	1	0
+
+query IT
+SELECT id, m FROM lake.t WHERE id IN (5) ORDER BY id
+----
+5	{'k': [{'p': 55, 'q': 5, 'x': NULL}]}
+
+statement ok
+ROLLBACK
+
+# main adds a field of the name z
+statement ok
+ALTER TABLE lake.t ADD COLUMN s.z VARCHAR
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+it writes field "z" of column "s" of table "t", which is not the field of that name on the attached branch, an answer for the table in resolve_tables leaves it out
+
+# the picks land
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+main	t	0	2	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 15)
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 17)
+----
+main	t	0	0	1
+
+query IIT
+SELECT id, a, s FROM lake.t ORDER BY id
+----
+1	10	{'p': 1, 'q': 1, 'x': 7, 'z': NULL}
+2	2	{'p': 5, 'q': 5, 'x': NULL, 'z': NULL}
+3	3	{'p': 3, 'q': 3, 'x': 7, 'z': NULL}
+4	4	{'p': 4, 'q': 4, 'x': NULL, 'z': NULL}
+5	5	{'p': 5, 'q': 5, 'x': NULL, 'z': NULL}
+6	60	{'p': 6, 'q': 6, 'x': NULL, 'z': NULL}
+7	7	{'p': 7, 'q': 7, 'x': NULL, 'z': NULL}
+8	10	NULL

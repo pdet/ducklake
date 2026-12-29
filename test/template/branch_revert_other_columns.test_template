@@ -1,0 +1,195 @@
+# Needs lake, meta
+
+# the row ids of the first eight rows are the values of id, the rows with the ids 100 to 102 have 8 to 10
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER, b VARCHAR, s STRUCT(p INTEGER, q INTEGER))
+
+statement ok
+INSERT INTO lake.t SELECT i, i * 10, 'found', {'p': i, 'q': i} FROM range(8) r(i)
+
+# 3 inserts two rows, 4 inserts one and updates another
+statement ok
+INSERT INTO lake.t VALUES (100, 1000, 'new', NULL), (101, 1010, 'new', NULL)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (102, 1020, 'new', NULL)
+
+statement ok
+UPDATE lake.t SET b = 'new' WHERE id = 5
+
+statement ok
+COMMIT
+
+# 5 updates two rows, 6 deletes one, 7 updates another and 8 the struct of one
+statement ok
+UPDATE lake.t SET b = 'new' WHERE id IN (1, 2)
+
+statement ok
+DELETE FROM lake.t WHERE id = 3
+
+statement ok
+UPDATE lake.t SET a = 41 WHERE id = 4
+
+statement ok
+UPDATE lake.t SET s = {'p': 60, 'q': 6} WHERE id = 6
+
+# the table gets a column and a field, both are written since, another column gets a new name and a wider type
+statement ok
+ALTER TABLE lake.t ADD COLUMN x INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN s.z INTEGER
+
+statement ok
+UPDATE lake.t SET x = 70 WHERE id IN (1, 100, 102)
+
+statement ok
+UPDATE lake.t SET s = {'p': 4, 'q': 4, 'z': 9} WHERE id = 4
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN a TO amount
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN amount TYPE BIGINT
+
+# an updated row keeps what was written into the new column and field, a deleted row comes back with their defaults
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 5)
+----
+main	t	0	2	0
+
+query IITTI
+SELECT id, amount, b, s, x FROM lake.t WHERE id IN (1, 2) ORDER BY id
+----
+1	10	found	{'p': 1, 'q': 1, 'z': NULL}	70
+2	20	found	{'p': 2, 'q': 2, 'z': NULL}	7
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 6)
+----
+main	t	1	0	0
+
+query IITTI
+SELECT id, amount, b, s, x FROM lake.t WHERE id IN (3) ORDER BY id
+----
+3	30	found	{'p': 3, 'q': 3, 'z': NULL}	7
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	t	0	1	0
+
+query IITTI
+SELECT id, amount, b, s, x FROM lake.t WHERE id IN (4) ORDER BY id
+----
+4	40	found	{'p': 4, 'q': 4, 'z': 9}	7
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	t	0	1	0
+
+query IITTI
+SELECT id, amount, b, s, x FROM lake.t WHERE id IN (6) ORDER BY id
+----
+6	60	found	{'p': 6, 'q': 6, 'z': NULL}	7
+
+statement ok
+ROLLBACK
+
+# an inserted row that holds a value there stays, also beside an updated one
+statement error
+CALL ducklake_revert('lake', 3)
+----
+it inserted row 8 of table "t", which the attached branch holds with other values
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+it inserted row 10 of table "t", which the attached branch holds with other values
+
+# what a revert writes into a dropped column has no place and needs none
+statement ok
+ALTER TABLE lake.t DROP COLUMN b
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 5)
+----
+main	t	0	2	0
+
+query IITI
+SELECT id, amount, s, x FROM lake.t WHERE id IN (1, 2) ORDER BY id
+----
+1	10	{'p': 1, 'q': 1, 'z': NULL}	70
+2	20	{'p': 2, 'q': 2, 'z': NULL}	7
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 6)
+----
+main	t	1	0	0
+
+query IITI
+SELECT id, amount, s, x FROM lake.t WHERE id IN (3) ORDER BY id
+----
+3	30	{'p': 3, 'q': 3, 'z': NULL}	7
+
+statement ok
+ROLLBACK
+
+# a column that takes no NULL and has no default refuses the row that comes back, an updated row keeps its value
+statement ok
+ALTER TABLE lake.t ADD COLUMN n INTEGER
+
+statement ok
+UPDATE lake.t SET n = id
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN n SET NOT NULL
+
+statement error
+CALL ducklake_revert('lake', 6)
+----
+NOT NULL constraint failed: t.n
+
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	t	0	1	0
+
+query IITII
+SELECT id, amount, s, x, n FROM lake.t WHERE id IN (4) ORDER BY id
+----
+4	40	{'p': 4, 'q': 4, 'z': 9}	7	4

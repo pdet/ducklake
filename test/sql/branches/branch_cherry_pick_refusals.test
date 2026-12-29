@@ -1303,40 +1303,72 @@ SELECT list(id ORDER BY id) FROM lake.t
 ----
 [1]
 
-# the columns of each table of a commit are compared, a rename refuses as a new field of a struct does
+# each table of a commit is asked for the columns it wrote, one that main dropped refuses it, each drop is taken back
+foreach name,column t,s n,c
+
 statement ok
-ALTER TABLE lake.t RENAME COLUMN s TO renamed
+BEGIN
+
+statement ok
+ALTER TABLE lake.{name} DROP COLUMN {column}
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 11)
 ----
-of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+<REGEX>:.*11 of branch "dev": it writes column "[sc]" of table "[tn]", which the attached branch does not have, an answer.*
+
+statement ok
+ROLLBACK
+
+endloop
+
+# another name of a column and a new field of a struct refuse no commit, the pick is taken back
+statement ok
+ALTER TABLE lake.t RENAME COLUMN s TO renamed
+
+statement ok
+ALTER TABLE lake.n ADD COLUMN p.b VARCHAR
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+main	t	1	0	0
+main	n	1	0	0
+
+query TT
+SELECT (SELECT list(renamed ORDER BY id) FROM lake.t), (SELECT list(p ORDER BY k) FROM lake.n)
+----
+[a, y]	[{'a': 1, 'b': NULL}, NULL, {'a': 3, 'b': NULL}, NULL]
+
+statement ok
+ROLLBACK
 
 statement ok
 ALTER TABLE lake.t RENAME COLUMN renamed TO s
 
 statement ok
-ALTER TABLE lake.n ADD COLUMN p.b VARCHAR
-
-statement error
-CALL ducklake_cherry_pick('lake', 'dev', 11)
-----
-of branch "dev": the columns of table "n" on the attached branch are not the columns it had at that snapshot
-
-statement ok
 ALTER TABLE lake.n DROP COLUMN p.b
 
-# a change of the picking transaction counts, the columns it added are those of the table it would write
+# a change of the picking transaction counts, the row takes the default of the column it added
 statement ok
 BEGIN
 
 statement ok
-ALTER TABLE lake.t ADD COLUMN extra INTEGER
+ALTER TABLE lake.t ADD COLUMN extra INTEGER DEFAULT 7
 
-statement error
+query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 6)
 ----
-of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+main	t	1	0	0
+
+query ITI
+SELECT id, s, extra FROM lake.t ORDER BY id
+----
+1	a	7
+10	x	7
 
 statement ok
 ROLLBACK
@@ -1354,7 +1386,7 @@ ALTER TABLE lake.t ADD COLUMN s VARCHAR
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 6)
 ----
-of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+of branch "dev": it writes column "s" of table "t", which is not the column of that name on the attached branch, an answer for the table in resolve_tables leaves it out
 
 statement ok
 ROLLBACK
@@ -1374,29 +1406,36 @@ SELECT rowid, k, p.a, d IS NULL, c FROM lake.n ORDER BY rowid
 6	2	NULL	false	2
 7	5	NULL	false	5
 
-# dev gets a column by hand in its snapshot 7, its commits from there on wrote other columns than main holds
+# dev widens a type by hand in its snapshot 7, main cannot hold what its commits from there on wrote
 statement ok
-INSERT INTO meta.ducklake_column VALUES (3, 7, 1, 3, 'added', 'int32', NULL, 'NULL', true, NULL, 'literal', 'duckdb',
-    1)
+INSERT INTO meta.ducklake_column VALUES (1, 7, 1, 1, 'id', 'int64', NULL, 'NULL', true, NULL, 'literal', 'duckdb', 1)
+
+statement ok
+INSERT INTO meta.ducklake_column_visibility (table_id, column_id, row_branch_id, row_snapshot, branch_id, end_snapshot)
+    VALUES (1, 1, 0, 1, 1, 7)
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 11)
 ----
-of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot, column "id" has the type INTEGER and not BIGINT
 
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 6)
 ----
 main	t	1	0	0
 
-# a type main changed refuses as well
+# with the wider type on main too the types refuse none of the two, which main holds already
 statement ok
 ALTER TABLE lake.t ALTER COLUMN id TYPE BIGINT
 
+foreach snapshot 6 11
+
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', 6)
+CALL ducklake_cherry_pick('lake', 'dev', {snapshot})
 ----
-of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+of branch "dev": the attached branch holds it already by snapshot
+
+endloop
 
 query II
 SELECT id, s FROM lake.t ORDER BY id, rowid

@@ -270,7 +270,7 @@ UPDATE meta.ducklake_column SET initial_default = NULL WHERE table_id = 2 AND co
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 10)
 ----
-of branch "dev": the columns of table "u" on the attached branch are not the columns it had at that snapshot
+of branch "dev": the columns of table "u" on the attached branch are not the columns it had at that snapshot, column "a" was added with another default
 
 # the field f of the struct of n has another initial default on main than on dev as well
 query IITT
@@ -296,7 +296,7 @@ SELECT list((rowid, i, s) ORDER BY rowid) FROM lake.n
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 11)
 ----
-of branch "dev": the columns of table "n" on the attached branch are not the columns it had at that snapshot
+of branch "dev": the columns of table "n" on the attached branch are not the columns it had at that snapshot, field "f" of column "s" was added with another default
 
 query IT
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list((rowid, i, s) ORDER BY rowid) FROM lake.n)

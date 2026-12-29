@@ -154,16 +154,24 @@ INSERT INTO lake.added VALUES (11, 110, 'r11')
 statement ok
 ALTER TABLE lake.added ADD COLUMN b INTEGER
 
-# an ALTER that changes the columns of the table refuses the revert ahead of its scans, no snapshot is written
-statement error
+# the revert reads the row of 15 in the table that the new column superseded, as its snapshot 17
+query TTIII
 CALL ducklake_revert('lake', 15)
 ----
-the columns of table "added" on the attached branch are not the columns it had at that snapshot
+main	added	0	0	1
 
-query I
-SELECT id FROM lake.current_snapshot()
+query IIITI
+SELECT rowid, id, a, s, b FROM lake.added ORDER BY rowid
 ----
-16
+0	1	10	r1	NULL
+1	2	20	r2	NULL
+2	3	30	r3	NULL
+3	4	40	r4	NULL
+
+query II
+SELECT row_id, row_snapshot FROM meta.ducklake_inlined_data_visibility WHERE table_id = 3 AND end_snapshot = 17
+----
+4	15
 
 statement ok
 DETACH lake

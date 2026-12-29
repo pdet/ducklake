@@ -176,14 +176,21 @@ CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: 'prefer_co
 ----
 NOT NULL constraint failed: t.a
 
-# no answer lands a commit on a table with other columns
+# no answer lands a commit on a column of a narrower type, snapshot 6 of dev widens it and 7 updates a row
 statement ok
-ALTER TABLE lake.t ADD COLUMN b INTEGER
+ALTER TABLE dev.t ALTER COLUMN a TYPE HUGEINT
+
+statement ok
+UPDATE dev.t SET a = 30 WHERE id = 1
+
+foreach answer prefer_commit prefer_attached
 
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: 'prefer_attached'})
+CALL ducklake_cherry_pick('lake', 'dev', 7, resolve_tables => MAP {1: '{answer}'})
 ----
-Cannot cherry pick snapshot 5 of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+Cannot cherry pick snapshot 7 of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot, column "a" has the type BIGINT and not HUGEINT
+
+endloop
 
 statement ok
 DETACH dev

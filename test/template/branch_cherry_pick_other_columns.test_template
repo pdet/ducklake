@@ -1,0 +1,430 @@
+# Needs lake without inlining, meta, {DUCKLAKE_CONNECTION}, {DATA_PATH}, {limit}
+
+# the row ids are the values of id
+statement ok
+CREATE TABLE lake.t (id INTEGER, a INTEGER, b VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT i, i * 10, 'found' FROM range(10) r(i)
+
+# dev continues from snapshot 2 of main, its first commit is snapshot 3
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT {limit})
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET b = 'dev' WHERE id IN (1, 2)
+
+statement ok
+DELETE FROM dev.t WHERE id = 3
+
+statement ok
+INSERT INTO dev.t VALUES (100, 1000, 'dev')
+
+statement ok
+COMMIT
+
+# 4 deletes two rows, 5 updates a row that 6 deletes
+statement ok
+DELETE FROM dev.t WHERE id IN (4, 5)
+
+statement ok
+UPDATE dev.t SET a = 61 WHERE id = 6
+
+statement ok
+DELETE FROM dev.t WHERE id = 6
+
+# behind a column of its own, 8 writes the default of that column and 9 another value
+statement ok
+ALTER TABLE dev.t ADD COLUMN c INTEGER DEFAULT 1
+
+statement ok
+INSERT INTO dev.t VALUES (101, 1010, 'dev', 1)
+
+statement ok
+UPDATE dev.t SET c = 2 WHERE id = 7
+
+# behind the drop of a column that main keeps, 11 updates a row and 12 deletes one
+statement ok
+ALTER TABLE dev.t DROP COLUMN b
+
+statement ok
+UPDATE dev.t SET a = 81 WHERE id = 8
+
+statement ok
+DELETE FROM dev.t WHERE id = 9
+
+# 13 updates a row and inserts one with NULL in the column of dev, 14 to 16 write that column and take it back
+statement ok
+BEGIN
+
+statement ok
+UPDATE dev.t SET a = 71 WHERE id = 7
+
+statement ok
+INSERT INTO dev.t (id, a, c) VALUES (102, 1020, NULL)
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE dev.t SET c = 3 WHERE id = 0
+
+statement ok
+UPDATE dev.t SET a = 1, c = 4 WHERE id = 0
+
+statement ok
+UPDATE dev.t SET c = 3 WHERE id = 0
+
+# main adds a column, changes its default and writes it in three rows, another column gets a new name and a wider type
+statement ok
+ALTER TABLE lake.t ADD COLUMN x INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN x SET DEFAULT 8
+
+statement ok
+UPDATE lake.t SET x = 70 WHERE id IN (1, 4, 6)
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN a TO amount
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN amount TYPE BIGINT
+
+# an updated row keeps what main wrote into its column, the inserted row reads the default the column was added with
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+main	t	1	2	1
+
+query IITI
+SELECT id, amount, b, x FROM lake.t WHERE id IN (1, 2, 3, 100) ORDER BY id
+----
+1	10	dev	70
+2	20	dev	7
+100	1000	dev	7
+
+statement ok
+ROLLBACK
+
+# a value of main goes with a deleted row by an answer alone
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+----
+it deletes row 4 of table "t", which the attached branch holds with other values
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_attached'})
+----
+main	t	0	0	1
+
+query IITI
+SELECT id, amount, b, x FROM lake.t WHERE id IN (4, 5) ORDER BY id
+----
+4	40	found	70
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	0	0	2
+
+query IITI
+SELECT id, amount, b, x FROM lake.t WHERE id IN (4, 5) ORDER BY id
+----
+
+statement ok
+ROLLBACK
+
+# by its update alone the row keeps the value, a range that deletes the row behind it takes the value away
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	t	0	1	0
+
+query IITI
+SELECT id, amount, b, x FROM lake.t WHERE id IN (6) ORDER BY id
+----
+6	61	found	70
+
+statement ok
+ROLLBACK
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6)
+----
+it updates row 6 of table "t", which the attached branch holds with other values
+
+# the default of a column that main lacks is no value of the commit
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+main	t	1	0	0
+
+query IITI
+SELECT id, amount, b, x FROM lake.t WHERE id IN (101) ORDER BY id
+----
+101	1010	dev	7
+
+statement ok
+ROLLBACK
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+it writes column "c" of table "t", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 9)
+----
+its range to snapshot 9 writes column "c" of table "t", which the attached branch does not have
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9, resolve_tables => MAP {1: 'prefer_attached'})
+----
+main	t	0	1	0
+
+query IITI
+SELECT id, amount, b, x FROM lake.t WHERE id IN (7) ORDER BY id
+----
+7	70	found	7
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	0	1	0
+
+query IITI
+SELECT id, amount, b, x FROM lake.t WHERE id IN (7) ORDER BY id
+----
+7	70	found	7
+
+statement ok
+ROLLBACK
+
+# NULL is a value where the default is another one
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 13)
+----
+it writes column "c" of table "t", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+
+# a range that leaves the column as it found it needs no answer
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 15, end_snapshot => 16)
+----
+main	t	0	1	0
+
+query IITI
+SELECT id, amount, b, x FROM lake.t WHERE id IN (0) ORDER BY id
+----
+0	1	found	7
+
+statement ok
+ROLLBACK
+
+# a value that dev dropped with its column stays beside an update, and goes with a deleted row
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 11)
+----
+main	t	0	1	0
+
+query IITI
+SELECT id, amount, b, x FROM lake.t WHERE id IN (8) ORDER BY id
+----
+8	81	found	7
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+main	t	0	0	1
+
+query IITI
+SELECT id, amount, b, x FROM lake.t WHERE id IN (8, 9) ORDER BY id
+----
+8	80	found	7
+
+statement ok
+ROLLBACK
+
+# a commit that only deletes writes nothing into the column that main lacks
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 12, resolve_tables => MAP {1: 'prefer_commit'})
+----
+resolve_tables has an answer for table "t", which needs none
+
+# main adds a column of the name c
+statement ok
+ALTER TABLE lake.t ADD COLUMN c VARCHAR
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+it writes column "c" of table "t", which is not the column of that name on the attached branch, an answer for the table in resolve_tables leaves it out
+
+# main drops b, a refusal names the first of two columns whatever the row
+statement ok
+ALTER TABLE lake.t DROP COLUMN b
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 9)
+----
+its range to snapshot 9 writes column "b" of table "t", which the attached branch does not have
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+it writes column "b" of table "t", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
+
+# 9 leaves b as it found it and writes c
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+it writes column "c" of table "t", which is not the column of that name on the attached branch, an answer for the table in resolve_tables leaves it out
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, resolve_tables => MAP {1: 'prefer_attached'})
+----
+main	t	1	2	1
+
+query IIIT
+SELECT id, amount, x, c FROM lake.t WHERE id IN (1, 2, 3, 100) ORDER BY id
+----
+1	10	70	NULL
+2	20	7	NULL
+100	1000	7	NULL
+
+statement ok
+ROLLBACK
+
+# a commit that leaves b as it found it needs no answer
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	t	0	1	0
+
+query IIIT
+SELECT id, amount, x, c FROM lake.t WHERE id IN (6) ORDER BY id
+----
+6	61	70	NULL
+
+statement ok
+ROLLBACK
+
+# a column that takes no NULL and has no default refuses the inserted row, an updated row keeps its value
+statement ok
+ALTER TABLE lake.t ADD COLUMN n INTEGER
+
+statement ok
+UPDATE lake.t SET n = id
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN n SET NOT NULL
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8, resolve_tables => MAP {1: 'prefer_commit'})
+----
+NOT NULL constraint failed: t.n
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	t	0	1	0
+
+query IIITI
+SELECT id, amount, x, c, n FROM lake.t WHERE id IN (6) ORDER BY id
+----
+6	61	70	NULL	6
+
+statement ok
+ROLLBACK
+
+# main has written n into every row, so the deleted row of the last of three picks needs an answer too
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 9, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 12, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	0	0	1
+
+query IIITI
+SELECT id, amount, x, c, n FROM lake.t ORDER BY id
+----
+0	0	7	NULL	0
+1	10	70	NULL	1
+2	20	7	NULL	2
+3	30	7	NULL	3
+4	40	70	NULL	4
+5	50	7	NULL	5
+6	61	70	NULL	6
+7	70	7	NULL	7
+8	80	7	NULL	8
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 ORDER BY snapshot_id DESC
+LIMIT 3
+----
+16	deleted_from_table:1,deleted_from_table:1:1.12,resolved_prefer_commit:1
+15	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.9,deleted_from_table:1:1.9,resolved_prefer_commit:1
+14	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.5,deleted_from_table:1:1.5

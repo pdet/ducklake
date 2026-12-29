@@ -1,0 +1,22 @@
+# name: test/sql/branches/branch_revert_other_columns_inlined.test
+# description: ducklake_revert of inlined rows lands on a table that got, lost, renamed or widened columns since
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 100)
+
+include test/template/branch_revert_other_columns.test_template
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

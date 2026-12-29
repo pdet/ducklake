@@ -904,6 +904,8 @@ struct DuckLakePickedCommit {
 	set<TableIndex> inserted_tables;
 	//! The answers of the resolve_tables option by table
 	map<TableIndex, DuckLakePickAnswer> answers;
+	//! The tables whose columns on the attached branch are not the columns that the commit found
+	set<TableIndex> other_columns;
 
 	//! The last commit of the call
 	const DuckLakePickedCommit &Last() const {

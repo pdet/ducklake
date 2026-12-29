@@ -146,6 +146,67 @@ SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT list(id ORDER BY id) F
 ----
 [0, 2, 3, 4]	[1, 5]
 
+# 7 updates a row and 8 deletes one, main adds a column and writes it in the row behind the call
+statement ok
+UPDATE dev.t SET a = 22 WHERE id = 2
+
+statement ok
+DELETE FROM dev.t WHERE id = 3
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN x INTEGER
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+main	t	0	1	0
+
+statement ok con2
+UPDATE lake.t SET x = 7 WHERE id = 2
+
+statement error con1
+COMMIT
+----
+attempting to insert into table with index "1" - but another transaction has deleted from it
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+main	t	0	0	1
+
+statement ok con2
+UPDATE lake.t SET x = 7 WHERE id = 3
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# called again the update keeps the value, the delete would take it away
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7)
+----
+main	t	0	1	0
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 8)
+----
+it deletes row 3 of table "t", which the attached branch holds with other values
+
+query III
+SELECT id, a, x FROM lake.t ORDER BY id
+----
+0	1010	NULL
+2	22	7
+3	13	7
+4	4	NULL
+
 statement ok
 DETACH dev
 

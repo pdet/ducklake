@@ -433,7 +433,7 @@ ROLLBACK
 
 endloop
 
-# a table main created and a column main added behind the fork of dev
+# a table main created and a value in a column main added behind the fork of dev
 statement error
 CALL ducklake_cherry_pick('dev', 'main', 16)
 ----
@@ -442,7 +442,7 @@ Cannot cherry pick snapshot 16 of branch "main": table 3 does not exist on the a
 statement error
 CALL ducklake_cherry_pick('dev', 'main', 18)
 ----
-of branch "main": the columns of table "u" on the attached branch are not the columns it had at that snapshot
+of branch "main": it writes column "c" of table "u", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
 
 statement error
 CALL ducklake_cherry_pick('dev', 'main', 99)

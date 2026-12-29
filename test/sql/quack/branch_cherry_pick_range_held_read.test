@@ -40,6 +40,11 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'src_meta', BRANCH '{arm}_{form}', DATA_INLINING_ROW_LIMIT 0)
 
+# the branch of the arm columns widens a type first, so its range is 20 to 21
+onlyif arm=columns
+statement ok
+ALTER TABLE src.{arm}_{form} ALTER COLUMN a TYPE BIGINT
+
 # its snapshot 19 inserts two rows, 20 inserts a row, updates row 3 and deletes row 4 and a row that 19 inserted
 statement ok
 INSERT INTO src.{arm}_{form} VALUES (10, 10, 10), (11, 11, 11)
@@ -226,14 +231,14 @@ endloop
 # the read of the columns of a call that the columns of its table refuse waits while its branch is dropped
 foreach form call transaction
 
-# main adds a column to the table, the range is refused for the columns of the table
+# main adds a column to the table, the range is refused for the type of another one
 statement ok
 ALTER TABLE writer.columns_{form} ADD COLUMN c INTEGER
 
 statement error
-CALL ducklake_cherry_pick('lake', 'columns_{form}', 19, end_snapshot => 20)
+CALL ducklake_cherry_pick('lake', 'columns_{form}', 20, end_snapshot => 21)
 ----
-<REGEX>:.*the columns of table "columns_\w+" on the attached branch are not the columns it had at that snapshot\n
+<REGEX>:.*the columns of table "columns_\w+" on the attached branch are not the columns it had at that snapshot, column "a" has the type INTEGER and not BIGINT\n
 
 statement ok
 SET VARIABLE head = (SELECT id FROM lake.current_snapshot())
@@ -259,9 +264,9 @@ BEGIN
 # the call is refused for its columns, reads its snapshot rows, lists the branches again and is told of the drop
 onlyif threadid=0
 statement error
-CALL ducklake_cherry_pick('lake', 'columns_{form}', 19, end_snapshot => 20)
+CALL ducklake_cherry_pick('lake', 'columns_{form}', 20, end_snapshot => 21)
 ----
-<REGEX>:.*19 of branch columns_\w+ - but another transaction has dropped, reset or merged the branch\n
+<REGEX>:.*20 of branch columns_\w+ - but another transaction has dropped, reset or merged the branch\n
 
 onlyif threadid=0&&form=transaction
 statement error

@@ -190,6 +190,8 @@ public:
 
 	//! Validate that every sort-expression column reference exists in the column list.
 	static void ValidateSortExpressionColumns(const ColumnList &columns, const vector<OrderByNode> &orders);
+	//! Whether ALTER TABLE takes a column from a type to another one
+	static bool TypePromotionIsAllowed(const LogicalType &source, const LogicalType &target);
 	//! Resolves skip_stats_columns names to the stored field ids
 	static string ResolveSkippedStatsColumns(DuckLakeTableEntry &table, const Value &val);
 	static string ResolveSkippedStatsColumns(const ColumnList &columns, const DuckLakeFieldData &field_data,

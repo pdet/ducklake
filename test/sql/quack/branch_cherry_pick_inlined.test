@@ -111,26 +111,25 @@ SELECT count(*), sum(i), count(w) FROM lake.t
 ----
 49	6855	0
 
-# the columns of t on main are not those of the commits of dev, the column check refuses a pick ahead of every read
+# with the rows of its first pick deleted the commit of files lands beside the new column, both are taken back
 statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+BEGIN
 
-statement error
+statement ok
+DELETE FROM lake.t WHERE i >= 200
+
+query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 12)
 ----
-of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+main	t	30	0	0
 
-statement ok
-CALL disable_logging()
-
-query II
-SELECT count(*) FILTER (contains(query, 'ducklake_column')) > 0, count(*) FILTER (contains(query, 'inlined_data'))
-FROM duckdb_logs_parsed('DuckLakeMetadata')
+query ITI
+SELECT count(*), min(v), count(w) FROM lake.t WHERE i >= 200
 ----
-true	0
+30	f200	0
 
 statement ok
-CALL truncate_duckdb_logs()
+ROLLBACK
 
 statement ok
 INSERT INTO lake.t VALUES (400, 'behind the change', 7)
@@ -147,11 +146,25 @@ SELECT i, w, v FROM lake.s WHERE i IN (12, 52, 200, 300) ORDER BY i
 200	3	g200
 300	4	h300
 
-# the rename changed the columns of s on main, a commit of files into s is refused the same way
-statement error
-CALL ducklake_cherry_pick('lake', 'dev', 15)
+# a commit of files into s lands under the new name of its column the same way
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.s WHERE i >= 300
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 17)
 ----
-of branch "dev": the columns of table "s" on the attached branch are not the columns it had at that snapshot
+main	s	30	0	0
+
+query ITI
+SELECT count(*), min(v), min(w) FROM lake.s WHERE i >= 300
+----
+30	h300	4
+
+statement ok
+ROLLBACK
 
 statement ok
 INSERT INTO lake.s VALUES (400, 'behind the change', 8)

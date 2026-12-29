@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_onto_branch_columns.test
-# description: once main renames a column or changes its type a branch and main refuse the commits of each other on it
+# description: main and a branch take each other's commits behind another name of a column, a wider type goes one way
 # group: [branches]
 
 require ducklake
@@ -31,7 +31,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 statement ok
 INSERT INTO dev.t VALUES (10, 10)
 
-# snapshot 4 of main inserts, 5 renames a column behind the fork of dev and 6 inserts behind the rename
+# snapshot 4 of main inserts, 5 renames a column behind the fork of dev and 6 inserts and updates behind the rename
 statement ok
 INSERT INTO lake.t VALUES (4, 4)
 
@@ -39,40 +39,35 @@ statement ok
 ALTER TABLE lake.t RENAME COLUMN a TO b
 
 statement ok
+BEGIN
+
+statement ok
 INSERT INTO lake.t VALUES (5, 5)
 
-# dev refuses the commit main made on the table behind the rename
-statement error
-CALL ducklake_cherry_pick('dev', 'main', 6)
-----
-of branch "main": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+statement ok
+UPDATE lake.t SET b = 20 WHERE id = 2
 
-# and takes the one made ahead of it, as its snapshot 4
+statement ok
+COMMIT
+
+# dev takes the commit main made ahead of the rename and the one made behind it, as its snapshots 4 and 5
 query TTIII
 CALL ducklake_cherry_pick('dev', 'main', 4)
 ----
 main	t	1	0	0
 
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 6)
+----
+main	t	1	1	0
+
 include test/template/branch_write_invariants.test_template
 
-# main refuses the commits of dev on the table, the one made ahead of the rename and the one made behind it
+# main takes the commits of dev on the table, the one made ahead of its picks and one behind them, as its 7 and 8
 statement ok
 INSERT INTO dev.t VALUES (11, 11)
 
-foreach version 3 5
-
-statement error
-CALL ducklake_cherry_pick('lake', 'dev', {version})
-----
-of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
-
-endloop
-
-# with the name of the fork again main takes both, as its snapshots 8 and 9
-statement ok
-ALTER TABLE lake.t RENAME COLUMN b TO a
-
-foreach version 3 5
+foreach version 3 6
 
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', {version})
@@ -83,48 +78,68 @@ endloop
 
 include test/template/branch_write_invariants.test_template
 
-# snapshot 10 of main changes the type of a column and 11 inserts, dev refuses the commit made behind the change
+# each side keeps its own name of the column
+query II
+SELECT id, b FROM lake.t ORDER BY id
+----
+1	1
+2	20
+3	3
+4	4
+5	5
+10	10
+11	11
+
+query II
+SELECT id, a FROM dev.t ORDER BY id
+----
+1	1
+2	20
+3	3
+4	4
+5	5
+10	10
+11	11
+
+# snapshot 9 of main changes the type of a column and 10 inserts, dev refuses the commit made behind the change
 statement ok
-ALTER TABLE lake.t ALTER COLUMN a TYPE BIGINT
+ALTER TABLE lake.t ALTER COLUMN b TYPE BIGINT
 
 statement ok
 INSERT INTO lake.t VALUES (6, 6)
 
 statement error
-CALL ducklake_cherry_pick('dev', 'main', 11)
+CALL ducklake_cherry_pick('dev', 'main', 10)
 ----
-of branch "main": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+of branch "main": the columns of table "t" on the attached branch are not the columns it had at that snapshot, column "a" has the type INTEGER and not BIGINT
 
-# main refuses the commits of dev again, the two made ahead of the change and the one made behind it
+# main takes what dev writes behind the change, as its snapshot 11, the value has the wider type
 statement ok
 INSERT INTO dev.t VALUES (12, 12)
 
-foreach version 3 5 6
-
-statement error
-CALL ducklake_cherry_pick('lake', 'dev', {version})
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 7)
 ----
-of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+main	t	1	0	0
 
-endloop
+query IIT
+SELECT id, b, typeof(b) FROM lake.t WHERE id IN (6, 12) ORDER BY id
+----
+6	6	BIGINT
+12	12	BIGINT
 
-# no refused call wrote, main holds its commits and its two picks, dev its commits and its pick
+# the refused call wrote nothing, main holds its commits and its three picks, dev its commits and its two picks
 query II
 SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id
 ORDER BY branch_id
 ----
 0	[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-1	[3, 4, 5, 6]
-
-query I
-SELECT list(id ORDER BY id) FROM lake.t
-----
-[1, 2, 3, 4, 5, 6, 10, 11]
+1	[3, 4, 5, 6, 7]
 
 query I
 SELECT list(id ORDER BY id) FROM dev.t
 ----
-[1, 2, 3, 4, 10, 11, 12]
+[1, 2, 3, 4, 5, 10, 11, 12]
 
 include test/template/branch_write_invariants.test_template
 

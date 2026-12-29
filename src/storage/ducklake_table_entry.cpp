@@ -957,7 +957,7 @@ static DuckLakeColumnInfo FieldColumnInfo(const DuckLakeFieldId &field_id, const
 	return result;
 }
 
-static bool TypePromotionIsAllowed(const LogicalType &source, const LogicalType &target) {
+bool DuckLakeTableEntry::TypePromotionIsAllowed(const LogicalType &source, const LogicalType &target) {
 	if (source == target) {
 		// LCOV_EXCL_START
 		return false;
@@ -1015,7 +1015,8 @@ static bool PromotionCanMergeValues(const LogicalType &source, const LogicalType
 static bool FindMergingKeyPromotion(const LogicalType &source, const LogicalType &target, bool in_key,
                                     LogicalType &key_source, LogicalType &key_target) {
 	if (!DuckLakeTypes::IsNested(source) || source.id() != target.id()) {
-		if (!in_key || !TypePromotionIsAllowed(source, target) || !PromotionCanMergeValues(source, target)) {
+		if (!in_key || !DuckLakeTableEntry::TypePromotionIsAllowed(source, target) ||
+		    !PromotionCanMergeValues(source, target)) {
 			return false;
 		}
 		key_source = source;

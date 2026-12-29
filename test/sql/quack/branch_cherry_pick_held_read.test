@@ -352,14 +352,14 @@ SELECT (SELECT count(*) FROM logged('lake') WHERE query LIKE '%BEGIN TRANSACTION
 statement ok
 {hold_files}
 
-# main adds a column to the table of dev4 and the lake loads its catalog again ahead of the call
+# main drops a column of the table of dev4 and the lake loads its catalog again ahead of the call
 statement ok
-ALTER TABLE other.t4 ADD COLUMN c INTEGER
+ALTER TABLE other.t4 DROP COLUMN b
 
-query I
-SELECT count(c) FROM lake.t4
+query II
+SELECT * FROM lake.t4 WHERE id = 1
 ----
-0
+1	1
 
 # the reset lands in the read of the columns of the commit
 statement ok
@@ -378,7 +378,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 concurrentloop threadid 0 2
 
-# the call is refused for the columns and lists the branches again, a reset to an own snapshot took the name
+# the call is refused for the column and lists the branches again, a reset to an own snapshot took the name
 onlyif threadid=0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev4', 12)
@@ -402,11 +402,11 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the read of the columns stands around the commit of the reset
+# the read of the columns stands around the commit of the reset, the one ahead of the look at their values behind it
 query T
 SELECT read_beside_commit('%FROM %ducklake_column col%')
 ----
-around
+around behind
 
 # a table of twenty rows in a file, main keeps the delete of its first row inlined, written beside the base table
 statement ok
@@ -831,23 +831,23 @@ CALL ducklake_cherry_pick('lake', 'dev7', 24)
 ----
 <REGEX>:.*Cannot cherry pick snapshot 24 of branch "dev7": snapshot 23, the snapshot before it, was expired\n
 
-# main adds a column to the table of dev7 and the lake loads its catalog again ahead of the call
+# main drops a column of the table of dev7 and the lake loads its catalog again ahead of the call
 statement ok
 {free_columns}
 
 statement ok
-ALTER TABLE other.t7 ADD COLUMN c INTEGER
+ALTER TABLE other.t7 DROP COLUMN a
 
 query I
-SELECT count(c) FROM lake.t7
+SELECT * FROM lake.t7
 ----
-0
+1
 
 statement ok
 {hold_columns}
 
 statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', put_back(21))
+CALL quack_query('{DUCKLAKE_CONNECTION}', put_back(23))
 
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SELECT COALESCE(last_value, 0)
@@ -856,12 +856,12 @@ CALL quack_query('{DUCKLAKE_CONNECTION}', 'UPDATE main.read_arm SET k = 1 + (SEL
 
 concurrentloop threadid 0 2
 
-# the call is refused for the columns and reads its snapshot rows again, the row of 21 went in its read of the columns
+# the call is refused for the column and reads its snapshot rows again, the row of 23 went in its read of the columns
 onlyif threadid=0
 statement error
-CALL ducklake_cherry_pick('lake', 'dev7', 21)
+CALL ducklake_cherry_pick('lake', 'dev7', 24)
 ----
-<REGEX>:TransactionContext Error: Transaction conflict - attempting to cherry pick snapshot 21 of branch dev7 - but another transaction has removed the snapshot\n
+<REGEX>:TransactionContext Error: Transaction conflict - attempting to cherry pick snapshot 24 of branch dev7 - but another transaction has removed the snapshot before it\n
 
 onlyif threadid=1
 statement ok
@@ -869,7 +869,7 @@ SELECT read_paused()
 
 onlyif threadid=1
 statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', expire_row(21))
+CALL quack_query('{DUCKLAKE_CONNECTION}', expire_row(23))
 
 onlyif threadid=1
 statement ok
@@ -877,23 +877,23 @@ CALL quack_query('{DUCKLAKE_CONNECTION}', 'SELECT nextval(''main.read_released''
 
 endloop
 
-# with the row in its place the same call ends with the refusal of the columns
+# with the row in its place the same call ends with the refusal of the column
 statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', put_back(21))
+CALL quack_query('{DUCKLAKE_CONNECTION}', put_back(23))
 
 statement error
-CALL ducklake_cherry_pick('lake', 'dev7', 21)
+CALL ducklake_cherry_pick('lake', 'dev7', 24)
 ----
-<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 21 of branch "dev7": the columns of table "t7" on the attached branch are not the columns it had at that snapshot\n
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 24 of branch "dev7": it writes column "a" of table "t7", which the attached branch does not have, an answer for the table in resolve_tables leaves it out\n
 
 statement ok
-CALL quack_query('{DUCKLAKE_CONNECTION}', expire_row(21))
+CALL quack_query('{DUCKLAKE_CONNECTION}', expire_row(23))
 
 # no call of the four rounds left a change of the table
 query I
-SELECT list((rowid, id, a) ORDER BY rowid) FROM lake.t7
+SELECT list((rowid, id) ORDER BY rowid) FROM lake.t7
 ----
-[(0, 1, 1)]
+[(0, 1)]
 
 # no call left a change of a table
 loop k 1 5

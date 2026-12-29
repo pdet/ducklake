@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_ddl_altered.test
-# description: a cherry pick refuses columns, types and keys of a branch, its rows land while main has the same columns
+# description: a cherry pick refuses columns, types and keys of a branch, its rows land where main can hold their values
 # group: [branches]
 
 require ducklake
@@ -165,15 +165,28 @@ CALL ducklake_cherry_pick('dl', 'dev', 23)
 ----
 Cannot cherry pick snapshot 23 of branch "dev": it holds the change created_table:"main"."nn", only inserts, updates and deletes of rows are picked
 
-# the rows that dev wrote and deleted behind a new column, another name or another type do not land
-foreach snapshot 7 11 13
+# a row with a value of its own in a new column and a row behind a wider type do not land
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 7)
+----
+of branch "dev": it writes column "k" of table "t", which the attached branch does not have, an answer for the table in resolve_tables leaves it out
 
 statement error
-CALL ducklake_cherry_pick('dl', 'dev', {snapshot})
+CALL ducklake_cherry_pick('dl', 'dev', 13)
 ----
-of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+of branch "dev": the columns of table "t" on the attached branch are not the columns it had at that snapshot, column "j" has the type INTEGER and not BIGINT
 
-endloop
+# a row that dev deleted behind another name of a column does, here it is taken back
+statement ok
+BEGIN
+
+query TTIII
+SELECT schema_name, table_name, rows_inserted, rows_updated, rows_deleted FROM ducklake_cherry_pick('dl', 'dev', 11)
+----
+main	t	0	0	1
+
+statement ok
+ROLLBACK
 
 # those in front of the first change land at 6, those behind the drop of the new column at 7
 foreach snapshot 5 9
@@ -260,10 +273,16 @@ SELECT schema_name, table_name, rows_inserted, rows_updated, rows_deleted FROM d
 ----
 main	nn	1	0	0
 
-statement error
-CALL ducklake_cherry_pick('dev', 'main', 13)
+# the row of main lands behind the new name, the wider type and the new column of dev
+query TTIII
+SELECT schema_name, table_name, rows_inserted, rows_updated, rows_deleted FROM ducklake_cherry_pick('dev', 'main', 13)
 ----
-of branch "main": the columns of table "t" on the attached branch are not the columns it had at that snapshot
+main	t	1	0	0
+
+query T
+SELECT list(t ORDER BY i) FROM dev.t
+----
+[{'i': 2, 'jj': 20, 'b': 1}, {'i': 3, 'jj': 30, 'b': 1}, {'i': 4, 'jj': 40, 'b': 1}, {'i': 5, 'jj': 60, 'b': 1}, {'i': 6, 'jj': 70, 'b': 1}, {'i': 8, 'jj': 90, 'b': 1}]
 
 query T
 SELECT list(nn ORDER BY i) FROM dev.nn

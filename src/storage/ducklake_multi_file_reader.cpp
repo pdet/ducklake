@@ -575,13 +575,13 @@ vector<MultiFileColumnDefinition>
 DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_info,
                                                 const DuckLakeInlinedTableInfo &inlined_table) {
 	const bool has_version = inlined_table.schema_version != DConstants::INVALID_INDEX;
-	if (read_info.chain && (has_version || read_info.runs_alters)) {
+	if (read_info.chain && (has_version || read_info.runs_alters || read_info.other_columns)) {
 		// the attached branch may not read the version, and the number of a table of main names a version of main
 		auto chain = inlined_table.branch_id == 0 ? DuckLakeBranchChain::Main() : *read_info.chain;
 		auto transaction = read_info.GetTransaction();
 		auto &metadata_manager = transaction->GetMetadataManager();
 		auto table_id = read_info.table.GetTableId();
-		// a current table has the columns at the snapshot, the table entry stands ahead of the ALTERs of the call
+		// a current table has the columns at the snapshot, the table entry can have those of another snapshot or branch
 		auto rows = has_version
 		                ? metadata_manager.GetTableColumnRowsAtVersion(table_id, inlined_table.schema_version, chain)
 		                : metadata_manager.GetTableColumnRows(table_id, read_info.snapshot, *read_info.chain);
@@ -769,6 +769,13 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
 	// Check if file columns have field_id identifiers
 	if (!ColumnsHaveFieldIds(reader_data.reader->columns)) {
 		// Legacy external file without field_ids and no mapping
+		if (read_info.other_columns) {
+			// the places of its columns are those of the table that the picked commit found
+			throw InvalidInputException(
+			    "Cannot cherry pick or revert rows of data file \"%s\": it has neither field ids nor a name map, "
+			    "and table %s has other columns on the attached branch",
+			    reader_data.reader->GetFileName(), read_info.table_name);
+		}
 		auto &file_columns = reader_data.reader->columns;
 		vector<string> source_names;
 		vector<FieldIndex> target_field_ids;
