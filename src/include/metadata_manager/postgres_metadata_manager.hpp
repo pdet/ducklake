@@ -65,6 +65,8 @@ public:
 
 	bool MetadataExists() override;
 	void VerifyCreation(ClientContext &client, bool has_explicit_schema) override;
+	void RefreshSnapshotTables() override;
+	void RollbackLoad() override;
 	bool MetadataSchemaExists() override;
 	//! Adds the schema of the DuckLake to the cache, which a transaction from before its creation can have filled
 	void CacheMetadataSchema();

@@ -157,6 +157,9 @@ void DuckLakeInitializer::Initialize() {
 		}
 	}
 	if (options.at_clause) {
+		if (metadata_cache_stale) {
+			current_metadata_manager.RefreshSnapshotTables();
+		}
 		// if the user specified a snapshot try to load it to trigger an error if it does not exist
 		transaction.GetSnapshot();
 	}

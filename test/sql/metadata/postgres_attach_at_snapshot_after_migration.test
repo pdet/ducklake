@@ -1,0 +1,136 @@
+# name: test/sql/metadata/postgres_attach_at_snapshot_after_migration.test
+# description: an ATTACH at a snapshot sees the columns of a migration of another client and hides no open changes
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+foreach version release main 1 99
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS at_snapshot, at_snapshot_client CASCADE;
+    CREATE SCHEMA at_snapshot_client;
+    CREATE TABLE at_snapshot_client.own (i INTEGER, j INTEGER);
+    CREATE TABLE at_snapshot_client.own_shared (i INTEGER, j INTEGER);
+    CREATE TABLE at_snapshot_client.seen (i INTEGER)', prepare = false)
+
+statement ok
+CALL postgres_clear_cache()
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{version}',
+    METADATA_CATALOG 'meta', METADATA_SCHEMA 'at_snapshot', DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(20)
+
+statement ok
+DETACH lake
+
+# the metadata database stays attached with the columns of version 1.1
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+query I
+SELECT max(snapshot_id) FROM meta.at_snapshot.ducklake_snapshot
+----
+1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_SCHEMA 'at_snapshot', AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CALL ducklake_create_tag('other', 'release', version => 1)
+
+statement ok
+DETACH other
+
+# one open transaction changes a table through the metadata database, one through another attached database
+statement ok shared
+BEGIN
+
+statement ok shared
+DROP TABLE meta.at_snapshot_client.own_shared
+
+statement ok shared
+CREATE TABLE meta.at_snapshot_client.own_shared (j INTEGER, i INTEGER)
+
+statement ok client
+BEGIN
+
+statement ok client
+DROP TABLE pg.at_snapshot_client.own
+
+statement ok client
+CREATE TABLE pg.at_snapshot_client.own (j INTEGER, i INTEGER)
+
+skipif version=99
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', METADATA_SCHEMA 'at_snapshot',
+    SNAPSHOT_VERSION '{version}')
+
+onlyif version=99
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', METADATA_SCHEMA 'at_snapshot',
+    SNAPSHOT_VERSION '{version}')
+----
+No snapshot found at version 99
+
+# this connection does not see the changes, so tables that it lists would hide them
+query I
+SELECT count(*) FROM pg.at_snapshot_client.seen
+----
+0
+
+statement ok client
+INSERT INTO pg.at_snapshot_client.own VALUES (2, 1)
+
+query II client
+SELECT i, j FROM pg.at_snapshot_client.own
+----
+1	2
+
+statement ok client
+ROLLBACK
+
+statement ok shared
+INSERT INTO meta.at_snapshot_client.own_shared VALUES (2, 1)
+
+query II shared
+SELECT i, j FROM meta.at_snapshot_client.own_shared
+----
+1	2
+
+statement ok shared
+ROLLBACK
+
+skipif version=99
+query I
+SELECT count(*) FROM lake.t
+----
+20
+
+skipif version=99
+statement ok
+DETACH lake
+
+onlyif version=99
+statement ok
+DETACH meta
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA at_snapshot, at_snapshot_client CASCADE')

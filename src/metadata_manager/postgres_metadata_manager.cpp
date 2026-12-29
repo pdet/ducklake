@@ -678,6 +678,34 @@ void PostgresMetadataManager::VerifyCreation(ClientContext &client, bool has_exp
 	}
 }
 
+void PostgresMetadataManager::RefreshSnapshotTables() {
+	if (!transaction.GetCatalog().SupportsBranching()) {
+		return;
+	}
+	// the scanner clears every attached Postgres database when its cache lacks a column that a query does not qualify
+	vector<std::pair<string, string>> columns {{"ducklake_snapshot", "branch_id"},
+	                                           {"ducklake_snapshot_changes", "branch_id"},
+	                                           {"ducklake_snapshot_tag", "expires_at"},
+	                                           {"ducklake_snapshot_tag", "snapshot_branch_id"},
+	                                           {"ducklake_snapshot_tag", "branch_id"}};
+	const bool cache_stale = false;
+	if (!HasMetadataColumns(columns, cache_stale)) {
+		ClearCache();
+		refreshed_snapshot_tables = true;
+	}
+}
+
+void PostgresMetadataManager::RollbackLoad() {
+	if (!refreshed_snapshot_tables) {
+		return;
+	}
+	try {
+		transaction.Rollback();
+		ClearCache();
+	} catch (std::exception &) { // NOLINT
+	}
+}
+
 bool PostgresMetadataManager::MetadataSchemaExists() {
 	// CREATE SCHEMA IF NOT EXISTS asks for the right to create a schema also where it exists
 	auto schema = SQLString::ToString(transaction.GetCatalog().MetadataSchemaName().GetIdentifierName());

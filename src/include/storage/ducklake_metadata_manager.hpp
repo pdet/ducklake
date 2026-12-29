@@ -397,6 +397,12 @@ public:
 	//! Fails where a new DuckLake would wait for the open transaction of the client, which waits for the ATTACH
 	virtual void VerifyCreation(ClientContext &client, bool has_explicit_schema) {
 	}
+	//! Clears the cached tables where one of them lacks a column that the lookup of a snapshot reads
+	virtual void RefreshSnapshotTables() {
+	}
+	//! Rolls a failed load back and clears the cached tables that it has listed
+	virtual void RollbackLoad() {
+	}
 	//! Whether the schema of the metadata exists already, a manager that does not know it answers false
 	virtual bool MetadataSchemaExists() {
 		return false;
@@ -1603,6 +1609,8 @@ protected:
 	mutex paths_lock;
 	map<TableIndex, string> table_paths;
 	bool pending_cache_clear = false;
+	//! Whether RefreshSnapshotTables has cleared the cached tables
+	bool refreshed_snapshot_tables = false;
 	//! The columns of the metadata tables probed in the current pass, a missing table has none
 	unordered_map<string, vector<Identifier>> probed_columns;
 	//! Whether the pass scanned the metadata schema, a scan that listed no tables leaves the probes in the memo
