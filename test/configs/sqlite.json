@@ -233,6 +233,8 @@
         "test/sql/branches/postgres_branch_cherry_pick_torn_listing.test",
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_torn_listing.test",
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
+        "test/sql/concurrent/head_read_beside_client_table_postgres.test",
+        "test/sql/concurrent/head_read_second_loss_postgres.test",
         "test/sql/concurrent/head_read_beside_loss_postgres.test",
         "test/sql/concurrent/name_map_read_beside_loss_postgres.test",
         "test/sql/concurrent/head_read_behind_loss_postgres.test",

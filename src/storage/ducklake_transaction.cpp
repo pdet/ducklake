@@ -1065,20 +1065,20 @@ Connection &DuckLakeTransaction::GetConnection() {
 	return *connection;
 }
 
-void DuckLakeTransaction::BeginMetadataTransaction() {
-	connection->BeginTransaction();
-	connection->context->transaction.SetInvalidationPolicy(
-	    TransactionInvalidationPolicy::SYNTACTIC_ERRORS_DO_NOT_INVALIDATE);
-	metadata_transaction_released = false;
-	state_read_time = DuckLakeReadTime {ducklake_catalog.BeginStateRead(), 0};
-}
-
 DuckLakeReadTime DuckLakeTransaction::StateReadTime() {
 	lock_guard<mutex> lock(connection_lock);
 	if (state_read_time.end == 0) {
 		state_read_time.end = ducklake_catalog.EndStateRead();
 	}
 	return state_read_time;
+}
+
+void DuckLakeTransaction::BeginMetadataTransaction() {
+	state_read_time = DuckLakeReadTime {ducklake_catalog.BeginStateRead(), 0};
+	connection->BeginTransaction();
+	connection->context->transaction.SetInvalidationPolicy(
+	    TransactionInvalidationPolicy::SYNTACTIC_ERRORS_DO_NOT_INVALIDATE);
+	metadata_transaction_released = false;
 }
 
 void DuckLakeTransaction::ReleaseMetadataTransaction() {
