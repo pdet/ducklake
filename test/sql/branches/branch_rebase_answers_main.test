@@ -29,7 +29,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch deletes from t with a message, writes o, inserts into t and updates one of its own rows
 statement ok
@@ -160,7 +160,7 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i) FROM dl.o)
 # the branch reads t as main has it at every commit of its own, and o from its commit on
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 foreach version 6 7 8 9
 

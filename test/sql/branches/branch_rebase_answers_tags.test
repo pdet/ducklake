@@ -26,7 +26,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # dev inserts at 3 and 4, tags 4 at 5 and expires 3 at 6
 statement ok
@@ -65,7 +65,7 @@ SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'mai
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # the expired commit does not come back, the tag names the emptied one and reads the rows of main
 query IT
@@ -102,7 +102,7 @@ SELECT * FROM ducklake_rebase_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('dev') WHERE snapshot_id > 6 ORDER BY snapshot_id

@@ -29,7 +29,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # the delete file of the branch copies the deletion of main and dates its own two, 4 and 5
 statement ok
@@ -56,7 +56,7 @@ SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'bot
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query TTT
 SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 5)),
@@ -83,7 +83,7 @@ SELECT * FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'bot
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query TTTT
 SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7)),
@@ -124,7 +124,7 @@ SELECT source_snapshot, snapshot, resolved FROM ducklake_rebase_branch('dl', 'de
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev.t VALUES (40)
@@ -146,7 +146,7 @@ FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # the deletions that main took out stay out
 query TT
