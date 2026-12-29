@@ -37,8 +37,6 @@ private:
 	void RestartMetadataTransaction(DuckLakeTransaction &transaction);
 	bool DuckLakeIsInitialized(DuckLakeTransaction &transaction);
 	void InitializeDataPath();
-	//! Throws where a stored option is not the one that the attach names, adopts an encryption that it does not name
-	void VerifyOption(DuckLakeMetadataManager &metadata_manager, const DuckLakeTag &tag);
 	//! Throws unless the attach may create or migrate the DuckLake, which an attach at a branch never does
 	void VerifyCanChangeLayout() const;
 	string GetAttachOptions();

@@ -1369,6 +1369,8 @@ public:
 	//! The first step of 2.0 the catalog lacks, empty for a complete layout
 	string MissingV2_0Step();
 	bool HasMetadataColumn(const string &table, const string &column);
+	//! The columns of a table of the metadata schema in their order, none where it does not exist
+	const vector<Identifier> &GetMetadataColumns(const string &table);
 	//! The inlined deletion tables of the catalog that hold the snapshot of their rows, named by the probe
 	vector<string> ProbedInlinedDeletionTables();
 	//! Scans the metadata schema into the memo, once per probe pass

@@ -19,8 +19,8 @@ ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
 
 statement ok
 CALL postgres_execute('shared_metadata',
-    'DROP SCHEMA IF EXISTS open_changes, open_changes_old, open_changes_new, open_changes_client, open_changes_writer
-     CASCADE')
+    'DROP SCHEMA IF EXISTS open_changes, open_changes_old, open_changes_new, open_changes_client, open_changes_writer,
+     open_changes_inlined CASCADE')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/open_changes', METADATA_SCHEMA 'open_changes')
@@ -234,6 +234,69 @@ SELECT count(*) FROM ducklake_snapshots('lake')
 ----
 1
 
+# a refused migration, then one that the server stops in its middle, other connections read the tables behind it
+statement ok
+SET ducklake_max_retry_count = 1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlined (DATA_PATH '{DATA_PATH}/open_changes_inlined',
+    METADATA_SCHEMA 'open_changes_inlined', METADATA_CATALOG 'shared_metadata', DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE inlined.t (i INTEGER)
+
+statement ok
+INSERT INTO inlined.t VALUES (1)
+
+statement ok
+DETACH inlined
+
+statement ok writer
+BEGIN
+
+statement ok writer
+DROP TABLE shared_metadata.open_changes_client.t
+
+statement ok writer
+CREATE TABLE shared_metadata.open_changes_client.t (i INTEGER, j INTEGER)
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlined (METADATA_SCHEMA 'open_changes_inlined',
+    METADATA_CATALOG 'shared_metadata', AUTOMATIC_MIGRATION TRUE)
+----
+holds rows and the migration to 2.0 converts no inlined rows
+
+statement ok writer
+INSERT INTO shared_metadata.open_changes_client.t VALUES (14, 15)
+
+statement ok
+CALL postgres_execute('shared_metadata', 'DELETE FROM open_changes_inlined.ducklake_inlined_data_1_1;
+    ALTER TABLE open_changes_inlined.ducklake_metadata
+        ADD CONSTRAINT reject_version_update CHECK (key <> ''version'') NOT VALID', prepare = false)
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlined (METADATA_SCHEMA 'open_changes_inlined',
+    METADATA_CATALOG 'shared_metadata', AUTOMATIC_MIGRATION TRUE)
+----
+reject_version_update
+
+query I
+SELECT value FROM shared_metadata.open_changes_inlined.ducklake_metadata WHERE key = 'version'
+----
+1.1
+
+statement ok writer
+INSERT INTO shared_metadata.open_changes_client.t VALUES (16, 17)
+
+statement ok writer
+COMMIT
+
+query II
+SELECT i, j FROM shared_metadata.open_changes_client.t ORDER BY i
+----
+14	15
+16	17
+
 statement ok
 CALL postgres_execute('shared_metadata', 'DROP SCHEMA open_changes, open_changes_old, open_changes_new,
-    open_changes_client, open_changes_writer CASCADE')
+    open_changes_client, open_changes_writer, open_changes_inlined CASCADE')

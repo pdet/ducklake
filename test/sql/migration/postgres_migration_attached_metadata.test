@@ -18,17 +18,21 @@ statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS pg
 
 statement ok
-CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS attached_before CASCADE')
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS attached_before, attached_backup CASCADE')
+
+foreach schema,row attached_before,1 attached_backup,2
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_SCHEMA 'attached_before', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10)
+    METADATA_SCHEMA '{schema}', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
-CREATE TABLE dl.t AS SELECT 1 AS i
+CREATE TABLE dl.t AS SELECT {row} AS i
 
 statement ok
 DETACH dl
+
+endloop
 
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS meta
@@ -68,6 +72,63 @@ query I
 FROM dl.t
 ----
 1
+
+statement ok
+DETACH dl
+
+# a backup of version 1.0 is put in the place of the lake, whose renamed columns the process has cached
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+query I
+SELECT _ducklake_row_id FROM meta.attached_before.ducklake_inlined_data_1_1
+----
+0
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA attached_before CASCADE;
+    ALTER SCHEMA attached_backup RENAME TO attached_before', prepare = false)
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', METADATA_SCHEMA 'attached_before',
+    AUTOMATIC_MIGRATION TRUE, DUCKLAKE_VERSION '1.1')
+
+query I
+FROM dl.t
+----
+2
+
+# the client takes the migration back
+statement ok
+ROLLBACK
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', METADATA_SCHEMA 'attached_before')
+
+query I
+FROM dl.t
+----
+2
+
+query I
+SELECT value FROM ducklake_options('dl') WHERE option_name = 'version'
+----
+1.0
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'attached_before', AUTOMATIC_MIGRATION TRUE,
+    DUCKLAKE_VERSION '1.1')
+
+query I
+FROM dl.t
+----
+2
 
 statement ok
 DETACH dl
