@@ -847,6 +847,7 @@
         "test/sql/migration/postgres_row_companions_index_names.test",
         "test/sql/migration/postgres_dev_migration_failure.test",
         "test/sql/migration/postgres_id_counter_retried_attach.test",
+        "test/sql/migration/postgres_schema_versions_retried_attach.test",
         "test/sql/migration/postgres_column_id_counter_retried_attach.test",
         "test/sql/migration/postgres_inlined_unknown_column.test",
         "test/sql/migration/postgres_v04_dev1_missing_inlined_table.test",

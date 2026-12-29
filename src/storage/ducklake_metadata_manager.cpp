@@ -1089,7 +1089,7 @@ UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '0.4' WHERE key = 'versi
 }
 
 void DuckLakeMetadataManager::MigrateGlobalSchemaVersions() {
-	auto result = Execute(R"(
+	string query = R"(
 INSERT INTO {METADATA_CATALOG}.ducklake_schema_versions (table_id, begin_snapshot, schema_version)
 SELECT t.table_id, sv.begin_snapshot, sv.schema_version
 FROM {METADATA_CATALOG}.ducklake_schema_versions sv
@@ -1101,7 +1101,9 @@ WHERE sv.table_id IS NULL AND NOT EXISTS (
 	WHERE own.table_id = t.table_id AND own.schema_version = sv.schema_version
 );
 DELETE FROM {METADATA_CATALOG}.ducklake_schema_versions WHERE table_id IS NULL;
-)");
+)";
+	// DuckDB can still know the columns of a PostgreSQL table from an attempt that was rolled back
+	auto result = Execute(DuckLakeSnapshot(), query);
 	result->ThrowIfError("Failed to migrate schema_versions to per-table tracking: ");
 }
 
