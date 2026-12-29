@@ -508,6 +508,9 @@ unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
 		// DuckDB repeats a failed lookup and reports the aborted transaction, listing the tables first keeps the cause
 		try {
 			CacheMetadataSchema();
+			if (!table_before_migration.IsValid() && StringUtil::Contains(query, "ALTER TABLE")) {
+				table_before_migration = CachedMetadataTable();
+			}
 		} catch (std::exception &ex) {
 			return make_uniq<QueryResult>(ErrorData(ex));
 		}
@@ -678,6 +681,21 @@ void PostgresMetadataManager::VerifyCreation(ClientContext &client, bool has_exp
 	}
 }
 
+optional_idx PostgresMetadataManager::CachedMetadataTable() {
+	auto &catalog = transaction.GetCatalog();
+	auto &context = *transaction.GetConnection().context;
+	optional_idx result;
+	context.RunFunctionInTransaction([&]() {
+		auto &metadata_catalog = Catalog::GetCatalog(context, catalog.MetadataDatabaseName());
+		auto table = metadata_catalog.GetEntry(context, CatalogType::TABLE_ENTRY, catalog.MetadataSchemaName(),
+		                                       "ducklake_metadata", OnEntryNotFound::RETURN_NULL);
+		if (table) {
+			result = table->oid;
+		}
+	});
+	return result;
+}
+
 void PostgresMetadataManager::RefreshSnapshotTables() {
 	if (!transaction.GetCatalog().SupportsBranching()) {
 		return;
@@ -696,14 +714,48 @@ void PostgresMetadataManager::RefreshSnapshotTables() {
 }
 
 void PostgresMetadataManager::RollbackLoad() {
-	if (!refreshed_snapshot_tables) {
+	if (!refreshed_snapshot_tables && !table_before_migration.IsValid()) {
 		return;
 	}
 	try {
 		transaction.Rollback();
-		ClearCache();
+		if (refreshed_snapshot_tables) {
+			ClearCache();
+			return;
+		}
+		if (CachedMetadataTable() == table_before_migration) {
+			return;
+		}
+		// an ALTER through DuckDB clears the cached tables of the schema, nobody else can lock a new table
+		auto table = SQLQuotedIdentifier::ToString("ducklake_failed_migration_" + transaction.GenerateUUID());
+		auto query = StringUtil::Format("CREATE TABLE {METADATA_CATALOG}.%s(i BIGINT);", table);
+		query += StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.%s RENAME COLUMN i TO j;", table);
+		DuckLakeMetadataManager::Execute(query);
 	} catch (std::exception &) { // NOLINT
 	}
+}
+
+void PostgresMetadataManager::RenameInlinedColumns(
+    const map<Identifier, vector<pair<Identifier, Identifier>>> &renames) {
+	string batch, rename;
+	for (auto &table : renames) {
+		for (auto &column : table.second) {
+			batch += rename;
+			rename = StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.%s RENAME COLUMN %s TO %s;", table.first,
+			                            column.first, column.second);
+		}
+	}
+	// the server runs the batch, as DuckDB would list the tables again after every statement
+	if (!batch.empty()) {
+		auto schema = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName());
+		SubstituteCatalogPlaceholders(batch, schema);
+		batch = StringUtil::Format("CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, %s, prepare=FALSE);\n",
+		                           SQLString(batch));
+	}
+	// DuckDB runs the last rename, which clears the cached tables of this schema alone as others can hold open changes
+	batch += rename;
+	auto result = DuckLakeMetadataManager::Execute(batch);
+	result->ThrowIfError("Failed to rename inlined-data metadata columns while migrating to v1.1: ");
 }
 
 bool PostgresMetadataManager::MetadataSchemaExists() {

@@ -67,9 +67,12 @@ public:
 	void VerifyCreation(ClientContext &client, bool has_explicit_schema) override;
 	void RefreshSnapshotTables() override;
 	void RollbackLoad() override;
+	void RenameInlinedColumns(const map<Identifier, vector<pair<Identifier, Identifier>>> &renames) override;
 	bool MetadataSchemaExists() override;
 	//! Adds the schema of the DuckLake to the cache, which a transaction from before its creation can have filled
 	void CacheMetadataSchema();
+	//! Identifies the cached metadata table, a change of any table of its schema lets the cache list it again
+	optional_idx CachedMetadataTable();
 	bool HasMetadataColumns(const vector<std::pair<string, string>> &columns, bool cache_stale) override;
 	vector<Identifier> ProbeInlinedColumns(const Identifier &table_name) override;
 	vector<string> GetMetadataTableNames() override;

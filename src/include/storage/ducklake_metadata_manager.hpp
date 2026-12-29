@@ -1609,6 +1609,8 @@ protected:
 	mutex paths_lock;
 	map<TableIndex, string> table_paths;
 	bool pending_cache_clear = false;
+	//! The cached metadata table from before the first ALTER of a migration, where others share the cache
+	optional_idx table_before_migration;
 	//! Whether RefreshSnapshotTables has cleared the cached tables
 	bool refreshed_snapshot_tables = false;
 	//! The columns of the metadata tables probed in the current pass, a missing table has none
