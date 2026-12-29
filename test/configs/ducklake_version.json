@@ -824,6 +824,7 @@
         "test/sql/rest/rest_branch_create_drop.test",
         "test/sql/rest/rest_branch_functions.test",
         "test/sql/rest/rest_branch_listing.test",
+        "test/sql/rest/rest_branch_name_read_over_attach.test",
         "test/sql/rest/rest_branch_names.test",
         "test/sql/rest/rest_branch_reset_listing.test",
         "test/sql/rest/rest_branch_serve_sqlite.test",
