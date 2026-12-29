@@ -58,7 +58,7 @@ ALTER TABLE dev.t{i} DROP COLUMN note
 
 endloop
 
-# main writes other rows and drops what tells them from those of dev, t6 has a column of its own
+# main writes other rows and drops what tells them from those of dev, t6 has a column and a field of its own
 statement ok
 INSERT INTO lake.t1 VALUES (7, {'b': 2, 'c': 1}, 'x')
 
@@ -84,6 +84,9 @@ ALTER TABLE lake.t2 DROP COLUMN s
 statement ok
 ALTER TABLE lake.t6 ADD COLUMN own INTEGER DEFAULT 5
 
+statement ok
+ALTER TABLE lake.t6 ADD COLUMN s.own INTEGER
+
 foreach snapshot 17 18 19 20 21
 
 statement error
@@ -97,6 +100,23 @@ query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 22)
 ----
 main	t6	0	0	0
+
+# each of the two holds back the drop of the table
+statement ok
+DROP TABLE dev.t6
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 23)
+----
+the attached branch does not hold column "own" of table "t6" as it was before that snapshot
+
+statement ok
+ALTER TABLE lake.t6 DROP COLUMN own
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 23)
+----
+the attached branch does not hold field "s.own" of table "t6" as it was before that snapshot
 
 statement ok
 DETACH dev
