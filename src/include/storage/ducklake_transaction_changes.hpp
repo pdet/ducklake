@@ -136,8 +136,8 @@ struct SnapshotChangeInformation {
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
 	//! Whether a change list holds an entry that a cherry pick does not take, the first such entry is returned
 	static bool FindChangeNotPicked(const string &changes_made, string &entry);
-	//! The change list without created branches, every expired snapshot above the given one moved
-	static string MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset);
+	//! The change list without created branches and without the expired snapshots above the given one
+	static string WithoutExpiredSnapshots(const string &changes_made, idx_t after_snapshot);
 	//! The change list without the changes to the given entries, a flag leaves out the created ones, listed by name,
 	//! and without the creations of the given schemas, by their paths
 	static string WithoutEntries(const string &changes_made, const set<TableIndex> &entries, bool names_left_out,
