@@ -20,6 +20,9 @@
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
+#include "duckdb/optimizer/cte_inlining.hpp"
+#include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
@@ -285,6 +288,82 @@ void DuckLakeFunctions::RestrictLateMaterialization(BaseTableFunction &function,
 	}
 }
 
+//! Split each comparison that statistics have reduced to a constant or NULL into the constant and null checks
+static void SplitConstantOrNull(unique_ptr<Expression> &filter) {
+	if (filter->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
+		ExpressionIterator::EnumerateChildren(*filter, SplitConstantOrNull);
+	} else if (filter->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	           filter->Cast<BoundFunctionExpression>().Function().GetName() == "constant_or_null") {
+		auto children = std::move(filter->Cast<BoundFunctionExpression>().GetChildrenMutable());
+		for (idx_t i = 1; i < children.size(); i++) {
+			children[i] = ExpressionFilter::CreateNullCheckExpression(std::move(children[i]),
+			                                                          ExpressionType::OPERATOR_IS_NOT_NULL);
+		}
+		filter = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(children));
+	}
+}
+
+//! Push the filters above each scan into it again, the scan had the filters of only one of the joins that share it
+static void PruneFiles(Optimizer &optimizer, unique_ptr<LogicalOperator> &op) {
+	reference<unique_ptr<LogicalOperator>> source = op;
+	while (source.get()->type == LogicalOperatorType::LOGICAL_FILTER) {
+		source = source.get()->children[0];
+	}
+	// joins that share an aggregate or a list of values have equal filters below it
+	if (CTEInlining::IsAggregateOrWindow(*source.get()) ||
+	    (source.get()->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+	     source.get()->Cast<LogicalComparisonJoin>().join_type == JoinType::MARK)) {
+		return;
+	}
+	for (auto &child : source.get()->children) {
+		PruneFiles(optimizer, child);
+	}
+	if (source.get()->type != LogicalOperatorType::LOGICAL_GET) {
+		return;
+	}
+	auto &get = source.get()->Cast<LogicalGet>();
+	auto &column_ids = get.GetColumnIds();
+	// scans that late materialization joins by row number keep their files
+	if (get.function.GetName() != "ducklake_scan" ||
+	    std::find(column_ids.begin(), column_ids.end(),
+	              ColumnIndex(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER)) != column_ids.end()) {
+		return;
+	}
+	auto &bind_data = get.bind_data.write().Cast<MultiFileBindData>();
+	if (bind_data.file_list->Cast<DuckLakeMultiFileList>().GetFilterInfo()) {
+		bind_data.file_list = bind_data.multi_file_reader->CreateFileList(optimizer.context, vector<string>());
+	}
+	// a new list has lost the filters that the scan holds itself
+	vector<unique_ptr<Expression>> filters;
+	get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex> columns) {
+		filters.push_back(ExpressionFilter::GetExpressionFilter(filter, "PruneFiles").ToExpression(get, columns));
+		SplitConstantOrNull(filters.back());
+	});
+	LogicalFilter::SplitPredicates(filters);
+	get.function.pushdown_complex_filter(optimizer.context, get, get.bind_data.get(), filters);
+	auto pushed = make_uniq<LogicalFilter>();
+	for (reference<LogicalOperator> above = *op; above.get().type == LogicalOperatorType::LOGICAL_FILTER;
+	     above = *above.get().children[0]) {
+		for (auto &filter : above.get().expressions) {
+			SplitConstantOrNull(filter);
+			pushed->expressions.push_back(std::move(filter));
+		}
+		above.get().expressions.clear();
+	}
+	pushed->children.push_back(std::move(source.get()));
+	source.get() = FilterPushdown(optimizer).Rewrite(std::move(pushed));
+}
+
+void DuckLakeFunctions::PruneSharedScans(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
+	if (plan->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
+	    StringUtil::StartsWith(plan->Cast<LogicalMaterializedCTE>().ctename.GetIdentifierName(), "__common_subplan_")) {
+		PruneFiles(input.optimizer, plan->children[0]);
+	}
+	for (auto &child : plan->children) {
+		PruneSharedScans(input, child);
+	}
+}
+
 DuckLakeFunctionInfo::DuckLakeFunctionInfo(DuckLakeTableEntry &table, DuckLakeTransaction &transaction_p,
                                            DuckLakeSnapshot snapshot)
     : table(table), transaction(transaction_p.shared_from_this()), snapshot(snapshot) {
@@ -337,8 +416,6 @@ void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<const Func
 	serializer.WriteProperty(107, "qualified_name",
 	                         func_info.table.ParentSchema().GetQualifiedName(func_info.table_name));
 	serializer.WritePropertyWithDefault<bool>(108, "include_local_changes", func_info.include_local_changes, true);
-	auto &file_list = bind_data->Cast<MultiFileBindData>().file_list->Cast<DuckLakeMultiFileList>();
-	serializer.WritePropertyWithDefault(109, "filter_info", file_list.GetFilterInfo());
 }
 
 unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, BoundTableFunction &function) {
@@ -363,7 +440,6 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 		// LCOV_EXCL_STOP
 	}
 	auto include_local_changes = deserializer.ReadPropertyWithExplicitDefault<bool>(108, "include_local_changes", true);
-	auto filter_info = deserializer.ReadPropertyWithDefault<unique_ptr<FilterPushdownInfo>>(109, "filter_info");
 
 	// If ducklake_scan was registered before parquet was loaded, it has no scan and we set it now
 	if (!function.function) {
@@ -389,9 +465,7 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 	func_info.start_snapshot = std::move(start_snapshot);
 	func_info.include_local_changes = include_local_changes;
 
-	auto bind_data = DuckLakeFunctions::BindDuckLakeScan(context, function);
-	bind_data->Cast<MultiFileBindData>().file_list->Cast<DuckLakeMultiFileList>().SetFilterInfo(std::move(filter_info));
-	return bind_data;
+	return DuckLakeFunctions::BindDuckLakeScan(context, function);
 }
 
 } // namespace duckdb

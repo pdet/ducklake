@@ -12,6 +12,7 @@
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/optimizer/optimizer_extension.hpp"
 #include "common/ducklake_branch_chain.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "common/index.hpp"
@@ -35,6 +36,8 @@ public:
 	static void RestrictLateMaterialization(BaseTableFunction &function, DuckLakeTransaction &transaction);
 
 	static CopyFunctionCatalogEntry &GetCopyFunction(ClientContext &context, const Identifier &name);
+	//! Optimizer hook that prunes the files of the scans below a shared join by the filters of all joins that share it
+	static void PruneSharedScans(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan);
 };
 
 //! Serialize/Deserialize callbacks for DuckLakeScan (used by table macro Copy)

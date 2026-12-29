@@ -148,3 +148,63 @@ query II
 EXPLAIN ANALYZE SELECT COUNT(*) FROM ducklake.t WHERE (id <= 1 AND category = 3) OR (id <= 2 AND category = 3) OR (id <= 3 AND category = 3) OR (id <= 4 AND category = 3) OR (id <= 5 AND category = 3) OR (id <= 6 AND category = 3) OR (id <= 7 AND category = 3) OR (id <= 8 AND category = 3) OR (id <= 9 AND category = 3) OR (id <= 10 AND category = 3) OR (id <= 11 AND category = 3) OR (id <= 12 AND category = 3) OR (id <= 13 AND category = 3) OR (id <= 14 AND category = 3) OR (id <= 15 AND category = 3) OR (id <= 16 AND category = 3) OR (id <= 17 AND category = 3) OR (id >= 201 AND category = 1) OR (id >= 202 AND category = 1) OR (id >= 203 AND category = 1) OR (id >= 204 AND category = 1) OR (id >= 205 AND category = 1) OR (id >= 206 AND category = 1) OR (id >= 207 AND category = 1) OR (id >= 208 AND category = 1) OR (id >= 209 AND category = 1) OR (id >= 210 AND category = 1) OR (id >= 211 AND category = 1) OR (id >= 212 AND category = 1) OR (id >= 213 AND category = 1) OR (id >= 214 AND category = 1) OR (id >= 215 AND category = 1) OR (id >= 216 AND category = 1);
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 2.*
+
+# joins with different filters share one scan of s, which has a file for each value of b
+statement ok
+USE ducklake;
+CREATE TABLE s(k INTEGER, b INTEGER, c INTEGER, n INTEGER);
+ALTER TABLE s SET PARTITIONED BY (b);
+INSERT INTO s VALUES (1, 0, 10, NULL), (1, 1, 11, NULL), (1, 2, 12, 2), (1, 3, 13, 3);
+CREATE TABLE d AS SELECT 1 AS k, g FROM range(10) r(g)
+
+# without the extension pass a shared scan reads all files, the last pass changes nothing here
+foreach pass extension join_filter_pushdown regex_range
+
+statement ok
+SET disabled_optimizers = '{pass}'
+
+# one value each, a disjunction of one column each, one filter each beside a disjunction that both joins have
+foreach first,second b=0,b=1 (b=0)OR(b)ISNULL,(b=1)OR(b)ISNULL ((b=0)OR(c>11))AND(b<2),((b=0)OR(c>11))AND(b=3)
+
+query II
+SELECT (SELECT count(*) FROM s NATURAL JOIN d WHERE {first}), (SELECT count(*) FROM s NATURAL JOIN d WHERE {second})
+----
+10	10
+
+endloop
+
+# the join and one of its filters are always true, the other filter finds no file
+query II
+SELECT (SELECT count(*) FROM s JOIN d ON c > g WHERE b = 9), (SELECT count(*) FROM s JOIN d ON c > g WHERE b >= 0)
+----
+0	40
+
+endloop
+
+# the filter that the join hands to the shared scan at run time keeps the files that the filters of both joins leave
+query II
+EXPLAIN ANALYZE SELECT (SELECT count(*) FROM s NATURAL JOIN (SELECT DISTINCT k FROM d) WHERE (b = 0 OR c > 11) AND b < 2), (SELECT count(*) FROM s NATURAL JOIN (SELECT DISTINCT k FROM d) WHERE (b = 0 OR c > 11) AND b = 3)
+----
+analyzed_plan	<REGEX>:.*__common_subplan.*Total Files Read: 2.*
+
+# the null check of the first join skips files only beside the filter of the second one
+query II
+EXPLAIN ANALYZE SELECT (SELECT count(*) FROM s NATURAL JOIN d WHERE n IS NULL), (SELECT count(*) FROM s NATURAL JOIN d WHERE n = 3)
+----
+analyzed_plan	<REGEX>:.*__common_subplan.*Total Files Read: 3.*
+
+# a top n below the shared join keeps the files that it has listed
+query II
+EXPLAIN ANALYZE SELECT (SELECT sum(b) FROM (SELECT * FROM s WHERE b = 0 OR c = 11 ORDER BY b LIMIT 1) NATURAL JOIN d WHERE g = 0), (SELECT sum(b) FROM (SELECT * FROM s WHERE b = 0 OR c = 11 ORDER BY b LIMIT 1) NATURAL JOIN d WHERE g = 1)
+----
+analyzed_plan	<REGEX>:.*__common_subplan.*Total Files Skipped: 1\D.*
+
+# a filter that both joins have keeps its files, also beside a list of values and where statistics rewrite it
+foreach filter (b)IN(0,4,5,6,7)OR(c=11) (b<2)AND(c<12)OR(c=99) ((n>9)OR(n)ISNULL)AND((n<3)OR(n)ISNULL) (0<n)OR(c=12)
+
+query II
+EXPLAIN ANALYZE SELECT (SELECT count(*) FROM s NATURAL JOIN d WHERE ({filter}) AND g = 0), (SELECT count(*) FROM s NATURAL JOIN d WHERE ({filter}) AND g = 1)
+----
+analyzed_plan	<REGEX>:.*__common_subplan.*Total Files Read: 2.*
+
+endloop

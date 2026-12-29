@@ -14,6 +14,7 @@
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -51,64 +52,6 @@ DuckLakeMultiFileList::DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info,
     : read_info(read_info), read_file_list(true) {
 	files.push_back(InlinedDataEntry(inlined_table));
 	inlined_data_tables.push_back(inlined_table);
-}
-
-void ColumnFilterInfo::Serialize(Serializer &serializer) const {
-	auto filter = table_filter->expr->Copy();
-	// equal filters have equal bytes wherever they stand in the query
-	ExpressionIterator::EnumerateExpression(filter, [](Expression &child) {
-		child.ClearAlias();
-		child.SetQueryLocation(QueryLocation());
-	});
-	serializer.WriteProperty(100, "column_field_index", column_field_index);
-	serializer.WriteProperty(101, "column_type", column_type);
-	serializer.WriteProperty(102, "filter", filter);
-}
-
-unique_ptr<ColumnFilterInfo> ColumnFilterInfo::Deserialize(Deserializer &deserializer) {
-	auto column_field_index = deserializer.ReadProperty<idx_t>(100, "column_field_index");
-	auto column_type = deserializer.ReadProperty<LogicalType>(101, "column_type");
-	auto filter = deserializer.ReadProperty<unique_ptr<Expression>>(102, "filter");
-	return make_uniq<ColumnFilterInfo>(column_field_index, std::move(column_type),
-	                                   make_uniq<ExpressionFilter>(std::move(filter)));
-}
-
-void DuckLakeFilterNode::Serialize(Serializer &serializer) const {
-	serializer.WriteProperty(100, "type", static_cast<uint8_t>(type));
-	serializer.WritePropertyWithDefault(101, "column_filter", column_filter);
-	serializer.WritePropertyWithDefault(102, "children", children);
-}
-
-unique_ptr<DuckLakeFilterNode> DuckLakeFilterNode::Deserialize(Deserializer &deserializer) {
-	auto type = static_cast<DuckLakeFilterNodeType>(deserializer.ReadProperty<uint8_t>(100, "type"));
-	auto result = make_uniq<DuckLakeFilterNode>(type);
-	deserializer.ReadPropertyWithDefault(101, "column_filter", result->column_filter);
-	deserializer.ReadPropertyWithDefault(102, "children", result->children);
-	return result;
-}
-
-void FilterPushdownInfo::Serialize(Serializer &serializer) const {
-	// the bytes do not depend on the hash order of the columns
-	map<idx_t, optional_ptr<const ColumnFilterInfo>> ordered_filters;
-	for (auto &entry : column_filters) {
-		ordered_filters.emplace(entry.first, entry.second);
-	}
-	serializer.WriteProperty(100, "column_filters", ordered_filters);
-	serializer.WriteList(101, "filter_trees", filter_trees.size(),
-	                     [&](Serializer::List &list, idx_t i) { list.WriteElement(filter_trees[i].root); });
-}
-
-unique_ptr<FilterPushdownInfo> FilterPushdownInfo::Deserialize(Deserializer &deserializer) {
-	auto result = make_uniq<FilterPushdownInfo>();
-	for (auto &entry : deserializer.ReadProperty<map<idx_t, unique_ptr<ColumnFilterInfo>>>(100, "column_filters")) {
-		result->column_filters.emplace(entry.first, std::move(*entry.second));
-	}
-	deserializer.ReadList(101, "filter_trees", [&](Deserializer::List &list, idx_t i) {
-		DuckLakeFilterTree tree;
-		tree.root = list.ReadElement<unique_ptr<DuckLakeFilterNode>>();
-		result->filter_trees.push_back(std::move(tree));
-	});
-	return result;
 }
 
 unique_ptr<DuckLakeFilterNode>
@@ -426,7 +369,9 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientCon
                                                                        const MultiFileOptions &options,
                                                                        MultiFilePushdownInfo &info,
                                                                        vector<unique_ptr<Expression>> &filters) const {
-	if (!SupportsFilterPushdown() || filters.empty()) {
+	// without the optimizer hook a scan that joins with different filters share would read the files of one of them
+	if (!SupportsFilterPushdown() || filters.empty() ||
+	    Optimizer::OptimizerDisabled(context, OptimizerType::EXTENSION)) {
 		return nullptr;
 	}
 
@@ -444,12 +389,6 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientCon
 	for (auto &entry : table_filter_set.ColumnFilters()) {
 		auto column_id = info.column_ids[entry.GetIndex().GetIndex()];
 		AddFilterToPushdownInfo(*pushdown_info, column_id, entry.TakeFilter());
-	}
-
-	auto &filter_trees = pushdown_info->filter_trees;
-	if (!filter_trees.empty() && !filter_trees[0].source) {
-		// the trees of a deserialized scan have no source to compare, the filters of this pushdown replace them
-		filter_trees.clear();
 	}
 
 	// a disjunction cannot be reduced to per-column filters without losing the correlation between them

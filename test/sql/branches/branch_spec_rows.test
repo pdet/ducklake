@@ -95,6 +95,16 @@ EXPLAIN ANALYZE SELECT * FROM dl.t WHERE i = 5
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1.*
 
+statement ok
+CALL enable_logging('DuckLakeMetadata');
+FROM (SELECT i, sum(j) FROM dl.t WHERE i = 5 OR j = 7 GROUP BY i) JOIN (SELECT i, sum(j) FROM dl.t WHERE i = 5 OR j = 7 GROUP BY i) USING (i)
+
+# equal aggregates share a scan and the files that it listed for the plan
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_data_file %'
+----
+2
+
 query I
 SELECT COUNT(*) FROM dl.t
 ----

@@ -53,9 +53,6 @@ public:
 	optional_ptr<const FilterPushdownInfo> GetFilterInfo() const {
 		return filter_info.get();
 	}
-	void SetFilterInfo(unique_ptr<FilterPushdownInfo> filter_info_p) {
-		filter_info = std::move(filter_info_p);
-	}
 
 	bool CanUseGlobalStats() const;
 	//! Whether filters can prune files by their stats

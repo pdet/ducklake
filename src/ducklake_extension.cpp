@@ -51,6 +51,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	auto &config = DBConfig::GetConfig(instance);
 	StorageExtension::Register(config, "ducklake", make_shared_ptr<DuckLakeStorageExtension>());
+	OptimizerExtension optimizer;
+	optimizer.optimize_function = DuckLakeFunctions::PruneSharedScans;
+	OptimizerExtension::Register(config, std::move(optimizer));
 
 	AddNotNullSetting(config, "ducklake_max_retry_count",
 	                  "The maximum amount of retry attempts for a ducklake transaction", LogicalType::UBIGINT,
