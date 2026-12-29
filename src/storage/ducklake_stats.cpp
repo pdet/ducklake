@@ -115,7 +115,7 @@ DuckLakeColumnStats DuckLakeColumnStats::FromConstant(const LogicalType &type, c
 	} else if (count == 0) {
 		stats.any_valid = false;
 	} else if (stats.extra_stats) {
-		// a GEOMETRY has no bounds, its extent and types are left unknown
+		// a type with extra statistics, such as GEOMETRY, has no bounds here and stays unknown
 		stats.extra_stats = Unknown(type).extra_stats;
 	} else {
 		stats.min = stats.max = value.ToString();
