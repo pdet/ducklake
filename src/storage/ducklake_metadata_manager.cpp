@@ -1160,25 +1160,40 @@ bool DuckLakeMetadataManager::ProbeSucceeds(string query) {
 	return !Query(query)->HasError();
 }
 
-bool DuckLakeMetadataManager::HasV1_1Layout() {
+bool DuckLakeMetadataManager::HasMetadataColumns(const vector<std::pair<string, string>> &columns, bool cache_stale) {
+	if (!cache_stale) {
+		return ProbeSucceeds(ColumnProbeSql(columns));
+	}
+	ResetProbedColumns();
+	for (auto &column : columns) {
+		if (!HasMetadataColumn(column.first, column.second)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool DuckLakeMetadataManager::HasV1_1Layout(bool cache_stale) {
 	// the first batch takes the tables away by name, the next rebuilds the snapshot table with its branch key
 	vector<std::pair<string, string>> tables {{"ducklake_snapshot", "snapshot_id"},
 	                                          {"ducklake_snapshot_changes", "snapshot_id"},
 	                                          {"ducklake_data_file", "data_file_id"},
 	                                          {"ducklake_delete_file", "delete_file_id"}};
-	if (Query(ColumnProbeSql(tables))->HasError()) {
+	if (!HasMetadataColumns(tables, cache_stale)) {
 		return false;
 	}
 	vector<std::pair<string, string>> rebuilt {{"ducklake_snapshot", "branch_id"}};
-	return !ProbeSucceeds(ColumnProbeSql(rebuilt));
+	return !HasMetadataColumns(rebuilt, cache_stale);
 }
 
 bool DuckLakeMetadataManager::HasV1_1Additions() {
-	vector<std::pair<string, string>> columns {{"ducklake_view_column_tag", "*"}};
+	vector<std::pair<string, string>> columns {{"ducklake_view_column_tag", "view_id"}};
 	for (auto &added : V1_1_ADDED_COLUMNS) {
 		columns.emplace_back(added.table, added.column);
 	}
-	return ProbeSucceeds(ColumnProbeSql(columns));
+	// an earlier attempt of the migration can have been rolled back
+	const bool cache_stale = true;
+	return HasMetadataColumns(columns, cache_stale);
 }
 
 void DuckLakeMetadataManager::MigrateInlinedSchemaVersions() {
@@ -3139,7 +3154,7 @@ DuckLakeMetadataManager::V2_0Layout DuckLakeMetadataManager::ProbeV2_0Layout() {
 	return layout;
 }
 
-string DuckLakeMetadataManager::MissingV2_0Step() {
+string DuckLakeMetadataManager::MissingV2_0Step(bool cache_stale) {
 	// one statement binds the tables and columns of a complete layout, the schema scan serves the other layouts
 	vector<std::pair<string, string>> complete_layout {{"ducklake_snapshot", "branch_id"},
 	                                                   {"ducklake_snapshot_changes", "branch_id"},
@@ -3162,7 +3177,7 @@ string DuckLakeMetadataManager::MissingV2_0Step() {
 	complete_layout.emplace_back("ducklake_id_counter", "next_catalog_id");
 	complete_layout.emplace_back("ducklake_column_id_counter", "next_column_id");
 	complete_layout.emplace_back("ducklake_snapshot_remap", "branch_id");
-	if (ProbeSucceeds(ColumnProbeSql(complete_layout))) {
+	if (HasMetadataColumns(complete_layout, cache_stale)) {
 		return string();
 	}
 	auto layout = ProbeV2_0Layout();

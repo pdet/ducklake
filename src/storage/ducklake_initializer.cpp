@@ -426,7 +426,7 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 			}
 			if (catalog_version == DuckLakeVersion::V2_0_DEV1 && target_version == DuckLakeVersion::V2_0_DEV1) {
 				// one dev version, so the shape of the catalog tells which of its steps are missing
-				missing_step = metadata_manager.MissingV2_0Step();
+				missing_step = metadata_manager.MissingV2_0Step(metadata_cache_stale);
 				if (!missing_step.empty() && !options.automatic_migration) {
 					throw InvalidInputException(
 					    "DuckLake catalog version is %s, but the catalog lacks %s. To "
@@ -439,7 +439,7 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 				}
 			}
 			if (catalog_version == DuckLakeVersion::V1_1 && target_version == DuckLakeVersion::V1_1 &&
-			    !metadata_manager.HasV1_1Layout()) {
+			    !metadata_manager.HasV1_1Layout(metadata_cache_stale)) {
 				// the batches of the migration to 2.0 commit with the version still 1.1
 				throw InvalidInputException(
 				    "DuckLake catalog version is %s, but a migration to 2.0-dev1 has begun on it. To "

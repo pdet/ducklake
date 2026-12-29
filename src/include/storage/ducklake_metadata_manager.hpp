@@ -1227,7 +1227,7 @@ public:
 	//! Whether the catalog already has every metadata table and column of v1.1
 	bool HasV1_1Additions();
 	//! Whether the catalog has the tables of 1.1 under their names in their shape, false once a migration to 2.0 began
-	bool HasV1_1Layout();
+	bool HasV1_1Layout(bool cache_stale);
 	//! A snapshot table to rebuild, through a rebuild table and an old table so an interrupted rebuild resumes
 	struct V2_0SnapshotTable {
 		string name;
@@ -1367,7 +1367,9 @@ public:
 	//! Verifies the inlined step, a refused catalog gets its first batch moved back and attaches at its version
 	void VerifyV2_0InlinedStep(const V2_0Layout &layout, const string &from_version);
 	//! The first step of 2.0 the catalog lacks, empty for a complete layout
-	string MissingV2_0Step();
+	string MissingV2_0Step(bool cache_stale);
+	//! Whether the catalog has all of these columns, a stale cache can hold the tables of a rolled back migration
+	bool HasMetadataColumns(const vector<std::pair<string, string>> &columns, bool cache_stale);
 	bool HasMetadataColumn(const string &table, const string &column);
 	//! The columns of a table of the metadata schema in their order, none where it does not exist
 	const vector<Identifier> &GetMetadataColumns(const string &table);
