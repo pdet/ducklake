@@ -75,7 +75,7 @@ DETACH dl
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low
-    (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', BRANCH 'low', READ_ONLY)
+    (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', BRANCH 'low', READ_ONLY, DATA_INLINING_ROW_LIMIT 0)
 
 query II
 SELECT tag_name, snapshot_id FROM ducklake_tags('low')
@@ -92,7 +92,7 @@ DETACH low
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS high
-    (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', BRANCH 'high', READ_ONLY)
+    (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', BRANCH 'high', READ_ONLY, DATA_INLINING_ROW_LIMIT 0)
 
 query I
 SELECT COUNT(*) FROM ducklake_tags('high')

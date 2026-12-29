@@ -191,7 +191,7 @@ DETACH dl
 # a branch reads main at its fork with the file main ended above it, and the tag main dropped above it
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'b7')
+    BRANCH 'b7', DATA_INLINING_ROW_LIMIT 0)
 
 query I
 SELECT count(*) FROM dl.t
@@ -214,7 +214,7 @@ DETACH dl
 # a nested branch reads main through the fork of its parent
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'b59')
+    BRANCH 'b59', DATA_INLINING_ROW_LIMIT 0)
 
 query I
 SELECT count(*) FROM dl.t
@@ -226,7 +226,7 @@ DETACH dl
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'c')
+    BRANCH 'c', DATA_INLINING_ROW_LIMIT 0)
 
 query I
 SELECT count(*) FROM dl.t
@@ -239,7 +239,7 @@ DETACH dl
 # an expiry of p keeps its head, the fork of c and the snapshot 11 that c reads two tags on
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    BRANCH 'p')
+    BRANCH 'p', DATA_INLINING_ROW_LIMIT 0)
 
 # c tags 11 at a snapshot of its own, p tags it at 12 and drops that tag above the fork of c
 statement ok
