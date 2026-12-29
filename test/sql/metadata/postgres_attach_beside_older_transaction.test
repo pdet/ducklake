@@ -117,5 +117,116 @@ DETACH DATABASE IF EXISTS meta
 
 endloop
 
+# the older transaction has listed the tables without the DuckLake, another one has changed a table and is still open
+foreach attach branch snapshot missing switch
+
 statement ok
-CALL postgres_execute('pg', 'DROP SCHEMA older_transaction CASCADE')
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS older_transaction, older_transaction_client CASCADE;
+    CREATE SCHEMA older_transaction_client;
+    CREATE TABLE older_transaction_client.own (i INTEGER, j INTEGER);
+    CREATE TABLE older_transaction_client.read_before (i INTEGER);
+    CREATE TABLE older_transaction_client.read_behind (i INTEGER)', prepare = false)
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok older
+BEGIN
+
+query I older
+SELECT count(*) FROM meta.older_transaction_client.read_before
+----
+0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_unlisted_{attach}',
+    METADATA_SCHEMA 'older_transaction')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+DETACH lake
+
+onlyif attach=switch
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', METADATA_SCHEMA 'older_transaction')
+
+onlyif attach=switch
+statement ok
+CALL postgres_clear_cache()
+
+query I older
+SELECT count(*) FROM meta.older_transaction_client.read_before
+----
+0
+
+statement ok client
+BEGIN
+
+statement ok client
+DROP TABLE meta.older_transaction_client.own
+
+statement ok client
+CREATE TABLE meta.older_transaction_client.own (j INTEGER, i INTEGER)
+
+onlyif attach=branch
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_unlisted_{attach}',
+    METADATA_CATALOG 'meta', METADATA_SCHEMA 'older_transaction', BRANCH 'dev')
+
+onlyif attach=snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_unlisted_{attach}',
+    METADATA_CATALOG 'meta', METADATA_SCHEMA 'older_transaction', SNAPSHOT_VERSION 1)
+
+onlyif attach=missing
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', METADATA_SCHEMA 'older_transaction',
+    SNAPSHOT_VERSION 99)
+----
+No snapshot found at version 99
+
+onlyif attach=switch
+statement ok
+CALL ducklake_switch_branch('lake', 'dev')
+
+query I older
+SELECT count(*) FROM meta.older_transaction_client.read_behind
+----
+0
+
+statement ok client
+INSERT INTO meta.older_transaction_client.own VALUES (4, 5)
+
+statement ok client
+COMMIT
+
+query II
+SELECT j, i FROM postgres_query('pg', 'SELECT j, i FROM older_transaction_client.own')
+----
+4	5
+
+statement ok older
+COMMIT
+
+skipif attach=missing
+query I
+SELECT i FROM lake.t
+----
+1
+
+skipif attach=missing
+statement ok
+DETACH lake
+
+statement ok
+DETACH DATABASE IF EXISTS meta
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA older_transaction, older_transaction_client CASCADE')

@@ -112,8 +112,11 @@ void DuckLakeInitializer::Initialize() {
 		                            "allows for a name",
 		                            options.metadata_schema, max_name_length);
 	}
+	const bool on_branch = !options.branch_name.empty() && !StringUtil::CIEquals(options.branch_name, "main");
+	const bool can_create = has_data_path && has_explicit_schema && options.create_if_not_exists && !on_branch &&
+	                        !catalog.GetAttached().IsReadOnly();
 	// a load would wait for the locks of another one that the same transaction holds
-	transaction.GetMetadataManager().BeginLoad(context);
+	transaction.GetMetadataManager().BeginLoad(context, can_create);
 	// after the metadata database is attached initialize the ducklake
 	// check if we are loading an existing DuckLake or creating a new one
 	// only ask for one known ducklake metadata table to avoid scanning all attached catalogs via duckdb_tables()

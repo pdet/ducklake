@@ -828,7 +828,6 @@
         "test/sql/attach/postgres_attach_own_open_creation.test",
         "test/sql/metadata/postgres_attach_at_snapshot_after_migration.test",
         "test/sql/metadata/postgres_attach_beside_older_transaction.test",
-        "test/sql/migration/postgres_unfinished_migration_own_table.test",
         "test/sql/retry/postgres_commit_retry_beside_older_transaction.test",
         "test/sql/concurrent/postgres_concurrent_attach_new_beside_existing.test",
         "test/sql/metadata/postgres_unreadable_metadata.test",

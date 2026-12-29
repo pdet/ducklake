@@ -404,7 +404,7 @@ public:
 	virtual void VerifyCreation(ClientContext &client, bool has_explicit_schema) {
 	}
 	//! Waits for another load of the DuckLake in the transaction of the client, fails where one has changed its layout
-	virtual void BeginLoad(ClientContext &client) {
+	virtual void BeginLoad(ClientContext &client, bool can_create) {
 	}
 	//! Whether the schema of the metadata exists already, a manager that does not know it answers false
 	virtual bool MetadataSchemaExists() {
