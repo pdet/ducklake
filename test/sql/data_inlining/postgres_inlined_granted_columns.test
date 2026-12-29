@@ -1,0 +1,63 @@
+# name: test/sql/data_inlining/postgres_inlined_granted_columns.test
+# description: A read of inlined rows needs no right on the columns that it does not read
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS granted_columns CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS writer (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'granted_columns', METADATA_CATALOG 'meta_writer')
+
+statement ok
+CREATE TABLE writer.v AS SELECT 2.5::FLOAT AS d, 99 AS hidden
+
+statement ok
+DETACH writer
+
+# DuckLake 0.3 stored a FLOAT so, the server is asked for the columns
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE granted_columns.ducklake_inlined_data_1_1 ALTER COLUMN d TYPE DOUBLE PRECISION')
+
+# every server has this role
+statement ok
+CALL postgres_execute('pg', 'GRANT USAGE ON SCHEMA granted_columns TO pg_monitor;
+    GRANT SELECT ON ALL TABLES IN SCHEMA granted_columns TO pg_monitor;
+    REVOKE SELECT ON granted_columns.ducklake_inlined_data_1_1 FROM pg_monitor;
+    GRANT SELECT (_ducklake_row_id, _ducklake_begin_snapshot, _ducklake_branch_id, d)
+        ON granted_columns.ducklake_inlined_data_1_1 TO pg_monitor', prepare=FALSE)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c role=pg_monitor''' AS reader (READ_ONLY,
+    METADATA_SCHEMA 'granted_columns', METADATA_CATALOG 'meta_reader')
+
+query I
+SELECT d FROM reader.v
+----
+2.5
+
+statement error
+SELECT hidden FROM reader.v
+----
+permission denied
+
+statement ok
+DETACH reader
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA granted_columns CASCADE')

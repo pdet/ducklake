@@ -7611,8 +7611,9 @@ static DuckLakeInlinedInsert InlinedDataInsert(ClientContext &context, DuckLakeT
 	if (!row_visibility) {
 		result.columns.emplace_back(col_names.end_snapshot, LogicalType::BIGINT);
 	}
-	for (idx_t c = 0; c < table_columns.size(); c++) {
-		result.columns.emplace_back(table_columns[c].name, data.Types()[c]);
+	for (auto &column : table_columns) {
+		// a later ALTER of the same transaction leaves the rows with their old type
+		result.columns.emplace_back(column.name, DuckLakeTypes::FromColumnInfo(column));
 	}
 	if (row_visibility) {
 		result.columns.emplace_back(col_names.branch_id, LogicalType::BIGINT);

@@ -193,3 +193,77 @@ statement ok
 DETACH dl
 
 endloop
+
+# a transaction from before a restore looks the table up while a read clears the cache of the scanner
+include test/template/postgres_wait_for.test_template
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE lost_reads_backup.steps')
+
+statement ok
+CALL postgres_execute('meta', 'CALL lost_reads_backup.put_back()')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS writer (METADATA_SCHEMA 'lost_reads', METADATA_CATALOG 'meta_writer')
+
+statement ok
+CREATE TABLE writer.v AS SELECT 7::BIGINT AS d
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'lost_reads', METADATA_CATALOG 'meta_dl')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+FROM meta_dl.lost_reads.ducklake_table
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'SELECT nextval(''lost_reads_backup.steps'')')
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'SELECT wait_for(''lost_reads_backup.steps WHERE last_value = 2'')')
+
+loop i 0 400
+
+onlyif threadid=0
+statement ok
+DESCRIBE meta_dl.lost_reads.ducklake_inlined_data_1_1
+
+endloop
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT wait_for(''lost_reads_backup.steps WHERE is_called'')')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'CALL lost_reads_backup.put_back()')
+
+onlyif threadid=1
+statement ok
+CREATE TABLE writer.v AS SELECT 2.5::DOUBLE AS d
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT nextval(''lost_reads_backup.steps'')')
+
+onlyif threadid=1
+query I
+SELECT d::VARCHAR FROM dl.v
+----
+2.5
+
+endloop
+
+statement ok
+DETACH writer
+
+statement ok
+DETACH dl
