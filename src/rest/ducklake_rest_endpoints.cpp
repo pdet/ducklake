@@ -86,7 +86,7 @@ static void GetKeyPage(DuckLakeRESTRequest &request, vector<T> &entries, const K
 		}
 	}
 	auto size = GetPageSize(request, page_size);
-	if (start + size >= entries.size()) {
+	if (size >= entries.size() - start) {
 		entries.erase(entries.begin(), entries.begin() + NumericCast<int64_t>(start));
 		return;
 	}

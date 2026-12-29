@@ -197,6 +197,16 @@ SELECT count(*), count(*) FILTER (WHERE file_size_bytes > 0 OR file_count = 0) F
 ----
 5	5
 
+# a server without a limit for its pages returns every snapshot behind the page token
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT, page_size := 18446744073709551615)
+
+query III
+SELECT status, json_array_length(response->'$.snapshots'), response->>'$.next_page_token' IS NULL
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots?page_token=3', '')
+----
+200	13	true
+
 statement ok
 DETACH dl
 
