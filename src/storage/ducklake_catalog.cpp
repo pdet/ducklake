@@ -418,6 +418,7 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 	DuckLakeInitializer initializer(*context, *this, options);
 	try {
 		initializer.Initialize();
+		initializer.ClearCache();
 		// another connection can detach or replace the metadata database during the load
 		VerifySwitchBranch(*context);
 	} catch (...) {

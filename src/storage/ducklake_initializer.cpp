@@ -143,10 +143,6 @@ void DuckLakeInitializer::Initialize() {
 	auto &current_metadata_manager = transaction.GetMetadataManager();
 	// probe the metadata server for optional capabilities (e.g. server-side commit retries) once per attach
 	current_metadata_manager.ProbeServerCapabilities();
-	// an attach at a branch reads through the fork, which a cache kept from another attach does not
-	if (metadata_cache_stale || !options.branch_name.empty()) {
-		current_metadata_manager.ClearCache();
-	}
 	if (!options.branch_name.empty() && !catalog.SupportsBranching()) {
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
 	}
@@ -163,6 +159,13 @@ void DuckLakeInitializer::Initialize() {
 	if (options.at_clause) {
 		// if the user specified a snapshot try to load it to trigger an error if it does not exist
 		transaction.GetSnapshot();
+	}
+}
+
+void DuckLakeInitializer::ClearCache() {
+	// an attach at a branch reads through the fork, which a cache kept from another attach does not
+	if (metadata_cache_stale || !options.branch_name.empty()) {
+		DuckLakeTransaction::Get(context, catalog).GetMetadataManager().ClearCache();
 	}
 }
 

@@ -22,6 +22,8 @@ public:
 	DuckLakeInitializer(ClientContext &context, DuckLakeCatalog &catalog, DuckLakeOptions &options);
 
 public:
+	//! Clears the cache that the attach has filled as it sees a metadata database, which others can use too
+	void ClearCache();
 	void Initialize();
 
 private:
