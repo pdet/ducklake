@@ -402,11 +402,6 @@ unique_ptr<QueryResult> PostgresMetadataManager::LockSnapshots(bool short_wait) 
 	return Execute(DuckLakeSnapshot(), lock);
 }
 
-void PostgresMetadataManager::RefuseLockWaits() {
-	string query = "SET LOCAL lock_timeout = 1;";
-	Execute(DuckLakeSnapshot(), query)->ThrowIfError("Failed to set the lock timeout of a metadata transaction: ");
-}
-
 bool PostgresMetadataManager::IsLockTimeout(const ErrorData &error) const {
 	// the server can translate the text of an error, and an older postgres_scanner does not report the code
 	auto code = error.ExtraInfo().find("sqlstate");
@@ -754,11 +749,6 @@ SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE 
 	}
 	// another commit can have written the snapshot, and another writer can have added the file
 	return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
-}
-
-string PostgresMetadataManager::SnapshotIdentitySql() const {
-	// a restore from a dump writes the row of every snapshot again, which changes its xmin
-	return "(EXTRACT(EPOCH FROM snapshot_time) * 1000000)::BIGINT::TEXT || ' ' || xmin::TEXT";
 }
 
 string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain,

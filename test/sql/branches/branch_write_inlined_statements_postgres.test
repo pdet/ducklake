@@ -126,14 +126,14 @@ FROM batch_statements('dev', 3)
 ----
 1	true	true	true
 
-# the read of the new head follows the batch, it cannot wait for a lock and clears no cache of the metadata catalog
+# no statement follows the batch and none clears the cache of the metadata catalog
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%inlined_data /* %'),
        max(position) = max(position) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %'),
        cache_clears()
 FROM attach_statements('dev', 3)
 ----
-0	false	0
+0	true	0
 
 statement ok
 CALL truncate_duckdb_logs()

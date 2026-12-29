@@ -9634,13 +9634,13 @@ SnapshotChangeInfo DuckLakeMetadataManager::GetSnapshotAndStatsAndChanges(
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::ParseSnapshot(QueryResult &result,
                                                                     optional_ptr<string> catalog_version,
-                                                                    optional_ptr<map<idx_t, Value>> identities) {
+                                                                    optional_ptr<map<idx_t, Value>> commit_times) {
 	unique_ptr<DuckLakeSnapshot> snapshot;
 	bool read_twice = false;
 	for (auto &row : result) {
 		auto snapshot_id = row.GetValue<idx_t>(0);
-		if (identities) {
-			identities->emplace(snapshot_id, row.GetBaseValue(6));
+		if (commit_times) {
+			commit_times->emplace(snapshot_id, row.GetBaseValue(6));
 		}
 		if (snapshot && snapshot_id <= snapshot->snapshot_id) {
 			read_twice = read_twice || snapshot_id == snapshot->snapshot_id;
@@ -9714,13 +9714,13 @@ string DuckLakeMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain
 	if (!head) {
 		return branching ? HeadSnapshotQuery(chain.Predicate("")) : LatestSnapshotQuery();
 	}
-	auto identity = ", " + SnapshotIdentitySql();
 	if (!head->first_id.IsValid()) {
-		return branching ? HeadSnapshotQuery(chain.Predicate(""), identity) : LatestSnapshotQuery(", NULL" + identity);
+		return branching ? HeadSnapshotQuery(chain.Predicate(""), ", snapshot_time")
+		                 : LatestSnapshotQuery(", NULL, snapshot_time");
 	}
 	auto filter = StringUtil::Format("snapshot_id >= %llu", head->first_id.GetIndex());
-	return branching ? SnapshotsQuery(", branch_id" + identity, "(" + chain.Predicate("") + ") AND " + filter)
-	                 : SnapshotsQuery(", NULL" + identity, filter);
+	return branching ? SnapshotsQuery(", branch_id, snapshot_time", "(" + chain.Predicate("") + ") AND " + filter)
+	                 : SnapshotsQuery(", NULL, snapshot_time", filter);
 }
 
 string DuckLakeMetadataManager::MainSnapshotFilter() const {
@@ -9827,7 +9827,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::TryGetSnapshot(optional_id
 		catalog.VerifyAttachedChain(LoadBranches());
 	}
 	string catalog_version;
-	auto snapshot = ParseSnapshot(*result, &catalog_version, &head.identities);
+	auto snapshot = ParseSnapshot(*result, &catalog_version, &head.commit_times);
 	if (!snapshot) {
 		// a catalog that was put back to a backup, or an older state, can end below the snapshots that were looked at
 		return first_id.IsValid() ? TryGetSnapshot(optional_idx()) : nullptr;

@@ -101,7 +101,6 @@ SELECT count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent
                         AND query LIKE '%SELECT MAX(schema_version) FROM %ducklake_inlined_data_tables WHERE %'
                         AND query LIKE '%ducklake_inlined_data_tables WHERE table_id = 1 AND branch_id = 1);%')
 FROM attach_statements('dev', 2)
-WHERE position <= (SELECT max(position) FROM attach_statements('dev', 2) WHERE query LIKE '%INSERT INTO %ducklake_snapshot %')
 ----
 1	1	1	1
 

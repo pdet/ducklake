@@ -82,7 +82,7 @@ CALL postgres_execute('pg', 'ALTER TABLE head_beside_loss_{writer}_{newer}.duckl
 
 statement ok
 CALL postgres_execute('pg', 'CREATE VIEW head_beside_loss_{writer}_{newer}.ducklake_snapshot AS
-    SELECT *, xmin FROM head_beside_loss_{writer}_{newer}.snapshot_rows WHERE head_beside_loss_{writer}_{newer}.hold_armed_read()')
+    SELECT * FROM head_beside_loss_{writer}_{newer}.snapshot_rows WHERE head_beside_loss_{writer}_{newer}.hold_armed_read()')
 
 statement ok
 CALL postgres_execute('pg', 'DO $b$
@@ -127,7 +127,6 @@ onlyif threadid=1
 statement ok
 FROM ducklake_current_snapshot('{writer}')
 
-# only the rows that differ change, so the kept snapshots stay as they are
 onlyif threadid=1
 statement ok
 CALL postgres_execute('pg', 'DO $p$
@@ -135,10 +134,8 @@ DECLARE
     name TEXT;
 BEGIN
     FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_beside_loss_{writer}_{newer}_backup'' LOOP
-        EXECUTE format(''DELETE FROM head_beside_loss_{writer}_{newer}.%I r
-            WHERE r::TEXT NOT IN (SELECT k::TEXT FROM head_beside_loss_{writer}_{newer}_backup.%I k)'', name, name);
-        EXECUTE format(''INSERT INTO head_beside_loss_{writer}_{newer}.%I SELECT * FROM head_beside_loss_{writer}_{newer}_backup.%I k
-            WHERE k::TEXT NOT IN (SELECT r::TEXT FROM head_beside_loss_{writer}_{newer}.%I r)'', name, name, name);
+        EXECUTE format(''DELETE FROM head_beside_loss_{writer}_{newer}.%I'', name);
+        EXECUTE format(''INSERT INTO head_beside_loss_{writer}_{newer}.%I TABLE head_beside_loss_{writer}_{newer}_backup.%I'', name, name);
     END LOOP;
 END $p$')
 
