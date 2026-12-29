@@ -27,6 +27,7 @@
 #include "common/ducklake_encryption.hpp"
 #include "common/ducklake_options.hpp"
 #include "common/index.hpp"
+#include "duckdb/parser/sql_statement.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/table_filter.hpp"
 
@@ -43,7 +44,6 @@ struct DuckLakeMetadataProfile;
 struct DuckLakeReadHead;
 struct TransactionChangeInformation;
 class BoundAtClause;
-class SQLStatement;
 class FileSystem;
 struct CreateTableInfo;
 struct AlterInfo;
@@ -239,6 +239,14 @@ struct PartitionFiles {
 	set<idx_t> settled_columns;
 };
 
+//! An insert of inlined rows that runs after the batch of its commit
+struct DuckLakeInlinedInsert {
+	Identifier table_name;
+	//! All columns of the table
+	child_list_t<LogicalType> columns;
+	unique_ptr<SQLStatement> statement;
+};
+
 //! The DuckLake metadata manger is the communication layer between the system and the metadata catalog
 class DuckLakeMetadataManager {
 public:
@@ -376,6 +384,11 @@ public:
 		pending_cache_clear = false;
 		return pending;
 	}
+	//! Called ahead of a statement that reads or writes these columns of an inlined data table. A backend that caches
+	//! table definitions drops them where they are out of date. An insert passes all columns.
+	virtual void RefreshInlinedColumns(const Identifier &table_name, const child_list_t<LogicalType> &columns,
+	                                   bool all_columns = false) {
+	}
 	//! Maximum identifier length in bytes supported by this backend
 	virtual idx_t MaxIdentifierLength() const {
 		return NumericLimits<idx_t>::Maximum();
@@ -393,6 +406,8 @@ public:
 
 	virtual string GetColumnTypeInternal(const LogicalType &column_type);
 	string CastColumnToTarget(const string &column, const LogicalType &type);
+	//! The name of the type that an inlined data table has for a column of this type
+	string GetInlinedColumnType(const LogicalType &type);
 	//! The inlined rows of the branch to flush with typed columns, without those this transaction deleted
 	string InlinedFlushSource(const Identifier &inlined_table_name, const DuckLakeTableEntry &table,
 	                          idx_t branch_id = 0);
@@ -764,7 +779,7 @@ public:
 	                                   const vector<DuckLakeInlinedDataInfo> &new_data,
 	                                   const vector<DuckLakeTableInfo> &new_tables,
 	                                   const vector<DuckLakeTableInfo> &new_inlined_data_tables_result,
-	                                   vector<unique_ptr<SQLStatement>> &inlined_inserts);
+	                                   vector<DuckLakeInlinedInsert> &inlined_inserts);
 	static string WriteNewInlinedDeletes(const vector<DuckLakeDeletedInlinedDataInfo> &new_deletes,
 	                                     const DuckLakeInlinedColNames &col_names, bool row_visibility);
 	//! Creates the INSERT INTO {METADATA_CATALOG}.<inlined_table_name> VALUES (...) batch.

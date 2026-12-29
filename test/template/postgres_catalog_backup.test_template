@@ -1,0 +1,31 @@
+
+# keeps the catalog in the schema {SCHEMA} of the attached database meta, put_back() restores it
+statement ok
+CALL postgres_execute('meta', 'DO $b$
+DECLARE
+    name TEXT;
+BEGIN
+    CREATE SCHEMA {SCHEMA}_backup;
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''{SCHEMA}'' LOOP
+        EXECUTE format(''CREATE TABLE {SCHEMA}_backup.%1$I AS TABLE {SCHEMA}.%1$I'', name);
+    END LOOP;
+END $b$')
+
+# drops the tables that are newer than the backup, the others keep the rows that the backup holds too
+statement ok
+CALL postgres_execute('meta', 'CREATE PROCEDURE {SCHEMA}_backup.put_back()
+LANGUAGE plpgsql AS $p$
+DECLARE
+    name TEXT;
+BEGIN
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''{SCHEMA}'' EXCEPT
+            SELECT tablename FROM pg_tables WHERE schemaname = ''{SCHEMA}_backup'' LOOP
+        EXECUTE format(''DROP TABLE {SCHEMA}.%I'', name);
+    END LOOP;
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''{SCHEMA}_backup'' LOOP
+        EXECUTE format(''DELETE FROM {SCHEMA}.%1$I t
+            WHERE t::TEXT NOT IN (SELECT b::TEXT FROM {SCHEMA}_backup.%1$I b)'', name);
+        EXECUTE format(''INSERT INTO {SCHEMA}.%1$I SELECT b.* FROM {SCHEMA}_backup.%1$I b
+            WHERE b::TEXT NOT IN (SELECT t::TEXT FROM {SCHEMA}.%1$I t)'', name);
+    END LOOP;
+END $p$')

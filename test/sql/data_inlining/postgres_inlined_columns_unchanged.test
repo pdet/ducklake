@@ -1,0 +1,80 @@
+# name: test/sql/data_inlining/postgres_inlined_columns_unchanged.test
+# description: The server is asked for the columns of an inlined data table only where the Postgres scanner knows others
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require json
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+CREATE TABLE dl.v(bool BOOLEAN, i8 TINYINT, i16 SMALLINT, i32 INTEGER, i64 BIGINT, i128 HUGEINT,
+    u8 UTINYINT, u16 USMALLINT, u32 UINTEGER, u64 UBIGINT, u128 UHUGEINT, f32 FLOAT, f64 DOUBLE,
+    dec4 DECIMAL(4, 1), dec9 DECIMAL(9, 4), dec18 DECIMAL(18, 6), dec38 DECIMAL(38, 10),
+    date DATE, time TIME, time_ns TIME_NS, time_tz TIMETZ, ts TIMESTAMP, ts_s TIMESTAMP_S, ts_ms TIMESTAMP_MS,
+    ts_ns TIMESTAMP_NS, ts_tz TIMESTAMPTZ, ts_tz_ns TIMESTAMPTZ_NS, span INTERVAL, id UUID, "Text" VARCHAR, bytes BLOB,
+    json JSON, var VARIANT, list INTEGER[], struct STRUCT(a INTEGER, b VARCHAR), map MAP(INTEGER, VARCHAR))
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the extension inserts the row, as the table has a VARIANT column
+statement ok
+INSERT INTO dl.v (i32) VALUES (1)
+
+statement ok
+FROM dl.v
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+query II
+SELECT count(*) FILTER (query LIKE '%LIMIT 0%'), count(*) FILTER (query LIKE '%clear\_catalog\_cache%' ESCAPE '\')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0	0
+
+# DuckLake 0.3 stored dates and timestamps with their own types
+statement ok
+CREATE TABLE dl.dates AS SELECT DATE '2020-01-01' AS d, TIMESTAMP '2020-01-01 10:00:00' AS ts
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE ducklake_inlined_data_2_2
+    ALTER COLUMN d TYPE DATE USING d::DATE, ALTER COLUMN ts TYPE TIMESTAMP USING ts::TIMESTAMP')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+FROM dl.dates
+----
+2020-01-01	2020-01-01 10:00:00
+
+query II
+SELECT count(*) FILTER (query LIKE '%LIMIT 0%'), count(*) FILTER (query LIKE '%clear\_catalog\_cache%' ESCAPE '\')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0

@@ -27,7 +27,7 @@ void DuckLakeInlinedDataReader::SetCommittedRows(shared_ptr<DuckLakeCommittedInl
 	committed_rows = std::move(rows);
 }
 
-void DuckLakeInlinedDataReader::GetColumnToRead(const DuckLakeFunctionInfo &read_info,
+bool DuckLakeInlinedDataReader::GetColumnToRead(const DuckLakeFunctionInfo &read_info,
                                                 DuckLakeMetadataManager &metadata_manager,
                                                 const DuckLakeInlinedColNames &col_names,
                                                 const MultiFileColumnDefinition &col, string &column,
@@ -53,7 +53,7 @@ void DuckLakeInlinedDataReader::GetColumnToRead(const DuckLakeFunctionInfo &read
 		if (!virtual_column.empty()) {
 			column = SQLIdentifier::ToString(virtual_column);
 			type = LogicalType::BIGINT;
-			return;
+			return false;
 		}
 	}
 	column = SQLIdentifier::ToString(col.name);
@@ -62,6 +62,7 @@ void DuckLakeInlinedDataReader::GetColumnToRead(const DuckLakeFunctionInfo &read
 		column = metadata_manager.CastColumnToTarget(column, col.type);
 	}
 	type = col.type;
+	return true;
 }
 
 shared_ptr<DuckLakeCommittedInlinedRows>
@@ -73,10 +74,13 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 	auto col_names = metadata_manager.InlinedColNames();
 	auto result = make_shared_ptr<DuckLakeCommittedInlinedRows>();
 	vector<LogicalType> types;
+	child_list_t<LogicalType> table_columns;
 	for (auto &col : columns) {
 		string column;
 		LogicalType type;
-		GetColumnToRead(read_info, metadata_manager, col_names, col, column, type);
+		if (GetColumnToRead(read_info, metadata_manager, col_names, col, column, type)) {
+			table_columns.emplace_back(col.name, col.type);
+		}
 		result->columns.push_back(std::move(column));
 		types.push_back(std::move(type));
 	}
@@ -92,6 +96,7 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 		result->columns.push_back("(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot)");
 	}
 	types.push_back(LogicalType::BIGINT);
+	metadata_manager.RefreshInlinedColumns(table_name, table_columns);
 	auto query_result = metadata_manager.ReadInlinedData(read_info.snapshot, table_name, result->columns);
 	result->rows = metadata_manager.TransformInlinedData(*query_result, types, table_name);
 	auto &rows = *result->rows->data;
@@ -157,10 +162,14 @@ void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableF
 		// push the projections directly into the read
 		vector<string> columns_to_read;
 		vector<LogicalType> expected_types;
+		child_list_t<LogicalType> table_columns;
 		for (auto &column_id : column_indexes) {
 			string column;
 			LogicalType type;
-			GetColumnToRead(read_info, metadata_manager, col_names, columns[column_id.GetPrimaryIndex()], column, type);
+			auto &col = columns[column_id.GetPrimaryIndex()];
+			if (GetColumnToRead(read_info, metadata_manager, col_names, col, column, type)) {
+				table_columns.emplace_back(col.name, col.type);
+			}
 			columns_to_read.push_back(std::move(column));
 			expected_types.push_back(std::move(type));
 		}
@@ -192,6 +201,7 @@ void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableF
 			data = ProjectCommittedRows(context, *committed_rows, columns_to_read);
 		}
 		if (!data) {
+			metadata_manager.RefreshInlinedColumns(table_name, table_columns);
 			unique_ptr<QueryResult> query_result;
 			switch (read_info.scan_type) {
 			case DuckLakeScanType::SCAN_TABLE:
