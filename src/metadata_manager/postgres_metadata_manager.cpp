@@ -714,6 +714,65 @@ bool PostgresMetadataManager::MaterializeStatsCTEs() const {
 	return true;
 }
 
+//! Whether the table has these columns, or only these, with the types of their inlined values
+static bool HasInlinedColumns(DuckLakeMetadataManager &metadata_manager, const ColumnList &table_columns,
+                              const child_list_t<LogicalType> &columns, bool all_columns) {
+	if (all_columns && table_columns.LogicalColumnCount() != columns.size()) {
+		return false;
+	}
+	unordered_map<string, LogicalType> stored_types;
+	for (auto &column : columns) {
+		auto &name = column.first;
+		// the server tells names apart that differ in case alone
+		if (!table_columns.ColumnExists(name) ||
+		    table_columns.GetColumn(name).Name().GetIdentifierName() != name.GetIdentifierName()) {
+			return false;
+		}
+		auto type_name = metadata_manager.GetInlinedColumnType(column.second);
+		auto stored_type = stored_types.find(type_name);
+		if (stored_type == stored_types.end()) {
+			stored_type = stored_types.emplace(type_name, UnboundType::TryParseAndDefaultBind(type_name)).first;
+		}
+		if (table_columns.GetColumn(name).Type() != stored_type->second) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void PostgresMetadataManager::RefreshInlinedColumns(const Identifier &table_name,
+                                                    const child_list_t<LogicalType> &columns, bool all_columns) {
+	auto &catalog = transaction.GetCatalog();
+	auto &context = *transaction.GetConnection().context;
+	vector<pair<string, LogicalType>> cached_columns;
+	context.RunFunctionInTransaction([&]() {
+		QualifiedName name(catalog.MetadataDatabaseName(), catalog.MetadataSchemaName(), table_name);
+		auto table = Catalog::GetEntry<TableCatalogEntry>(context, name, OnEntryNotFound::RETURN_NULL);
+		if (!table || HasInlinedColumns(*this, table->GetColumns(), columns, all_columns)) {
+			return;
+		}
+		for (auto &column : table->GetColumns().Logical()) {
+			cached_columns.emplace_back(column.Name().GetIdentifierName(), column.Type());
+		}
+	});
+	if (cached_columns.empty()) {
+		return;
+	}
+	// DuckLake 0.3 created tables with other types, so a difference alone does not tell a stale cache
+	auto remote_query =
+	    StringUtil::Format("SELECT * FROM %s.%s LIMIT 0", SQLQuotedIdentifier::ToString(catalog.MetadataSchemaName()),
+	                       SQLQuotedIdentifier::ToString(table_name));
+	auto current = DuckLakeMetadataManager::Query(PostgresQuery(remote_query));
+	CheckInlinedDataReadError(*current, table_name);
+	vector<pair<string, LogicalType>> current_columns;
+	for (idx_t i = 0; i < current->ColumnCount(); i++) {
+		current_columns.emplace_back(current->GetNames()[i].GetIdentifierName(), current->GetTypes()[i]);
+	}
+	if (current_columns != cached_columns) {
+		ClearCache();
+	}
+}
+
 bool PostgresMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t partition_id,
                                                    const vector<PartitionKeyFilter> &keys, DuckLakeSnapshot snapshot,
                                                    const string &metadata_table_prefix, PartitionFiles &files) {

@@ -64,6 +64,8 @@ public:
 	unique_ptr<QueryResult> ExecuteWithoutWaiting(DuckLakeSnapshot snapshot, string &query) override;
 	unique_ptr<QueryResult> ExecuteDropInTransaction(string &query) override;
 	unique_ptr<QueryResult> TryQueryAtHead(string query) override;
+	void RefreshInlinedColumns(const Identifier &table_name, const child_list_t<LogicalType> &columns,
+	                           bool all_columns) override;
 	unique_ptr<QueryResult> AttachMetadata(const string &attach_query) override;
 
 	void ClearCache() override;

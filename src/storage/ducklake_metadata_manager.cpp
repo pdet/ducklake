@@ -7064,17 +7064,20 @@ string DuckLakeMetadataManager::InlinedFlushOrder(const string &sort_order_sql) 
 	return sort_order_sql.empty() ? order : sort_order_sql + ", " + order;
 }
 
-string DuckLakeMetadataManager::GetColumnType(const DuckLakeColumnInfo &col) {
-	auto column_type = DuckLakeTypes::FromColumnInfo(col);
-	if (!TypeIsNativelySupported(column_type)) {
+string DuckLakeMetadataManager::GetInlinedColumnType(const LogicalType &type) {
+	if (!TypeIsNativelySupported(type)) {
 		// scalars including VARIANT get a backend type, nested types are stored as text
-		auto storage_type = DuckLakeUtil::GetInlinedStorageType(*this, column_type);
+		auto storage_type = DuckLakeUtil::GetInlinedStorageType(*this, type);
 		if (!storage_type.IsNested()) {
 			return GetColumnTypeInternal(storage_type);
 		}
 		return "VARCHAR";
 	}
-	return GetColumnTypeInternal(column_type);
+	return GetColumnTypeInternal(type);
+}
+
+string DuckLakeMetadataManager::GetColumnType(const DuckLakeColumnInfo &col) {
+	return GetInlinedColumnType(DuckLakeTypes::FromColumnInfo(col));
 }
 
 Identifier DuckLakeMetadataManager::InlinedTableNameFor(idx_t table_id, idx_t schema_version, idx_t branch_id) {
@@ -7551,9 +7554,10 @@ string DuckLakeMetadataManager::WriteNewViews(const vector<DuckLakeViewInfo> &ne
 	return InsertValuesSql(table_name, view_values);
 }
 
-static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLakeTransaction &transaction,
-                                                  const DuckLakeSnapshot &snapshot,
-                                                  const DuckLakeInlinedDataInfo &entry, const Identifier &table_name) {
+static DuckLakeInlinedInsert InlinedDataInsert(ClientContext &context, DuckLakeTransaction &transaction,
+                                               const DuckLakeSnapshot &snapshot, const DuckLakeInlinedDataInfo &entry,
+                                               const Identifier &table_name,
+                                               const vector<DuckLakeColumnInfo> &table_columns) {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto &catalog = transaction.GetCatalog();
 	auto &data = *entry.data->data;
@@ -7599,8 +7603,25 @@ static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLa
 	select->select_list = Parser::GetBuiltinParser().ParseExpressionList(StringUtil::Join(projections, ", "));
 	select->from_table = make_uniq<ColumnDataRef>(std::move(input));
 	select->from_table->alias = "inlined_data";
+	DuckLakeInlinedInsert result;
+	result.table_name = table_name;
+	auto col_names = metadata_manager.InlinedColNames();
+	result.columns.emplace_back(col_names.row_id, LogicalType::BIGINT);
+	result.columns.emplace_back(col_names.begin_snapshot, LogicalType::BIGINT);
+	if (!row_visibility) {
+		result.columns.emplace_back(col_names.end_snapshot, LogicalType::BIGINT);
+	}
+	for (idx_t c = 0; c < table_columns.size(); c++) {
+		result.columns.emplace_back(table_columns[c].name, data.Types()[c]);
+	}
+	if (row_visibility) {
+		result.columns.emplace_back(col_names.branch_id, LogicalType::BIGINT);
+	}
 	auto statement = make_uniq<InsertStatement>();
 	statement->node->SetQualifiedName(catalog.MetadataDatabaseName(), catalog.MetadataSchemaName(), table_name);
+	for (auto &column : result.columns) {
+		statement->node->columns.push_back(column.first);
+	}
 	statement->node->select_statement = make_uniq<SelectStatement>();
 	statement->node->select_statement->node = std::move(select);
 	// describe the statement for query logs without its rows
@@ -7609,14 +7630,15 @@ static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLa
 	                       SQLQuotedIdentifier::ToString(catalog.MetadataDatabaseName()),
 	                       SQLQuotedIdentifier::ToString(catalog.MetadataSchemaName()),
 	                       SQLIdentifier::ToString(table_name), StringUtil::Join(projections, ", "), data.Count());
-	return std::move(statement);
+	result.statement = std::move(statement);
+	return result;
 }
 
 string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, DuckLakeSnapshot &commit_snapshot,
                                                     const vector<DuckLakeInlinedDataInfo> &new_data,
                                                     const vector<DuckLakeTableInfo> &new_tables,
                                                     const vector<DuckLakeTableInfo> &new_inlined_data_tables_result,
-                                                    vector<unique_ptr<SQLStatement>> &inlined_inserts) {
+                                                    vector<DuckLakeInlinedInsert> &inlined_inserts) {
 	string batch_query;
 	if (new_data.empty()) {
 		return batch_query;
@@ -7721,8 +7743,16 @@ string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, Duck
 			needs_encoding |= DuckLakeUtil::GetInlinedStorageType(*this, type) != type;
 		}
 		if (needs_encoding || InsertsInlinedRowsAfterBatch(entry.data->data->Count())) {
+			vector<DuckLakeColumnInfo> table_columns;
+			if (new_inlined_table) {
+				table_columns = new_inlined_table->columns;
+			} else {
+				auto table =
+				    transaction.GetCatalog().GetEntryById(transaction, transaction.GetSnapshot(), entry.table_id);
+				table_columns = table->Cast<DuckLakeTableEntry>().GetTableColumns();
+			}
 			inlined_inserts.push_back(
-			    InlinedDataInsert(context, transaction, commit_snapshot, entry, inlined_table_name));
+			    InlinedDataInsert(context, transaction, commit_snapshot, entry, inlined_table_name, table_columns));
 			continue;
 		}
 		const bool has_preserved_row_ids = entry.data->HasPreservedRowIds();
