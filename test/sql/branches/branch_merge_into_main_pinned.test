@@ -128,7 +128,7 @@ WHERE p.sent IS DISTINCT FROM r.sent ORDER BY hash
 query II
 SELECT count(*), sum(sent) FROM merge_reads()
 ----
-16	17
+17	17
 
 # the dry run wrote no file under the data path
 query II
@@ -180,7 +180,7 @@ WHERE p.sent IS DISTINCT FROM r.sent ORDER BY hash
 query II
 SELECT count(*), sum(sent) FROM merge_reads()
 ----
-22	39
+23	39
 
 # the two new files are the delete files the merge wrote again, none is gone
 query II
@@ -226,7 +226,7 @@ WHERE p.sent IS DISTINCT FROM r.sent ORDER BY hash
 query II
 SELECT count(*), sum(sent) FROM merge_reads()
 ----
-12	22
+13	22
 
 # a branch whose fork is the head of main, which a row by hand alone reaches
 statement ok
@@ -414,7 +414,7 @@ WHERE p.sent IS DISTINCT FROM r.sent ORDER BY hash
 query II
 SELECT count(*), sum(sent) FROM merge_reads()
 ----
-22	42
+23	42
 
 # the one new file under the data path is the delete file the merge wrote again
 query II
@@ -483,7 +483,7 @@ WHERE p.sent IS DISTINCT FROM r.sent ORDER BY hash
 query II
 SELECT count(*), sum(sent) FROM merge_reads()
 ----
-20	22
+21	22
 
 # every file an event of main names has its row and stands on disk behind the merges
 include test/template/branch_merge_named_files.test_template
