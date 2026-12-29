@@ -82,8 +82,12 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 	}
 	// the first read that returns rows gives the lowest id, the ids of later reads are not below it
 	bool reads_next_file_id = !next_file_id.IsValid();
+	auto &catalog = transaction->GetCatalog();
 	if (reads_next_file_id) {
-		if (transaction->GetCatalog().SupportsBranching()) {
+		if (catalog.OnBranch()) {
+			// a branch reads the id counter row, a file any lineage writes since the read takes its id at or above it
+			result->columns.push_back("(SELECT next_file_id FROM {METADATA_CATALOG}.ducklake_id_counter)");
+		} else if (catalog.SupportsBranching()) {
 			// a flush of main since the read takes its file id from the id counter row, at or above this counter
 			result->columns.push_back(
 			    "(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = 0)");
@@ -96,7 +100,12 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 	result->rows = metadata_manager.TransformInlinedData(*query_result, types, table_name);
 	auto &rows = *result->rows->data;
 	if (reads_next_file_id && rows.Count() > 0) {
-		next_file_id = rows.GetValue(types.size() - 1, 0).GetValue<idx_t>();
+		auto file_counter = rows.GetValue(types.size() - 1, 0);
+		if (file_counter.IsNull() && catalog.OnBranch()) {
+			// an id counter table without a row or without a file counter answers a branch NULL
+			DuckLakeMetadataManager::ThrowCorruptIdCounter();
+		}
+		next_file_id = file_counter.GetValue<idx_t>();
 	}
 	return result;
 }
@@ -198,6 +207,12 @@ void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableF
 				                                                         table_name, columns_to_read);
 				break;
 			case DuckLakeScanType::SCAN_FOR_FLUSH:
+				if (read_info.flush_row_ends) {
+					// an expiry between the two reads deletes dead rows with their ends, so the ends are read first
+					auto &row_ends = *read_info.flush_row_ends;
+					row_ends.deleted_rows = metadata_manager.GetDeletedInlinedRowVersions(
+					    read_info.table, table_name, read_info.snapshot, row_ends.rehomed_rows);
+				}
 				query_result = metadata_manager.ReadAllInlinedDataForFlush(
 				    read_info.snapshot, table_name, read_info.table, read_info.flush_sort_order_sql, columns_to_read);
 				break;
