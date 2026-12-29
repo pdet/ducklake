@@ -436,9 +436,12 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 			} catch (std::exception &) { // NOLINT
 			}
 		}
+		loading = false;
 		UnregisterCatalog(true);
 		throw;
 	}
+	initialized = true;
+	loading = false;
 	db.tags["data_path"] = DataPath();
 	if (con) {
 		// only reached when a lake opens as the main database, see pdet/ducklake_internal#115
@@ -446,7 +449,6 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 		con->Commit();
 		// LCOV_EXCL_STOP
 	}
-	initialized = true;
 }
 
 static bool CanGeneratePathFromName(const string &name) {

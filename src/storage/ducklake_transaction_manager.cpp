@@ -126,6 +126,10 @@ DuckLakeTransactionManager::GetTransactionsOf(const MetaTransaction &meta_transa
 	return result;
 }
 
+unique_lock<mutex> DuckLakeTransactionManager::LockLoads() {
+	return unique_lock<mutex>(instance_transactions->load_lock);
+}
+
 void DuckLakeTransactionManager::GetWrittenFiles(vector<string> &result) {
 	// read outside every lock, a transaction can wait for its manager while it holds its local changes
 	vector<shared_ptr<AttachedDatabase>> databases;

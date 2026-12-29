@@ -112,6 +112,8 @@ void DuckLakeInitializer::Initialize() {
 		                            "allows for a name",
 		                            options.metadata_schema, max_name_length);
 	}
+	// a load would wait for the locks of another one that the same transaction holds
+	transaction.GetMetadataManager().BeginLoad(context);
 	// after the metadata database is attached initialize the ducklake
 	// check if we are loading an existing DuckLake or creating a new one
 	// only ask for one known ducklake metadata table to avoid scanning all attached catalogs via duckdb_tables()

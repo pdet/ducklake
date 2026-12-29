@@ -65,6 +65,7 @@ public:
 
 	bool MetadataExists() override;
 	void VerifyCreation(ClientContext &client, bool has_explicit_schema) override;
+	void BeginLoad(ClientContext &client) override;
 	void RefreshSnapshotTables() override;
 	void RollbackLoad() override;
 	void RenameInlinedColumns(const map<Identifier, vector<pair<Identifier, Identifier>>> &renames) override;

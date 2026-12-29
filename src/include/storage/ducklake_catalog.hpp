@@ -264,6 +264,13 @@ public:
 	void VerifyMetadataDatabase(AttachedDatabase &metadata_database, bool has_name);
 	//! Returns whether no other DuckLake uses the metadata database, which an undone attach then detaches
 	bool UnregisterCatalog(bool undo_attach);
+	//! Whether an ATTACH loads the DuckLake now, another one of its transaction waits for the end of the load
+	bool IsLoading() const {
+		return loading;
+	}
+	void MarkLoading() {
+		loading = true;
+	}
 	//! Throws until the ATTACH has loaded the DuckLake, a connection that joined its transaction finds it before
 	void VerifyInitialized() const;
 	bool IsInitialized() const {
@@ -733,6 +740,8 @@ private:
 	optional_idx metadata_database_oid;
 	//! The path of the ATTACH as it was resolved when this DuckLake was registered
 	string registered_metadata_path;
+	//! Whether an ATTACH loads the DuckLake
+	atomic<bool> loading {false};
 	//! Whether another DuckLake attaches this one as its metadata database
 	bool is_metadata_database = false;
 };

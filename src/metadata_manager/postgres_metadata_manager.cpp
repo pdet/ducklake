@@ -1,5 +1,6 @@
 #include "metadata_manager/postgres_metadata_manager.hpp"
 #include "common/ducklake_util.hpp"
+#include "duckdb/common/thread.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
@@ -650,18 +651,6 @@ void PostgresMetadataManager::VerifyCreation(ClientContext &client, bool has_exp
 		                      catalog.MetadataDatabaseName(), shared_schema, schema);
 	}
 	auto &client_transaction = MetaTransaction::Get(client);
-	auto &manager = catalog.GetAttached().GetTransactionManager().Cast<DuckLakeTransactionManager>();
-	for (auto &opened : manager.GetTransactionsOf(client_transaction)) {
-		auto &other = opened->GetCatalog();
-		if (opened->CreatedCatalog() && other.MetadataType() == catalog.MetadataType() &&
-		    other.MetadataPath() == catalog.MetadataPath() &&
-		    other.MetadataSchemaName().GetIdentifierName() == schema.GetIdentifierName() &&
-		    other.MetadataParameters() == catalog.MetadataParameters()) {
-			throw BinderException("The open transaction has created this DuckLake as %s: commit the transaction before "
-			                      "attaching the DuckLake again",
-			                      other.GetName());
-		}
-	}
 	auto &metadata_database = transaction.GetMetadataCatalog().GetAttached();
 	if (!has_explicit_schema || !client_transaction.TryGetTransaction(metadata_database) || MetadataSchemaExists()) {
 		return;
@@ -678,6 +667,47 @@ void PostgresMetadataManager::VerifyCreation(ClientContext &client, bool has_exp
 		    "The open transaction has created the schema %s: commit the transaction before creating a "
 		    "DuckLake in it",
 		    schema);
+	}
+}
+
+void PostgresMetadataManager::BeginLoad(ClientContext &client) {
+	auto &catalog = transaction.GetCatalog();
+	auto &manager = catalog.GetAttached().GetTransactionManager().Cast<DuckLakeTransactionManager>();
+	while (true) {
+		bool wait = false;
+		{
+			auto load_lock = manager.LockLoads();
+			for (auto &opened : manager.GetTransactionsOf(MetaTransaction::Get(client))) {
+				auto &other = opened->GetCatalog();
+				const bool is_loading = other.IsLoading();
+				// a load that has failed leaves no change
+				const bool has_changed =
+				    !is_loading && other.IsInitialized() && (opened->CreatedCatalog() || opened->MigratedCatalog());
+				if (!is_loading && !has_changed) {
+					continue;
+				}
+				if (other.MetadataType() != catalog.MetadataType() || other.MetadataPath() != catalog.MetadataPath() ||
+				    other.MetadataSchemaName().GetIdentifierName() !=
+				        catalog.MetadataSchemaName().GetIdentifierName() ||
+				    other.MetadataParameters() != catalog.MetadataParameters()) {
+					continue;
+				}
+				if (has_changed) {
+					throw BinderException(
+					    "The open transaction has created or migrated this DuckLake as %s: commit the "
+					    "transaction before attaching the DuckLake again",
+					    other.GetName());
+				}
+				wait = true;
+			}
+			if (!wait) {
+				catalog.MarkLoading();
+				return;
+			}
+		}
+#ifndef DUCKDB_NO_THREADS
+		ThreadUtil::SleepMs(10, client.GetContext());
+#endif
 	}
 }
 

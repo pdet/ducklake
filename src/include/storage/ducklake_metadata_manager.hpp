@@ -397,6 +397,9 @@ public:
 	//! Fails where a new DuckLake would wait for the open transaction of the client, which waits for the ATTACH
 	virtual void VerifyCreation(ClientContext &client, bool has_explicit_schema) {
 	}
+	//! Waits for another load of the DuckLake in the transaction of the client, fails where one has changed its layout
+	virtual void BeginLoad(ClientContext &client) {
+	}
 	//! Clears the cached tables where one of them lacks a column that the lookup of a snapshot reads
 	virtual void RefreshSnapshotTables() {
 	}

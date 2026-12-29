@@ -1,5 +1,5 @@
 # name: test/sql/attach/postgres_attach_own_open_creation.test
-# description: a new DuckLake is refused where its creation would wait for the transaction that attaches it
+# description: a DuckLake is refused where its attach would wait for the transaction that attaches it
 # group: [attach]
 
 require ducklake
@@ -99,7 +99,7 @@ statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS again (DATA_PATH '{DATA_PATH}/own_open_attached',
     METADATA_SCHEMA 'own_open_attached', METADATA_CATALOG 'shared_metadata')
 ----
-has created this DuckLake as "lake"
+has created or migrated this DuckLake as "lake"
 
 statement ok
 ROLLBACK
@@ -210,7 +210,102 @@ endloop
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS shared_metadata
 
+# the transaction has migrated the DuckLake itself, without the migration a query of the second one would wait
+foreach target 1.1 2.0-dev1
+
+foreach migrate FALSE TRUE
+
+statement ok
+CALL postgres_execute('shared_metadata', 'DROP SCHEMA IF EXISTS own_open_migration CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/own_open_migration',
+    METADATA_SCHEMA 'own_open_migration', DUCKLAKE_VERSION '1.0')
+
+statement ok
+DETACH lake
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c lock_timeout=5s''' AS lake (
+    METADATA_SCHEMA 'own_open_migration', DUCKLAKE_VERSION '{target}', AUTOMATIC_MIGRATION TRUE)
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c lock_timeout=5s''' AS again (
+    METADATA_SCHEMA 'own_open_migration', AUTOMATIC_MIGRATION {migrate})
+----
+The open transaction has created or migrated this DuckLake as "lake"
+
+statement ok
+ROLLBACK
+
+endloop
+
+endloop
+
+# connections that share a transaction attach it at the same time
+foreach change created migrated
+
+statement ok
+CALL postgres_execute('shared_metadata', 'DROP SCHEMA IF EXISTS own_open_migration CASCADE')
+
+onlyif change=migrated
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/own_open_migration',
+    METADATA_SCHEMA 'own_open_migration', DUCKLAKE_VERSION '1.0')
+
+onlyif change=migrated
+statement ok
+DETACH lake
+
+statement ok
+BEGIN
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 2
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+statement ok
+SET current_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement maybe
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c lock_timeout=5s''' AS lake_{threadid} (
+    DATA_PATH '{DATA_PATH}/own_open_migration', METADATA_SCHEMA 'own_open_migration', AUTOMATIC_MIGRATION TRUE)
+----
+The open transaction has created or migrated this DuckLake
+
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE type = 'ducklake'
+----
+1
+
+statement ok
+DETACH DATABASE IF EXISTS lake_0
+
+statement ok
+DETACH DATABASE IF EXISTS lake_1
+
+endloop
+
 statement ok
 CALL postgres_execute('shared_metadata', 'DROP SCHEMA own_open_created, own_open_executed, own_open_nested,
     own_open_dropped, own_open_case, "OWN_OPEN_CASE", own_open_other_created, own_open_other_executed,
-    own_open_other_nested CASCADE')
+    own_open_other_nested, own_open_migration CASCADE')

@@ -26,6 +26,8 @@ struct DuckLakeOpenTransactions {
 struct DuckLakeInstanceTransactions : public ObjectCacheEntry {
 	mutex lock;
 	vector<weak_ptr<DuckLakeOpenTransactions>> open_transactions;
+	//! Held while an ATTACH looks for another one of its transaction that loads the DuckLake
+	mutex load_lock;
 
 	static string ObjectType() {
 		return "ducklake_instance_transactions";
@@ -51,6 +53,7 @@ public:
 	void GetWrittenFiles(vector<string> &result);
 	//! The transactions of the DuckLakes of the instance that are part of the transaction of a client
 	vector<shared_ptr<DuckLakeTransaction>> GetTransactionsOf(const MetaTransaction &meta_transaction);
+	unique_lock<mutex> LockLoads();
 
 private:
 	//! Takes the transaction out, it is destroyed after the lock as its metadata connection can end one of ours
