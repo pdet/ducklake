@@ -2189,6 +2189,8 @@ void DuckLakeCatalog::VerifyMetadataDatabase(AttachedDatabase &metadata_database
 	if (!attached_catalogs) {
 		return;
 	}
+	// released after the registry lock, the last reference closes the database
+	shared_ptr<AttachedDatabase> attached_by_ducklake;
 	lock_guard<mutex> guard(attached_catalogs->lock);
 	// a DuckLake that still attaches its metadata database has none yet
 	if (!metadata_database_oid.IsValid() || metadata_database_oid == metadata_database.oid) {
@@ -2201,20 +2203,31 @@ void DuckLakeCatalog::VerifyMetadataDatabase(AttachedDatabase &metadata_database
 	if (!metadata_target.empty() && metadata_target[1] == path && metadata_target[3] == type) {
 		return;
 	}
-	// a database in memory has no path of its own, and another secret can lead the same path to another server
-	const bool other_target = metadata_catalog.InMemory() || !IsMetadataTarget(metadata_database);
+	// databases in memory have no path that tells them apart
+	const bool in_memory = metadata_catalog.InMemory();
+	// another secret can lead the same path to another server
+	const bool other_target = !IsMetadataTarget(metadata_database);
+	auto attached = attached_catalogs->metadata_databases.find(MetadataDatabaseName());
+	if (attached != attached_catalogs->metadata_databases.end()) {
+		attached_by_ducklake = attached->second.lock();
+	}
+	// the DuckLake that attached it can be detached by now
+	bool is_replaced = other_target && attached_by_ducklake.get() == &metadata_database;
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		const bool attaches_database = has_name && other.OwnsMetadataDatabase() &&
 		                               !other.metadata_database_oid.IsValid() &&
 		                               other.MetadataDatabaseName() == MetadataDatabaseName();
 		if ((attaches_database || other.metadata_database_oid == metadata_database.oid) &&
-		    (other_target || other.MetadataType() != MetadataType() ||
+		    (in_memory || other_target || other.MetadataType() != MetadataType() ||
 		     other.registered_metadata_path != registered_metadata_path)) {
-			throw TransactionException("DuckLake %s was detached during the transaction, its metadata catalog %s is "
-			                           "that of another DuckLake now",
-			                           GetName(), MetadataDatabaseName());
+			is_replaced = true;
 		}
+	}
+	if (is_replaced) {
+		throw TransactionException("DuckLake %s was detached during the transaction, its metadata catalog %s is that "
+		                           "of another DuckLake now",
+		                           GetName(), MetadataDatabaseName());
 	}
 }
 

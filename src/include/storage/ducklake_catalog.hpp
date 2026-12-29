@@ -241,7 +241,10 @@ public:
 		metadata_catalog_type = std::move(catalog_type);
 	}
 	void SetMetadataTarget(DuckLakeTransaction &transaction) {
-		metadata_target = ResolveMetadataTarget(transaction);
+		auto target = ResolveMetadataTarget(transaction);
+		// the attach of another DuckLake can compare it
+		lock_guard<mutex> guard(attached_catalogs->lock);
+		metadata_target = std::move(target);
 	}
 	const DuckLakeMetadataProfile &MetadataProfile() const;
 	//! Set once the metadata database is attached, when its extension has had the chance to register the profile

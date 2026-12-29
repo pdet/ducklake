@@ -65,7 +65,22 @@ INSERT INTO lake.t VALUES (3)
 ----
 was detached during the transaction, its metadata catalog "meta" is that of another DuckLake now
 
-query I
+# a reader keeps the metadata database of a DuckLake that is detached
+statement ok con1
+BEGIN
+
+query I con1
 SELECT list(i ORDER BY i) FROM other.t
 ----
 [1, 2]
+
+statement ok
+DETACH other
+
+statement error
+INSERT INTO lake.t VALUES (3)
+----
+was detached during the transaction, its metadata catalog "meta" is that of another DuckLake now
+
+statement ok con1
+ROLLBACK
