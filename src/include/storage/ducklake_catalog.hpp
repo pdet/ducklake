@@ -229,8 +229,8 @@ struct DuckLakeReadCommits {
 	//! The clock that orders the reads of the states of a catalog, moved on by the end and the record of each read
 	atomic<idx_t> state_clock {0};
 	mutex lock;
-	//! The last head by metadata schema, branch and snapshot, and each other one that no later read has looked for
-	identifier_map_t<map<idx_t, map<idx_t, DuckLakeReadCommit>>> commits;
+	//! The last head by exact schema name, branch and snapshot, and each other one that no later read has looked for
+	unordered_map<string, map<idx_t, map<idx_t, DuckLakeReadCommit>>> commits;
 	//! Whether the scanner's table cache needs clearing
 	bool clears_tables = false;
 };
