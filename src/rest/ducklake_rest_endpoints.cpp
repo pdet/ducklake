@@ -653,7 +653,9 @@ static void ReadBesideFlushes(DuckLakeRESTRequest &request, DuckLakeTableEntry &
 			continue;
 		}
 		if (attempt > 1) {
-			// an expiry can have removed files and rows of the snapshots ahead of the repeated reads
+			// the snapshots of a branch that was dropped or reset are gone too
+			request.VerifyAttachedBranch();
+			// an expiry can have removed files and rows that the repeated reads needed
 			for (auto snapshot_id :
 			     set<idx_t> {MinValue(start_snapshot.snapshot_id, snapshot.snapshot_id), snapshot.snapshot_id}) {
 				BoundAtClause at_clause(Identifier("version"), Value::UBIGINT(snapshot_id));

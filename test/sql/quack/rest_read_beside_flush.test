@@ -258,6 +258,10 @@ FROM on_server(free_reads('ducklake_data_file'))
 
 onlyif threadid=1
 statement ok
+CALL ducklake_flush_inlined_data('other', table_name => 'appended')
+
+onlyif threadid=1
+statement ok
 CALL ducklake_drop_branch('other', 'dev')
 
 onlyif threadid=1
