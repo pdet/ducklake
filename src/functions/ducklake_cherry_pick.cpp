@@ -882,7 +882,8 @@ static unique_ptr<LogicalOperator> FilterOwnRows(ClientContext &context, Binder 
                                                  const DuckLakePickedCommit &commit, DuckLakeTableEntry &table,
                                                  FieldIndex column_id, unique_ptr<LogicalOperator> rows, bool written) {
 	optional_idx parted;
-	DuckLakeBranchChain::SharedSnapshot(table.catalog.Cast<DuckLakeCatalog>().AttachedChain(), commit.chain, parted);
+	auto &attached_chain = table.catalog.Cast<DuckLakeCatalog>().AttachedChain();
+	DuckLakeBranchChain::SharedSnapshot(attached_chain, commit.chain, parted);
 	auto column_count = table.GetColumns().PhysicalColumnCount();
 	auto get_value = [&](LogicalOperator &op) {
 		auto values = ColumnRefs(op);
@@ -898,6 +899,7 @@ static unique_ptr<LogicalOperator> FilterOwnRows(ClientContext &context, Binder 
 	// the feed of the picked branch ahead of the commit, or the attached one where they parted as a revert reads it
 	auto source = commit;
 	source.revert = !written;
+	source.chain = written ? commit.chain : attached_chain;
 	source.snapshot.snapshot_id = written ? commit.snapshot.snapshot_id - 1 : parted.GetIndex();
 	source.range = {source};
 	source.snapshot.snapshot_id = parted.GetIndex() + 1;
