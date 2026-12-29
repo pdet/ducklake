@@ -7095,17 +7095,20 @@ string DuckLakeMetadataManager::InlinedFlushOrder(const string &sort_order_sql) 
 	return sort_order_sql.empty() ? order : sort_order_sql + ", " + order;
 }
 
-string DuckLakeMetadataManager::GetColumnType(const DuckLakeColumnInfo &col) {
-	auto column_type = DuckLakeTypes::FromColumnInfo(col);
-	if (!TypeIsNativelySupported(column_type)) {
+string DuckLakeMetadataManager::GetInlinedColumnType(const LogicalType &type) {
+	if (!TypeIsNativelySupported(type)) {
 		// scalars including VARIANT get a backend type, nested types are stored as text
-		auto storage_type = DuckLakeUtil::GetInlinedStorageType(*this, column_type);
+		auto storage_type = DuckLakeUtil::GetInlinedStorageType(*this, type);
 		if (!storage_type.IsNested()) {
 			return GetColumnTypeInternal(storage_type);
 		}
 		return "VARCHAR";
 	}
-	return GetColumnTypeInternal(column_type);
+	return GetColumnTypeInternal(type);
+}
+
+string DuckLakeMetadataManager::GetColumnType(const DuckLakeColumnInfo &col) {
+	return GetInlinedColumnType(DuckLakeTypes::FromColumnInfo(col));
 }
 
 Identifier DuckLakeMetadataManager::InlinedTableNameFor(idx_t table_id, idx_t schema_version, idx_t branch_id) {
@@ -7611,9 +7614,10 @@ string DuckLakeMetadataManager::WriteNewViews(const vector<DuckLakeViewInfo> &ne
 	return InsertValuesSql(table_name, view_values);
 }
 
-static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLakeTransaction &transaction,
-                                                  const DuckLakeSnapshot &snapshot,
-                                                  const DuckLakeInlinedDataInfo &entry, const Identifier &table_name) {
+static DuckLakeInlinedInsert InlinedDataInsert(ClientContext &context, DuckLakeTransaction &transaction,
+                                               const DuckLakeSnapshot &snapshot, const DuckLakeInlinedDataInfo &entry,
+                                               const Identifier &table_name,
+                                               const vector<DuckLakeColumnInfo> &table_columns) {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto &catalog = transaction.GetCatalog();
 	auto &data = *entry.data->data;
@@ -7659,8 +7663,26 @@ static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLa
 	select->select_list = Parser::GetBuiltinParser().ParseExpressionList(StringUtil::Join(projections, ", "));
 	select->from_table = make_uniq<ColumnDataRef>(std::move(input));
 	select->from_table->alias = "inlined_data";
+	DuckLakeInlinedInsert result;
+	result.table_name = table_name;
+	auto col_names = metadata_manager.InlinedColNames();
+	result.columns.emplace_back(col_names.row_id, LogicalType::BIGINT);
+	result.columns.emplace_back(col_names.begin_snapshot, LogicalType::BIGINT);
+	if (!row_visibility) {
+		result.columns.emplace_back(col_names.end_snapshot, LogicalType::BIGINT);
+	}
+	for (auto &column : table_columns) {
+		// a later ALTER of the same transaction leaves the rows with their old type
+		result.columns.emplace_back(column.name, DuckLakeTypes::FromColumnInfo(column));
+	}
+	if (row_visibility) {
+		result.columns.emplace_back(col_names.branch_id, LogicalType::BIGINT);
+	}
 	auto statement = make_uniq<InsertStatement>();
 	statement->node->SetQualifiedName(catalog.MetadataDatabaseName(), catalog.MetadataSchemaName(), table_name);
+	for (auto &column : result.columns) {
+		statement->node->columns.push_back(column.first);
+	}
 	statement->node->select_statement = make_uniq<SelectStatement>();
 	statement->node->select_statement->node = std::move(select);
 	// describe the statement for query logs without its rows
@@ -7669,14 +7691,16 @@ static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLa
 	                       SQLQuotedIdentifier::ToString(catalog.MetadataDatabaseName()),
 	                       SQLQuotedIdentifier::ToString(catalog.MetadataSchemaName()),
 	                       SQLIdentifier::ToString(table_name), StringUtil::Join(projections, ", "), data.Count());
-	return std::move(statement);
+	result.statement = std::move(statement);
+	return result;
 }
 
 string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, DuckLakeSnapshot &commit_snapshot,
+                                                    DuckLakeSnapshot transaction_snapshot,
                                                     const vector<DuckLakeInlinedDataInfo> &new_data,
                                                     const vector<DuckLakeTableInfo> &new_tables,
                                                     const vector<DuckLakeTableInfo> &new_inlined_data_tables_result,
-                                                    vector<unique_ptr<SQLStatement>> &inlined_inserts) {
+                                                    vector<DuckLakeInlinedInsert> &inlined_inserts) {
 	string batch_query;
 	if (new_data.empty()) {
 		return batch_query;
@@ -7781,8 +7805,16 @@ string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, Duck
 			needs_encoding |= DuckLakeUtil::GetInlinedStorageType(*this, type) != type;
 		}
 		if (needs_encoding || InsertsInlinedRowsAfterBatch(entry.data->data->Count())) {
+			vector<DuckLakeColumnInfo> table_columns;
+			if (new_inlined_table) {
+				table_columns = new_inlined_table->columns;
+			} else {
+				// a retry does not load the catalog of the latest snapshot, a change of the columns is a conflict
+				auto table = transaction.GetCatalog().GetEntryById(transaction, transaction_snapshot, entry.table_id);
+				table_columns = table->Cast<DuckLakeTableEntry>().GetTableColumns();
+			}
 			inlined_inserts.push_back(
-			    InlinedDataInsert(context, transaction, commit_snapshot, entry, inlined_table_name));
+			    InlinedDataInsert(context, transaction, commit_snapshot, entry, inlined_table_name, table_columns));
 			continue;
 		}
 		const bool has_preserved_row_ids = entry.data->HasPreservedRowIds();
@@ -8418,7 +8450,7 @@ DuckLakeMetadataManager::ReadLiveInlinedRows(DuckLakeSnapshot snapshot, const Id
 	                                 measure ? optional_ptr<DuckLakeInlinedMeasure>(measured) : nullptr);
 	if (measure) {
 		// an open transaction finds a Postgres table that was created again and none of its rows
-		bool can_miss_rows = rows->data->Count() == 0 && CachesMetadataTables();
+		bool can_miss_rows = rows->data->Count() == 0 && !DroppedTablesStayReadable();
 		gaps = can_miss_rows ? vector<DuckLakeInlinedGap>() : measured.GetGaps(snapshot.snapshot_id);
 		catalog.SetInlinedGaps(transaction, table_name, snapshot.snapshot_id, std::move(gaps));
 	}
@@ -9729,13 +9761,13 @@ SnapshotChangeInfo DuckLakeMetadataManager::GetSnapshotAndStatsAndChanges(
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::ParseSnapshot(QueryResult &result,
                                                                     optional_ptr<string> catalog_version,
-                                                                    optional_ptr<map<idx_t, Value>> identities) {
+                                                                    optional_ptr<map<idx_t, Value>> commit_times) {
 	unique_ptr<DuckLakeSnapshot> snapshot;
 	bool read_twice = false;
 	for (auto &row : result) {
 		auto snapshot_id = row.GetValue<idx_t>(0);
-		if (identities) {
-			identities->emplace(snapshot_id, row.GetBaseValue(6));
+		if (commit_times) {
+			commit_times->emplace(snapshot_id, row.GetBaseValue(6));
 		}
 		if (snapshot && snapshot_id <= snapshot->snapshot_id) {
 			read_twice = read_twice || snapshot_id == snapshot->snapshot_id;
@@ -9795,17 +9827,17 @@ string DuckLakeMetadataManager::BranchLineageFilter(const DuckLakeBranchChain &c
 	return " AND (" + chain.Predicate(prefix) + ")";
 }
 
-string DuckLakeMetadataManager::BaseSnapshotQuery(const string &lineage_filter, const string &identity) {
-	return StringUtil::Format(R"(SELECT snapshot_id, %s
+string DuckLakeMetadataManager::BaseSnapshotQuery(const string &lineage_filter) {
+	return StringUtil::Format(R"(SELECT snapshot_id, snapshot_time
 FROM {METADATA_CATALOG}.ducklake_snapshot
 WHERE snapshot_id >= {SNAPSHOT_ID}%s
 ORDER BY snapshot_id ASC
 LIMIT 1)",
-	                          identity, lineage_filter);
+	                          lineage_filter);
 }
 
 string DuckLakeMetadataManager::GetBaseSnapshotQuery(DuckLakeSnapshot) const {
-	return BaseSnapshotQuery(BranchLineageFilter(), SnapshotIdentitySql());
+	return BaseSnapshotQuery(BranchLineageFilter());
 }
 
 string DuckLakeMetadataManager::SchemaVersionsLineageFilter(const string &prefix) const {
@@ -9822,13 +9854,13 @@ string DuckLakeMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain
 	if (!head) {
 		return branching ? HeadSnapshotQuery(chain.Predicate(""), ", snapshot_time") : LatestSnapshotQuery();
 	}
-	auto identity = ", " + SnapshotIdentitySql();
 	if (!head->first_id.IsValid()) {
-		return branching ? HeadSnapshotQuery(chain.Predicate(""), identity) : LatestSnapshotQuery(", NULL" + identity);
+		return branching ? HeadSnapshotQuery(chain.Predicate(""), ", snapshot_time")
+		                 : LatestSnapshotQuery(", NULL, snapshot_time");
 	}
 	auto filter = StringUtil::Format("snapshot_id >= %llu", head->first_id.GetIndex());
-	return branching ? SnapshotsQuery(", branch_id" + identity, "(" + chain.Predicate("") + ") AND " + filter)
-	                 : SnapshotsQuery(", NULL" + identity, filter);
+	return branching ? SnapshotsQuery(", branch_id, snapshot_time", "(" + chain.Predicate("") + ") AND " + filter)
+	                 : SnapshotsQuery(", NULL, snapshot_time", filter);
 }
 
 string DuckLakeMetadataManager::MainSnapshotFilter() const {
@@ -9909,15 +9941,11 @@ map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableI
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
-	auto snapshot = TryGetSnapshot();
+	auto snapshot = TryGetSnapshot(transaction.GetCatalog().HeadReadStart());
 	if (!snapshot) {
 		throw InvalidInputException("No snapshot found in DuckLake");
 	}
 	return snapshot;
-}
-
-unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::TryGetSnapshot() {
-	return TryGetSnapshot(transaction.GetCatalog().HeadReadStart());
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::TryGetSnapshot(optional_idx first_id) {
@@ -9936,15 +9964,15 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::TryGetSnapshot(optional_id
 		catalog.VerifyAttachedChain(LoadBranches());
 	}
 	string catalog_version;
-	auto snapshot = ParseSnapshot(*result, &catalog_version, &head.identities);
+	auto snapshot = ParseSnapshot(*result, &catalog_version, &head.commit_times);
 	if (!snapshot) {
 		// a catalog that was put back to a backup, or an older state, can end below the snapshots that were looked at
 		return first_id.IsValid() ? TryGetSnapshot(optional_idx()) : nullptr;
 	}
 	head.snapshot_id = snapshot->snapshot_id;
-	auto &identity = head.identities[snapshot->snapshot_id];
-	head_identity = identity.IsNull() ? string() : identity.ToString();
-	head_generation = catalog.SetLastReadHead(*this, std::move(head));
+	auto &commit_time = head.commit_times[snapshot->snapshot_id];
+	head_commit_time = commit_time.IsNull() ? string() : commit_time.ToString();
+	head_generation = catalog.SetLastReadHead(std::move(head));
 	auto attached_version = DuckLakeVersionToString(transaction.GetCatalog().GetDuckLakeVersion());
 	if (!catalog_version.empty() && catalog_version != attached_version) {
 		throw InvalidInputException("The catalog was migrated by another connection from version %s to %s, reattach "

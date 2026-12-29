@@ -402,11 +402,6 @@ unique_ptr<QueryResult> PostgresMetadataManager::LockSnapshots(bool short_wait) 
 	return Execute(DuckLakeSnapshot(), lock);
 }
 
-void PostgresMetadataManager::RefuseLockWaits() {
-	string query = "SET LOCAL lock_timeout = 1;";
-	Execute(DuckLakeSnapshot(), query)->ThrowIfError("Failed to set the lock timeout of a metadata transaction: ");
-}
-
 bool PostgresMetadataManager::IsLockTimeout(const ErrorData &error) const {
 	// the server can translate the text of an error, and an older postgres_scanner does not report the code
 	auto code = error.ExtraInfo().find("sqlstate");
@@ -702,11 +697,6 @@ string PostgresMetadataManager::GetBaseSnapshotQuery(DuckLakeSnapshot snapshot) 
 	return PostgresQuery(remote_query);
 }
 
-string PostgresMetadataManager::SnapshotIdentitySql() const {
-	// a restore from a dump writes the row of every snapshot again, which changes its xmin
-	return "(EXTRACT(EPOCH FROM snapshot_time) * 1000000)::BIGINT::TEXT || ' ' || xmin::TEXT";
-}
-
 string PostgresMetadataManager::HoldSnapshotSql(const string &condition) const {
 	// waiting for a restore that has not committed could deadlock with it
 	return GuardSnapshotSql("SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot WHERE " + condition +
@@ -749,6 +739,74 @@ string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnaps
 bool PostgresMetadataManager::MaterializeStatsCTEs() const {
 	// Postgres misplans several inlined stats joins and rescans the stats for every surviving file
 	return true;
+}
+
+//! Whether the table has these columns, or only these
+static bool HasColumns(const ColumnList &table_columns, const child_list_t<LogicalType> &columns, bool all_columns) {
+	if (all_columns && table_columns.LogicalColumnCount() != columns.size()) {
+		return false;
+	}
+	for (auto &column : columns) {
+		auto &name = column.first;
+		// the server tells names apart that differ in case alone
+		if (!table_columns.ColumnExists(name) ||
+		    table_columns.GetColumn(name).Name().GetIdentifierName() != name.GetIdentifierName() ||
+		    table_columns.GetColumn(name).Type() != column.second) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void PostgresMetadataManager::RefreshInlinedColumns(const Identifier &table_name,
+                                                    const child_list_t<LogicalType> &columns, bool all_columns) {
+	auto &catalog = transaction.GetCatalog();
+	auto cache_has = [&](const child_list_t<LogicalType> &expected_columns) {
+		bool has_columns = false;
+		auto &context = *transaction.GetConnection().context;
+		context.RunFunctionInTransaction([&]() {
+			QualifiedName name(catalog.MetadataDatabaseName(), catalog.MetadataSchemaName(), table_name);
+			auto table = Catalog::GetEntry<TableCatalogEntry>(context, name, OnEntryNotFound::RETURN_NULL);
+			has_columns = !table || HasColumns(table->GetColumns(), expected_columns, all_columns);
+		});
+		return has_columns;
+	};
+	child_list_t<LogicalType> stored_columns;
+	string column_names;
+	unordered_map<string, LogicalType> stored_types;
+	for (auto &column : columns) {
+		auto type_name = GetInlinedColumnType(column.second);
+		auto stored_type = stored_types.find(type_name);
+		if (stored_type == stored_types.end()) {
+			stored_type = stored_types.emplace(type_name, UnboundType::TryParseAndDefaultBind(type_name)).first;
+		}
+		stored_columns.emplace_back(column.first, stored_type->second);
+		column_names += (column_names.empty() ? "" : ", ") + SQLQuotedIdentifier::ToString(column.first);
+	}
+	if (cache_has(stored_columns)) {
+		return;
+	}
+	// DuckLake 0.3 created tables with other types, so a difference alone does not tell a stale cache. A read names its
+	// columns, the role may have no right on the others.
+	auto remote_query = StringUtil::Format("SELECT %s FROM %s.%s LIMIT 0", all_columns ? "*" : column_names,
+	                                       SQLQuotedIdentifier::ToString(catalog.MetadataSchemaName()),
+	                                       SQLQuotedIdentifier::ToString(table_name));
+	auto current = DuckLakeMetadataManager::Query(PostgresQuery(remote_query));
+	CheckInlinedDataReadError(*current, table_name);
+	child_list_t<LogicalType> current_columns;
+	for (idx_t i = 0; i < current->ColumnCount(); i++) {
+		current_columns.emplace_back(current->GetNames()[i], current->GetTypes()[i]);
+	}
+	static constexpr idx_t MAX_CLEARS = 100;
+	for (idx_t clears = 0; !cache_has(current_columns); clears++) {
+		// a transaction from before a restore loads the old columns again
+		if (clears == MAX_CLEARS) {
+			throw TransactionException("The columns of the inlined data table %s changed while a transaction was open, "
+			                           "end the open transactions and try again",
+			                           table_name);
+		}
+		ClearCache();
+	}
 }
 
 bool PostgresMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t partition_id,

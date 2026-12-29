@@ -1,0 +1,269 @@
+# name: test/sql/concurrent/lost_inlined_table_reads_postgres.test
+# description: An inlined data table that takes the name of a lost one after a restore is read with its own columns
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+test-env SCHEMA lost_reads
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+foreach schema lost_reads lost_reads_backup
+
+statement ok
+CALL postgres_execute('meta', 'DROP SCHEMA IF EXISTS {schema} CASCADE')
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS writer (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'lost_reads', METADATA_CATALOG 'meta_writer')
+
+statement ok
+DETACH writer
+
+include test/template/postgres_catalog_backup.test_template
+
+foreach reader scan insertions deletions update flush rewrite bounds rest dropped
+
+statement ok
+CALL postgres_execute('meta', 'CALL lost_reads_backup.put_back()')
+
+# the scanner of the reader caches the inlined data table of a commit that is lost
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS writer (METADATA_SCHEMA 'lost_reads', METADATA_CATALOG 'meta_writer')
+
+statement ok
+CREATE TABLE writer.v AS SELECT 1 AS id, 7::BIGINT AS d
+
+statement ok
+DETACH writer
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'lost_reads', METADATA_CATALOG 'meta_dl')
+
+statement ok
+FROM ducklake_metadata_table('dl', 'ducklake_table')
+
+statement ok
+CALL postgres_execute('meta', 'CALL lost_reads_backup.put_back()')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS writer (METADATA_SCHEMA 'lost_reads', METADATA_CATALOG 'meta_writer')
+
+skipif reader=bounds
+statement ok
+CREATE TABLE writer.v AS SELECT 1 AS id, 2.5::DOUBLE AS d
+
+onlyif reader=bounds
+statement ok
+CREATE TABLE writer.v AS SELECT unnest([1, NULL]) AS id, unnest([NULL, 2.5::FLOAT]) AS d
+
+onlyif reader=scan
+query II
+SELECT id, d FROM dl.v
+----
+1	2.5
+
+onlyif reader=insertions
+query II
+SELECT id, d FROM ducklake_table_insertions('dl', 'main', 'v', 0, 1)
+----
+1	2.5
+
+onlyif reader=deletions
+statement ok
+DELETE FROM writer.v
+
+onlyif reader=deletions
+query II
+SELECT id, d FROM ducklake_table_deletions('dl', 'main', 'v', 0, 2)
+----
+1	2.5
+
+onlyif reader=update
+statement ok
+UPDATE dl.v SET id = 2
+
+onlyif reader=update
+query II
+SELECT id, d FROM writer.v
+----
+2	2.5
+
+onlyif reader=flush
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+onlyif reader=flush
+query II
+SELECT id, d FROM writer.v
+----
+1	2.5
+
+# a rewrite computes the bounds of the live rows
+onlyif reader=rewrite
+statement ok
+INSERT INTO writer.v SELECT 1, 1.5 FROM range(1000)
+
+onlyif reader=rewrite
+statement ok
+DELETE FROM writer.v WHERE rowid = 1
+
+onlyif reader=rewrite
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'v', delete_threshold => 0)
+
+onlyif reader=rewrite
+query II
+SELECT min_value, max_value FROM meta.lost_reads.ducklake_table_column_stats WHERE column_id = 2
+----
+1.5	2.5
+
+# an insert into a column with unknown bounds looks for older values
+onlyif reader=bounds
+statement ok
+UPDATE meta.lost_reads.ducklake_table_column_stats SET min_value = NULL, max_value = NULL
+
+onlyif reader=bounds
+statement ok
+SET ducklake_max_retry_count = 0
+
+onlyif reader=bounds
+statement ok
+INSERT INTO dl.v VALUES (3, 4.5)
+
+onlyif reader=bounds
+statement ok
+RESET ducklake_max_retry_count
+
+onlyif reader=bounds
+query II
+SELECT min_value, max_value FROM meta.lost_reads.ducklake_table_column_stats WHERE column_id = 2
+----
+NULL	NULL
+
+onlyif reader=rest
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+
+onlyif reader=rest
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS client
+
+onlyif reader=rest
+query II
+SELECT id, d FROM client.v
+----
+1	2.5
+
+onlyif reader=rest
+statement ok
+DETACH client
+
+onlyif reader=rest
+statement ok
+FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1))
+
+onlyif reader=dropped
+statement ok
+CALL postgres_execute('meta', 'DROP TABLE lost_reads.ducklake_inlined_data_1_1')
+
+onlyif reader=dropped
+statement error
+FROM dl.v
+----
+<REGEX>:.*Failed to read inlined data from DuckLake: .*ducklake_inlined_data_1_1.* does not exist.*
+
+statement ok
+DETACH writer
+
+statement ok
+DETACH dl
+
+endloop
+
+# a transaction from before a restore looks the table up while a read clears the cache of the scanner
+include test/template/postgres_wait_for.test_template
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE lost_reads_backup.steps')
+
+statement ok
+CALL postgres_execute('meta', 'CALL lost_reads_backup.put_back()')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS writer (METADATA_SCHEMA 'lost_reads', METADATA_CATALOG 'meta_writer')
+
+statement ok
+CREATE TABLE writer.v AS SELECT 7::BIGINT AS d
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'lost_reads', METADATA_CATALOG 'meta_dl')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+FROM meta_dl.lost_reads.ducklake_table
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'SELECT nextval(''lost_reads_backup.steps'')')
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'SELECT wait_for(''lost_reads_backup.steps WHERE last_value = 2'')')
+
+loop i 0 400
+
+onlyif threadid=0
+statement ok
+DESCRIBE meta_dl.lost_reads.ducklake_inlined_data_1_1
+
+endloop
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT wait_for(''lost_reads_backup.steps WHERE is_called'')')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'CALL lost_reads_backup.put_back()')
+
+onlyif threadid=1
+statement ok
+CREATE TABLE writer.v AS SELECT 2.5::DOUBLE AS d
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'SELECT nextval(''lost_reads_backup.steps'')')
+
+onlyif threadid=1
+query I
+SELECT d::VARCHAR FROM dl.v
+----
+2.5
+
+endloop
+
+statement ok
+DETACH writer
+
+statement ok
+DETACH dl

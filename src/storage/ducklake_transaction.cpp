@@ -1098,12 +1098,10 @@ void DuckLakeTransaction::BeginMetadataTransaction() {
 }
 
 bool DuckLakeTransaction::ChecksBaseAtHead() {
-	if (CreatedCatalog() || MigratedCatalog()) {
-		// a second connection cannot read the tables that the transaction changed
-		return false;
-	}
-	// an expiry has deleted snapshots that a restored catalog can need
-	return restores_at_begin != ducklake_catalog.NoticedRestores() || ExpiredSnapshotsInMetadataTransaction();
+	// a second connection cannot read the tables that the transaction changed, an expiry has deleted snapshots that a
+	// restored catalog can need
+	return !CreatedCatalog() && !MigratedCatalog() &&
+	       (restores_at_begin != ducklake_catalog.NoticedRestores() || ExpiredSnapshotsInMetadataTransaction());
 }
 
 bool DuckLakeTransaction::HasDuckMetadata() {
@@ -1840,23 +1838,15 @@ void DuckLakeTransaction::DropEmptySupersededInlinedTablesClientSide() {
 	}
 }
 
-void DuckLakeTransaction::RunPostCommitCleanup(const std::function<void()> &cleanup, bool waits_for_locks) {
+void DuckLakeTransaction::RunPostCommitCleanup(const std::function<void()> &cleanup) {
 	try {
 		BeginMetadataTransaction();
-		if (!waits_for_locks) {
-			// a session that holds up the lock can wait for this process, which the server does not see
-			metadata_manager->RefuseLockWaits();
-		}
 		// the catalog must still have the attached version
 		metadata_manager->GetSnapshot();
 		cleanup();
 		connection->Commit();
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
-		if (!waits_for_locks) {
-			// the loss of a commit is not noticed when its snapshot was not read as the head
-			ducklake_catalog.ClearTablesAtNextRead();
-		}
 		try {
 			if (connection->HasActiveTransaction()) {
 				connection->Rollback();
@@ -1888,7 +1878,7 @@ struct CommitAttemptGuard {
 void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeSnapshot transaction_snapshot,
                                         const TransactionChangeInformation &transaction_changes,
                                         const DuckLakeRetryConfig &retry_config) {
-	vector<unique_ptr<SQLStatement>> inlined_inserts;
+	vector<DuckLakeInlinedInsert> inlined_inserts;
 	DuckLakeCommitContext context;
 	context.conflict_query_executor = [&](string q) -> unique_ptr<QueryResult> {
 		auto result = metadata_manager->Query(transaction_snapshot, q);
@@ -1982,10 +1972,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		auto &chain = context.commit_chain;
 		auto condition =
 		    StringUtil::Format("snapshot_id = %llu%s", head_id, metadata_manager->BranchLineageFilter(chain, ""));
-		// a retry does not read the identity of the head that it continues from
-		if (head_id == context.base_snapshot_id && !context.base_snapshot_identity.empty()) {
-			condition += StringUtil::Format(" AND %s = %s", metadata_manager->SnapshotIdentitySql(),
-			                                SQLString::ToString(context.base_snapshot_identity));
+		// a retry does not read the commit time of the head that it continues from
+		if (head_id == context.base_snapshot_id && !context.base_snapshot_time.empty()) {
+			condition += " AND snapshot_time = " + SQLString::ToString(context.base_snapshot_time);
 		}
 		hold_snapshots = chain.OwnerOf(head_id) == chain.BranchId()
 		                     ? metadata_manager->HoldSnapshotSql(condition)
@@ -2017,7 +2006,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 				break;
 			}
 			// Table creation must finish before binding the inlined INSERT.
-			result = ExecuteStatement(std::move(insert));
+			metadata_manager->RefreshInlinedColumns(insert.table_name, insert.columns, true);
+			result = ExecuteStatement(std::move(insert.statement));
 		}
 		inlined_inserts.clear();
 		if ((!result || !result->HasError()) && !config_option_lock.empty()) {
@@ -2167,8 +2157,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.write_inlined_data = [&](DuckLakeSnapshot &snapshot, const vector<DuckLakeInlinedDataInfo> &new_data,
 	                                 const vector<DuckLakeTableInfo> &new_tables,
 	                                 const vector<DuckLakeTableInfo> &new_inlined_data_tables_result) {
-		return metadata_manager->WriteNewInlinedData(client_context, snapshot, new_data, new_tables,
-		                                             new_inlined_data_tables_result, inlined_inserts);
+		return metadata_manager->WriteNewInlinedData(client_context, snapshot, transaction_snapshot, new_data,
+		                                             new_tables, new_inlined_data_tables_result, inlined_inserts);
 	};
 	// a commit reads the stats of the tables it changes in one query, not of the whole lake
 	auto commit_tables = transaction_changes.GetChangedTables();
@@ -2231,6 +2221,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	context.cast_inlined_column = [&](const string &column, const LogicalType &type) {
 		return metadata_manager->CastColumnToTarget(column, type);
+	};
+	context.refresh_inlined_columns = [&](const Identifier &table_name, const child_list_t<LogicalType> &columns) {
+		metadata_manager->RefreshInlinedColumns(table_name, columns);
 	};
 	context.get_inlined_table_names = [&](TableIndex table_id) {
 		vector<Identifier> names;
@@ -2310,16 +2303,11 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 			ReportPostCommitError(ErrorData(ex).Message());
 		}
 	}
-	if (metadata_manager->CachesMetadataTables() && committed_snapshot.snapshot_id != DConstants::INVALID_INDEX &&
-	    committed_snapshot.schema_version != transaction_snapshot.schema_version) {
-		// the scanner can cache the new tables, whose loss is only noticed once their snapshot was read as the head
-		RunPostCommitCleanup([]() {}, false);
-	}
 }
 
 void DuckLakeTransaction::SetBaseSnapshot(DuckLakeCommitContext &context, const DuckLakeSnapshot &base_snapshot) {
 	context.base_snapshot_id = base_snapshot.snapshot_id;
-	context.base_snapshot_identity = snapshot_identity;
+	context.base_snapshot_time = snapshot_commit_time;
 	context.base_snapshot_query = metadata_manager->GetBaseSnapshotQuery(base_snapshot);
 	context.base_query_executor = [this, base_snapshot](string query) {
 		DuckLakeMetadataManager::SubstituteSnapshotPlaceholders(base_snapshot, query);
@@ -3589,7 +3577,7 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 	if (!snapshot) {
 		// no snapshot loaded yet for this transaction - load it
 		snapshot = metadata_manager->GetSnapshot();
-		snapshot_identity = metadata_manager->HeadIdentity();
+		snapshot_commit_time = metadata_manager->HeadCommitTime();
 		snapshot_state_open = true;
 		auto generation = metadata_manager->HeadGeneration();
 		if (retries_commit && generation != catalog_generation) {
@@ -3628,7 +3616,7 @@ void DuckLakeTransaction::VerifyAttachedBranchRowIn(optional_ptr<const vector<Du
 
 void DuckLakeTransaction::SetSnapshot(DuckLakeSnapshot new_snapshot) {
 	lock_guard<mutex> guard(snapshot_lock);
-	snapshot_identity.clear();
+	snapshot_commit_time.clear();
 	snapshot = make_uniq<DuckLakeSnapshot>(new_snapshot);
 }
 

@@ -14,6 +14,8 @@ require-env DUCKLAKE_CONNECTION
 
 test-env DATA_PATH {TEST_DIR}
 
+test-env SCHEMA lost_columns
+
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS meta
 
@@ -24,16 +26,10 @@ CALL postgres_execute('meta', 'DROP SCHEMA IF EXISTS {schema} CASCADE')
 
 endloop
 
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_SCHEMA 'lost_columns', METADATA_CATALOG 'meta_other', DATA_INLINING_ROW_LIMIT 10)
-
-statement ok
-CREATE TABLE other.t AS SELECT 1 AS i
-
 # an attach without inlining creates a table that has no inlined data table yet
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS files_only (METADATA_SCHEMA 'lost_columns', DATA_INLINING_ROW_LIMIT 0)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS files_only (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'lost_columns', METADATA_CATALOG 'meta_other', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 CREATE TABLE files_only.late(d BIGINT)
@@ -41,63 +37,113 @@ CREATE TABLE files_only.late(d BIGINT)
 statement ok
 DETACH files_only
 
-statement ok
-CALL postgres_execute('meta', 'DO $b$
-DECLARE
-    name TEXT;
-BEGIN
-    CREATE SCHEMA lost_columns_backup;
-    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''lost_columns'' LOOP
-        EXECUTE format(''CREATE TABLE lost_columns_backup.%1$I AS TABLE lost_columns.%1$I'', name);
-    END LOOP;
-END $b$')
-
-# drops the tables that are newer than the backup, the others keep the rows that the backup holds too
-statement ok
-CALL postgres_execute('meta', 'CREATE PROCEDURE lost_columns_backup.put_back()
-LANGUAGE plpgsql AS $p$
-DECLARE
-    name TEXT;
-BEGIN
-    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''lost_columns'' EXCEPT
-            SELECT tablename FROM pg_tables WHERE schemaname = ''lost_columns_backup'' LOOP
-        EXECUTE format(''DROP TABLE lost_columns.%I'', name);
-    END LOOP;
-    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''lost_columns_backup'' LOOP
-        EXECUTE format(''DELETE FROM lost_columns.%1$I t
-            WHERE t::TEXT NOT IN (SELECT b::TEXT FROM lost_columns_backup.%1$I b)'', name);
-        EXECUTE format(''INSERT INTO lost_columns.%1$I SELECT b.* FROM lost_columns_backup.%1$I b
-            WHERE b::TEXT NOT IN (SELECT t::TEXT FROM lost_columns.%1$I t)'', name);
-    END LOOP;
-END $p$')
+include test/template/postgres_catalog_backup.test_template
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'lost_columns', DATA_INLINING_ROW_LIMIT 1000)
 
-# the scanner caches the inlined data table of a commit that is lost, whose name the next table takes
+# a commit that fails clears the cache of the scanner for its next attempt
+statement ok
+SET ducklake_max_retry_count = 0
+
+# the scanner caches the inlined data table of a commit that is lost, whose name the next table takes. The values are
+# compared as text, the statistics would answer for the values themselves
 foreach way rows variant
 
-foreach type BIGINT DOUBLE
+foreach type BIGINT DOUBLE VARCHAR DECIMAL(4,1) DECIMAL(10,4)
 
 statement ok
 CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
 
+onlyif way=rows
+statement ok
+CREATE TABLE dl.v AS SELECT 2.25::{type} AS d FROM range(101)
+
 onlyif way=variant
 statement ok
-CREATE TABLE dl.v AS SELECT 2.5::{type} AS d, 1::VARIANT AS v
+CREATE TABLE dl.v AS SELECT 2.25::{type} AS d, 1::VARIANT AS v
 
-skipif way=variant
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS reader (METADATA_SCHEMA 'lost_columns', METADATA_CATALOG 'meta_reader')
+
+query I
+SELECT bool_and(d::VARCHAR = 2.25::{type}::VARCHAR) FROM reader.v
+----
+true
+
+statement ok
+DETACH reader
+
+endloop
+
+endloop
+
+# the rows of a transaction keep the type that they had before an ALTER
+foreach type FLOAT DECIMAL(4,1)
+
+statement ok
+CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
+
 statement ok
 CREATE TABLE dl.v AS SELECT 2.5::{type} AS d FROM range(101)
 
+statement ok
+CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.v AS SELECT 3.5::{type} AS d FROM range(101)
+
+statement ok
+ALTER TABLE dl.v ALTER COLUMN d TYPE DOUBLE
+
+statement ok
+COMMIT
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS reader (METADATA_SCHEMA 'lost_columns', METADATA_CATALOG 'meta_reader')
+
+query II
+SELECT DISTINCT d::VARCHAR, typeof(d) FROM reader.v
+----
+3.5	DOUBLE
+
+statement ok
+DETACH reader
+
 endloop
+
+# a name and a place that another column of the same type had
+foreach first,second a,b b,a A,b c,b
+
+statement ok
+CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
+
+statement ok
+CREATE TABLE dl.v AS SELECT ascii(lower('{first}')) - 96 AS {first}, ascii('{second}') - 96 AS {second} FROM range(101)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS reader (METADATA_SCHEMA 'lost_columns', METADATA_CATALOG 'meta_reader')
 
 query I
-SELECT DISTINCT d FROM other.v
+SELECT bool_and({first}::VARCHAR = (ascii(lower('{first}')) - 96)::VARCHAR
+    AND {second}::VARCHAR = (ascii('{second}') - 96)::VARCHAR) FROM reader.v
 ----
-2.5
+true
+
+statement ok
+DETACH reader
 
 endloop
+
+# the lost table had one column more
+statement ok
+CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
+
+statement ok
+CREATE TABLE dl.v AS SELECT 3 AS c FROM range(101)
 
 # a query on the metadata catalog, which reads no snapshot, caches the table too
 statement ok
@@ -118,10 +164,16 @@ CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
 statement ok
 CREATE TABLE dl.v AS SELECT 2.5::DOUBLE AS d FROM range(101)
 
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS reader (METADATA_SCHEMA 'lost_columns', METADATA_CATALOG 'meta_reader')
+
 query I
-SELECT DISTINCT d FROM other.v
+SELECT DISTINCT d::VARCHAR FROM reader.v
 ----
 2.5
+
+statement ok
+DETACH reader
 
 # the first inlined rows of a table create its inlined data table, a new schema version for the same columns
 statement ok
@@ -139,10 +191,16 @@ ALTER TABLE dl.late ALTER COLUMN d TYPE DOUBLE
 statement ok
 INSERT INTO dl.late SELECT 2.5 FROM range(101)
 
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS reader (METADATA_SCHEMA 'lost_columns', METADATA_CATALOG 'meta_reader')
+
 query I
-SELECT DISTINCT d FROM other.late
+SELECT DISTINCT d::VARCHAR FROM reader.late
 ----
 2.5
+
+statement ok
+DETACH reader
 
 # a session that restores the catalog waits for a transaction which reads a metadata table and creates a table
 include test/template/postgres_wait_for.test_template
@@ -195,56 +253,13 @@ endloop
 statement ok
 CREATE TABLE dl.v AS SELECT 2.5::DOUBLE AS d FROM range(101)
 
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS reader (METADATA_SCHEMA 'lost_columns', METADATA_CATALOG 'meta_reader')
+
 query I
-SELECT DISTINCT d FROM other.v
+SELECT DISTINCT d::VARCHAR FROM reader.v
 ----
 2.5
 
-# another DuckLake creates the next table, this one only reads it
 statement ok
-CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
-
-statement ok
-CREATE TABLE dl.v AS SELECT 2.5::BIGINT AS d FROM range(101)
-
-statement ok
-CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
-
-statement ok
-CREATE TABLE other.v AS SELECT 2.5::DOUBLE AS d
-
-query I
-FROM dl.v
-----
-2.5
-
-# a statement that reads no snapshot caches the table of a commit that is lost before this DuckLake reads it
-statement ok
-CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
-
-statement ok
-FROM ducklake_current_snapshot('dl')
-
-statement ok
-CREATE TABLE other.v AS SELECT 2.5::BIGINT AS d FROM range(5)
-
-statement ok
-CALL postgres_clear_cache()
-
-statement ok
-FROM ducklake_metadata_table('dl', 'ducklake_table')
-
-statement ok
-CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
-
-# a restore from a dump writes the rows of every snapshot
-statement ok
-CALL postgres_execute('meta', 'UPDATE lost_columns.ducklake_snapshot SET snapshot_time = snapshot_time')
-
-statement ok
-CREATE TABLE dl.v AS SELECT 2.5::DOUBLE AS d FROM range(101)
-
-query I
-SELECT DISTINCT d FROM other.v
-----
-2.5
+DETACH reader

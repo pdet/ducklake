@@ -178,3 +178,23 @@ SELECT count(*), max(i) FROM released.t
 22	610
 
 endloop
+
+# a snapshot without a commit time is the same one at the next read
+statement ok
+UPDATE released_meta.ducklake_snapshot SET snapshot_time = NULL
+
+statement ok
+FROM released.t
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT count(*), max(i) FROM released.t
+----
+22	610
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ducklake_column')
+----
+0

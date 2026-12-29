@@ -239,3 +239,45 @@ query II
 SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 5
 ----
 7	7
+
+include test/template/catalog_put_back.test_template
+
+statement ok
+DROP TABLE IF EXISTS meta.ducklake_inlined_data_5_5
+
+# a transaction from before the restore finds a value in the column of the lost table
+statement ok
+CREATE TABLE dl.bounds AS SELECT unnest([100, NULL]) AS i
+
+statement ok
+UPDATE meta.ducklake_table_column_stats SET min_value = NULL, max_value = NULL WHERE table_id = 5
+
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM dl.small
+
+include test/template/catalog_put_back.test_template
+
+statement ok
+DROP TABLE IF EXISTS meta.ducklake_inlined_data_5_5
+
+statement ok
+CREATE TABLE other.bounds AS SELECT NULL::INTEGER AS i
+
+query I
+FROM dl.bounds
+----
+NULL
+
+statement ok con1
+INSERT INTO dl.bounds VALUES (50)
+
+statement ok con1
+COMMIT
+
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 5
+----
+50	50

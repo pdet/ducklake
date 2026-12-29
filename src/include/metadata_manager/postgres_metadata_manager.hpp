@@ -50,13 +50,11 @@ public:
 	bool IsRetryableCommitError(const string &message) const override;
 	string CommitErrorHint(const string &message) const override;
 	unique_ptr<QueryResult> LockSnapshots(bool short_wait) override;
-	void RefuseLockWaits() override;
 	bool IsLockTimeout(const ErrorData &error) const override;
 	DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
 	                                        const vector<string> &created_files) override;
 	bool ProbeMetadataColumns() override;
 	string GetBaseSnapshotQuery(DuckLakeSnapshot snapshot) const override;
-	string SnapshotIdentitySql() const override;
 	string HoldSnapshotSql(const string &condition) const override;
 	string HoldForkSql(idx_t branch_id, const string &snapshot_condition) const override;
 	string ConfigOptionLockSql() const override;
@@ -69,12 +67,11 @@ public:
 	unique_ptr<QueryResult> ExecuteWithoutWaiting(DuckLakeSnapshot snapshot, string &query) override;
 	unique_ptr<QueryResult> ExecuteDropInTransaction(string &query) override;
 	unique_ptr<QueryResult> TryQueryAtHead(string query) override;
+	void RefreshInlinedColumns(const Identifier &table_name, const child_list_t<LogicalType> &columns,
+	                           bool all_columns) override;
 	unique_ptr<QueryResult> AttachMetadata(const string &attach_query) override;
 
 	void ClearCache() override;
-	bool CachesMetadataTables() const override {
-		return true;
-	}
 	//! postgres_scanner looks up a table it has not cached
 	bool NewTablesRequireCacheClear() const override {
 		return false;
@@ -82,7 +79,7 @@ public:
 
 protected:
 	string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain,
-	                              optional_ptr<const DuckLakeReadHead> head = nullptr) const override;
+	                              optional_ptr<const DuckLakeReadHead> head) const override;
 	string SnapshotTimeSql() const override {
 		// the server's clock, as NOW() is the start of the metadata transaction
 		return "clock_timestamp()";

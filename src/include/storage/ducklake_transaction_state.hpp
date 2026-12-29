@@ -43,9 +43,9 @@ struct DuckLakeCommitContext {
 	std::function<DuckLakeExpiry(idx_t, idx_t)> get_expired_snapshots = [](idx_t, idx_t) {
 		return DuckLakeExpiry();
 	};
-	//! The snapshot that the changes are based on and what tells it from another one, empty where that is not known
+	//! The snapshot that the changes are based on and its commit time, empty where that is not known
 	idx_t base_snapshot_id = DConstants::INVALID_INDEX;
-	string base_snapshot_identity;
+	string base_snapshot_time;
 	string base_snapshot_query;
 	//! Whether the first attempt reads the state of the base snapshot, and no restore was noticed since
 	bool reads_base_state = false;
@@ -180,6 +180,10 @@ struct DuckLakeCommitContext {
 	                                                                                    const LogicalType &) {
 		return column;
 	};
+	//! Called ahead of a statement that reads these columns of an inlined data table
+	std::function<void(const Identifier &, const child_list_t<LogicalType> &)> refresh_inlined_columns =
+	    [](const Identifier &, const child_list_t<LogicalType> &) {
+	    };
 	//! Names of the inlined-data tables associated with a table id at the commit snapshot.
 	// LCOV_EXCL_START
 	std::function<vector<Identifier>(TableIndex)> get_inlined_table_names = [](TableIndex) {

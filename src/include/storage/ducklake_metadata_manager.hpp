@@ -27,6 +27,7 @@
 #include "common/ducklake_encryption.hpp"
 #include "common/ducklake_options.hpp"
 #include "common/index.hpp"
+#include "duckdb/parser/sql_statement.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/table_filter.hpp"
 
@@ -43,7 +44,6 @@ struct DuckLakeMetadataProfile;
 struct DuckLakeReadHead;
 struct TransactionChangeInformation;
 class BoundAtClause;
-class SQLStatement;
 class FileSystem;
 struct CreateTableInfo;
 struct AlterInfo;
@@ -239,6 +239,14 @@ struct PartitionFiles {
 	set<idx_t> settled_columns;
 };
 
+//! An insert of inlined rows that runs after the batch of its commit
+struct DuckLakeInlinedInsert {
+	Identifier table_name;
+	//! All columns of the table
+	child_list_t<LogicalType> columns;
+	unique_ptr<SQLStatement> statement;
+};
+
 //! The DuckLake metadata manger is the communication layer between the system and the metadata catalog
 class DuckLakeMetadataManager {
 public:
@@ -329,11 +337,6 @@ public:
 	virtual unique_ptr<QueryResult> LockSnapshots(bool short_wait) {
 		return nullptr;
 	}
-	// LCOV_EXCL_START
-	//! Lets a statement of the metadata transaction fail where it would wait for a lock
-	virtual void RefuseLockWaits() {
-	}
-	// LCOV_EXCL_STOP
 	//! Whether an attempt failed as a lock was not free in time
 	virtual bool IsLockTimeout(const ErrorData &error) const {
 		return false;
@@ -364,10 +367,6 @@ public:
 
 	virtual void ClearCache() {
 	}
-	//! Whether the definitions of the metadata tables are kept from one transaction to the next
-	virtual bool CachesMetadataTables() const {
-		return false;
-	}
 	//! Whether a table that a commit creates is only found once the cache is cleared
 	virtual bool NewTablesRequireCacheClear() const {
 		return true;
@@ -382,6 +381,11 @@ public:
 		bool pending = pending_cache_clear;
 		pending_cache_clear = false;
 		return pending;
+	}
+	//! Called ahead of a statement that reads or writes these columns of an inlined data table. A backend that caches
+	//! table definitions drops them where they are out of date. An insert passes all columns.
+	virtual void RefreshInlinedColumns(const Identifier &table_name, const child_list_t<LogicalType> &columns,
+	                                   bool all_columns = false) {
 	}
 	//! Maximum identifier length in bytes supported by this backend
 	virtual idx_t MaxIdentifierLength() const {
@@ -400,6 +404,8 @@ public:
 
 	virtual string GetColumnTypeInternal(const LogicalType &column_type);
 	string CastColumnToTarget(const string &column, const LogicalType &type);
+	//! The name of the type that an inlined data table has for a column of this type
+	string GetInlinedColumnType(const LogicalType &type);
 	//! The inlined rows of the branch to flush with typed columns, without those this transaction deleted
 	string InlinedFlushSource(const Identifier &inlined_table_name, const DuckLakeTableEntry &table,
 	                          idx_t branch_id = 0);
@@ -584,10 +590,10 @@ public:
 	//! The head of the snapshots the predicate selects with the catalog version and its branch
 	static string HeadSnapshotQuery(const string &head_predicate, const string &extra_columns = string());
 	//! Pure parsers for the results of the above queries. ParseSnapshot gives the newest snapshot of the rows and adds
-	//! the last column of each row, the identity of its snapshot, to identities.
+	//! the commit time of each row to commit_times.
 	static unique_ptr<DuckLakeSnapshot> ParseSnapshot(QueryResult &result,
 	                                                  optional_ptr<string> catalog_version = nullptr,
-	                                                  optional_ptr<map<idx_t, Value>> identities = nullptr);
+	                                                  optional_ptr<map<idx_t, Value>> commit_times = nullptr);
 	static vector<DuckLakeGlobalStatsInfo> ParseGlobalTableStats(QueryResult &result);
 	//! Take the table sizes that stats rows lack from the live data files of the source
 	static void FillMissingTableSizes(vector<DuckLakeGlobalStatsInfo> &stats,
@@ -773,10 +779,11 @@ public:
 	bool TryAppendDataFiles(DuckLakeSnapshot &commit_snapshot, const vector<DuckLakeFileInfo> &new_files,
 	                        const vector<DuckLakeTableInfo> &new_tables);
 	virtual string WriteNewInlinedData(ClientContext &context, DuckLakeSnapshot &commit_snapshot,
+	                                   DuckLakeSnapshot transaction_snapshot,
 	                                   const vector<DuckLakeInlinedDataInfo> &new_data,
 	                                   const vector<DuckLakeTableInfo> &new_tables,
 	                                   const vector<DuckLakeTableInfo> &new_inlined_data_tables_result,
-	                                   vector<unique_ptr<SQLStatement>> &inlined_inserts);
+	                                   vector<DuckLakeInlinedInsert> &inlined_inserts);
 	static string WriteNewInlinedDeletes(const vector<DuckLakeDeletedInlinedDataInfo> &new_deletes,
 	                                     const DuckLakeInlinedColNames &col_names, bool row_visibility);
 	//! Creates the INSERT INTO {METADATA_CATALOG}.<inlined_table_name> VALUES (...) batch.
@@ -930,22 +937,16 @@ public:
 	static SnapshotChangeInfo ParseSnapshotAndStatsAndChanges(QueryResult &result, SnapshotAndStats &current_snapshot,
 	                                                          const DuckLakeBranchChain &chain);
 	virtual unique_ptr<DuckLakeSnapshot> GetSnapshot();
-	//! Reads the head as well, no snapshot where the attached branch has none
-	unique_ptr<DuckLakeSnapshot> TryGetSnapshot();
 	//! The generation of the catalog that the last head read saw
 	idx_t HeadGeneration() const {
 		return head_generation;
 	}
-	//! The SQL expression that tells the row of a snapshot from that of another commit under its id
-	virtual string SnapshotIdentitySql() const {
-		return "snapshot_time";
+	//! The commit time of the snapshot that the last head read found as text, empty where it has none
+	const string &HeadCommitTime() const {
+		return head_commit_time;
 	}
-	//! The identity of the snapshot that the last head read found, stored as text
-	const string &HeadIdentity() const {
-		return head_identity;
-	}
-	//! Reads the snapshot that a commit is based on with its identity, or the next one of its lineage
-	static string BaseSnapshotQuery(const string &lineage_filter, const string &identity = "snapshot_time");
+	//! Reads the snapshot that a commit is based on with its commit time, or the next one of its lineage
+	static string BaseSnapshotQuery(const string &lineage_filter);
 	virtual string GetBaseSnapshotQuery(DuckLakeSnapshot snapshot) const;
 	//! The SQL that holds the one snapshot that meets the condition until the commit is done. It fails where a restore
 	//! that the transaction does not see took the snapshot away. Empty where a commit does not need it
@@ -1474,11 +1475,10 @@ protected:
 	enum class FileListType : uint8_t { SCAN, EXTENDED };
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
-	//! The query for the newest snapshot a chain reads. For a read head it also reads the identities of the snapshots
-	//! from first_id on.
+	//! The query for the newest snapshot a chain reads, for a head with the commit times of the snapshots from first_id
 	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain,
 	                                      optional_ptr<const DuckLakeReadHead> head = nullptr) const;
-	//! Looks for the head among the snapshots from first_id on, then among all of them
+	//! Looks for the head among the snapshots from first_id on, then among all of them, no snapshot where there is none
 	unique_ptr<DuckLakeSnapshot> TryGetSnapshot(optional_idx first_id);
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
@@ -1671,7 +1671,7 @@ private:
 protected:
 	DuckLakeTransaction &transaction;
 	idx_t head_generation;
-	string head_identity;
+	string head_commit_time;
 	mutex paths_lock;
 	map<TableIndex, string> table_paths;
 	bool pending_cache_clear = false;
