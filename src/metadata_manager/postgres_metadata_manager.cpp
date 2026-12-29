@@ -515,10 +515,8 @@ unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
 				has_schema = metadata_catalog.GetSchema(context, catalog.MetadataSchemaName(),
 				                                        OnEntryNotFound::RETURN_NULL) != nullptr;
 			});
-			if (!has_schema && MetadataSchemaExists()) {
-				// connections share the cached schemas, which a transaction from before this one was created can list
-				string add_schema = "CREATE SCHEMA IF NOT EXISTS {METADATA_CATALOG}";
-				DuckLakeMetadataManager::Query(add_schema)->ThrowIfError();
+			if (!has_schema) {
+				CacheMetadataSchema();
 			}
 		} catch (std::exception &ex) {
 			return make_uniq<QueryResult>(ErrorData(ex));
@@ -636,6 +634,16 @@ bool PostgresMetadataManager::HasMetadataColumns(const vector<std::pair<string, 
 	return true;
 }
 
+vector<Identifier> PostgresMetadataManager::ProbeInlinedColumns(const Identifier &table_name) {
+	// a query of the table can bind to the columns that a rolled back migration gave it
+	auto columns = GetMetadataColumns(table_name.GetIdentifierName());
+	if (columns.empty()) {
+		throw InvalidInputException("Failed to read inlined-data table %s while migrating to v1.1: it does not exist",
+		                            table_name);
+	}
+	return columns;
+}
+
 void PostgresMetadataManager::VerifyCreation(ClientContext &client, bool has_explicit_schema) {
 	auto &catalog = transaction.GetCatalog();
 	auto &schema = catalog.MetadataSchemaName();
@@ -682,6 +690,21 @@ bool PostgresMetadataManager::MetadataSchemaExists() {
 	// CREATE SCHEMA IF NOT EXISTS asks for the right to create a schema also where it exists
 	auto schema = SQLString::ToString(transaction.GetCatalog().MetadataSchemaName().GetIdentifierName());
 	return ServerHasRows(*this, StringUtil::Format("SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = %s", schema));
+}
+
+void PostgresMetadataManager::CacheMetadataSchema() {
+	// the statement adds an existing schema to the cache alone, a transaction that may not create one cannot send it
+	auto schema = SQLString::ToString(transaction.GetCatalog().MetadataSchemaName().GetIdentifierName());
+	if (!ServerHasRows(*this, StringUtil::Format(R"(
+SELECT 1
+FROM pg_catalog.pg_namespace
+WHERE nspname = %s AND has_database_privilege(current_database(), 'CREATE')
+	AND current_setting('transaction_read_only') = 'off')",
+	                                             schema))) {
+		return;
+	}
+	string query = "CREATE SCHEMA IF NOT EXISTS {METADATA_CATALOG}";
+	DuckLakeMetadataManager::Query(query)->ThrowIfError();
 }
 
 bool PostgresMetadataManager::ProbeMetadataColumns() {

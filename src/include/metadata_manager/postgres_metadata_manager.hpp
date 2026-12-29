@@ -66,7 +66,10 @@ public:
 	bool MetadataExists() override;
 	void VerifyCreation(ClientContext &client, bool has_explicit_schema) override;
 	bool MetadataSchemaExists() override;
+	//! Adds the schema of the DuckLake to the cache, which a transaction from before its creation can have filled
+	void CacheMetadataSchema();
 	bool HasMetadataColumns(const vector<std::pair<string, string>> &columns, bool cache_stale) override;
+	vector<Identifier> ProbeInlinedColumns(const Identifier &table_name) override;
 	void ClearCache() override;
 	//! postgres_scanner looks up a table it has not cached
 	bool NewTablesRequireCacheClear() const override {

@@ -3308,6 +3308,13 @@ bool DuckLakeMetadataManager::HasMetadataColumn(const string &table, const strin
 	return false;
 }
 
+vector<Identifier> DuckLakeMetadataManager::ProbeInlinedColumns(const Identifier &table_name) {
+	auto probe = Query(StringUtil::Format("SELECT * FROM {METADATA_CATALOG}.%s LIMIT 0", table_name));
+	probe->ThrowIfError(
+	    StringUtil::Format("Failed to read inlined-data table %s while migrating to v1.1: ", table_name));
+	return probe->GetNames();
+}
+
 void DuckLakeMetadataManager::MigrateInlinedColumnNames(bool probe_renamed) {
 	// a dev catalog may have lost its end column already, so its latest version row names the table
 	string tables_query;
@@ -3340,18 +3347,13 @@ LEFT JOIN {METADATA_CATALOG}.ducklake_table tbl ON idt.table_id = tbl.table_id A
 	if (inlined_tables.empty()) {
 		return;
 	}
-	// a query of the tables can bind to the columns that a migration of another transaction gave them
 	ResetProbedColumns();
 	map<Identifier, vector<pair<Identifier, Identifier>>> renames;
 	for (auto &inlined_table : inlined_tables) {
 		auto &table_name = inlined_table.first;
 		auto &user_table_name = inlined_table.second;
 		// the metadata columns are always the first three columns, user columns follow
-		auto &names = GetMetadataColumns(table_name.GetIdentifierName());
-		if (names.empty()) {
-			throw InvalidInputException(
-			    "Failed to read inlined-data table %s while migrating to v1.1: it does not exist", table_name);
-		}
+		auto names = ProbeInlinedColumns(table_name);
 		identifier_set_t user_columns;
 		for (idx_t i = col_renames.size(); i < names.size(); i++) {
 			user_columns.insert(names[i]);
