@@ -86,7 +86,7 @@ CALL disable_logging()
 
 # each version sent thirteen statements in two attempts, on 2.0 both also read the id counter row for a forced file id
 query IIII
-SELECT version, count(*), count(*) FILTER (WHERE query LIKE 'INSERT INTO%'),
+SELECT version, count(*), count(*) FILTER (WHERE query LIKE '%INSERT INTO%'),
     count(*) FILTER (WHERE contains(query, 'ducklake_id_counter;')) FROM logged GROUP BY version
 ORDER BY version DESC
 ----

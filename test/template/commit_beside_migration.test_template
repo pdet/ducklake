@@ -1,0 +1,70 @@
+# Transactions that are open while another client migrates the DuckLake old from 1.0 to 1.1, CONNECTION names its metadata
+# database
+
+statement ok
+CREATE TABLE old.t AS SELECT i, i AS j FROM range(100) r(i)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE old.created (i INTEGER)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE TABLE old.filled AS SELECT 7 AS i
+
+statement ok con3
+BEGIN
+
+statement ok con3
+ALTER TABLE old.t RENAME COLUMN j TO k
+
+statement ok con4
+BEGIN
+
+statement ok con4
+INSERT INTO old.t VALUES (100, 100)
+
+statement ok
+ATTACH 'ducklake:{CONNECTION}' AS migrated (METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION TRUE,
+    DATA_INLINING_ROW_LIMIT 10)
+
+# each of them would write its metadata in the form of 1.0
+statement error con1
+COMMIT
+----
+The catalog was migrated by another connection from version 1.0 to 1.1, reattach to pick up the new version
+
+statement error con2
+COMMIT
+----
+The catalog was migrated by another connection from version 1.0 to 1.1, reattach to pick up the new version
+
+statement error con3
+COMMIT
+----
+The catalog was migrated by another connection from version 1.0 to 1.1, reattach to pick up the new version
+
+statement error con4
+COMMIT
+----
+The catalog was migrated by another connection from version 1.0 to 1.1, reattach to pick up the new version
+
+statement ok
+INSERT INTO migrated.t VALUES (200, 200)
+
+query II
+SELECT count(*), sum(j) FROM migrated.t
+----
+101	5150
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'migrated'
+----
+t
+
+statement ok
+CHECKPOINT migrated

@@ -155,7 +155,8 @@ bool DuckLakeMetadataManager::IsRetryableCommitError(const string &message) cons
 }
 
 bool DuckLakeMetadataManager::IsCatalogRejection(const string &message) const {
-	return GetMetadataProfile().FindCommitErrorRule(message);
+	return StringUtil::Contains(message, "The catalog was migrated by another connection") ||
+	       GetMetadataProfile().FindCommitErrorRule(message);
 }
 
 string DuckLakeMetadataManager::CommitErrorHint(const string &message) const {
@@ -1152,6 +1153,21 @@ static constexpr const DuckLakeAddedColumn V1_1_ADDED_COLUMNS[] = {
     {"ducklake_table_column_stats", "max_is_exact", "BOOLEAN DEFAULT NULL"},
     {"ducklake_schema", "parent_schema_id", "BIGINT"}};
 
+//! On a DuckDB database a commit at version 1.0 updates this row too, so it conflicts with a migration
+static string HoldNewestSnapshotSql() {
+	return "UPDATE {METADATA_CATALOG}.ducklake_snapshot SET schema_version = schema_version WHERE snapshot_id = "
+	       "(SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot);\n";
+}
+
+void DuckLakeMetadataManager::LockForMigration() {
+	if (CommitsEachStatement()) {
+		// the batch that updates the version holds the snapshot
+		return;
+	}
+	Execute(HoldNewestSnapshotSql())->ThrowIfError("Failed to lock the DuckLake for its migration: ");
+	fences_commits = true;
+}
+
 static string V1_1MigrationQuery(bool has_additions) {
 	string query;
 	if (!has_additions) {
@@ -1328,6 +1344,16 @@ void DuckLakeMetadataManager::MigrateV10(bool from_dev1) {
 	MigrateRenamedFieldDefaults();
 	MigrateRetypedBounds();
 	MigrateInlinedDataTypes();
+	if (!from_dev1 && CommitsEachStatement()) {
+		// others can commit at 1.0 until the version changes, the steps for a dev catalog convert what they wrote
+		auto fence = HoldNewestSnapshotSql() +
+		             "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '1.1-dev1' WHERE key = 'version';";
+		// one transaction on the server, so no commit gets in between
+		auto result = Execute(DuckLakeSnapshot(), fence);
+		result->ThrowIfError("Failed to migrate DuckLake from v1.0 to v1.1-dev1: ");
+		MigrateV10(true);
+		return;
+	}
 	// DDL locks the metadata tables exclusively on Postgres, skip it when a dev catalog has every addition
 	auto has_additions = from_dev1 && HasV1_1Additions();
 	ExecuteMigration(V1_1MigrationQuery(has_additions), from_dev1, from_dev1 ? "1.1-dev1" : "1.0", "1.1");
@@ -9502,10 +9528,23 @@ bool DuckLakeMetadataManager::SharedWithV1_0() const {
 	return !catalog.SupportsV1_1Metadata() && !IsDuckDBMetadataType(catalog.MetadataType());
 }
 
-void DuckLakeMetadataManager::GuardCommitBatch(string &, string &verify_newest_snapshot, string &) const {
-	auto version = GuardedCounterSql("MAX(value) = '1.0'", 0,
-	                                 "'The catalog was migrated by another connection from version 1.0 to ' || "
-	                                 "MAX(value) || ', reattach to pick up the new version'");
+//! The text for a commit to a catalog that is no longer at version 1.0, as SQL
+static string MigratedCatalogText(const string &version) {
+	return "'The catalog was migrated by another connection from version 1.0 to ' || " + version +
+	       " || ', reattach to pick up the new version'";
+}
+
+void DuckLakeMetadataManager::GuardCommitBatch(string &begin_batch, string &verify_newest_snapshot, string &) const {
+	if (!SharedWithV1_0()) {
+		// conflicts with a migration beside it, which updates the same snapshot
+		begin_batch = "UPDATE {METADATA_CATALOG}.ducklake_snapshot SET schema_version = CASE WHEN value = '1.0' THEN "
+		              "schema_version ELSE error(" +
+		              MigratedCatalogText("value") +
+		              ") END FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'version' AND "
+		              "snapshot_id = {SNAPSHOT_ID} - 1;";
+		return;
+	}
+	auto version = GuardedCounterSql("MAX(value) = '1.0'", 0, MigratedCatalogText("MAX(value)"));
 	// an expiry of DuckLake 1.0 frees the id of a snapshot, so taking the next id does not make it the newest
 	auto newest = GuardedCounterSql("NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot "
 	                                "WHERE snapshot_id > {SNAPSHOT_ID})",

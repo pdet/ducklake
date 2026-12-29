@@ -1,0 +1,142 @@
+# name: test/sql/quack/commit_beside_migration.test
+# description: a migration from 1.0 over Quack converts what is committed while it runs, later commits fail
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE old.t AS SELECT 1 AS i
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE old.created (i INTEGER)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+ALTER TABLE old.t RENAME COLUMN i TO j
+
+statement ok con3
+BEGIN
+
+statement ok con3
+INSERT INTO old.t VALUES (2)
+
+# the batch of another commit has updated the snapshot, it is still open on the server
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS server
+
+statement ok
+CALL quack_query_by_name('server', 'BEGIN')
+
+statement ok
+CALL quack_query_by_name('server', 'UPDATE ducklake_snapshot SET schema_version = schema_version')
+
+statement ok
+SET ducklake_max_retry_count = 1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS migrated (METADATA_CATALOG 'meta_migrated', DUCKLAKE_VERSION '1.1',
+    AUTOMATIC_MIGRATION TRUE)
+----
+Conflict on update
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL quack_query_by_name('server', 'ROLLBACK')
+
+# no commit gets in once the migration has sent what it sends ahead of the next version
+statement ok
+SET VARIABLE ahead_of_version = (SELECT DISTINCT regexp_extract(query, '\(''\w+'', ''(.*)UPDATE [^;]*1\.1-dev1', 1, 's')
+    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%1.1-dev1%')
+
+statement ok
+CALL quack_query_by_name('server', getvariable('ahead_of_version'))
+
+statement error
+CREATE TABLE old.overtaking (i INTEGER)
+----
+Conflict on update
+
+statement ok
+CALL quack_query_by_name('server', 'ROLLBACK')
+
+# the refused attach renamed the columns of t, late has those of 1.0
+statement ok
+CREATE TABLE old.late AS SELECT 7 AS i
+
+# the view hides the inlined table of late at version 1.0 and stops the migration behind the fence
+statement ok
+CALL quack_query_by_name('server', 'ALTER TABLE ducklake_inlined_data_tables RENAME TO registered;
+    CREATE VIEW ducklake_inlined_data_tables AS FROM registered WHERE CASE
+    WHEN (SELECT value FROM ducklake_metadata WHERE key = ''version'') = ''1.0''
+    THEN table_name <> ''ducklake_inlined_data_2_2'' ELSE error(''stopped at '' || table_name) END')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS migrated (METADATA_CATALOG 'meta_migrated', DUCKLAKE_VERSION '1.1',
+    AUTOMATIC_MIGRATION TRUE)
+----
+stopped at ducklake_inlined_data_
+
+query II
+CALL quack_query_by_name('server', 'SELECT table_name, string_agg(column_name, '' '' ORDER BY column_index)
+    FROM duckdb_columns() WHERE starts_with(table_name, ''ducklake_inlined_data_'')
+    AND table_name <> ''ducklake_inlined_data_tables'' GROUP BY table_name ORDER BY table_name')
+----
+ducklake_inlined_data_1_1	_ducklake_row_id _ducklake_begin_snapshot _ducklake_end_snapshot i
+ducklake_inlined_data_2_2	row_id begin_snapshot end_snapshot i
+
+# the server rejects the batch, so the outcome of the commit is known
+statement error con1
+COMMIT
+----
+<REGEX>:.*Failed to commit DuckLake transaction.\nFailed to flush changes into DuckLake: The catalog was migrated by another connection from version 1.0 to 1.1-dev1, reattach to pick up the new version.*
+
+statement ok
+CALL quack_query_by_name('server', 'DROP VIEW ducklake_inlined_data_tables;
+    ALTER TABLE registered RENAME TO ducklake_inlined_data_tables')
+
+# the next attach goes on with the migration
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS migrated (METADATA_CATALOG 'meta_migrated', DUCKLAKE_VERSION '1.1',
+    AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT i FROM migrated.late
+----
+7
+
+statement error con2
+COMMIT
+----
+The catalog was migrated by another connection from version 1.0 to 1.1, reattach to pick up the new version
+
+# the server commits an insert itself, by the version that it reads
+statement ok con3
+COMMIT
+
+query I
+SELECT i FROM migrated.t ORDER BY i
+----
+1
+2

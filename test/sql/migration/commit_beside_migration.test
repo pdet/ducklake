@@ -1,0 +1,38 @@
+# name: test/sql/migration/commit_beside_migration.test
+# description: a transaction that is open while another client migrates the DuckLake from 1.0 to 1.1 does not commit
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET ducklake_max_retry_count = 1
+
+# nobody commits beside a migration that is not committed yet
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS migrated (METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1',
+    AUTOMATIC_MIGRATION TRUE)
+
+statement error
+CREATE TABLE old.created (i INTEGER)
+----
+Exceeded the maximum retry count
+
+statement ok con1
+ROLLBACK
+
+set variable CONNECTION {DUCKLAKE_CONNECTION}
+
+include test/template/commit_beside_migration.test_template

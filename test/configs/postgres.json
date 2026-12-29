@@ -88,6 +88,7 @@
       "reason": "Migration",
       "paths": [
         "test/sql/migration/v01_partitioned.test",
+        "test/sql/migration/commit_beside_migration.test",
         "test/sql/migration/v01.test"
       ]
     },

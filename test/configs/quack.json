@@ -357,6 +357,7 @@
       "reason": "Test relies on a file-based metadata catalog.",
       "paths": [
         "test/sql/general/default_path.test",
+        "test/sql/migration/commit_beside_migration.test",
         "test/sql/general/metadata_parameters.test",
         "test/sql/remove_orphans/metadata_in_data_path.test",
         "test/sql/branches/branch_merge_unknown_publication_files.test",

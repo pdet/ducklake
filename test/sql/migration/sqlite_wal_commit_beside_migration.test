@@ -1,0 +1,21 @@
+# name: test/sql/migration/sqlite_wal_commit_beside_migration.test
+# description: a transaction that is open while another client migrates the DuckLake in SQLite from 1.0 to 1.1 does not commit
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+# in the WAL journal mode a second client commits while a transaction is open
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS old (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10, META_JOURNAL_MODE 'wal')
+
+set variable CONNECTION sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db
+
+include test/template/commit_beside_migration.test_template

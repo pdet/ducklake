@@ -335,8 +335,7 @@ public:
 	//! Writes the checks that the snapshot of a commit is the newest one and that nobody migrated the catalog
 	virtual void GuardCommitBatch(string &begin_batch, string &verify_newest_snapshot, string &verify_at_head) const;
 	//! Keeps others from committing beside a migration from version 1.0
-	virtual void LockForMigration() {
-	}
+	virtual void LockForMigration();
 	//! Whether the catalog rejected the commit with the error: it rolled back, so the commit is not in it
 	bool IsCatalogRejection(const string &message) const;
 	//! Whether a commit that was sent and failed is in the catalog, the unique names of its created files identify it
