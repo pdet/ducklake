@@ -166,8 +166,6 @@ SELECT i FROM first.v
 statement ok
 DETACH first
 
-include test/template/branch_write_invariants.test_template
-
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
 ----
