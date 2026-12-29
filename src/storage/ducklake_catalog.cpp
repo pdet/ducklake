@@ -1624,7 +1624,9 @@ vector<string> DuckLakeCatalog::ResolveMetadataTarget(DuckLakeTransaction &trans
 		}
 	}
 	auto schema = options.metadata_schema.empty() ? transaction.GetDefaultSchemaName() : options.metadata_schema;
-	target.push_back(schema.GetIdentifierName());
+	// only PostgreSQL tells two schemas apart by the case of their names
+	target.push_back(type == "postgres_scanner" ? schema.GetIdentifierName()
+	                                            : StringUtil::Lower(schema.GetIdentifierName()));
 	target.push_back(std::move(type));
 	return target;
 }

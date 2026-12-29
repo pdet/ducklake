@@ -38,4 +38,32 @@ Transaction conflict - attempting to use branch with name dev - but another tran
 statement ok
 ROLLBACK
 
+# a name found in another DuckLake behind the server refuses no call, dev has the id 2 in dl and the id 1 in other
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_other')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('other', 'dev')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE other_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('other',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable rest_server_other <variable:rest_server_con:other_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_other}' AS other
+
+statement ok
+BEGIN
+
+statement ok
+FROM ducklake_branches('dl')
+
+statement ok
+CALL ducklake_drop_branch('other', 'dev')
+
+statement ok
+ROLLBACK
+
 include test/template/rest_teardown.test_template

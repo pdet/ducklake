@@ -145,3 +145,28 @@ CALL ducklake_merge_branch('two', 'dev', dry_run => true)
 
 statement ok
 ROLLBACK
+
+# also over an attach that names the metadata schema of a DuckDB file in another case
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS at_dev (METADATA_CATALOG '__ducklake_metadata_other',
+    METADATA_SCHEMA 'MAIN', BRANCH 'dev')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_current_branch('at_dev')
+
+statement ok con2
+CALL ducklake_drop_branch('other', 'dev')
+
+statement ok con2
+CALL ducklake_create_branch('other', 'dev')
+
+statement error con1
+CALL ducklake_drop_branch('other', 'dev')
+----
+Transaction conflict - attempting to use branch with name dev - but another transaction has dropped, merged, rebased or reset it already
+
+statement ok con1
+ROLLBACK
