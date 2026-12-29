@@ -101,6 +101,18 @@ FROM ducklake_current_branch('at_dev') c
 ----
 1	DEV	0
 
+# also where a transaction loads its snapshot at its start
+statement ok
+SET immediate_transaction_mode=true
+
+query II
+FROM ducklake_current_branch('at_dev')
+----
+1	DEV
+
+statement ok
+SET immediate_transaction_mode=false
+
 statement error
 SELECT list(i ORDER BY i) FROM at_dev.t
 ----

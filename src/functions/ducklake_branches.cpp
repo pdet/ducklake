@@ -284,7 +284,7 @@ static unique_ptr<FunctionData> CurrentBranchBind(ClientContext &context, TableF
 	names.emplace_back("branch_name");
 	return_types.emplace_back(LogicalType::VARCHAR);
 	vector<Value> row;
-	if (catalog.OnBranch()) {
+	if (catalog.OnBranch() && !context.transaction.IsAutoCommit()) {
 		// a later call of the transaction by this name means the branch that is told here
 		DuckLakeTransaction::Get(context, catalog).NoteBranch(catalog.AttachedBranchName(), catalog.AttachedBranchId());
 	}
