@@ -472,8 +472,8 @@ public:
 	[[noreturn]] static void ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason);
 	//! The branches this transaction creates in the order of their creation
 	const vector<DuckLakeBranchInfo> &GetNewBranches() const;
-	//! Notes the branch that the transaction first found under a name
-	void NoteBranch(const DuckLakeBranchInfo &branch);
+	//! Notes the branch that the transaction first found under a name and returns its id
+	idx_t NoteBranch(const DuckLakeBranchInfo &branch);
 	//! The committed branches this transaction drops or resets
 	vector<DuckLakeBranchInfo> GetDroppedBranches();
 
@@ -712,7 +712,9 @@ private:
 	//! What the committed tags and the committed branches answered for the names this transaction changed
 	case_insensitive_map_t<optional_idx> committed_tag_names;
 	case_insensitive_map_t<optional_idx> committed_branch_names;
-	//! The id of the branch that a listing or a call first found under each name
+	//! Guards the ids below, which a read notes under the snapshot lock or the tag lock
+	mutex named_branches_lock;
+	//! The id of the branch that a listing, a read or a call first found under each name
 	case_insensitive_map_t<idx_t> named_branches;
 	//! The snapshot that created the tag which a listing first found under each name
 	case_insensitive_map_t<idx_t> listed_tags;

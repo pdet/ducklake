@@ -1,4 +1,4 @@
-# Calls that name a branch another connection replaced on dl since the transaction listed it
+# Calls that name a branch another connection replaced on dl since the transaction listed or read it
 
 statement ok
 CALL ducklake_create_branch('dl', 'dev', version => 3)
@@ -29,3 +29,36 @@ statement ok con1
 ROLLBACK
 
 endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'unread', version => 3)
+
+# a read by the name of the branch finds it as a listing does
+statement ok con1
+BEGIN
+
+query I con1
+SELECT COUNT(*) > 0 FROM dl.t AT (VERSION => 'dev')
+----
+true
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'DEV', version => 3)
+
+statement ok con2
+CALL ducklake_reset_branch('dl', 'unread', version => 2)
+
+# a read by one name finds no branch of another name
+statement ok con1
+CALL ducklake_drop_branch('dl', 'unread')
+
+statement error con1
+CALL ducklake_drop_branch('dl', 'dev')
+----
+Transaction conflict - attempting to use branch with name DEV - but another transaction has dropped, merged, rebased or reset it already
+
+statement ok con1
+ROLLBACK

@@ -2527,7 +2527,7 @@ const DuckLakeBranchInfo &DuckLakeTransaction::LoadNamedBranch(const string &nam
 
 void DuckLakeTransaction::CheckNamedBranch(const vector<DuckLakeBranchInfo> &branches,
                                            const DuckLakeBranchInfo &branch) {
-	auto first_id = named_branches.emplace(branch.name, branch.branch_id).first->second;
+	auto first_id = NoteBranch(branch);
 	auto first = DuckLakeBranchChain::FindBranch(branches, first_id);
 	// two rows written by hand can share a name
 	if (first_id != branch.branch_id && (!first || !StringUtil::CIEquals(first->name, branch.name))) {
@@ -3000,9 +3000,9 @@ const vector<DuckLakeBranchInfo> &DuckLakeTransaction::GetNewBranches() const {
 	return state->new_branches;
 }
 
-void DuckLakeTransaction::NoteBranch(const DuckLakeBranchInfo &branch) {
-	lock_guard<mutex> guard(snapshot_tag_lock);
-	named_branches.emplace(branch.name, branch.branch_id);
+idx_t DuckLakeTransaction::NoteBranch(const DuckLakeBranchInfo &branch) {
+	lock_guard<mutex> guard(named_branches_lock);
+	return named_branches.emplace(branch.name, branch.branch_id).first->second;
 }
 
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetDroppedBranches() {

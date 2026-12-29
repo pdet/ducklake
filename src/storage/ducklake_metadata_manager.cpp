@@ -11009,6 +11009,7 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 			// the name left its row behind the first listing, the rows of now answer it
 			return ResolveBranchName(name, newest_snapshot_id, ask_tags_again);
 		}
+		transaction.NoteBranch(*branch);
 		if (!head) {
 			throw InvalidInputException("Branch \"%s\" holds no snapshot", name);
 		}
