@@ -42,6 +42,13 @@ CALL postgres_execute('pg', 'CALL put_tables(''second_attach'', ''second_attach_
 statement ok
 DETACH lake
 
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'second_attach_current')
+
+statement ok
+DETACH lake
+
 # the migration refuses the inlined rows in each of its attempts
 statement ok
 SET ducklake_max_retry_count = 1
@@ -112,13 +119,6 @@ statement ok
 DETACH lake
 
 endloop
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_SCHEMA 'second_attach_current')
-
-statement ok
-DETACH lake
 
 # an attach that is refused for its options hides nothing that an open transaction has created in the database
 foreach schema second_attach second_attach_current
