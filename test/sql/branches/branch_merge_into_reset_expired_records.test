@@ -82,7 +82,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the list names the insert by its new id and leaves the record out
+# the copy of the expiry names no snapshot of the branch
 query ITI
 SELECT c.snapshot_id, c.changes_made, s.snapshot_id FROM meta.ducklake_snapshot_changes c
 JOIN meta.ducklake_branch b USING (branch_id)
@@ -91,7 +91,7 @@ WHERE b.branch_name = 'dev' ORDER BY ALL
 ----
 4	inserted_into_table:1	NULL
 5	inserted_into_table:1	5
-6	expired_snapshot:4	6
+6	NULL	6
 7	inserted_into_table:1	7
 
 query II

@@ -96,7 +96,7 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('at_dev') WHERE snapshot_id 
 4	{tables_inserted_into=[1]}
 5	{tables_inserted_into=[2]}
 7	{tables_deleted_from=[1]}
-8	{snapshots_expired=[6]}
+8	{}
 9	{tables_inserted_into=[1]}
 
 query II
@@ -132,7 +132,7 @@ ORDER BY branch_name, source_snapshot
 5	9	dev	{tables_inserted_into=[2]}	{}	NULL
 6	10	dev	{tables_inserted_into=[1]}	{}	NULL
 7	11	dev	{tables_deleted_from=[1]}	{}	NULL
-8	12	dev	{snapshots_expired=[6]}	{}	NULL
+8	12	dev	{}	{}	NULL
 9	13	dev	{tables_inserted_into=[1]}	{}	NULL
 
 query II
