@@ -123,13 +123,13 @@ CALL disable_logging()
 # the rename batch commits before the copy and leaves the version alone
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%RENAME TO ducklake_snapshot_old%' AND query NOT LIKE '%2.0-dev1%'
+WHERE query LIKE '%RENAME TO ducklake_snapshot_old%' AND NOT regexp_matches(query, 'SET value = ''+2\.0-dev1')
 ----
 1
 
 # the second batch writes the version after it renames the rebuilt tables into place
 query I
-SELECT instr(query, '2.0-dev1') > instr(query, 'RENAME TO ducklake_snapshot;')
+SELECT regexp_matches(query, 'RENAME TO ducklake_snapshot;.*SET value = ''+2\.0-dev1', 's')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%RENAME TO ducklake_snapshot;%'
 ----
 true

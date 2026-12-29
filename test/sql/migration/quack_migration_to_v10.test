@@ -1,0 +1,116 @@
+# name: test/sql/migration/quack_migration_to_v10.test
+# description: the steps of a migration to 1.0 commit together on Quack and only from the version that the client read
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+unzip data/old_ducklake/per_table_schema.db.gz {TEST_DIR}/per_table_schema.db
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS srv
+
+# the server holds a catalog of DuckLake 0.3, whose table 3 got its column b at schema version 4
+statement ok
+CALL quack_query_by_name('srv', 'ATTACH ''{TEST_DIR}/per_table_schema.db'' AS old (READ_ONLY);
+    COPY FROM DATABASE old TO memory; DETACH old')
+
+statement ok
+SET ducklake_max_retry_count = 0
+
+# the rows of the schema versions cannot be split by table, the tables of 0.4 are created ahead of that
+statement ok
+CALL quack_query_by_name('srv', 'ALTER TABLE ducklake_table RENAME TO tables_aside')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{TEST_DIR}/quack_migration_to_v10', OVERRIDE_DATA_PATH TRUE,
+    METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+----
+<REGEX>:.*Failed to migrate DuckLake from v0.3 to v1.0:.*ducklake_table does not exist.*
+
+query III
+CALL quack_query_by_name('srv', 'SELECT (SELECT value FROM ducklake_metadata WHERE key = ''version''),
+    (SELECT count(*) FROM ducklake_schema_versions),
+    (SELECT count(*) FROM duckdb_tables() WHERE table_name = ''ducklake_macro'')')
+----
+0.3	7	0
+
+statement ok
+CALL quack_query_by_name('srv', 'ALTER TABLE tables_aside RENAME TO ducklake_table')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{TEST_DIR}/quack_migration_to_v10', OVERRIDE_DATA_PATH TRUE,
+    METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE, DUCKLAKE_VERSION '1.0')
+
+query II
+CALL quack_query_by_name('srv', 'SELECT table_id, list(schema_version ORDER BY schema_version)
+    FROM ducklake_schema_versions GROUP BY table_id ORDER BY table_id')
+----
+1	[1, 2, 3, 4, 5, 6]
+2	[2, 3, 4, 5, 6]
+3	[3, 4, 5, 6]
+
+statement ok
+DETACH dl
+
+# 0.4 has the tables of 1.0, a client migrates from it and leaves its request in the log
+statement ok
+CALL quack_query_by_name('srv', 'UPDATE ducklake_metadata SET value = ''0.4'' WHERE key = ''version''')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{TEST_DIR}/quack_migration_to_v10', OVERRIDE_DATA_PATH TRUE,
+    METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CALL disable_logging()
+
+statement ok
+SET VARIABLE request = (SELECT query FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'SET value = ''''1.0'''''))
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{TEST_DIR}/quack_migration_to_v10', OVERRIDE_DATA_PATH TRUE,
+    METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+set variable request <variable:request>
+
+# the request of a client that was held up behind its read of 0.4 finds the catalog of another client
+statement error
+{request}
+----
+Another client has migrated the DuckLake catalog to version 2.0-dev1
+
+statement ok
+CALL quack_query_by_name('meta', 'ROLLBACK')
+
+query I
+CALL quack_query_by_name('srv', 'SELECT value FROM ducklake_metadata WHERE key = ''version''')
+----
+2.0-dev1
+
+# a small row of an altered table keeps its value while it is inlined and behind the flush
+statement ok
+INSERT INTO dl."T_2" VALUES (1, 50)
+
+query II
+FROM dl."T_2"
+----
+1	50
+
+statement ok
+CHECKPOINT dl
+
+query II
+FROM dl."T_2"
+----
+1	50

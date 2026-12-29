@@ -66,27 +66,35 @@ unique_ptr<QueryResult> QuackMetadataManager::Execute(string &query) {
 	return migration_transaction ? ExecuteInTransaction(query) : Query(query);
 }
 
-void QuackMetadataManager::BeginMigration() {
+void QuackMetadataManager::BeginMigration(const string &from_version) {
+	migration_version = from_version;
 	migration_batch.clear();
 	migration_transaction = true;
 }
 
 void QuackMetadataManager::CommitMigration() {
 	if (!migration_transaction) {
-		return; // LCOV_EXCL_LINE: every caller runs inside a migration batch
+		return;
 	}
 	migration_transaction = false;
 	if (migration_batch.empty()) {
 		return;
 	}
+	// a client that was held up since it read the version must not take back the migration of another one
+	auto batch = StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = CASE WHEN value = %s THEN value
+	ELSE error('Another client has migrated the DuckLake catalog to version ' || value) END WHERE key = 'version';
+)",
+	                                SQLString(migration_version)) +
+	             migration_batch;
 	// the batch goes as one request between BEGIN TRANSACTION and COMMIT
-	auto result = ExecuteInTransaction(migration_batch);
+	auto result = ExecuteInTransaction(batch);
 	result->ThrowIfError(migration_error);
 }
 
 void QuackMetadataManager::ExecuteMigration(string migrate_query, bool allow_failures, const string &from_version,
                                             const string &to_version) {
-	migration_error = "Failed to migrate DuckLake from v" + from_version + " to v" + to_version + ":";
+	migration_error = "Failed to migrate DuckLake from v" + migration_version + " to v" + to_version + ":";
 	DuckLakeMetadataManager::ExecuteMigration(std::move(migrate_query), allow_failures, from_version, to_version);
 }
 
