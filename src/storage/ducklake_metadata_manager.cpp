@@ -7954,17 +7954,21 @@ WHERE value.table_id = %d
 UNION ALL)",
 		                                 table_id.index);
 		// between two statements a merge or a flush could hide a flushed file or the values of a listed one
+		// once the snapshot has expired any newer file counts, an expiry can have removed the flushed one
 		query = StringUtil::Format(R"(%s
 SELECT MAX(file_id), NULL, NULL, NULL
 FROM (
 	SELECT table_id, begin_snapshot, data_file_id AS file_id FROM %s data
 	UNION ALL
 	SELECT table_id, begin_snapshot, delete_file_id AS file_id FROM %s del
+	UNION ALL
+	SELECT %d, 0, next_file_id - 1 FROM {METADATA_CATALOG}.ducklake_snapshot
+	WHERE NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id = {SNAPSHOT_ID}%s)
 ) files
 WHERE table_id = %d AND file_id >= %d AND begin_snapshot <= {SNAPSHOT_ID}
 ORDER BY 1, 3)",
 		                           files.empty() ? "" : values, DataFiles(table_id), DeleteFiles(table_id),
-		                           table_id.index, *next_file_id);
+		                           table_id.index, BranchLineageFilter(), table_id.index, *next_file_id);
 	}
 	auto result = next_file_id ? QueryInOneStatement(snapshot, query) : Query(snapshot, query);
 	result->ThrowIfError(next_file_id ? "Failed to look for flushed files in DuckLake: "

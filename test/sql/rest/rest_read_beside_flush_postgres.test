@@ -398,7 +398,7 @@ statement ok
 
 endloop
 
-# the first or the last snapshot of a feed expires, a flush makes the server read again
+# the first or the last snapshot of a feed expires while the server reads again behind a flush
 statement ok
 SET VARIABLE base = (SELECT max(snapshot_id) FROM ducklake_snapshots('other'))
 
@@ -426,11 +426,14 @@ FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/6/changes', json
 ----
 <REGEX>:No snapshot found at version [0-9]+
 
+# the flush commits behind the list of the files, the look for its file waits and then the next list of the files
+loop step 0 3
+
 onlyif threadid=1
 statement ok
 CALL postgres_execute('pg', 'DO $w$ BEGIN
     FOR tick IN 1..1200 LOOP
-        IF (SELECT last_value >= 5 + {n} FROM {schema}.holds) THEN
+        IF (SELECT last_value >= 5 + 3 * {n} + {step} FROM {schema}.holds) THEN
             RETURN;
         END IF;
         PERFORM pg_sleep(0.05);
@@ -439,8 +442,62 @@ CALL postgres_execute('pg', 'DO $w$ BEGIN
 END $w$')
 
 onlyif threadid=1
+onlyif step=0
+statement ok
+CALL ducklake_flush_inlined_data('other', table_name => 'shared')
+
+onlyif threadid=1
+onlyif step=2
 statement ok
 CALL ducklake_expire_snapshots('other', versions => [{base} + 5 * {n}])
+
+onlyif threadid=1
+skipif step=2
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.scans'', 1, false)')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT nextval(''{schema}.releases'')')
+
+endloop
+
+endloop
+
+endloop
+
+# a flush behind the expiry of the snapshot of a scan writes no file that this snapshot shows
+statement ok
+INSERT INTO other.shared VALUES (7)
+
+statement ok
+SET VARIABLE base = (SELECT max(snapshot_id) FROM ducklake_snapshots('other'))
+
+set variable base <variable:base>
+
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query I
+SELECT response->>'$.error.message'
+FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/6/scan', '{"snapshot_id": {base}}')
+----
+<REGEX>:No snapshot found at version [0-9]+
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+UPDATE other.shared SET i = 8 WHERE i = 7
+
+onlyif threadid=1
+statement ok
+CALL ducklake_expire_snapshots('other', older_than => now())
 
 onlyif threadid=1
 statement ok
@@ -448,9 +505,7 @@ CALL ducklake_flush_inlined_data('other', table_name => 'shared')
 
 onlyif threadid=1
 statement ok
-CALL postgres_execute('pg', 'SELECT nextval(''{schema}.releases'')')
-
-endloop
+{release}
 
 endloop
 

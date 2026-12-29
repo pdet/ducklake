@@ -1583,7 +1583,7 @@ public:
 	//! The delete files of data files of a table at a snapshot, by the id of the data file
 	map<idx_t, DuckLakeOverwrittenDeleteFile> GetDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                                                         const set<idx_t> &data_file_ids);
-	//! Sets the partition values of the files at a snapshot, and returns whether it shows a file from next_file_id on
+	//! Sets the partition values of files, moves next_file_id behind newer files and returns whether there are any
 	bool ReadFilePartitions(TableIndex table_id, DuckLakeSnapshot snapshot, vector<DuckLakeFileListEntry> &files,
 	                        optional_ptr<idx_t> next_file_id = nullptr);
 	//! The inlined file deletions of a table by data file, on request their snapshots by other branches and by its own
