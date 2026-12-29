@@ -17,6 +17,10 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 SET ducklake_write_deletion_vectors = false
 
+# the statements of every scan are counted, a scan that takes a cached file list sends none
+statement ok
+SET ducklake_cache_file_lists = false
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     DATA_INLINING_ROW_LIMIT 10)
