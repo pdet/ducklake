@@ -255,28 +255,23 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 	return result;
 }
 
-string SnapshotChangeInformation::MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot,
-                                                       idx_t unread_records, int64_t offset) {
+string SnapshotChangeInformation::WithoutExpiredSnapshots(const string &changes_made, idx_t after_snapshot) {
 	string result;
 	idx_t pos = 0;
 	while (pos < changes_made.size()) {
 		auto start = pos;
 		auto entry = ParseChangeEntry(changes_made, pos);
-		auto snapshot_id =
-		    entry.change_type == ChangeType::EXPIRED_SNAPSHOT ? StringUtil::ToUnsigned(entry.change_value) : idx_t(0);
-		bool moved = snapshot_id > after_snapshot;
-		if (entry.change_type == ChangeType::CREATED_BRANCH ||
-		    (moved && snapshot_id <= after_snapshot + unread_records)) {
-			// the target lists no branch that the merged one created and no expiry of a record it lacks
+		if (entry.change_type == ChangeType::CREATED_BRANCH) {
+			// the target lists no branch that a snapshot of the merged branch created
 			pos++;
 			continue;
 		}
-		if (!result.empty()) {
-			result += ",";
-		}
-		if (moved) {
-			result += "expired_snapshot:" + to_string(snapshot_id + offset);
-		} else {
+		auto snapshot_id =
+		    entry.change_type == ChangeType::EXPIRED_SNAPSHOT ? StringUtil::ToUnsigned(entry.change_value) : idx_t(0);
+		if (snapshot_id <= after_snapshot) {
+			if (!result.empty()) {
+				result += ",";
+			}
 			result += changes_made.substr(start, pos - start);
 		}
 		// the separator of the next entry
