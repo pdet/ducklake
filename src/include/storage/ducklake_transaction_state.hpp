@@ -341,7 +341,7 @@ public:
 	vector<pair<TableIndex, shared_ptr<DuckLakePickedInserts>>> LocalInserts() const;
 	//! A commit of a call that an earlier pick inserted for into a table this transaction still inserts into
 	optional_idx InsertsPicked(const DuckLakePickedCommit &commit) const;
-	//! Fails when a commit since the snapshot of this transaction holds inserts of a commit it picked
+	//! Fails when a commit since the snapshot of this transaction holds inserts of a commit it picked or reverted
 	void CheckPickedOnce(const DuckLakeCommitContext &context) const;
 	//! Fails with a conflict when the branch row a cherry pick listed is gone or holds another name
 	static void CheckPickedBranchRow(const vector<DuckLakeBranchInfo> &branches, const DuckLakePickedCommit &commit);
