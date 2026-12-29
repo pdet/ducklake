@@ -304,7 +304,7 @@ static void SplitConstantOrNull(unique_ptr<Expression> &filter) {
 	}
 }
 
-//! Push the filters above each scan into it again, the scan had the filters of only one of the joins that share it
+//! Prune the files of each shared scan again, its list was cut by the filters of only one of the joins
 static void PruneFiles(Optimizer &optimizer, unique_ptr<LogicalOperator> &op) {
 	reference<unique_ptr<LogicalOperator>> source = op;
 	while (source.get()->type == LogicalOperatorType::LOGICAL_FILTER) {

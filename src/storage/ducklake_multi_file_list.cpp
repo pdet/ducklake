@@ -369,7 +369,7 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientCon
                                                                        const MultiFileOptions &options,
                                                                        MultiFilePushdownInfo &info,
                                                                        vector<unique_ptr<Expression>> &filters) const {
-	// without the optimizer hook a scan that joins with different filters share would read the files of one of them
+	// joins can share this scan later, only the optimizer hook prunes it by the filters of all of them
 	if (!SupportsFilterPushdown() || filters.empty() ||
 	    Optimizer::OptimizerDisabled(context, OptimizerType::EXTENSION)) {
 		return nullptr;
