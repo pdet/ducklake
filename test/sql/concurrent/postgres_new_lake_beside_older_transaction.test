@@ -54,6 +54,12 @@ FROM new.u
 ----
 42
 
+# the list holds only those tables of the new DuckLake that a statement has asked for
+query I
+SELECT count(*) FROM ducklake_metadata_table('new', 'ducklake_files_scheduled_for_deletion')
+----
+0
+
 statement ok older
 COMMIT
 

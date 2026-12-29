@@ -599,7 +599,8 @@ static string PostgresQuery(const string &remote_query) {
 static bool ServerHasRows(DuckLakeMetadataManager &metadata_manager, const string &remote_query) {
 	// the connections of a process share the cache of the scanner, which lists what another one creates or rolled back
 	auto query = PostgresQuery(remote_query);
-	auto result = metadata_manager.Query(query);
+	// the query of the base class needs no schema in the cache
+	auto result = metadata_manager.DuckLakeMetadataManager::Query(query);
 	result->ThrowIfError("Failed to probe DuckLake metadata: ");
 	return result->RowCount() > 0;
 }
@@ -705,6 +706,24 @@ WHERE nspname = %s AND has_database_privilege(current_database(), 'CREATE')
 	}
 	string query = "CREATE SCHEMA IF NOT EXISTS {METADATA_CATALOG}";
 	DuckLakeMetadataManager::Query(query)->ThrowIfError();
+}
+
+vector<string> PostgresMetadataManager::GetMetadataTableNames() {
+	// the cache holds only those tables of an added schema that a query has asked for
+	auto schema = SQLString::ToString(transaction.GetCatalog().MetadataSchemaName().GetIdentifierName());
+	auto query = PostgresQuery(StringUtil::Format(R"(
+SELECT c.relname
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = %s AND c.relkind IN ('r', 'v', 'm', 'f', 'p'))",
+	                                              schema));
+	auto result = DuckLakeMetadataManager::Query(query);
+	result->ThrowIfError("Failed to list the tables of the DuckLake metadata catalog: ");
+	vector<string> names;
+	for (auto &row : *result) {
+		names.push_back(row.GetValue<string>(0));
+	}
+	return names;
 }
 
 bool PostgresMetadataManager::ProbeMetadataColumns() {

@@ -70,6 +70,7 @@ public:
 	void CacheMetadataSchema();
 	bool HasMetadataColumns(const vector<std::pair<string, string>> &columns, bool cache_stale) override;
 	vector<Identifier> ProbeInlinedColumns(const Identifier &table_name) override;
+	vector<string> GetMetadataTableNames() override;
 	void ClearCache() override;
 	//! postgres_scanner looks up a table it has not cached
 	bool NewTablesRequireCacheClear() const override {
