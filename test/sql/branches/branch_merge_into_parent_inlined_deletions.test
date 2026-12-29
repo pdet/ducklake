@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_into_parent_inlined_deletions.test
-# description: a merge into a branch other than main moves inlined deletions and drops the inlined tables of its branch
+# description: a merge into a branch other than main moves the inlined deletions and the inlined tables of its branch
 # group: [branches]
 
 require ducklake
@@ -82,11 +82,17 @@ SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_del
 0	0	4	1
 0	1	6	1
 
-# the table kid registered is gone with its registration, the one of dev stands
+# the table kid registered is one of dev, it holds no row
 query IT
-SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0
+SELECT branch_id, table_name FROM meta.ducklake_inlined_data_tables WHERE branch_id <> 0 ORDER BY table_name
 ----
 1	ducklake_inlined_data_1_2_1
+1	ducklake_inlined_data_1_3_1
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_1_3_1
+----
+0
 
 query I
 {table_count_begin}ducklake_inlined_data_1_3_2{table_count_end}
