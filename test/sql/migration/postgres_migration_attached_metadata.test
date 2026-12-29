@@ -18,7 +18,7 @@ statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS pg
 
 statement ok
-CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS attached_before, attached_backup CASCADE')
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS attached_before, attached_backup, attached_dev CASCADE')
 
 foreach schema,row attached_before,1 attached_backup,2
 
@@ -133,5 +133,47 @@ FROM dl.t
 statement ok
 DETACH dl
 
+# a string column of a development version that the migration to 1.1 stores as bytes
 statement ok
-CALL postgres_execute('pg', 'DROP SCHEMA attached_before CASCADE')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'attached_dev', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 'text' AS s
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE attached_dev.ducklake_inlined_data_1_1
+        ALTER COLUMN s TYPE VARCHAR USING convert_from(s, ''UTF8'');
+    UPDATE attached_dev.ducklake_metadata SET value = ''1.1-dev1'' WHERE key = ''version''', prepare = false)
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+# the process caches the column of the migrated table, then the client takes the migration back
+foreach ending ROLLBACK COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', METADATA_SCHEMA 'attached_dev',
+    AUTOMATIC_MIGRATION TRUE, DUCKLAKE_VERSION '1.1')
+
+query I
+FROM dl.t
+----
+text
+
+statement ok
+{ending}
+
+endloop
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA attached_before, attached_dev CASCADE')

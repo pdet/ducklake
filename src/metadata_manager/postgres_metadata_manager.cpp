@@ -418,10 +418,18 @@ void PostgresMetadataManager::MigrateInlinedDataTypes() {
 	for (auto &row : *columns) {
 		inlined_tables[row.GetValue<Identifier>(0)][row.GetValue<Identifier>(1)] = row.GetValue<string>(2);
 	}
+	auto schema = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName());
+	auto renamed_row_id = DuckLakeInlinedColNames(true).row_id.GetIdentifierName();
 	for (auto &inlined_table : inlined_tables) {
 		auto &table_name = inlined_table.first;
-		auto probe = DuckLakeMetadataManager::Query(
-		    StringUtil::Format("SELECT * FROM {METADATA_CATALOG}.%s LIMIT 0", table_name));
+		auto source = StringUtil::Format("{METADATA_CATALOG}.%s", table_name);
+		if (HasMetadataColumn(table_name.GetIdentifierName(), renamed_row_id)) {
+			// no rename has cleared the cache, which can hold the types of a rolled back migration
+			auto remote_query = StringUtil::Format("SELECT * FROM %s.%s", schema, table_name);
+			source = StringUtil::Format("postgres_query({METADATA_CATALOG_NAME_LITERAL}, %s)",
+			                            SQLString::ToString(remote_query));
+		}
+		auto probe = DuckLakeMetadataManager::Query(StringUtil::Format("SELECT * FROM %s LIMIT 0", source));
 		if (probe->HasError() || probe->GetNames().size() < 3) {
 			continue;
 		}
@@ -469,8 +477,8 @@ void PostgresMetadataManager::MigrateInlinedDataTypes() {
 		}
 		auto migrated_name = Identifier(table_name + "_migrated");
 		auto migrate_query = InlinedTableDdlSql(migrated_name, column_defs, col_names, false);
-		migrate_query += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.%s SELECT %s FROM {METADATA_CATALOG}.%s;",
-		                                    migrated_name, StringUtil::Join(select_list, ", "), table_name);
+		migrate_query += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.%s SELECT %s FROM %s;", migrated_name,
+		                                    StringUtil::Join(select_list, ", "), source);
 		migrate_query += StringUtil::Format("DROP TABLE {METADATA_CATALOG}.%s;", table_name);
 		migrate_query +=
 		    StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.%s RENAME TO %s;", migrated_name, table_name);
