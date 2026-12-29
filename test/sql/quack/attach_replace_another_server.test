@@ -1,0 +1,71 @@
+# name: test/sql/quack/attach_replace_another_server.test
+# description: A DuckLake does not go on in the metadata database that an ATTACH with another Quack secret brought
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+CREATE SECRET server (TYPE quack, SCOPE '{DUCKLAKE_CONNECTION}', TOKEN 'ducklake-test-token')
+
+# the second address of the test server stands for another server
+statement ok
+CREATE SECRET other_server (TYPE quack, SCOPE replace('{DUCKLAKE_CONNECTION}', 'localhost', '127.0.0.1'),
+    TOKEN 'ducklake-test-token')
+
+# a path without a server takes the one of the secret
+statement ok
+ATTACH 'ducklake:quack:' AS lake (META_SECRET 'server', METADATA_CATALOG 'meta',
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+# an open transaction ends on its own server
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO lake.t VALUES (2)
+
+statement error
+ATTACH OR REPLACE 'ducklake:quack:' AS lake (META_SECRET 'other_server', METADATA_CATALOG 'meta', BRANCH 'dev')
+----
+No branch with the name "dev" exists
+
+statement ok con1
+COMMIT
+
+statement error
+INSERT INTO lake.t VALUES (3)
+----
+Failed to find attached database "meta"
+
+statement ok
+ATTACH OR REPLACE 'ducklake:quack:' AS lake (META_SECRET 'server', METADATA_CATALOG 'meta', BRANCH 'main')
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2]
+
+# another DuckLake can bring its server under the same METADATA_CATALOG
+statement ok
+ATTACH 'ducklake:quack:' AS other (META_SECRET 'other_server', METADATA_CATALOG 'meta')
+
+statement error
+INSERT INTO lake.t VALUES (3)
+----
+was detached during the transaction, its metadata catalog "meta" is that of another DuckLake now
+
+query I
+SELECT list(i ORDER BY i) FROM other.t
+----
+[1, 2]

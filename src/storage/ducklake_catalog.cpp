@@ -2166,7 +2166,7 @@ void DuckLakeCatalog::SetMetadataDatabase(AttachedDatabase &metadata_database, b
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		if (other.MetadataDatabaseName() == MetadataDatabaseName() && other.MetadataType() == MetadataType() &&
-		    other.registered_metadata_path == registered_metadata_path) {
+		    other.registered_metadata_path == registered_metadata_path && other.IsMetadataTarget(metadata_database)) {
 			// a DuckLake finds its metadata database by the name, also one that replaced it
 			other.metadata_database_oid = metadata_database.oid;
 		}
@@ -2174,6 +2174,15 @@ void DuckLakeCatalog::SetMetadataDatabase(AttachedDatabase &metadata_database, b
 	if (attached_by_ducklake) {
 		attached_catalogs->metadata_databases[MetadataDatabaseName()] = metadata_database.shared_from_this();
 	}
+}
+
+bool DuckLakeCatalog::IsMetadataTarget(AttachedDatabase &metadata_database) {
+	if (metadata_target.empty()) {
+		return true;
+	}
+	auto path = metadata_database.GetCatalog().GetDBPath();
+	return metadata_target[1] == path ||
+	       metadata_target[1] == LocalFileSystem().CanonicalizePath(GetDatabase().GetContext(), path);
 }
 
 void DuckLakeCatalog::VerifyMetadataDatabase(AttachedDatabase &metadata_database, bool has_name) {
@@ -2192,15 +2201,15 @@ void DuckLakeCatalog::VerifyMetadataDatabase(AttachedDatabase &metadata_database
 	if (!metadata_target.empty() && metadata_target[1] == path && metadata_target[3] == type) {
 		return;
 	}
-	// databases in memory have no path that tells them apart
-	const bool in_memory = metadata_catalog.InMemory();
+	// a database in memory has no path of its own, and another secret can lead the same path to another server
+	const bool other_target = metadata_catalog.InMemory() || !IsMetadataTarget(metadata_database);
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		const bool attaches_database = has_name && other.OwnsMetadataDatabase() &&
 		                               !other.metadata_database_oid.IsValid() &&
 		                               other.MetadataDatabaseName() == MetadataDatabaseName();
 		if ((attaches_database || other.metadata_database_oid == metadata_database.oid) &&
-		    (in_memory || other.MetadataType() != MetadataType() ||
+		    (other_target || other.MetadataType() != MetadataType() ||
 		     other.registered_metadata_path != registered_metadata_path)) {
 			throw TransactionException("DuckLake %s was detached during the transaction, its metadata catalog %s is "
 			                           "that of another DuckLake now",
