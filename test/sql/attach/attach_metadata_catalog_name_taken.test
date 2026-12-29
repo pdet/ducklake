@@ -248,3 +248,24 @@ query I con3
 SELECT id FROM lake_home.t
 ----
 9
+
+# the same path leads to another file once the home directory has changed
+statement ok con3
+CREATE TABLE lake_home.creates_directory AS FROM range(100)
+
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/name_taken_home'
+
+statement error
+ATTACH 'ducklake:~/name_taken_home.db' AS lake_other_home (METADATA_CATALOG 'home_meta')
+----
+metadata catalog "home_meta" is already used by database "lake_home"
+
+statement ok con3
+INSERT INTO lake_home.t VALUES (10)
+
+query I con3
+SELECT id FROM lake_home.t ORDER BY id
+----
+9
+10
