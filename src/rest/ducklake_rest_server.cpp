@@ -312,7 +312,7 @@ static string ErrorBody(ExceptionType type, const string &message, int32_t statu
 	RESTErrorResponse response;
 	response.error.type = Exception::ExceptionTypeToString(type);
 	response.error.message = message;
-	// the text can hold bytes of the request that are no UTF-8, which JSON cannot hold
+	// the text can quote invalid UTF-8 of the request, which JSON cannot hold
 	Utf8Proc::MakeValid(&response.error.message[0], message.size());
 	response.error.code = status;
 	return DuckLakeRESTSerializer::ToJSON(response);

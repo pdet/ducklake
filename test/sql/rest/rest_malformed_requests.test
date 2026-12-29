@@ -52,7 +52,7 @@ SELECT status, response->>'$.error.message' LIKE '%invalid timestamp%' FROM duck
 ----
 400	true
 
-# a byte that is no UTF-8 is a question mark in the error
+# invalid UTF-8 is a question mark in the error
 query II
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots?page_size=1%FF', '')
 ----

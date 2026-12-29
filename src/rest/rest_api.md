@@ -1071,7 +1071,7 @@ read it.
 | `partition_id` | `uint64` (optional) | The partitioning the file was written for. Partitionings set in the transaction are referred to by the `partition_id` of their request. |
 | `encryption_key` | `base64` (default `""`) | The key the file is encrypted with, if any. |
 | `mapping_id` | `uint64` (optional) | The name map of the file. Name maps created in the transaction are referred to by the `mapping_id` of their request. |
-| `column_stats` | list of [`ColumnStats`](#columnstats) (default `[]`) | Each entry has an additional field `column_id`. The statistics of the columns of the file. A nested column has an entry for each of its leaf fields. The statistics of a column without an entry are unknown, for the table at least until the rows of the file are updated or deleted. |
+| `column_stats` | list of [`ColumnStats`](#columnstats) (default `[]`) | Each entry has an additional field `column_id`. The statistics of the columns of the file. A nested column has an entry for each of its leaf fields. The statistics of a column without an entry are unknown, for the table at least until rows of the table are updated or deleted. |
 | `partition_values` | list of [`FilePartitionValue`](#filepartitionvalue) (default `[]`) | The values of the partition keys. |
 | `delete_files` | list of [`DeleteFile`](#deletefile) (default `[]`) | Delete files for the rows of the file. |
 
