@@ -180,6 +180,10 @@ struct DuckLakeCommitContext {
 	                                                                                    const LogicalType &) {
 		return column;
 	};
+	//! Called ahead of a statement that reads these columns of an inlined data table
+	std::function<void(const Identifier &, const child_list_t<LogicalType> &)> refresh_inlined_columns =
+	    [](const Identifier &, const child_list_t<LogicalType> &) {
+	    };
 	//! Names of the inlined-data tables associated with a table id at the commit snapshot.
 	// LCOV_EXCL_START
 	std::function<vector<Identifier>(TableIndex)> get_inlined_table_names = [](TableIndex) {

@@ -2781,6 +2781,11 @@ bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
 		}
 		auto sql = DuckLakeMetadataManager::ReadInlinedDataAggregatesSql(
 		    inlined_table_name, select_list, context.InlinedColNames(), context.SupportsRowVisibility());
+		child_list_t<LogicalType> table_columns;
+		for (auto &source : sources) {
+			table_columns.emplace_back(source.get().column_name, source.get().column_type);
+		}
+		context.refresh_inlined_columns(inlined_table_name, table_columns);
 		auto result = context.query_metadata_with_snapshot(snapshot, sql);
 		result->ThrowIfError("Failed to read inlined-data aggregates from DuckLake: ");
 		for (auto &row : *result) {
@@ -3514,6 +3519,7 @@ static void RemoveColumnsWithInlinedValues(TableIndex table_id, const vector<Flu
 			}
 		}
 		vector<DuckLakeInlinedValueCheck> checks;
+		child_list_t<LogicalType> table_columns;
 		for (auto &column_id : columns) {
 			// a nested field is checked as a whole row
 			Identifier column_name;
@@ -3525,11 +3531,13 @@ static void RemoveColumnsWithInlinedValues(TableIndex table_id, const vector<Flu
 				}
 				if (held != table.second.end()) {
 					column_name = held->second.column_name;
+					table_columns.emplace_back(column_name, held->second.column_type);
 				}
 			}
 			checks.push_back(DuckLakeInlinedValueCheck {table.first, flushed_up_to, column_id, column_name});
 		}
 		if (!checks.empty()) {
+			context.refresh_inlined_columns(table.first, table_columns);
 			table_checks.push_back(std::move(checks));
 		}
 	}

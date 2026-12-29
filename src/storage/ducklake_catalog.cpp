@@ -2022,69 +2022,18 @@ optional_idx DuckLakeCatalog::HeadReadStart() const {
 		auto last_id = last_read_head.snapshot_id.GetIndex();
 		first_id = last_id - MinValue(last_id, DuckLakeReadHead::COMMIT_DISTANCE);
 	}
-	lock_guard<mutex> commits_guard(read_commits->lock);
-	auto &commits = read_commits->commits[MetadataSchemaName().GetIdentifierName()][attached_chain.BranchId()];
-	if (!commits.empty() && (!first_id.IsValid() || commits.begin()->first < first_id.GetIndex())) {
-		first_id = commits.begin()->first;
-	}
 	return first_id;
 }
 
 bool DuckLakeReadHead::SharesCommit(const DuckLakeReadHead &other, idx_t shared_snapshot) const {
 	auto entry = commit_times.find(shared_snapshot);
 	auto other_entry = other.commit_times.find(shared_snapshot);
-	return entry != commit_times.end() && other_entry != other.commit_times.end() && !entry->second.IsNull() &&
+	return entry != commit_times.end() && other_entry != other.commit_times.end() &&
 	       Value::NotDistinctFrom(entry->second, other_entry->second);
 }
 
-void DuckLakeCatalog::KeepReadCommits(DuckLakeMetadataManager &metadata_manager, const DuckLakeReadHead &head) {
-	auto head_id = head.snapshot_id.GetIndex();
-	auto branch_id = attached_chain.BranchId();
-	lock_guard<mutex> guard(read_commits->lock);
-	// where a transaction reads one state, read_time can end before that state is taken
-	auto recorded = EndStateRead();
-	auto &branches = read_commits->commits[MetadataSchemaName().GetIdentifierName()];
-	auto &commits = branches[branch_id];
-	// an expiry keeps the head of a branch, so a later read finds an older head only when commits are lost
-	for (auto newer = commits.upper_bound(head_id); newer != commits.end();) {
-		if (newer->second.recorded <= head.read_time.begin) {
-			newer = commits.erase(newer);
-			read_commits->clears_tables = true;
-		} else {
-			++newer;
-		}
-	}
-	for (auto entry = head.commit_times.rbegin(); entry != head.commit_times.rend(); ++entry) {
-		auto snapshot_id = entry->first;
-		// the newest commit that is read of a parent branch goes into the list of that branch too
-		for (auto list_id : {branch_id, attached_chain.OwnerOf(snapshot_id)}) {
-			auto &known_commits = branches[list_id];
-			auto known = known_commits.find(snapshot_id);
-			if (known == known_commits.end()) {
-				auto is_head = list_id == branch_id && snapshot_id == head_id;
-				if (is_head || known_commits.empty() || known_commits.rbegin()->first < snapshot_id) {
-					known_commits.emplace(snapshot_id, DuckLakeReadCommit {entry->second, recorded});
-				}
-			} else if (!Value::NotDistinctFrom(known->second.commit_time, entry->second)) {
-				known->second = DuckLakeReadCommit {entry->second, recorded};
-				read_commits->clears_tables = true;
-			}
-		}
-	}
-	if (head.first_id.IsValid()) {
-		// where an older commit is lost the head is too, a commit that was not looked for stays for the next read
-		commits.erase(commits.lower_bound(head.first_id.GetIndex()), commits.lower_bound(head_id));
-	}
-	if (read_commits->clears_tables) {
-		// another commit can have made an inlined data table under the name of a lost one, with other columns
-		metadata_manager.ClearCache();
-		read_commits->clears_tables = false;
-	}
-}
-
-idx_t DuckLakeCatalog::SetLastReadHead(DuckLakeMetadataManager &metadata_manager, DuckLakeReadHead head) {
+idx_t DuckLakeCatalog::SetLastReadHead(DuckLakeReadHead head) {
 	lock_guard<mutex> guard(last_read_head_lock);
-	KeepReadCommits(metadata_manager, head);
 	auto &last_head = last_read_head;
 	if (head.read_time.end <= last_head.read_time.begin) {
 		// the last head is of a later state, what is read from this one is kept if that state knows its head
@@ -2185,10 +2134,6 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		auto &other_name = other.GetAttached().GetName();
-		if (other.OwnsMetadataDatabase() && other.MetadataDatabaseName() == MetadataDatabaseName() &&
-		    other.MetadataType() == MetadataType() && other.MetadataPath() == MetadataPath()) {
-			read_commits = other.read_commits;
-		}
 		if (other_name == name) {
 			if (!replace) {
 				throw BinderException("Failed to attach database: database with name %s already exists", name);

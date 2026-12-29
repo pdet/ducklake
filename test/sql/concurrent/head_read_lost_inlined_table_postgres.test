@@ -146,7 +146,7 @@ COMMIT
 statement ok
 CALL enable_logging('QueryLog', storage => 'memory')
 
-# the new commit has an older id than the last one that these attaches read
+# the first read of one attach, and of another that never read the lost commits
 foreach attach idle undone
 
 query II
