@@ -43,7 +43,7 @@ foreach snapshot 2 3 5 6
 statement error
 CALL ducklake_revert('lake', {snapshot})
 ----
-table "t" was altered since, undo that first or alter the table by a statement
+<REGEX>:.*the (partition|sort) key of table "t" was altered since, undo that first or alter the table by a statement\n.*
 
 endloop
 
