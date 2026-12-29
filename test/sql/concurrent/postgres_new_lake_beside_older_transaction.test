@@ -18,7 +18,7 @@ statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS pg
 
 statement ok
-CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS beside_older_first, beside_older_new CASCADE')
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS beside_older_first, beside_older_new, beside_older_ro CASCADE')
 
 # a metadata database without a SCHEMA option holds the schemas of all DuckLakes
 statement ok
@@ -69,5 +69,45 @@ DETACH new
 statement ok
 DETACH first
 
+# a transaction that may not create a schema cannot add one to the list either
 statement ok
-CALL postgres_execute('pg', 'DROP SCHEMA beside_older_first, beside_older_new CASCADE')
+ATTACH '{DUCKLAKE_CONNECTION}' AS read_only_metadata (READ_ONLY)
+
+query I
+SELECT count(*) FROM read_only_metadata.beside_older_first.ducklake_snapshot
+----
+1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS new (DATA_PATH '{DATA_PATH}/beside_older_ro',
+    METADATA_SCHEMA 'beside_older_ro')
+
+statement ok
+CREATE TABLE new.u AS SELECT 43 AS i
+
+statement ok
+DETACH new
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS new (READ_ONLY, METADATA_SCHEMA 'beside_older_ro',
+    METADATA_CATALOG 'read_only_metadata')
+----
+Invalid Input Error: Metadata catalog "read_only_metadata" has cached the Postgres schemas without "beside_older_ro"
+
+statement ok
+CALL postgres_clear_cache()
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS new (READ_ONLY, METADATA_SCHEMA 'beside_older_ro',
+    METADATA_CATALOG 'read_only_metadata')
+
+query I
+FROM new.u
+----
+43
+
+statement ok
+DETACH new
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA beside_older_first, beside_older_new, beside_older_ro CASCADE')

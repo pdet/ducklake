@@ -506,18 +506,8 @@ string PostgresMetadataManager::ConfigOptionLockSql() const {
 unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
 	if (StringUtil::Contains(query, "{METADATA_CATALOG}")) {
 		// DuckDB repeats a failed lookup and reports the aborted transaction, listing the tables first keeps the cause
-		auto &catalog = transaction.GetCatalog();
-		auto &context = *transaction.GetConnection().context;
-		bool has_schema = false;
 		try {
-			context.RunFunctionInTransaction([&]() {
-				auto &metadata_catalog = Catalog::GetCatalog(context, catalog.MetadataDatabaseName());
-				has_schema = metadata_catalog.GetSchema(context, catalog.MetadataSchemaName(),
-				                                        OnEntryNotFound::RETURN_NULL) != nullptr;
-			});
-			if (!has_schema) {
-				CacheMetadataSchema();
-			}
+			CacheMetadataSchema();
 		} catch (std::exception &ex) {
 			return make_uniq<QueryResult>(ErrorData(ex));
 		}
@@ -618,6 +608,7 @@ WHERE n.nspname = %s AND c.relname = 'ducklake_metadata' AND c.relkind IN ('r', 
 	// a role without the right to read the table gets its error here, an attempt to load the DuckLake is repeated
 	ServerHasRows(
 	    *this, StringUtil::Format("SELECT 1 FROM %s.ducklake_metadata LIMIT 1", SQLQuotedIdentifier::ToString(schema)));
+	CacheMetadataSchema();
 	return true;
 }
 
@@ -694,18 +685,36 @@ bool PostgresMetadataManager::MetadataSchemaExists() {
 }
 
 void PostgresMetadataManager::CacheMetadataSchema() {
-	// the statement adds an existing schema to the cache alone, a transaction that may not create one cannot send it
-	auto schema = SQLString::ToString(transaction.GetCatalog().MetadataSchemaName().GetIdentifierName());
-	if (!ServerHasRows(*this, StringUtil::Format(R"(
-SELECT 1
-FROM pg_catalog.pg_namespace
-WHERE nspname = %s AND has_database_privilege(current_database(), 'CREATE')
-	AND current_setting('transaction_read_only') = 'off')",
-	                                             schema))) {
+	auto &catalog = transaction.GetCatalog();
+	auto &schema = catalog.MetadataSchemaName();
+	auto &context = *transaction.GetConnection().context;
+	bool has_schema = false;
+	context.RunFunctionInTransaction([&]() {
+		auto &metadata_catalog = Catalog::GetCatalog(context, catalog.MetadataDatabaseName());
+		has_schema = metadata_catalog.GetSchema(context, schema, OnEntryNotFound::RETURN_NULL) != nullptr;
+	});
+	if (has_schema) {
 		return;
 	}
-	string query = "CREATE SCHEMA IF NOT EXISTS {METADATA_CATALOG}";
-	DuckLakeMetadataManager::Query(query)->ThrowIfError();
+	auto query = PostgresQuery(StringUtil::Format(R"(
+SELECT has_database_privilege(current_database(), 'CREATE') AND current_setting('transaction_read_only') = 'off'
+FROM pg_catalog.pg_namespace
+WHERE nspname = %s)",
+	                                              SQLString::ToString(schema.GetIdentifierName())));
+	// the query of the base class needs no schema in the cache
+	auto result = DuckLakeMetadataManager::Query(query);
+	result->ThrowIfError("Failed to probe DuckLake metadata: ");
+	for (auto &row : *result) {
+		if (!row.GetValue<bool>(0)) {
+			throw InvalidInputException(
+			    "Metadata catalog %s has cached the Postgres schemas without %s, and this "
+			    "transaction may not create a schema to add it: run CALL postgres_clear_cache()",
+			    catalog.MetadataDatabaseName(), schema);
+		}
+		// the statement adds an existing schema to the cache alone
+		string create_schema = "CREATE SCHEMA IF NOT EXISTS {METADATA_CATALOG}";
+		DuckLakeMetadataManager::Query(create_schema)->ThrowIfError();
+	}
 }
 
 vector<string> PostgresMetadataManager::GetMetadataTableNames() {
