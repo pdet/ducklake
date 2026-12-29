@@ -299,3 +299,76 @@ DuckLake "dl" was detached during the transaction
 
 statement ok reader
 ROLLBACK
+
+# the same path leads to another DuckLake once the home directory has changed
+foreach lake first second
+
+statement ok
+COPY (SELECT '{lake}') TO '{TEST_DIR}/{BASE_TEST_NAME}_home_{lake}' (PER_THREAD_OUTPUT)
+
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/{BASE_TEST_NAME}_home_{lake}'
+
+statement ok
+ATTACH OR REPLACE 'ducklake:~/lake.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_home_{lake}_files',
+    DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE dl.t AS SELECT '{lake}' AS lake
+
+statement ok
+DETACH dl
+
+endloop
+
+foreach end undone detached replaced
+
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/{BASE_TEST_NAME}_home_first'
+
+onlyif end=undone
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:~/lake.db' AS dl
+
+statement ok cleaner
+BEGIN
+
+query I cleaner
+FROM dl.t
+----
+first
+
+onlyif end=undone
+statement ok
+ROLLBACK
+
+onlyif end=detached
+statement ok
+DETACH dl
+
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/{BASE_TEST_NAME}_home_second'
+
+statement ok
+ATTACH OR REPLACE 'ducklake:~/lake.db' AS dl (BRANCH 'main')
+
+query I
+FROM dl.t
+----
+second
+
+statement error cleaner
+CALL ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+DuckLake "dl" was detached during the transaction
+
+statement ok cleaner
+ROLLBACK
+
+statement ok
+DETACH dl
+
+endloop

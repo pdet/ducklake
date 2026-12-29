@@ -2174,7 +2174,7 @@ void DuckLakeCatalog::SetMetadataDatabase(AttachedDatabase &metadata_database, b
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		if (other.MetadataDatabaseName() == MetadataDatabaseName() && other.MetadataType() == MetadataType() &&
-		    other.MetadataPath() == MetadataPath()) {
+		    other.registered_metadata_path == registered_metadata_path) {
 			// a DuckLake finds its metadata database by the name, also one that replaced it
 			other.metadata_database_oid = metadata_database.oid;
 		}
@@ -2208,7 +2208,8 @@ void DuckLakeCatalog::VerifyMetadataDatabase(AttachedDatabase &metadata_database
 		                               !other.metadata_database_oid.IsValid() &&
 		                               other.MetadataDatabaseName() == MetadataDatabaseName();
 		if ((attaches_database || other.metadata_database_oid == metadata_database.oid) &&
-		    (in_memory || other.MetadataType() != MetadataType() || other.MetadataPath() != MetadataPath())) {
+		    (in_memory || other.MetadataType() != MetadataType() ||
+		     other.registered_metadata_path != registered_metadata_path)) {
 			throw TransactionException("DuckLake %s was detached during the transaction, its metadata catalog %s is "
 			                           "that of another DuckLake now",
 			                           GetName(), MetadataDatabaseName());
