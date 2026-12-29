@@ -108,6 +108,36 @@ SELECT count(*) FROM ducklake.h WHERE geom && 'POINT(1 2)'::GEOMETRY
 ----
 1
 
+# also for a value that comes from the name of a hive partition folder
+statement ok
+COPY (SELECT 1 AS id, 'POINT (1 1)' AS geom) TO '{DATA_PATH}/add_files_allow_missing_stats/hive' (FORMAT parquet, PARTITION_BY (geom));
+
+statement ok
+CREATE TABLE ducklake.p(id INTEGER, geom GEOMETRY);
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'p', '{DATA_PATH}/add_files_allow_missing_stats/hive/*/*.parquet');
+
+query I
+SELECT vertex_extract(geom, 'x') FROM ducklake.p
+----
+1.0
+
+statement ok
+INSERT INTO ducklake.p VALUES (2, 'POINT(7 7)');
+
+query I
+SELECT id FROM ducklake.p WHERE geom && 'POINT(1 1)'::GEOMETRY
+----
+1
+
+# without a bound in the file, which a filter would compare as text
+query I
+SELECT id FROM ducklake.p WHERE geom < 'LINESTRING(0 0, 2 3)'::GEOMETRY ORDER BY id
+----
+1
+2
+
 # a missing field inside a list does not have one value per row
 statement ok
 CREATE TABLE ducklake.l(l STRUCT(a INTEGER, b INTEGER)[]);
