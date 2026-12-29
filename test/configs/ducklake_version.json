@@ -515,7 +515,6 @@
         "test/sql/branches/branch_cherry_pick_shared_transaction.test",
         "test/sql/branches/branch_cherry_pick_since.test",
         "test/sql/branches/branch_cherry_pick_unknown_publication.test",
-        "test/sql/branches/branch_cherry_pick_unlisted_inserts.test",
         "test/sql/branches/branch_attach_replace.test",
         "test/sql/branches/branch_attach_replace_mode.test",
         "test/sql/branches/branch_attach_replace_moved_between.test",
