@@ -167,12 +167,7 @@ SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(i || v ORDER BY i)
 ----
 12	[1a, 2b, 3c, 4d, 11y, 12z]
 
-# a revert takes no end, one statement holds a revert or a range
-statement error
-CALL ducklake_revert('lake', 9, end_snapshot => 10)
-----
-Binder Error: Invalid named parameter "end_snapshot" for function ducklake_revert
-
+# one statement holds a revert or a range
 statement error
 SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
 UNION ALL SELECT * FROM ducklake_revert('lake', 9)

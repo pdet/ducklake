@@ -15,7 +15,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TE
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-CREATE TABLE lake.t (i INTEGER, s STRUCT(x INTEGER, n STRUCT(y INTEGER)), k INTEGER)
+CREATE TABLE lake.t (i INTEGER, s STRUCT(x INTEGER, n STRUCT(y INTEGER)), k INTEGER[])
 
 statement ok
 CREATE TABLE lake.c (a INTEGER, b INTEGER)
@@ -85,21 +85,22 @@ CALL ducklake_revert('lake', 3)
 statement error
 CALL ducklake_revert('lake', 4)
 ----
-<REGEX>:.*it added a field of column "s" of table "t", which a revert does not undo yet\n.*
+<REGEX>:.*table "t" was altered since, undo that first\n.*
 
 statement error
 CALL ducklake_revert('lake', 5)
 ----
-it dropped a field of column "s" of table "t", which a revert does not undo, ADD COLUMN and an UPDATE from table "t" AT
-
-foreach snapshot 6 10
+it dropped field "s.n.k" of table "t", which a revert does not undo, ADD COLUMN and an UPDATE from table "t" AT
 
 statement error
-CALL ducklake_revert('lake', {snapshot})
+CALL ducklake_revert('lake', 6)
 ----
-it changed the type or a field name of column "s" of table "t", which a revert does not undo, ALTER TABLE .. RENAME
+<REGEX>:.*it changed the type of field "s.x" of table "t", which a revert does not undo\n.*
 
-endloop
+statement error
+CALL ducklake_revert('lake', 10)
+----
+<REGEX>:.*table "t" was altered since, undo that first or alter the table by a statement\n.*
 
 # snapshot 14 renames a column, a later ALTER of the table holds its revert back until a statement takes it back
 statement ok
@@ -273,7 +274,7 @@ CALL ducklake_revert('lake', 30)
 ----
 <REGEX>:.*it dropped column "s" of table "c", .* from table "t" AT \(VERSION => 29\) write it again\n.*
 
-# snapshot 31 changes a type beside a column it adds, no statement is named, the next one to type would be a DROP COLUMN
+# snapshot 31 changes the type of the elements of a list beside a column it adds
 statement ok
 BEGIN
 
@@ -281,7 +282,7 @@ statement ok
 ALTER TABLE lake.c ADD COLUMN n INTEGER
 
 statement ok
-ALTER TABLE lake.c ALTER l TYPE BIGINT
+ALTER TABLE lake.c ALTER l TYPE BIGINT[]
 
 statement ok
 COMMIT
@@ -289,7 +290,34 @@ COMMIT
 statement error
 CALL ducklake_revert('lake', 31)
 ----
-<REGEX>:.*it changed the type or a field name of column "l" of table "c", which a revert does not undo\n.*
+<REGEX>:.*it changed the type of field "l.element" of table "c", which a revert does not undo\n.*
+
+# snapshot 33 drops a field of a renamed struct and hands the old name on, the text has its path of now and the one of before
+statement ok
+CREATE TABLE lake.h (s STRUCT(n STRUCT(k INTEGER, m INTEGER)), x STRUCT(n STRUCT(m INTEGER)))
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.h RENAME COLUMN s.n TO r
+
+statement ok
+ALTER TABLE lake.h RENAME COLUMN s TO old
+
+statement ok
+ALTER TABLE lake.h DROP COLUMN old.r.k
+
+statement ok
+ALTER TABLE lake.h RENAME COLUMN x TO s
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_revert('lake', 33)
+----
+<REGEX>:.*it dropped field "old.r.k" of table "h", .* from field "s.n.k" of table "h" AT \(VERSION => 32\) write it again\n.*
 
 statement ok
 DETACH lake

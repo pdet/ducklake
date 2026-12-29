@@ -182,5 +182,35 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	0
 
+# snapshot 5 sets a NOT NULL beside a DELETE, the plan reads the row from the table itself and asks for its statistics
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+statement ok
+ALTER TABLE lake.t ALTER i SET NOT NULL
+
+statement ok
+COMMIT
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+EXPLAIN FROM ducklake_revert('lake', 5)
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE call_read(query) = 'statistics'
+----
+1
+
 statement ok
 DETACH lake

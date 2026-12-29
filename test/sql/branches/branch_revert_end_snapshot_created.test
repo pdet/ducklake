@@ -1,0 +1,261 @@
+# name: test/sql/branches/branch_revert_end_snapshot_created.test
+# description: a revert of a range undoes what stands at its end and did not ahead of it, not what came and went in it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the first commit of a range alone changes the columns
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i, 1 AS k
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN c INTEGER
+
+statement ok
+INSERT INTO lake.t VALUES (2, 2, 20)
+
+query TTIII
+CALL ducklake_revert('lake', 2, end_snapshot => 3)
+----
+main	t	0	0	1
+
+query II
+SELECT * FROM lake.t
+----
+1	1
+
+# snapshots 5 to 11 stand ahead of the next range
+statement ok
+CREATE TABLE lake.old AS SELECT 1 AS i
+
+statement ok
+CREATE VIEW lake.v AS SELECT 1 AS p
+
+statement ok
+CREATE MACRO lake.m() AS 1
+
+statement ok
+CREATE MACRO lake.same() AS TABLE VALUES (1)
+
+statement ok
+CREATE SCHEMA lake.a
+
+statement ok
+CREATE VIEW lake.a.w AS SELECT lake.m() AS p
+
+statement ok
+CREATE MACRO lake.a.n(x) AS x + 1
+
+# snapshot 12 inserts a row, then a table with a row, a schema, a macro, a column and a name come and go
+statement ok
+INSERT INTO lake.t VALUES (2, 2)
+
+statement ok
+CREATE TABLE lake.g AS SELECT 1 AS i
+
+statement ok
+DROP TABLE lake.g
+
+statement ok
+CREATE SCHEMA lake.gone
+
+statement ok
+DROP SCHEMA lake.gone
+
+statement ok
+CREATE MACRO lake.h() AS 1
+
+statement ok
+DROP MACRO lake.h
+
+statement ok
+ALTER TABLE lake.old ADD COLUMN c INTEGER
+
+statement ok
+ALTER TABLE lake.old DROP COLUMN c
+
+statement ok
+ALTER TABLE lake.old RENAME TO other
+
+statement ok
+ALTER TABLE lake.other RENAME TO old
+
+# a view and two macros are replaced twice, one macro by what it was, a schema goes and one is created and filled by 32
+foreach number,again 2,2 3,1
+
+statement ok
+CREATE OR REPLACE VIEW lake.v AS SELECT {number} AS p
+
+statement ok
+CREATE OR REPLACE MACRO lake.m() AS {number}
+
+# a macro that comes back is stored in the words of its printed text
+statement ok
+CREATE OR REPLACE MACRO lake.same() AS TABLE SELECT * FROM (VALUES ({again})) AS valueslist
+
+endloop
+
+statement ok
+DROP SCHEMA lake.a CASCADE
+
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE VIEW lake.s.x AS SELECT 1 AS p
+
+statement ok
+CREATE MACRO lake.s.y() AS 1
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE lake.s.n AS SELECT 1 AS i
+
+statement ok
+INSERT INTO lake.s.n VALUES (2)
+
+# a later row holds the created table back, a later table the created schema
+statement ok
+INSERT INTO lake.s.n VALUES (3)
+
+statement error
+CALL ducklake_revert('lake', 12, end_snapshot => 32)
+----
+<REGEX>:.*snapshot 12 of .*: its range to snapshot 32 created table "n", which holds a row last written by snapshot 33\n
+
+statement ok
+DELETE FROM lake.s.n WHERE i = 3
+
+statement ok
+CREATE TABLE lake.s.later (i INTEGER)
+
+statement error
+CALL ducklake_revert('lake', 12, end_snapshot => 32)
+----
+<REGEX>:.*snapshot 12 of branch "main": its range to snapshot 32 created schema "s", which holds table "later"\n
+
+statement ok
+DROP TABLE lake.s.later
+
+# a view that changed behind the range is told under its last commit
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON VIEW lake.v IS 'later'
+
+statement error
+CALL ducklake_revert('lake', 12, end_snapshot => 32)
+----
+Cannot revert snapshot 32 of branch "main": view "v" was altered, replaced or dropped since
+
+statement ok
+ROLLBACK
+
+# the range left one macro as it was, so a later change of it stays
+statement ok
+CREATE OR REPLACE MACRO lake.same() AS TABLE VALUES (4)
+
+query TTIII rowsort
+CALL ducklake_revert('lake', 12, end_snapshot => 32)
+----
+a	NULL	0	0	0
+a	n	0	0	0
+a	w	0	0	0
+main	m	0	0	0
+main	t	0	0	1
+main	v	0	0	0
+s	NULL	0	0	0
+s	n	0	0	2
+s	x	0	0	0
+s	y	0	0	0
+
+query TTIIIII
+SELECT (SELECT list(table_name ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'lake'),
+       (SELECT list(schema_name ORDER BY schema_name) FROM duckdb_schemas() WHERE database_name = 'lake'),
+       (SELECT p FROM lake.v), (FROM lake.same()), (SELECT p FROM lake.a.w), lake.a.n(1), (SELECT count(*) FROM lake.t)
+----
+[old, t]	[a, main]	1	4	1	2	1
+
+# rows that went with their table leave nothing to undo, a view made anew as it was does not either
+statement ok
+DROP VIEW lake.v
+
+statement ok
+CREATE VIEW lake.v AS SELECT 1 AS p
+
+foreach first,last 13,14 39,40
+
+statement error
+CALL ducklake_revert('lake', {first}, end_snapshot => {last})
+----
+<REGEX>:.*snapshot (13|39) of branch "main": its range to snapshot (14|40) changed no rows\n
+
+endloop
+
+# a dropped table is told ahead of a dropped column, by the name and the version it had ahead of the range
+statement ok
+INSERT INTO lake.old VALUES (5)
+
+statement ok
+ALTER TABLE lake.old RENAME TO other
+
+statement ok
+ALTER TABLE lake.t DROP COLUMN k
+
+statement ok
+DROP TABLE lake.other
+
+statement error
+CALL ducklake_revert('lake', 41, end_snapshot => 44)
+----
+41 of branch "main": its range to snapshot 44 dropped table "old", CREATE TABLE .. AS FROM .. AT (VERSION => 40)
+
+# 45 frees a name that 46 takes, the three behind them exchange the names of the two tables
+statement ok
+ALTER TABLE lake.t RENAME TO t_old
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+foreach from,to t_old,free t,t_old free,t
+
+statement ok
+ALTER TABLE lake.{from} RENAME TO {to}
+
+endloop
+
+statement error
+CALL ducklake_revert('lake', 47, end_snapshot => 49)
+----
+<REGEX>:.*snapshot 47 of .*: its range to snapshot 49 exchanged table names, which a revert does not undo yet\n
+
+# over the five the table from ahead has its name again
+query TTIII
+CALL ducklake_revert('lake', 45, end_snapshot => 49)
+----
+main	t_old	0	0	0
+
+query TI
+SELECT (SELECT list(table_name) FROM duckdb_tables() WHERE database_name = 'lake'), i FROM lake.t
+----
+[t]	1
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template

@@ -90,6 +90,12 @@ SELECT column_name, is_nullable FROM duckdb_columns() WHERE database_name = 'lak
 i	false
 amount	false
 
+# the same range once more is told under its first commit
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 7)
+----
+snapshot 3 of branch "dev": the columns, keys or comments of table "t" on the attached branch are not those it had
+
 # a kind that is not taken is told of the range
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 9)

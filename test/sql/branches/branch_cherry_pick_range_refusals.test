@@ -566,6 +566,12 @@ CALL ducklake_cherry_pick('tgt', 'main', 11, end_snapshot => 12)
 ----
 its range to snapshot 12 added column "w" of table "u", which a cherry pick does not take yet
 
+# a range of a pick reads on behind a dropped table, as a range of a revert does
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 12, end_snapshot => 13)
+----
+Cannot cherry pick snapshot 13 of branch "main": it holds the change expired_snapshot:2, only inserts
+
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 15, end_snapshot => 16)
 ----

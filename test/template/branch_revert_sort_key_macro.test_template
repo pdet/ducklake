@@ -1,0 +1,63 @@
+# A change drops the macro that the sort key ahead of it calls, its revert writes a row before the macro is back
+
+statement ok
+CREATE MACRO lake.digit(x) AS x % 10
+
+statement ok
+CREATE TABLE lake.k AS SELECT i, {'a': i} AS s FROM range(3) t(i)
+
+statement ok
+ALTER TABLE lake.k SET SORTED BY (lake.digit(i))
+
+foreach change rows range renamed added
+
+statement ok
+SET VARIABLE first = (SELECT max(snapshot_id) + 1 FROM meta.ducklake_snapshot)
+
+skipif change=range
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.k RESET SORTED BY
+
+onlyif change=renamed
+statement ok
+ALTER TABLE lake.k RENAME COLUMN s.a TO b
+
+onlyif change=added
+statement ok
+ALTER TABLE lake.k ADD COLUMN s.b INTEGER
+
+# the row goes back without the field that this key names
+onlyif change=added
+statement ok
+ALTER TABLE lake.k SET SORTED BY ((s).b)
+
+statement ok
+DROP MACRO lake.digit
+
+statement ok
+DELETE FROM lake.k WHERE i = 1
+
+skipif change=range
+statement ok
+COMMIT
+
+statement ok
+SET VARIABLE last = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
+
+query TTIII rowsort
+CALL ducklake_revert('lake', getvariable('first'), end_snapshot => getvariable('last'))
+----
+main	digit	0	0	0
+main	k	1	0	0
+
+query IT
+SELECT * FROM lake.k ORDER BY i
+----
+0	{'a': 0}
+1	{'a': 1}
+2	{'a': 2}
+
+endloop

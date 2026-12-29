@@ -1,0 +1,225 @@
+# name: test/sql/branches/branch_revert_alter_renamed_field.test
+# description: a revert renames the fields of a column back and writes its rows under their names of before
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, s STRUCT(a INTEGER, b INTEGER, l STRUCT(q INTEGER)[]),
+    m MAP(VARCHAR, STRUCT(v INTEGER)))
+
+statement ok
+ALTER TABLE lake.t SET SORTED BY ((s).a)
+
+statement ok
+INSERT INTO lake.t SELECT i, {'a': i * 10 + 1, 'b': i * 10 + 2, 'l': [{'q': i * 10 + 3}]}, MAP {'k': {'v': i * 10 + 4}}
+FROM range(1, 4) t(i)
+
+# snapshot 4 hands a name on, renames fields in a list, in a map and all that hold them, sorts anew and changes rows
+statement ok
+BEGIN
+
+foreach from,to s.b,z s.a,b s.l.element.q,p s.l,k s,r m.value.v,w
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN {from} TO {to}
+
+endloop
+
+statement ok
+ALTER TABLE lake.t SET SORTED BY ((r).z)
+
+statement ok
+UPDATE lake.t SET r = {'b': 0, 'z': 0, 'k': []}, m = NULL WHERE i = 1
+
+statement ok
+DELETE FROM lake.t WHERE i = 2
+
+statement ok
+INSERT INTO lake.t VALUES (4, {'b': 41, 'z': 42, 'k': [{'p': 43}]}, MAP {'k': {'w': 44}})
+
+statement ok
+COMMIT
+
+# snapshot 5 writes a row under the names of snapshot 4
+statement ok
+INSERT INTO lake.t VALUES (5, {'b': 51, 'z': 52, 'k': [{'p': 53}]}, MAP {'k': {'w': 54}})
+
+query TTIII
+CALL ducklake_revert('lake', 4)
+----
+main	t	1	1	1
+
+query ITT
+SELECT * FROM lake.t ORDER BY i
+----
+1	{'a': 11, 'b': 12, 'l': [{'q': 13}]}	{k={'v': 14}}
+2	{'a': 21, 'b': 22, 'l': [{'q': 23}]}	{k={'v': 24}}
+3	{'a': 31, 'b': 32, 'l': [{'q': 33}]}	{k={'v': 34}}
+5	{'a': 51, 'b': 52, 'l': [{'q': 53}]}	{k={'v': 54}}
+
+query ITT
+SELECT * FROM lake.t AT (VERSION => 4) WHERE i > 2 ORDER BY i
+----
+3	{'b': 31, 'z': 32, 'k': [{'p': 33}]}	{k={'w': 34}}
+4	{'b': 41, 'z': 42, 'k': [{'p': 43}]}	{k={'w': 44}}
+
+query T
+SELECT expression FROM meta.ducklake_sort_expression ORDER BY sort_id DESC LIMIT 1
+----
+(s).a
+
+# snapshot 7 buckets by a column, renames a field in it and deletes a row, its revert writes the row alone
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (bucket(2, s))
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN s.b TO c
+
+statement ok
+DELETE FROM lake.t WHERE i = 3
+
+statement ok
+COMMIT
+
+query TTIII
+CALL ducklake_revert('lake', 7)
+----
+main	t	1	0	0
+
+query T
+SELECT s FROM lake.t WHERE i = 3
+----
+{'a': 31, 'b': 32, 'l': [{'q': 33}]}
+
+# snapshot 9 changes the case of a name, which no RENAME COLUMN of a field does in one step
+statement ok
+BEGIN
+
+foreach from,to s.a,tmp s.tmp,A
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN {from} TO {to}
+
+endloop
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_revert('lake', 9)
+----
+Failed to rename field "A" to "a" - field with this name already exists in column "s"
+
+# snapshot 10 exchanges two names beside a column it adds, no statement is named, the next one to type is a DROP COLUMN
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN n INTEGER
+
+foreach from,to s.b,tmp s.A,b s.tmp,A
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN {from} TO {to}
+
+endloop
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_revert('lake', 10)
+----
+<REGEX>:.*it exchanged column names of table "t", which a revert does not undo yet\n.*
+
+# DuckDB 1.3 wrote a row for each ALTER of a column and ended them all with the last one, so a version holds many names
+statement ok
+CREATE TABLE lake.o (s STRUCT(a INTEGER), b INTEGER, x INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.o RENAME COLUMN x TO y
+
+statement ok
+CREATE TABLE lake.q (i INTEGER)
+
+statement ok
+COMMIT
+
+# snapshot 13 renames one column for the first and one for the last time, so both sides hold four
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.o RENAME COLUMN b TO c
+
+statement ok
+ALTER TABLE lake.o RENAME COLUMN y TO z
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE lake.o RENAME COLUMN s.a TO b
+
+# beside the columns of this table the names of one id load in another order
+statement ok
+CREATE TABLE lake.v AS FROM (VALUES (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18)) LIMIT 0
+
+foreach from,to c,d d,c s.b,c s.c,b
+
+statement ok
+ALTER TABLE lake.o RENAME COLUMN {from} TO {to}
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_column_visibility v SET end_snapshot = (SELECT max(end_snapshot)
+FROM meta.ducklake_column_visibility WHERE column_id = v.column_id) WHERE end_snapshot > 11
+
+statement ok
+UPDATE meta.ducklake_column SET begin_snapshot = 19 WHERE begin_snapshot = 18
+
+# beside a version that writes one row for all ALTERs of a commit the names of a column can differ in type and default
+statement ok
+UPDATE meta.ducklake_column SET column_type = 'int8', default_value = 1 WHERE begin_snapshot = 11 AND column_name <> 's'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta')
+
+foreach first,last 12,12 13,13 14,14 16,17 18,19
+
+statement error
+CALL ducklake_revert('lake', {first}, end_snapshot => {last})
+----
+<REGEX>:.*snapshot ((12 of .*: it altered column "[xy]"|13 of .*: it altered column "[bc]"|14 of .*: it altered field "s\.[ab]") of table "o", which a revert does not undo, ALTER TABLE .. RENAME COLUMN does for its name|(16 of .*: its range to snapshot 17 altered column "c"|18 of .*: its range to snapshot 19 altered field "s\.[bc]") of table "o", which a revert does not undo)\n.*
+
+endloop
+
+# snapshot 15 left table o as it was and goes back
+query TTIII
+CALL ducklake_revert('lake', 15)
+----
+main	v	0	0	0
+
+statement ok
+DETACH lake
