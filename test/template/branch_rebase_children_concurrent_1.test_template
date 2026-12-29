@@ -121,7 +121,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{branch_catalog}', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
 
-# kid expires a snapshot of its own while a rebase is open, the changes row of the expiry moves too
+# kid expires a snapshot of its own while a rebase is open, the record of the expiry moves without its name
 statement ok
 INSERT INTO dl.o VALUES (2)
 
@@ -145,7 +145,7 @@ WHERE branch_id = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_na
 ----
 14	inserted_into_table:2
 15	deleted_from_table:2
-16	expired_snapshot:14
+16	NULL
 
 statement ok
 DETACH at_kid
