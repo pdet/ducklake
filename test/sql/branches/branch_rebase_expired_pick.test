@@ -57,7 +57,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 5)
 ----
-it holds the change expired_snapshot:3, only inserts, updates and deletes of rows are picked
+it holds the change expired_snapshot:3, only inserts, updates and deletes of rows and schema changes are picked
 
 statement ok
 DETACH dev
