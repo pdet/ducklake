@@ -173,6 +173,6 @@ UPDATE lake.t SET i = 4 WHERE i = 3
 statement error
 CALL ducklake_revert('lake', 21, resolve_tables => MAP {1: 'prefer_attached'})
 ----
-Cannot revert snapshot 21 of branch "main": rows that it deleted from table "t" stand there again by snapshot 22
+Cannot revert snapshot 21 of branch "main": rows that it deleted from table "t" can stand there again by snapshot 22
 
 include test/template/branch_write_invariants.test_template

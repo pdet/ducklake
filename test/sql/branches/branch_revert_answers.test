@@ -173,7 +173,7 @@ inserted_into_table:1,inserted_into_table:2,inserted_into_table:3,deleted_from_t
 statement error
 CALL ducklake_revert('lake', 4, resolve_tables => MAP {1: 'prefer_revert', 2: 'prefer_attached'})
 ----
-Cannot revert snapshot 4 of branch "main": rows that it deleted from table "t" stand there again by snapshot 6
+Cannot revert snapshot 4 of branch "main": rows that it deleted from table "t" can stand there again by snapshot 6
 
 # behind the revert of the revert it lands, row 100 came back by that one as another row and stays
 query TTIII
@@ -266,7 +266,7 @@ CALL ducklake_revert('lake', 15)
 statement error
 CALL ducklake_revert('lake', 14, resolve_tables => MAP {2: 'prefer_revert'})
 ----
-Cannot revert snapshot 14 of branch "main": rows that it deleted from table "d" stand there again by snapshot 16
+Cannot revert snapshot 14 of branch "main": rows that it deleted from table "d" can stand there again by snapshot 16
 
 statement ok
 DELETE FROM lake.d WHERE id = 0
@@ -301,7 +301,7 @@ UPDATE lake.d SET a = 1 WHERE id = 0
 statement error
 CALL ducklake_revert('lake', 20, resolve_tables => MAP {3: 'prefer_attached'})
 ----
-Cannot revert snapshot 20 of branch "main": rows that it deleted from table "d" stand there again by snapshot 20
+Cannot revert snapshot 20 of branch "main": rows that it deleted from table "d" can stand there again by snapshot 20
 
 # no refused call left a snapshot
 query I

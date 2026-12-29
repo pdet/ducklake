@@ -1316,8 +1316,8 @@ static string CopyRefusal(const DuckLakePickedInserts &inserts, const DuckLakePi
 	bool exact = inserts.exact && copy.exact;
 	auto snapshot_id = copy.commit.snapshot.snapshot_id;
 	if (inserts.commit.revert) {
-		return StringUtil::Format("rows that it deleted from table \"%s\" %s there again by %s", table_name,
-		                          exact && copy.finds_rows ? "stand" : "can stand",
+		// the snapshot can have brought such rows back, the one that stands can be another of its rows
+		return StringUtil::Format("rows that it deleted from table \"%s\" can stand there again by %s", table_name,
 		                          copy.local ? "this transaction" : StringUtil::Format("snapshot %d", snapshot_id));
 	}
 	string refusal;

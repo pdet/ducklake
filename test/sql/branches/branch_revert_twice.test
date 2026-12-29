@@ -339,7 +339,7 @@ main	td	2	0	0
 statement error
 CALL ducklake_revert('lake', 21, resolve_tables => MAP {getvariable('td'): 'prefer_attached'})
 ----
-Cannot revert snapshot 21 of branch "main": rows that it deleted from table "td" stand there again by snapshot 23
+Cannot revert snapshot 21 of branch "main": rows that it deleted from table "td" can stand there again by snapshot 23
 
 # nothing tells which rows came back once the revert that wrote the two copies is expired
 statement ok
