@@ -2105,8 +2105,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		auto schema_version = snapshot.schema_version;
 		auto raised_from = MaxValue(schema_version + 1, schema_version_floor) - 1;
 		snapshot.schema_version = raised_from;
-		auto batch_query = metadata_manager->WriteNewInlinedData(client_context, snapshot, new_data, new_tables,
-		                                                         new_inlined_data_tables_result, inlined_inserts);
+		auto batch_query =
+		    metadata_manager->WriteNewInlinedData(client_context, snapshot, transaction_snapshot, new_data, new_tables,
+		                                          new_inlined_data_tables_result, inlined_inserts);
 		if (snapshot.schema_version == raised_from) {
 			snapshot.schema_version = schema_version;
 		}

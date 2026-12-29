@@ -78,6 +78,43 @@ endloop
 
 endloop
 
+# the rows of a transaction keep the type that they had before an ALTER
+foreach type FLOAT DECIMAL(4,1)
+
+statement ok
+CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
+
+statement ok
+CREATE TABLE dl.v AS SELECT 2.5::{type} AS d FROM range(101)
+
+statement ok
+CALL postgres_execute('meta', 'CALL lost_columns_backup.put_back()')
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.v AS SELECT 3.5::{type} AS d FROM range(101)
+
+statement ok
+ALTER TABLE dl.v ALTER COLUMN d TYPE DOUBLE
+
+statement ok
+COMMIT
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS reader (METADATA_SCHEMA 'lost_columns', METADATA_CATALOG 'meta_reader')
+
+query II
+SELECT DISTINCT d::VARCHAR, typeof(d) FROM reader.v
+----
+3.5	DOUBLE
+
+statement ok
+DETACH reader
+
+endloop
+
 # a name and a place that another column of the same type had
 foreach first,second a,b b,a A,b c,b
 

@@ -78,3 +78,30 @@ SELECT count(*) FILTER (query LIKE '%LIMIT 0%'), count(*) FILTER (query LIKE '%c
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	0
+
+# a transaction that is older than the migration of these types loads the old ones again and again
+statement ok older
+BEGIN
+
+statement ok older
+FROM ducklake_metadata_table('dl', 'ducklake_table')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE ducklake_inlined_data_2_2
+    ALTER COLUMN d TYPE VARCHAR USING d::VARCHAR, ALTER COLUMN ts TYPE VARCHAR USING ts::VARCHAR')
+
+statement ok
+CALL postgres_clear_cache()
+
+statement error older
+FROM dl.dates
+----
+changed while a transaction was open
+
+statement ok older
+ROLLBACK
+
+query II
+FROM dl.dates
+----
+2020-01-01	2020-01-01 10:00:00
