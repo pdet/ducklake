@@ -1156,12 +1156,8 @@ static string ColumnProbeSql(const vector<std::pair<string, string>> &columns) {
 	return "SELECT 1 FROM " + StringUtil::Join(sources, ", ");
 }
 
-bool DuckLakeMetadataManager::ProbeSucceeds(string query) {
-	return !Query(query)->HasError();
-}
-
 bool DuckLakeMetadataManager::HasMetadataColumns(const vector<std::pair<string, string>> &columns, bool cache_stale) {
-	return ProbeSucceeds(ColumnProbeSql(columns));
+	return !Query(ColumnProbeSql(columns))->HasError();
 }
 
 bool DuckLakeMetadataManager::HasV1_1Layout(bool cache_stale) {

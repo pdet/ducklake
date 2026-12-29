@@ -498,86 +498,33 @@ string PostgresMetadataManager::RowCompanionRenameSql(const string &kind) const 
 	       StringUtil::Format("CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, %s);\n", SQLString(rename_index));
 }
 
-static void LoadMetadataTables(DuckLakeTransaction &transaction) {
-	auto &catalog = transaction.GetCatalog();
-	auto &context = *transaction.GetConnection().context;
-	context.RunFunctionInTransaction([&]() {
-		auto &metadata_catalog = Catalog::GetCatalog(context, catalog.MetadataDatabaseName());
-		metadata_catalog.GetSchema(context, catalog.MetadataSchemaName(), OnEntryNotFound::RETURN_NULL);
-	});
-}
-
-//! Whether a schema or a column can be missing in what the scanner has cached, it asks the server for a missing table
-static bool FailsOnCachedDefinitions(const QueryResult &result) {
-	if (!result.HasError()) {
-		return false;
-	}
-	auto &error = result.GetErrorObject();
-	if (error.Type() != ExceptionType::CATALOG) {
-		return error.Type() == ExceptionType::BINDER;
-	}
-	auto subtype = error.ExtraInfo().find("error_subtype");
-	return subtype == error.ExtraInfo().end() || subtype->second != "MISSING_ENTRY";
-}
-
-//! Whether another transaction has dropped or altered a table and is still open, it holds this lock until it ends
-static bool OtherTransactionChangesTable(DuckLakeMetadataManager &metadata_manager) {
-	string query = R"(SELECT * FROM postgres_query({METADATA_CATALOG_NAME_LITERAL}, '
-SELECT 1
-FROM pg_catalog.pg_locks l
-JOIN pg_catalog.pg_class c ON c.oid = l.relation
-JOIN pg_catalog.pg_database d ON d.oid = l.database
-WHERE d.datname = current_database() AND l.mode = ''AccessExclusiveLock'' AND l.granted AND l.pid <> pg_backend_pid()
-LIMIT 1'))";
-	auto result = metadata_manager.Query(query);
-	result->ThrowIfError("Failed to read the open changes of the metadata database: ");
-	return result->RowCount() > 0;
-}
-
 string PostgresMetadataManager::ConfigOptionLockSql() const {
 	// every such commit updates the version row, so of two concurrent ones the later fails or waits for the other
 	return "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value WHERE key = 'version' AND scope IS NULL;\n";
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
-	bool reads_metadata = StringUtil::Contains(query, "{METADATA_CATALOG}");
-	if (reads_metadata) {
+	if (StringUtil::Contains(query, "{METADATA_CATALOG}")) {
 		// DuckDB repeats a failed lookup and reports the aborted transaction, listing the tables first keeps the cause
+		auto &catalog = transaction.GetCatalog();
+		auto &context = *transaction.GetConnection().context;
+		bool has_schema = false;
 		try {
-			LoadMetadataTables(transaction);
+			context.RunFunctionInTransaction([&]() {
+				auto &metadata_catalog = Catalog::GetCatalog(context, catalog.MetadataDatabaseName());
+				has_schema = metadata_catalog.GetSchema(context, catalog.MetadataSchemaName(),
+				                                        OnEntryNotFound::RETURN_NULL) != nullptr;
+			});
+			if (!has_schema && MetadataSchemaExists()) {
+				// connections share the cached schemas, which a transaction from before this one was created can list
+				string add_schema = "CREATE SCHEMA IF NOT EXISTS {METADATA_CATALOG}";
+				DuckLakeMetadataManager::Query(add_schema)->ThrowIfError();
+			}
 		} catch (std::exception &ex) {
 			return make_uniq<QueryResult>(ErrorData(ex));
 		}
 	}
-	auto result = DuckLakeMetadataManager::Query(query);
-	if (!reads_metadata || !FailsOnCachedDefinitions(*result) ||
-	    transaction.GetConnection().ExtractStatements(query).size() != 1) {
-		return result;
-	}
-	// connections share the cache, and a transaction from before a creation or migration can fill it until it ends
-	static constexpr idx_t MAX_WAIT_MS = 80;
-	for (idx_t wait_ms = 5;; wait_ms *= 2) {
-		bool keeps_cache;
-		try {
-			// only the cache has the table as its transaction has changed it, but an attach clears the cache at its end
-			keeps_cache = transaction.GetCatalog().IsInitialized() && OtherTransactionChangesTable(*this);
-			if (!keeps_cache) {
-				ClearCache();
-				LoadMetadataTables(transaction);
-			}
-		} catch (std::exception &) {
-			return result;
-		}
-		if (!keeps_cache) {
-			result = transaction.ExecuteRaw(query);
-		}
-		if (!FailsOnCachedDefinitions(*result) || wait_ms > MAX_WAIT_MS) {
-			return result;
-		}
-#ifndef DUCKDB_NO_THREADS
-		ThreadUtil::SleepMs(wait_ms);
-#endif
-	}
+	return DuckLakeMetadataManager::Query(query);
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapshot, string &query) {
@@ -673,11 +620,6 @@ WHERE n.nspname = %s AND c.relname = 'ducklake_metadata' AND c.relkind IN ('r', 
 	ServerHasRows(
 	    *this, StringUtil::Format("SELECT 1 FROM %s.ducklake_metadata LIMIT 1", SQLQuotedIdentifier::ToString(schema)));
 	return true;
-}
-
-bool PostgresMetadataManager::ProbeSucceeds(string query) {
-	// an expected failure is not repeated
-	return !DuckLakeMetadataManager::Query(query)->HasError();
 }
 
 bool PostgresMetadataManager::HasMetadataColumns(const vector<std::pair<string, string>> &columns, bool cache_stale) {

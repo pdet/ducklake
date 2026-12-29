@@ -187,7 +187,7 @@ SELECT w.i, c.i, c.j FROM shared_metadata.open_changes_writer.t w, shared_metada
 ----
 7	8	9
 
-# a transaction that lists the tables again hides a DuckLake that is newer than it, the tables it has changed stay
+# an attach of a DuckLake that is newer than the listed tables is refused beside what a transaction has changed
 statement ok writer
 BEGIN
 
@@ -202,20 +202,37 @@ ALTER TABLE shared_metadata.open_changes_client.other ADD COLUMN j INTEGER
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/open_changes_new',
+    METADATA_SCHEMA 'open_changes_new')
+
+statement ok
+DETACH lake
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/open_changes_other',
     METADATA_SCHEMA 'open_changes_new', METADATA_CATALOG 'shared_metadata')
+----
+does not match existing data path
+
+statement ok writer
+INSERT INTO shared_metadata.open_changes_client.t VALUES (10, 11)
+
+# the transaction lists the tables again without the DuckLake, which is read beside what the transaction has changed
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'open_changes_new',
+    METADATA_CATALOG 'shared_metadata')
 
 query I writer
 SELECT count(*) FROM shared_metadata.open_changes_client.t
 ----
-0
+1
 
-statement error
-FROM ducklake_snapshots('lake')
+query I
+SELECT count(*) FROM ducklake_snapshots('lake')
 ----
-schema "open_changes_new" does not exist
+1
 
 statement ok writer
-INSERT INTO shared_metadata.open_changes_client.t VALUES (10, 11)
+INSERT INTO shared_metadata.open_changes_client.t VALUES (20, 21)
 
 statement ok writer
 INSERT INTO shared_metadata.open_changes_client.other VALUES (12, 13)
@@ -225,14 +242,10 @@ COMMIT
 
 query IIII
 SELECT c.i, c.j, o.i, o.j FROM shared_metadata.open_changes_client.t c, shared_metadata.open_changes_client.other o
-WHERE o.i > 6
+WHERE o.i > 6 ORDER BY c.i
 ----
 11	10	12	13
-
-query I
-SELECT count(*) FROM ducklake_snapshots('lake')
-----
-1
+21	20	12	13
 
 # a refused migration, then one that the server stops in its middle, other connections read the tables behind it
 statement ok

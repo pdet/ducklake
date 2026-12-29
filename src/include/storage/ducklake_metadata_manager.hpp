@@ -401,8 +401,6 @@ public:
 	virtual bool MetadataSchemaExists() {
 		return false;
 	}
-	//! Whether a query that asks for the layout of the catalog succeeds, its failure is an answer
-	virtual bool ProbeSucceeds(string query);
 
 	//! Initialize a new DuckLake
 	virtual void InitializeDuckLake(bool has_explicit_schema, DuckLakeEncryption encryption);

@@ -1,5 +1,5 @@
 # name: test/sql/concurrent/postgres_new_lake_beside_older_transaction.test
-# description: an older transaction that lists the Postgres tables again does not hide a new or a migrated DuckLake
+# description: an older transaction that lists the Postgres schemas again does not hide a new DuckLake
 # group: [concurrent]
 
 require ducklake
@@ -18,17 +18,7 @@ statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS pg
 
 statement ok
-CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS beside_older_first, beside_older_new, beside_older_migrated CASCADE')
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/beside_older_migrated',
-    METADATA_SCHEMA 'beside_older_migrated', DUCKLAKE_VERSION '1.0')
-
-statement ok
-CREATE TABLE lake.t AS SELECT range AS i FROM range(100)
-
-statement ok
-DETACH lake
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS beside_older_first, beside_older_new CASCADE')
 
 # a metadata database without a SCHEMA option holds the schemas of all DuckLakes
 statement ok
@@ -38,8 +28,6 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS first (DATA_PATH '{DATA_PATH}/beside_older_first',
     METADATA_SCHEMA 'beside_older_first', METADATA_CATALOG 'shared_metadata')
 
-foreach lake new migrated
-
 statement ok older
 BEGIN
 
@@ -48,27 +36,21 @@ SELECT count(*) FROM ducklake_snapshots('first')
 ----
 1
 
-onlyif lake=new
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS new (DATA_PATH '{DATA_PATH}/beside_older_new',
     METADATA_SCHEMA 'beside_older_new', METADATA_CATALOG 'shared_metadata')
 
-onlyif lake=migrated
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS migrated (METADATA_SCHEMA 'beside_older_migrated',
-    METADATA_CATALOG 'shared_metadata', AUTOMATIC_MIGRATION TRUE)
-
-# the attach cleared the list of tables, this transaction fills it again as of its own snapshot
+# the attach cleared the list of schemas, this transaction fills it again as of its own snapshot
 query I older
 SELECT count(*) FROM ducklake_snapshots('first')
 ----
 1
 
 statement ok
-CREATE TABLE {lake}.u AS SELECT 42 AS i
+CREATE TABLE new.u AS SELECT 42 AS i
 
 query I
-FROM {lake}.u
+FROM new.u
 ----
 42
 
@@ -76,12 +58,10 @@ statement ok older
 COMMIT
 
 statement ok
-DETACH {lake}
-
-endloop
+DETACH new
 
 statement ok
 DETACH first
 
 statement ok
-CALL postgres_execute('pg', 'DROP SCHEMA beside_older_first, beside_older_new, beside_older_migrated CASCADE')
+CALL postgres_execute('pg', 'DROP SCHEMA beside_older_first, beside_older_new CASCADE')

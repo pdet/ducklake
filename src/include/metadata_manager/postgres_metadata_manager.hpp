@@ -66,7 +66,6 @@ public:
 	bool MetadataExists() override;
 	void VerifyCreation(ClientContext &client, bool has_explicit_schema) override;
 	bool MetadataSchemaExists() override;
-	bool ProbeSucceeds(string query) override;
 	bool HasMetadataColumns(const vector<std::pair<string, string>> &columns, bool cache_stale) override;
 	void ClearCache() override;
 	//! postgres_scanner looks up a table it has not cached
