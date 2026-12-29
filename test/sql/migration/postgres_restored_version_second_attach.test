@@ -19,15 +19,15 @@ ATTACH '{DUCKLAKE_CONNECTION}' AS pg
 
 include test/template/postgres_restore_over_catalog.test_template
 
-foreach schema second_attach second_attach_backup
+foreach schema second_attach second_attach_backup second_attach_client second_attach_current second_attach_current_client
 
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS {schema} CASCADE')
 
-statement ok
-CALL postgres_execute('pg', 'CREATE SCHEMA {schema}')
-
 endloop
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA second_attach;CREATE SCHEMA second_attach_backup', prepare = false)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -114,7 +114,46 @@ DETACH lake
 endloop
 
 statement ok
-DETACH metadata_of_lake
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'second_attach_current')
 
 statement ok
-CALL postgres_execute('pg', 'DROP SCHEMA second_attach, second_attach_backup CASCADE')
+DETACH lake
+
+# an attach that is refused for its options hides nothing that an open transaction has created in the database
+foreach schema second_attach second_attach_current
+
+statement ok client
+BEGIN
+
+statement ok client
+CREATE SCHEMA metadata_of_lake.{schema}_client
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_other',
+    METADATA_SCHEMA '{schema}', METADATA_CATALOG 'metadata_of_lake', AUTOMATIC_MIGRATION TRUE)
+----
+does not match existing data path
+
+statement ok client
+CREATE TABLE metadata_of_lake.{schema}_client.t AS SELECT 7 AS i
+
+statement ok client
+COMMIT
+
+query I
+SELECT i FROM metadata_of_lake.{schema}_client.t
+----
+7
+
+endloop
+
+statement ok
+DETACH metadata_of_lake
+
+foreach schema second_attach second_attach_backup second_attach_client second_attach_current second_attach_current_client
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA {schema} CASCADE')
+
+endloop
