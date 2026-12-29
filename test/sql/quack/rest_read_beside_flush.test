@@ -200,8 +200,11 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_then (METADATA_CATALOG 'then_meta'
 statement ok
 FROM ducklake_rest_serve('dl_then', port := regexp_extract('{rest_uri}', ':([0-9]+)/', 1)::UBIGINT)
 
-statement ok
+query III
+SELECT status, json_array_length(response->'$.files'), json_array_length(response->'$.page_tokens')
 FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl_then/tables/2/scan', '{}')
+----
+200	1	1
 
 statement ok
 INSERT INTO answers SELECT 'fixed reads', count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
