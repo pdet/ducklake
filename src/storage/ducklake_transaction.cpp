@@ -3762,7 +3762,7 @@ void DuckLakeTransaction::KeepLocalState(ClientContext &context, TableIndex tabl
 	shared_ptr<const DuckLakeLocalState> local_state;
 	for (auto &entry : changes.scans) {
 		auto scan = entry.lock();
-		if (!scan || !scan->ReadsNextChange()) {
+		if (!scan) {
 			continue;
 		}
 		if (!local_state) {

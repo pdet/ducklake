@@ -61,14 +61,6 @@ public:
 	bool ReadsPlannedChange() const {
 		return changes_ahead > 0;
 	}
-	//! Called for a scan below a change, which registers when it needs no more rows of the scan
-	void SetChangeInput() {
-		change_input = true;
-	}
-	//! Whether the next change of the table would show in the scan
-	bool ReadsNextChange() const {
-		return !change_input && !local_state;
-	}
 	//! Gives the scan the state from before a change that can run beside it
 	void KeepLocalState(const shared_ptr<const DuckLakeLocalState> &state) {
 		local_state = state;
@@ -169,8 +161,6 @@ private:
 	idx_t ended_changes = 0;
 	//! How many changes of the table the statement planned ahead of the scan
 	mutable idx_t changes_ahead = 0;
-	//! Whether a change reads the rows of the scan
-	bool change_input = false;
 	//! The state that the scan reads while the statement changes the table
 	mutable shared_ptr<const DuckLakeLocalState> local_state;
 	//! Inlined data tables

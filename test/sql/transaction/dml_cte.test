@@ -74,6 +74,10 @@ WHEN MATCHED THEN UPDATE SET v = 3
 statement ok
 INSERT INTO lake.big FROM range(100)
 
+# an EXPLAIN plans a change that never runs
+statement ok
+EXPLAIN WITH d AS (DELETE FROM lake.big WHERE i < 20) DELETE FROM lake.big
+
 query I
 WITH d AS (DELETE FROM lake.big WHERE i < 20) DELETE FROM lake.big WHERE i >= 80
 ----

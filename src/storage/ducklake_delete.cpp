@@ -806,7 +806,6 @@ static void FindDeleteSources(PhysicalOperator &plan, DuckLakeTableEntry &table,
 		if (!ScansCurrentRows(scan, table)) {
 			return;
 		}
-		scan.bind_data->Cast<MultiFileBindData>().file_list->Cast<DuckLakeMultiFileList>().SetChangeInput();
 		// does this emit the virtual columns?
 		bool found = std::any_of(scan.column_ids.begin(), scan.column_ids.end(), [](const ColumnIndex &col) {
 			return col.GetPrimaryIndex() == MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER;
@@ -851,15 +850,14 @@ PhysicalOperator &DuckLakeCatalog::PlanDelete(ClientContext &context, PhysicalPl
 	if (op.return_chunk) {
 		throw BinderException("RETURNING clause not yet supported for deletion of a DuckLake table");
 	}
-	auto &table = op.table.Cast<DuckLakeTableEntry>();
 	auto encryption_key = GenerateEncryptionKey(context);
 	vector<idx_t> row_id_indexes;
 	for (idx_t i = 0; i < 3; i++) {
 		auto &bound_ref = op.expressions[i + 1]->Cast<BoundReferenceExpression>();
 		row_id_indexes.push_back(bound_ref.Index());
 	}
-	return DuckLakeDelete::PlanDelete(context, planner, table, child_plan, std::move(row_id_indexes),
-	                                  std::move(encryption_key));
+	return DuckLakeDelete::PlanDelete(context, planner, op.table.Cast<DuckLakeTableEntry>(), child_plan,
+	                                  std::move(row_id_indexes), std::move(encryption_key));
 }
 
 } // namespace duckdb

@@ -257,8 +257,7 @@ PhysicalOperator &DuckLakeCatalog::PlanUpdate(ClientContext &context, PhysicalPl
 	auto &verified_plan = DuckLakeVerifyNotNull::Plan(planner, table, update_op);
 
 	auto &transaction = DuckLakeTransaction::Get(context, *this);
-	auto table_id = table.GetTableId();
-	bool reads_local_rows = transaction.HasTransactionLocalInserts(table_id);
+	bool reads_local_rows = transaction.HasTransactionLocalInserts(table.GetTableId());
 	// a WITH member can insert rows before the scans of the update start
 	for (auto &file_list : update_op.delete_op.Cast<DuckLakeDelete>().delete_map->file_lists) {
 		reads_local_rows = reads_local_rows || file_list->Cast<DuckLakeMultiFileList>().ReadsPlannedChange();
