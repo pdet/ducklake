@@ -41,7 +41,7 @@ SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't'
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # the branch removes the file it reads at 4, which holds every row it continues from: an end without a delete file
 statement ok
@@ -84,7 +84,7 @@ SELECT list(i ORDER BY i) FROM dl.t
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query TI
 SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 6)), (SELECT count(*) FROM dev.t)
