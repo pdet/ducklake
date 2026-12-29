@@ -528,7 +528,7 @@ structure ColumnStats {
     /// Whether the maximum is exact.
     max_is_exact: Boolean = false
 
-    /// Type-specific statistics.
+    /// Type-specific statistics. Without them, the extent of a `GEOMETRY` is unknown.
     extra_stats: String
 }
 
@@ -767,7 +767,7 @@ structure DataFile {
 
     /// The statistics of the columns of the file.
     /// A nested column has an entry for each of its leaf fields. The statistics of a column without an entry are
-    /// unknown.
+    /// unknown, for the table until the rows of the file are updated or deleted.
     @cppMap(keyField: "column_id", value: ColumnStats)
     column_stats: ColumnStatsEntryList = []
 

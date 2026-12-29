@@ -735,7 +735,7 @@ Request:
 | `table_id` | `int64` | The table. |
 | `rows` | Arrow table | Sent as the Arrow IPC stream of the part `rows.<n>`, see [Arrow](#arrow). The rows to insert: a table with the columns of the table. `<n>` is the position of the request in `requests`. |
 | `row_ids` | list of `int64` (default `[]`) | The row ids of the rows (for updates that keep the row ids of the updated rows). |
-| `column_stats` | list of [`ColumnStats`](#columnstats) (default `[]`) | Each entry has an additional field `column_id`. The statistics of the rows per column. A nested column has an entry for each of its leaf fields. If an entry is missing, the server computes the statistics of all columns from the rows, except for the extent of a `GEOMETRY`. |
+| `column_stats` | list of [`ColumnStats`](#columnstats) (default `[]`) | Each entry has an additional field `column_id`. The statistics of the rows per column. A nested column has an entry for each of its leaf fields. If an entry is missing, the server computes the statistics of all columns from the rows. The extent of a `GEOMETRY` is then unknown, even if the request has it. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
 
@@ -989,7 +989,7 @@ The statistics of a column of a file or of inserted rows.
 | `bounds_unknown` | `bool` (default `false`) | Whether the minimum and maximum are unknown. |
 | `min_is_exact` | `bool` (default `false`) | Whether the minimum is exact. |
 | `max_is_exact` | `bool` (default `false`) | Whether the maximum is exact. |
-| `extra_stats` | `string` (optional) | Type-specific statistics. |
+| `extra_stats` | `string` (optional) | Type-specific statistics. Without them, the extent of a `GEOMETRY` is unknown. |
 
 ### `CommitInfo`
 
@@ -1071,7 +1071,7 @@ read it.
 | `partition_id` | `uint64` (optional) | The partitioning the file was written for. Partitionings set in the transaction are referred to by the `partition_id` of their request. |
 | `encryption_key` | `base64` (default `""`) | The key the file is encrypted with, if any. |
 | `mapping_id` | `uint64` (optional) | The name map of the file. Name maps created in the transaction are referred to by the `mapping_id` of their request. |
-| `column_stats` | list of [`ColumnStats`](#columnstats) (default `[]`) | Each entry has an additional field `column_id`. The statistics of the columns of the file. A nested column has an entry for each of its leaf fields. The statistics of a column without an entry are unknown. |
+| `column_stats` | list of [`ColumnStats`](#columnstats) (default `[]`) | Each entry has an additional field `column_id`. The statistics of the columns of the file. A nested column has an entry for each of its leaf fields. The statistics of a column without an entry are unknown, for the table until the rows of the file are updated or deleted. |
 | `partition_values` | list of [`FilePartitionValue`](#filepartitionvalue) (default `[]`) | The values of the partition keys. |
 | `delete_files` | list of [`DeleteFile`](#deletefile) (default `[]`) | Delete files for the rows of the file. |
 
