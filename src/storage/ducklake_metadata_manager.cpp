@@ -2482,8 +2482,6 @@ string DuckLakeMetadataManager::MergedInlinedFileChangesQuery(const Identifier &
 	                          deletion_table, ChainConjunct(rows, "", "begin_snapshot"), after_snapshot);
 }
 
-static string SQLStringOrNull(const string &str);
-
 //! The assignment that moves a snapshot column of a merged branch, a snapshot the two branches share stays
 static string MovedSnapshotColumn(const string &column, const DuckLakeBranchMerge &merge) {
 	if (merge.snapshot_offset == 0) {
