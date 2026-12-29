@@ -1098,12 +1098,10 @@ void DuckLakeTransaction::BeginMetadataTransaction() {
 }
 
 bool DuckLakeTransaction::ChecksBaseAtHead() {
-	if (CreatedCatalog() || MigratedCatalog()) {
-		// a second connection cannot read the tables that the transaction changed
-		return false;
-	}
-	// an expiry has deleted snapshots that a restored catalog can need
-	return restores_at_begin != ducklake_catalog.NoticedRestores() || ExpiredSnapshotsInMetadataTransaction();
+	// a second connection cannot read the tables that the transaction changed, an expiry has deleted snapshots that a
+	// restored catalog can need
+	return !CreatedCatalog() && !MigratedCatalog() &&
+	       (restores_at_begin != ducklake_catalog.NoticedRestores() || ExpiredSnapshotsInMetadataTransaction());
 }
 
 bool DuckLakeTransaction::HasDuckMetadata() {
