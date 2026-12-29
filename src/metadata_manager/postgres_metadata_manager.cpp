@@ -634,6 +634,7 @@ idx_t PostgresMetadataManager::RemoveLostInlinedRows(optional_idx snapshot_id) {
 	auto snapshot = DuckLakeUtil::OptionalIdxOrNull(snapshot_id);
 	auto lineage = BranchLineageFilter();
 	// a view in place of a table has no xmin, its subquery takes the NULL of the outer one
+	// not a self join of pg_class, which is slow while its statistics are older than the tables
 	auto remote_query = StringUtil::Format(R"(
 WITH written_by AS (
   SELECT (SELECT xmin FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id = id%s) AS snapshot,
@@ -642,11 +643,11 @@ WITH written_by AS (
 )
 SELECT lost.relname
 FROM pg_catalog.pg_class lost
-JOIN pg_catalog.pg_class restored ON restored.relnamespace = lost.relnamespace
-JOIN pg_catalog.pg_namespace n ON n.oid = lost.relnamespace
-WHERE n.nspname = %s AND lost.relkind = 'r' AND restored.relname = 'ducklake_column'
+WHERE lost.relnamespace = (SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = %s) AND lost.relkind = 'r'
   AND lost.relname ~ '^ducklake_inlined_(data_[0-9]+_[0-9]+(_[0-9]+)?|delete_[0-9]+)$'
-  AND (starts_with(lost.relname, 'ducklake_inlined_data') OR lost.oid < restored.oid
+  AND (starts_with(lost.relname, 'ducklake_inlined_data')
+       OR lost.oid < (SELECT restored.oid FROM pg_catalog.pg_class restored
+                      WHERE restored.relname = 'ducklake_column' AND restored.relnamespace = lost.relnamespace)
        OR (SELECT count(DISTINCT snapshot::text) FROM written_by WHERE snapshot = changes) < 2)
 EXCEPT SELECT table_name FROM {METADATA_CATALOG}.ducklake_inlined_data_tables
 ORDER BY relname ASC)",
