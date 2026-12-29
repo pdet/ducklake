@@ -420,6 +420,7 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 			// the end snapshot is the last of the metadata columns
 			columns.back() = "CAST(NULL AS BIGINT)";
 		}
+		child_list_t<LogicalType> table_columns;
 		for (auto &field : fields) {
 			auto written = table_at_version->GetFieldData().GetByFieldIndex(field.get().GetFieldIndex());
 			if (!written) {
@@ -428,7 +429,9 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 			}
 			auto read = metadata_manager.CastColumnToTarget(SQLIdentifier::ToString(written->Name()), written->Type());
 			columns.push_back(EvolveFieldExpression(read, *written, field.get(), 0));
+			table_columns.emplace_back(written->Name(), written->Type());
 		}
+		metadata_manager.RefreshInlinedColumns(inlined_table.table_name, table_columns);
 		auto query_result = read_rows(inlined_table.table_name, columns);
 		query_result->ThrowIfError("Failed to read inlined data: ");
 		if (!collection) {

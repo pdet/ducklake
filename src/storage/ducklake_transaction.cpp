@@ -1846,7 +1846,7 @@ struct CommitAttemptGuard {
 void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeSnapshot transaction_snapshot,
                                         const TransactionChangeInformation &transaction_changes,
                                         const DuckLakeRetryConfig &retry_config) {
-	vector<unique_ptr<SQLStatement>> inlined_inserts;
+	vector<DuckLakeInlinedInsert> inlined_inserts;
 	DuckLakeCommitContext context;
 	context.conflict_query_executor = [&](string q) -> unique_ptr<QueryResult> {
 		auto result = metadata_manager->Query(transaction_snapshot, q);
@@ -1953,7 +1953,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 				break;
 			}
 			// Table creation must finish before binding the inlined INSERT.
-			result = ExecuteStatement(std::move(insert));
+			metadata_manager->RefreshInlinedColumns(insert.table_name, insert.columns, true);
+			result = ExecuteStatement(std::move(insert.statement));
 		}
 		inlined_inserts.clear();
 		if ((!result || !result->HasError()) && !config_option_lock.empty()) {
@@ -2172,6 +2173,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	context.cast_inlined_column = [&](const string &column, const LogicalType &type) {
 		return metadata_manager->CastColumnToTarget(column, type);
+	};
+	context.refresh_inlined_columns = [&](const Identifier &table_name, const child_list_t<LogicalType> &columns) {
+		metadata_manager->RefreshInlinedColumns(table_name, columns);
 	};
 	context.get_inlined_table_names = [&](TableIndex table_id) {
 		vector<Identifier> names;
