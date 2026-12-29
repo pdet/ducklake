@@ -384,7 +384,7 @@ string DuckLakeStagedCommit::Build(ClientContext &context, DuckLakeTransaction &
 	auto &local_changes = transaction.GetLocalChanges();
 
 	StagedRows staged;
-	StageCommitHeader(staged, transaction.GetCommitInfo(), transaction_snapshot, transaction.SnapshotIdentity(),
+	StageCommitHeader(staged, transaction.GetCommitInfo(), transaction_snapshot, transaction.SnapshotCommitTime(),
 	                  ducklake_catalog.DataPath(), ducklake_catalog.Separator());
 	idx_t local_file_id = 0;
 	StageDataFiles(staged, local_changes, local_file_id);

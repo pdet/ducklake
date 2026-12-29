@@ -58,7 +58,7 @@ CALL postgres_execute('meta', 'ALTER TABLE head_in_flight.ducklake_snapshot RENA
 
 statement ok
 CALL postgres_execute('meta', 'CREATE VIEW head_in_flight.ducklake_snapshot AS
-    SELECT *, xmin FROM head_in_flight.held_rows WHERE head_in_flight.hold_armed_read()')
+    SELECT * FROM head_in_flight.held_rows WHERE head_in_flight.hold_armed_read()')
 
 statement ok
 CALL postgres_execute('meta', 'DO $b$

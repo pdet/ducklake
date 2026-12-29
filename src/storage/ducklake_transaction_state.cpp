@@ -5013,7 +5013,7 @@ SnapshotAndStats DuckLakeTransactionState::CheckForConflicts(const TransactionCh
 }
 
 static void CheckBaseSnapshot(const DuckLakeCommitContext &context) {
-	if (context.base_snapshot_identity.empty()) {
+	if (context.base_snapshot_time.empty()) {
 		return;
 	}
 	auto result = context.base_query_executor(context.base_snapshot_query);
@@ -5021,7 +5021,7 @@ static void CheckBaseSnapshot(const DuckLakeCommitContext &context) {
 	for (auto &row : *result) {
 		// an expiry keeps the newest snapshot, so a newer one follows a snapshot that it removed
 		if (row.GetValue<idx_t>(0) != context.base_snapshot_id ||
-		    row.GetBaseValue(1).ToString() == context.base_snapshot_identity) {
+		    row.GetBaseValue(1).ToString() == context.base_snapshot_time) {
 			return;
 		}
 	}

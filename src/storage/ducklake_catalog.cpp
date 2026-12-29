@@ -2030,15 +2030,10 @@ optional_idx DuckLakeCatalog::HeadReadStart() const {
 	return first_id;
 }
 
-void DuckLakeCatalog::ClearTablesAtNextRead() {
-	lock_guard<mutex> guard(read_commits->lock);
-	read_commits->clears_tables = true;
-}
-
 bool DuckLakeReadHead::SharesCommit(const DuckLakeReadHead &other, idx_t shared_snapshot) const {
-	auto entry = identities.find(shared_snapshot);
-	auto other_entry = other.identities.find(shared_snapshot);
-	return entry != identities.end() && other_entry != other.identities.end() && !entry->second.IsNull() &&
+	auto entry = commit_times.find(shared_snapshot);
+	auto other_entry = other.commit_times.find(shared_snapshot);
+	return entry != commit_times.end() && other_entry != other.commit_times.end() && !entry->second.IsNull() &&
 	       Value::NotDistinctFrom(entry->second, other_entry->second);
 }
 
@@ -2059,7 +2054,7 @@ void DuckLakeCatalog::KeepReadCommits(DuckLakeMetadataManager &metadata_manager,
 			++newer;
 		}
 	}
-	for (auto entry = head.identities.rbegin(); entry != head.identities.rend(); ++entry) {
+	for (auto entry = head.commit_times.rbegin(); entry != head.commit_times.rend(); ++entry) {
 		auto snapshot_id = entry->first;
 		// the newest commit that is read of a parent branch goes into the list of that branch too
 		for (auto list_id : {branch_id, attached_chain.OwnerOf(snapshot_id)}) {
@@ -2070,7 +2065,7 @@ void DuckLakeCatalog::KeepReadCommits(DuckLakeMetadataManager &metadata_manager,
 				if (is_head || known_commits.empty() || known_commits.rbegin()->first < snapshot_id) {
 					known_commits.emplace(snapshot_id, DuckLakeReadCommit {entry->second, recorded});
 				}
-			} else if (!Value::NotDistinctFrom(known->second.identity, entry->second)) {
+			} else if (!Value::NotDistinctFrom(known->second.commit_time, entry->second)) {
 				known->second = DuckLakeReadCommit {entry->second, recorded};
 				read_commits->clears_tables = true;
 			}

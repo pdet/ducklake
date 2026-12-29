@@ -672,7 +672,7 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 		return Query(std::move(q), transaction_snapshot);
 	};
 	ctx.base_snapshot_id = transaction_snapshot.snapshot_id;
-	ctx.base_snapshot_identity = transaction_snapshot_time;
+	ctx.base_snapshot_time = transaction_snapshot_time;
 	ctx.base_snapshot_query =
 	    DuckLakeMetadataManager::BaseSnapshotQuery(ctx.SupportsBranching() ? " AND branch_id = 0" : "");
 	ctx.base_query_executor = ctx.conflict_query_executor;

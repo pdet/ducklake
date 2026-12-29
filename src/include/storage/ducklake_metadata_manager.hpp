@@ -327,11 +327,6 @@ public:
 	virtual unique_ptr<QueryResult> LockSnapshots(bool short_wait) {
 		return nullptr;
 	}
-	// LCOV_EXCL_START
-	//! Lets a statement of the metadata transaction fail where it would wait for a lock
-	virtual void RefuseLockWaits() {
-	}
-	// LCOV_EXCL_STOP
 	//! Whether an attempt failed as a lock was not free in time
 	virtual bool IsLockTimeout(const ErrorData &error) const {
 		return false;
@@ -576,10 +571,10 @@ public:
 	//! The head of the snapshots the predicate selects with the catalog version and its branch
 	static string HeadSnapshotQuery(const string &head_predicate, const string &extra_columns = string());
 	//! Pure parsers for the results of the above queries. ParseSnapshot gives the newest snapshot of the rows and adds
-	//! the last column of each row, the identity of its snapshot, to identities.
+	//! the commit time of each row to commit_times.
 	static unique_ptr<DuckLakeSnapshot> ParseSnapshot(QueryResult &result,
 	                                                  optional_ptr<string> catalog_version = nullptr,
-	                                                  optional_ptr<map<idx_t, Value>> identities = nullptr);
+	                                                  optional_ptr<map<idx_t, Value>> commit_times = nullptr);
 	static vector<DuckLakeGlobalStatsInfo> ParseGlobalTableStats(QueryResult &result);
 	//! Take the table sizes that stats rows lack from the live data files of the source
 	static void FillMissingTableSizes(vector<DuckLakeGlobalStatsInfo> &stats,
@@ -928,16 +923,12 @@ public:
 	idx_t HeadGeneration() const {
 		return head_generation;
 	}
-	//! The SQL expression that tells the row of a snapshot from that of another commit under its id
-	virtual string SnapshotIdentitySql() const {
-		return "snapshot_time";
+	//! The commit time of the snapshot that the last head read found as text, empty where it has none
+	const string &HeadCommitTime() const {
+		return head_commit_time;
 	}
-	//! The identity of the snapshot that the last head read found, stored as text
-	const string &HeadIdentity() const {
-		return head_identity;
-	}
-	//! Reads the snapshot that a commit is based on with its identity, or the next one of its lineage
-	static string BaseSnapshotQuery(const string &lineage_filter, const string &identity = "snapshot_time");
+	//! Reads the snapshot that a commit is based on with its commit time, or the next one of its lineage
+	static string BaseSnapshotQuery(const string &lineage_filter);
 	virtual string GetBaseSnapshotQuery(DuckLakeSnapshot snapshot) const;
 	//! The SQL that holds the one snapshot that meets the condition until the commit is done. It fails where a restore
 	//! that the transaction does not see took the snapshot away. Empty where a commit does not need it
@@ -1457,7 +1448,7 @@ protected:
 	enum class FileListType : uint8_t { SCAN, EXTENDED };
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
-	//! The query for the newest snapshot a chain reads. For a read head it also reads the identities of the snapshots
+	//! The query for the newest snapshot a chain reads. For a read head it also reads the commit times of the snapshots
 	//! from first_id on.
 	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain,
 	                                      optional_ptr<const DuckLakeReadHead> head = nullptr) const;
@@ -1654,7 +1645,7 @@ private:
 protected:
 	DuckLakeTransaction &transaction;
 	idx_t head_generation;
-	string head_identity;
+	string head_commit_time;
 	mutex paths_lock;
 	map<TableIndex, string> table_paths;
 	bool pending_cache_clear = false;

@@ -50,13 +50,11 @@ public:
 	bool IsRetryableCommitError(const string &message) const override;
 	string CommitErrorHint(const string &message) const override;
 	unique_ptr<QueryResult> LockSnapshots(bool short_wait) override;
-	void RefuseLockWaits() override;
 	bool IsLockTimeout(const ErrorData &error) const override;
 	DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
 	                                        const vector<string> &created_files) override;
 	bool ProbeMetadataColumns() override;
 	string GetBaseSnapshotQuery(DuckLakeSnapshot snapshot) const override;
-	string SnapshotIdentitySql() const override;
 	string HoldSnapshotSql(const string &condition) const override;
 	string HoldForkSql(idx_t branch_id, const string &snapshot_condition) const override;
 	string ConfigOptionLockSql() const override;

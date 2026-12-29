@@ -43,9 +43,9 @@ struct DuckLakeCommitContext {
 	std::function<DuckLakeExpiry(idx_t, idx_t)> get_expired_snapshots = [](idx_t, idx_t) {
 		return DuckLakeExpiry();
 	};
-	//! The snapshot that the changes are based on and what tells it from another one, empty where that is not known
+	//! The snapshot that the changes are based on and its commit time, empty where that is not known
 	idx_t base_snapshot_id = DConstants::INVALID_INDEX;
-	string base_snapshot_identity;
+	string base_snapshot_time;
 	string base_snapshot_query;
 	//! Whether the first attempt reads the state of the base snapshot, and no restore was noticed since
 	bool reads_base_state = false;

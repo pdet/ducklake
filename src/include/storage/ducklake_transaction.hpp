@@ -295,9 +295,9 @@ public:
 	}
 	//! Pins the snapshot that the transaction operates on
 	void SetSnapshot(DuckLakeSnapshot new_snapshot);
-	//! What tells the snapshot of the transaction from another commit under its id, empty where that is not known
-	const string &SnapshotIdentity() const {
-		return snapshot_identity;
+	//! The commit time of the snapshot of the transaction as text, empty where it is not known
+	const string &SnapshotCommitTime() const {
+		return snapshot_commit_time;
 	}
 	//! The snapshot written by the commit of this transaction, invalid if it did not write one
 	DuckLakeSnapshot GetCommittedSnapshot() const;
@@ -599,7 +599,7 @@ private:
 	//! Writes the options of the transaction again, after a failed commit attempt rolled them back
 	void RewriteConfigOptions();
 	//! Runs a cleanup in a fresh transaction after the commit, a failure is logged and the commit stays
-	void RunPostCommitCleanup(const std::function<void()> &cleanup, bool waits_for_locks = true);
+	void RunPostCommitCleanup(const std::function<void()> &cleanup);
 	void ClearMaintenanceChanges();
 	static DuckLakePartitionInfo GetNewPartitionKey(DuckLakeCommitState &commit_state, DuckLakeTableEntry &table);
 	static DuckLakeSortInfo GetNewSortKey(DuckLakeCommitState &commit_state, DuckLakeTableEntry &table);
@@ -735,7 +735,7 @@ private:
 	//! catalog is opened at a fixed snapshot
 	mutex snapshot_lock;
 	unique_ptr<DuckLakeSnapshot> snapshot;
-	string snapshot_identity;
+	string snapshot_commit_time;
 	//! Whether the first attempt of the commit runs in the metadata transaction that read the snapshot
 	bool snapshot_state_open = false;
 	atomic<idx_t> catalog_generation;

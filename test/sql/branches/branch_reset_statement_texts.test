@@ -57,11 +57,11 @@ statement ok
 CREATE MACRO attempt_start() AS (SELECT min(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
     WHERE query LIKE '%c.snapshot_id > 3 AND c.branch_id = 0%')
 
-# the reads and the batch of the attempt, each without the time of the commit, and without the looks at the commit that
-# a reset continues from
+# the reads and the batch of the attempt, each without the time of the commit, and without the looks at the commits that
+# they continue from
 statement ok
 CREATE MACRO attempt_texts() AS (
-    SELECT list(regexp_replace(regexp_replace(query, 'SELECT [^;]* snapshot_time = [^;]*;', ''),
+    SELECT list(regexp_replace(regexp_replace(query, 'SELECT [^;]* snapshot_time = [^;]*;', '', 'g'),
         '[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:.+]*', 'now', 'g') ORDER BY timestamp)
     FROM duckdb_logs_parsed('DuckLakeMetadata')
     WHERE timestamp >= attempt_start() AND NOT contains(query, 'SELECT snapshot_time FROM'))
