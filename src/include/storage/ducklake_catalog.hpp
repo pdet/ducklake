@@ -179,11 +179,12 @@ private:
 
 //! The head of the catalog that a transaction read
 struct DuckLakeReadHead {
-	//! A read of the head begins this many ids below the head known before
+	//! A read of the head looks this many ids below the last known commit too
 	static constexpr idx_t COMMIT_DISTANCE = 16;
 
 	optional_idx snapshot_id;
-	idx_t schema_version = 0;
+	//! The first snapshot that the read looked for, not set when it read the head alone
+	optional_idx first_id;
 	//! When the state that holds the head was read
 	DuckLakeReadTime read_time;
 	//! The identities of the snapshots that were read with the head
@@ -191,6 +192,23 @@ struct DuckLakeReadHead {
 
 	//! Whether the snapshot has the same identity in both catalogs, false where it is not known
 	bool SharesCommit(const DuckLakeReadHead &other, idx_t shared_snapshot) const;
+};
+
+//! A commit that was read, and when the first read of it was recorded
+struct DuckLakeReadCommit {
+	Value identity;
+	idx_t recorded;
+};
+
+//! The heads that the DuckLakes of a metadata database read, the scanner can cache the tables of each of them
+struct DuckLakeReadCommits {
+	//! The clock that orders the reads of the states of a catalog, moved on by the end and the record of each read
+	atomic<idx_t> state_clock {0};
+	mutex lock;
+	//! The last head by metadata schema, branch and snapshot, and each other one that no later read has looked for
+	identifier_map_t<map<idx_t, map<idx_t, DuckLakeReadCommit>>> commits;
+	//! Whether the scanner's table cache needs clearing
+	bool clears_tables = false;
 };
 
 enum class InlinedDeletionCacheResult { EXISTS, DOES_NOT_EXIST, UNKNOWN };
@@ -423,8 +441,10 @@ public:
 	bool SupportsSnapshotTags() const {
 		return ducklake_version >= DuckLakeVersion::V2_0_DEV1;
 	}
-	//! The newest head that a transaction read
-	DuckLakeReadHead LastReadHead() const;
+	//! The snapshot that the next read of the head begins at, not set when no commit of the branch is known
+	optional_idx HeadReadStart() const;
+	//! Lets the next read of a head clear the tables that the scanner caches
+	void ClearTablesAtNextRead();
 	//! Keeps the head unless a newer one is known, and forgets what was loaded when it is the head of another catalog.
 	//! Returns the generation of its catalog.
 	idx_t SetLastReadHead(DuckLakeMetadataManager &metadata_manager, DuckLakeReadHead head);
@@ -434,11 +454,11 @@ public:
 	}
 	//! The time at which a read of a state of the catalog begins
 	idx_t BeginStateRead() const {
-		return state_clock;
+		return read_commits->state_clock;
 	}
 	//! The time at which such a read ends
 	idx_t EndStateRead() {
-		return ++state_clock;
+		return ++read_commits->state_clock;
 	}
 	//! Whether the snapshot tables are keyed by branch and snapshot, the layout of 2.0
 	bool SupportsBranching() const {
@@ -635,6 +655,8 @@ private:
 	void LoadNameMaps(DuckLakeTransaction &transaction);
 	//! Drops what this DuckLake loaded from its catalog, the entries it loads again keep their oids
 	void ForgetLoadedCatalog(idx_t new_generation);
+	//! Keeps the commits read with the head, and clears the tables that the scanner caches when others are lost
+	void KeepReadCommits(DuckLakeMetadataManager &metadata_manager, const DuckLakeReadHead &head);
 	//! Whether the transaction reads the catalog that this DuckLake keeps, and not one that it forgot since
 	bool ReadsKeptCatalog(const DuckLakeTransaction &transaction) const;
 	string StatsCacheKey(idx_t generation, idx_t next_file_id, TableIndex table_id) const;
@@ -749,12 +771,10 @@ private:
 	//! it. Version rows are never updated, so only ForgetLoadedCatalog drops one (only committed rows are cached)
 	mutex schema_version_snapshot_lock;
 	map<pair<idx_t, idx_t>, pair<idx_t, idx_t>> schema_version_row_snapshots;
-	//! The clock that orders the reads of the states of the catalog, each of them moves it on at its end
-	atomic<idx_t> state_clock {0};
+	//! Shared with the other DuckLakes of the metadata database
+	shared_ptr<DuckLakeReadCommits> read_commits = make_shared_ptr<DuckLakeReadCommits>();
 	mutable mutex last_read_head_lock;
 	DuckLakeReadHead last_read_head;
-	//! Whether another DuckLake has or had the metadata catalog of this one, and can have loaded its tables
-	atomic<bool> shared_metadata_catalog {false};
 	//! Set ahead of what is forgotten, so a load compares it under the lock of the member that it fills
 	atomic<idx_t> catalog_generation {0};
 	mutex columns_with_values_lock;
