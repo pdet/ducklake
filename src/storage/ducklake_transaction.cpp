@@ -2577,20 +2577,12 @@ const DuckLakeBranchInfo &DuckLakeTransaction::LoadNamedBranch(const string &nam
 void DuckLakeTransaction::CheckNamedBranch(const vector<DuckLakeBranchInfo> &branches,
                                            const DuckLakeBranchInfo &branch) {
 	NoteBranch(branch);
-	vector<reference<AttachedDatabase>> databases {ducklake_catalog.GetAttached()};
-	// the other connections of a shared transaction can open databases meanwhile
-	if (!meta_transaction.IsShared()) {
-		// the client can have found the name over another attach of this DuckLake
-		databases = meta_transaction.OpenedTransactions();
-	}
-	for (auto &opened : databases) {
-		auto &catalog = opened.get().GetCatalog();
-		if (catalog.GetCatalogType() != "ducklake" ||
-		    !catalog.Cast<DuckLakeCatalog>().SharesDuckLake(ducklake_catalog)) {
+	// the client can have found the name over another attach of this DuckLake
+	for (auto &opened : manager.Cast<DuckLakeTransactionManager>().GetTransactionsOf(meta_transaction)) {
+		if (!opened->ducklake_catalog.SharesDuckLake(ducklake_catalog)) {
 			continue;
 		}
-		auto &transaction = meta_transaction.TryGetTransaction(opened)->Cast<DuckLakeTransaction>();
-		auto first_id = transaction.GetNamedBranch(branch.name);
+		auto first_id = opened->GetNamedBranch(branch.name);
 		if (!first_id.IsValid() || first_id.GetIndex() == branch.branch_id) {
 			continue;
 		}

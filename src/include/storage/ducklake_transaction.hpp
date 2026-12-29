@@ -406,6 +406,10 @@ public:
 	const Identifier &GetNameAtStart() const {
 		return name_at_start;
 	}
+	//! Whether the transaction is part of the transaction of a client
+	bool BelongsTo(const MetaTransaction &other) const {
+		return &meta_transaction == &other;
+	}
 	//! Whether the DuckLake supports branches, a REST catalog can hold a stale version, so its server answers
 	bool SupportsBranches() const;
 	//! Whether an attach at a branch can write, a catalog that shows concurrent commits must commit each statement
@@ -740,7 +744,7 @@ private:
 	//! What the committed tags and the committed branches answered for the names this transaction changed
 	case_insensitive_map_t<optional_idx> committed_tag_names;
 	case_insensitive_map_t<optional_idx> committed_branch_names;
-	//! Guards the ids below, which a read notes under the snapshot lock or the tag lock
+	//! Guards named_branches, which a read notes under the snapshot lock or the tag lock
 	mutex named_branches_lock;
 	//! The id of the branch that a listing, a read or a call first found under each name
 	case_insensitive_map_t<idx_t> named_branches;
