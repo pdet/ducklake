@@ -5827,9 +5827,9 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 	map<idx_t, unordered_map<idx_t, idx_t>> own_deletions;
 	// read before the files, a flush in between then leaves its deletions in both reads
 	bool on_branch = catalog.OnBranch();
-	auto inlined_deletions = ReadInlinedFileDeletions(table_id, snapshot, include_local_changes,
-	                                                  on_branch ? &inherited_deletions : nullptr,
-	                                                  on_branch ? &own_deletions : nullptr);
+	auto inlined_deletions =
+	    ReadInlinedFileDeletions(table_id, snapshot, include_local_changes, on_branch ? &inherited_deletions : nullptr,
+	                             on_branch ? &own_deletions : nullptr);
 
 	auto query = GenerateFileListQuery(table, snapshot, filter_info, file_order, runtime_filter_stats_columns);
 	auto result = Query(snapshot, query);
