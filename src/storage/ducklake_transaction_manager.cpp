@@ -22,12 +22,10 @@ DuckLakeTransactionManager::DuckLakeTransactionManager(AttachedDatabase &db_p, D
 Transaction &DuckLakeTransactionManager::StartTransaction(Context &context, MetaTransaction &meta_transaction) {
 	auto transaction = make_shared_ptr<DuckLakeTransaction>(ducklake_catalog, *this, context, meta_transaction);
 	transaction->Start();
-	if (Settings::Get<ImmediateTransactionModeSetting>(context) && get_snapshot && ducklake_catalog.IsInitialized() &&
+	if (Settings::Get<ImmediateTransactionModeSetting>(context) && ducklake_catalog.IsInitialized() &&
 	    !context.GetRegisteredState().Get<DuckLakeInternalConnectionState>(DuckLakeInternalConnectionState::KEY)) {
-		get_snapshot = false;
 		// no snapshot loaded yet for this transaction - load it
 		transaction->GetSnapshot();
-		get_snapshot = true;
 	}
 	// a name the transaction used for another database is refused before DuckDB records this transaction
 	auto attached = db.shared_from_this();

@@ -7,6 +7,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/parser/parser.hpp"
@@ -130,8 +131,10 @@ void DuckLakeRESTCommitQueue::Submit(DuckLakeRESTPendingCommit &commit, idx_t ho
 DuckLakeRESTRequest::DuckLakeRESTRequest(DatabaseInstance &db, const string &catalog_name,
                                          DuckLakeRESTRequestContext request_context)
     : DuckLakeRESTRequestContext(std::move(request_context)), connection(db) {
-	connection.BeginTransaction();
 	auto &context = *connection.context;
+	// in immediate mode the transaction would also load each DuckLake of this process that waits for this request
+	Settings::Set<ImmediateTransactionModeSetting>(context, SetScope::SESSION, Value::BOOLEAN(false));
+	connection.BeginTransaction();
 	auto &entry = Catalog::GetCatalog(context, Identifier(catalog_name));
 	if (entry.GetCatalogType() != "ducklake") {
 		throw InvalidInputException("Catalog \"%s\" is not a DuckLake catalog", catalog_name);

@@ -1,0 +1,93 @@
+# name: test/sql/transaction/immediate_transaction_mode_snapshot.test
+# description: Each BEGIN with immediate_transaction_mode reads the snapshot of its transaction
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+SET immediate_transaction_mode = true
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# also where several transactions begin at the same moment
+concurrentloop i 0 4
+
+loop k 0 25
+
+statement ok
+BEGIN
+
+statement ok
+ROLLBACK
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ducklake_snapshot')
+----
+100
+
+statement ok
+CALL disable_logging()
+
+# also behind a BEGIN that failed
+statement ok
+ALTER TABLE meta.ducklake_snapshot RENAME TO renamed_snapshot
+
+statement error con1
+BEGIN
+----
+ducklake_snapshot
+
+statement ok
+ALTER TABLE meta.renamed_snapshot RENAME TO ducklake_snapshot
+
+statement ok con1
+ROLLBACK
+
+statement ok con1
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+query I con1
+SELECT count(*) FROM lake.t
+----
+0
+
+statement ok con1
+COMMIT
+
+# also where the REST server of the client runs in this process
+statement ok
+SET VARIABLE listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+set variable rest_server <variable:listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+statement ok con1
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+query II con1
+SELECT (SELECT count(*) FROM lake.t), (SELECT count(*) FROM client.t)
+----
+1	1

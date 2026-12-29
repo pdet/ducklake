@@ -57,7 +57,6 @@ private:
 	DuckLakeCatalog &ducklake_catalog;
 	shared_ptr<DuckLakeOpenTransactions> open_transactions;
 	shared_ptr<DuckLakeInstanceTransactions> instance_transactions;
-	bool get_snapshot = true;
 };
 
 } // namespace duckdb
