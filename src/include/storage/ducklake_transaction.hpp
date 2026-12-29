@@ -178,7 +178,7 @@ public:
 	bool HasTransactionInlinedData(TableIndex table_id) const;
 	vector<DuckLakeDataFile> GetTransactionLocalFiles(TableIndex table_id) const;
 	shared_ptr<DuckLakeInlinedData> GetTransactionLocalInlinedData(ClientContext &context, TableIndex table_id) const;
-	//! Drops a file that the transaction wrote, the running statement can still read it unless its reads are refused
+	//! Drops a file of the transaction, the running statement can still read it unless its reads are refused
 	LocalFileDropResult TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id, const string &path,
 	                                                bool refuse_reads = false);
 	//! Throws when a call of the running statement has removed the file
