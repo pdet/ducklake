@@ -414,8 +414,9 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 	auto result = make_uniq<RESTInlinedRows>();
 	unique_ptr<ColumnDataCollection> collection;
 	for (auto &inlined_table : inlined_tables) {
-		auto table_at_version = request.catalog->GetTableAtSchemaVersion(*request.transaction, table.GetTableId(),
-		                                                                 inlined_table.schema_version);
+		// a table a branch registered binds through the version rows of that branch
+		auto table_at_version = request.catalog->GetTableAtSchemaVersion(
+		    *request.transaction, table.GetTableId(), inlined_table.schema_version, inlined_table.branch_id);
 		if (!table_at_version) {
 			continue; // LCOV_EXCL_LINE: every schema version of an inlined table has its table
 		}
@@ -1325,7 +1326,7 @@ void DuckLakeRESTCommit::AddInlinedDeletes(DuckLakeTableEntry &table, const set<
 			    StringUtil::Format("SELECT %s FROM %s inlined_data WHERE %s IN (%s) AND {SNAPSHOT_ID} >= %s AND "
 			                       "({SNAPSHOT_ID} < %s OR %s IS NULL)",
 			                       SQLIdentifier::ToString(col_names.row_id),
-			                       metadata_manager.InlinedRowSource(inlined_table.table_name),
+			                       metadata_manager.InlinedRowSource(inlined_table.table_name, inlined_table.branch_id),
 			                       SQLIdentifier::ToString(col_names.row_id), StringUtil::Join(batch, ", "),
 			                       SQLIdentifier::ToString(col_names.begin_snapshot),
 			                       SQLIdentifier::ToString(col_names.end_snapshot),
@@ -1389,12 +1390,16 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 				}
 				file.overwrites_existing_delete = true;
 				// a branch replaces a delete file of its own alone, the file of an ancestor stays as it is
-				if (existing->second.branch_id == catalog.AttachedBranchId()) {
+				bool own_delete_file = existing->second.branch_id == catalog.AttachedBranchId();
+				if (own_delete_file) {
 					file.overwritten_delete_file = existing->second;
 				}
-				if (catalog.OnBranch() && !file.max_snapshot.IsValid()) {
+				// a delete file written since this commit started can begin below it, the commit finds that conflict
+				bool written_since =
+				    own_delete_file && existing->second.delete_file_id.index >= transaction.GetSnapshot().next_file_id;
+				if (catalog.OnBranch() && !written_since && !file.max_snapshot.IsValid()) {
 					auto deletes = existing->second.delete_file_id.IsValid() ? "an earlier delete file"
-					                                                         : "rows that main deleted inline";
+					                                                         : "inherited inlined deletions";
 					throw InvalidInputException("The delete file of data file \"%s\" names no max_snapshot: at a "
 					                            "branch a delete file over %s carries the snapshot of each deleted row",
 					                            file.data_file_path, deletes);
