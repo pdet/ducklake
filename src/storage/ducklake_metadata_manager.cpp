@@ -1174,7 +1174,7 @@ bool DuckLakeMetadataManager::HasV1_1Layout(bool cache_stale) {
 }
 
 bool DuckLakeMetadataManager::HasV1_1Additions() {
-	vector<std::pair<string, string>> columns {{"ducklake_view_column_tag", "view_id"}};
+	vector<std::pair<string, string>> columns {{"ducklake_view_column_tag", "*"}};
 	for (auto &added : V1_1_ADDED_COLUMNS) {
 		columns.emplace_back(added.table, added.column);
 	}
@@ -3301,7 +3301,8 @@ const vector<Identifier> &DuckLakeMetadataManager::GetMetadataColumns(const stri
 
 bool DuckLakeMetadataManager::HasMetadataColumn(const string &table, const string &column) {
 	for (auto &name : GetMetadataColumns(table)) {
-		if (name == column) {
+		// a star asks for the table alone
+		if (column == "*" || name == column) {
 			return true;
 		}
 	}
