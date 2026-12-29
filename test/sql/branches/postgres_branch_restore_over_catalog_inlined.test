@@ -1,0 +1,97 @@
+# name: test/sql/branches/postgres_branch_restore_over_catalog_inlined.test
+# description: the inlined rows of a branch behind a restore over a PostgreSQL catalog
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/postgres_restore_over_catalog.test_template
+
+foreach way clean data_only in_groups
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS restored_inlined, restored_inlined_backup CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA restored_inlined_backup')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{way}',
+    METADATA_SCHEMA 'restored_inlined', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_inlined'', ''restored_inlined_backup'')')
+
+# the backup does not hold these rows of the branch
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_SCHEMA 'restored_inlined', METADATA_CATALOG 'dev_meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (1), (2)
+
+query I
+SELECT relname FROM postgres_query('pg', 'SELECT c.relname FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ''restored_inlined''
+    AND c.relname LIKE ''ducklake_inlined_data_1%''') ORDER BY ALL ASC
+----
+ducklake_inlined_data_1_1
+ducklake_inlined_data_1_2_1
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_inlined_backup'', ''restored_inlined'', ''{way}'')', use_transaction = false)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_SCHEMA 'restored_inlined', METADATA_CATALOG 'dev_meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+FROM dev.t
+----
+
+statement ok
+INSERT INTO dev.t VALUES (3)
+
+query I
+FROM dev.t ORDER BY ALL ASC
+----
+3
+
+# the lost table keeps its name and loses its rows, the new one takes a schema version above it
+query I
+SELECT relname FROM postgres_query('pg', 'SELECT c.relname FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ''restored_inlined''
+    AND c.relname LIKE ''ducklake_inlined_data_1%''') ORDER BY ALL ASC
+----
+ducklake_inlined_data_1_1
+ducklake_inlined_data_1_2_1
+ducklake_inlined_data_1_3_1
+
+statement ok
+DETACH dev
+
+endloop
