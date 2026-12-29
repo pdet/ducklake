@@ -4558,7 +4558,9 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	if (!deleted_branches.empty() || !branch_merges.empty()) {
 		vector<idx_t> branch_ids(deleted_branches.begin(), deleted_branches.end());
 		for (auto &merge : branch_merges) {
-			branch_ids.push_back(merge.branch.branch_id);
+			for (auto &rows : merge.source.Segments()) {
+				branch_ids.push_back(rows.branch_id);
+			}
 		}
 		// every attempt lists again, a commit since the last listing can have created an inlined table
 		inlined_tables = context.list_inlined_tables(branch_ids);

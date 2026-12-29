@@ -1762,6 +1762,10 @@ vector<string> DuckLakeMetadataManager::BranchInlinedRowsQueries(const DuckLakeI
 		// a reset undid the rows above the last snapshot, they go with the old row of the branch
 		row_filter += StringUtil::Format(" AND %s <= %llu", col_names.begin_snapshot, rows.last_snapshot.GetIndex());
 	}
+	if (rows.after_snapshot.IsValid()) {
+		// the rows of the snapshots before move with another row
+		row_filter += StringUtil::Format(" AND %s > %llu", col_names.begin_snapshot, rows.after_snapshot.GetIndex());
+	}
 	// the tables the branch registered follow the tables of main
 	vector<reference<const vector<Identifier>>> table_lists {inlined_tables.payloads};
 	auto registered = inlined_tables.branch_payloads.find(rows.branch_id);
