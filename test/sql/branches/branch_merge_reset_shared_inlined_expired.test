@@ -78,14 +78,13 @@ WHERE branch_id <> 0 ORDER BY ALL
 ----
 4	8	1	ducklake_inlined_data_1_3_4	3
 
-# the commit of kid that expired them names their new numbers, of which main has the first one
+# the inserts of kid name the table, the copy of its expiry names no snapshot
 query IIT
 SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
 WHERE branch_id = 4 AND changes_made IS NOT NULL ORDER BY ALL
 ----
 4	8	inlined_insert:1
 4	9	inlined_insert:1
-4	10	expired_snapshot:6,expired_snapshot:8
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
