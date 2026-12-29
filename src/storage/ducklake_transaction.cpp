@@ -1786,13 +1786,13 @@ void DuckLakeTransaction::RunPostCommitCleanup(const std::function<void()> &clea
 		connection->Commit();
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
+		if (!waits_for_locks) {
+			// the loss of a commit is not noticed when its snapshot was not read as the head
+			ducklake_catalog.ClearTablesAtNextRead();
+		}
 		try {
 			if (connection->HasActiveTransaction()) {
 				connection->Rollback();
-			}
-			if (metadata_manager->CachesMetadataTables()) {
-				// the loss of a commit is not noticed when its snapshot was not read as the head
-				metadata_manager->ClearCache();
 			}
 		} catch (std::exception &) { // NOLINT
 		}

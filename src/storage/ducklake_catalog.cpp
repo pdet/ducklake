@@ -2041,6 +2041,11 @@ optional_idx DuckLakeCatalog::HeadReadStart() const {
 	return first_id;
 }
 
+void DuckLakeCatalog::ClearTablesAtNextRead() {
+	lock_guard<mutex> guard(read_commits->lock);
+	read_commits->clears_tables = true;
+}
+
 bool DuckLakeReadHead::SharesCommit(const DuckLakeReadHead &other, idx_t shared_snapshot) const {
 	auto entry = identities.find(shared_snapshot);
 	auto other_entry = other.identities.find(shared_snapshot);

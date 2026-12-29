@@ -443,6 +443,8 @@ public:
 	}
 	//! The snapshot that the next read of the head begins at, not set when no commit of the branch is known
 	optional_idx HeadReadStart() const;
+	//! Lets the next read of a head clear the tables that the scanner caches
+	void ClearTablesAtNextRead();
 	//! Keeps the head unless a newer one is known, and forgets what was loaded when it is the head of another catalog.
 	//! Returns the generation of its catalog.
 	idx_t SetLastReadHead(DuckLakeMetadataManager &metadata_manager, DuckLakeReadHead head);
