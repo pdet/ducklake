@@ -8,6 +8,9 @@ include test/template/rest_setup.test_template
 
 # main inlines three rows at 2 and two rows with a second column at 4
 statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok rest_db:rest_server_con
 CREATE TABLE rest_lake.t (i INTEGER)
 
 statement ok rest_db:rest_server_con
