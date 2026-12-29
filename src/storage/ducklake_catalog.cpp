@@ -579,7 +579,8 @@ string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableI
 }
 
 optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
-                                                                          TableIndex table_id, idx_t schema_version) {
+                                                                          TableIndex table_id, idx_t schema_version,
+                                                                          idx_t registrar) {
 	if (!OnBranch()) {
 		// a table without a version row above the version is the table of the transaction's snapshot
 		auto last_change = GetTableSchemaVersions(transaction, table_id).last_change;
@@ -590,7 +591,7 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 			}
 		}
 	}
-	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version);
+	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version, registrar);
 	auto entry = GetEntryById(transaction, snapshot, table_id);
 	if (!entry) {
 		return nullptr;
@@ -1552,8 +1553,8 @@ idx_t DuckLakeCatalog::ConfiguredInliningRowLimit(ClientContext &context, const 
 }
 
 idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const {
-	// an attach at a branch writes rows and deletions to files
-	if (OnBranch()) {
+	// a REST client at a branch writes rows and deletions to files
+	if (OnBranch() && IsREST()) {
 		return 0;
 	}
 	return ConfiguredInliningRowLimit(context, scope);
@@ -1579,8 +1580,8 @@ idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, const Identifier
 		return 0;
 	}
 	string obstacle;
-	if (OnBranch()) {
-		obstacle = "the DuckLake is attached at a branch";
+	if (OnBranch() && IsREST()) {
+		obstacle = "the DuckLake is attached at a branch through a REST server";
 	} else {
 		auto &transaction = DuckLakeTransaction::Get(context, *this);
 		obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
