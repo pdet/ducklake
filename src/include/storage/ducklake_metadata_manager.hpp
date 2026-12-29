@@ -685,7 +685,9 @@ public:
 	//! The paths of the files the metadata refers to, without the scheduled files that a cleanup of old files removes
 	virtual vector<string> GetKnownFilePaths(CleanupType type, const string &older_than);
 	//! The canonical path of a file, resolving each directory only once when given a cache of directories
-	string CanonicalFilePath(const string &path, optional_ptr<unordered_map<string, string>> directories = nullptr);
+	//! An exact name keeps its case, its backslashes and its query string
+	string CanonicalFilePath(const string &path, optional_ptr<unordered_map<string, string>> directories = nullptr,
+	                         bool exact_name = false);
 	//! Throws when another transaction committed beside the migration of this one, whose view misses that commit
 	void VerifyNoCommitBesideMigration();
 	//! The names of the tables of the metadata catalog
