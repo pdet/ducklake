@@ -2560,13 +2560,9 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 			                             moved_version, ChainConjunct(source, "", snapshot_column, column));
 		}
 	}
-	if (merge.snapshot_offset == 0) {
-		return result;
-	}
 	for (auto &snapshot : merge.snapshots) {
-		// the copies list no created branch, an expired snapshot is named by its id behind the move
-		auto changes_made =
-		    SnapshotChangeInformation::MoveExpiredSnapshots(snapshot.changes_made, fork, merge.snapshot_offset);
+		// the copies name no created branch and no snapshot the branch expired, the taker of the rows never held one
+		auto changes_made = SnapshotChangeInformation::WithoutExpiredSnapshots(snapshot.changes_made, fork);
 		// the copy of a snapshot still names the tables the merge leaves out
 		if (changes_made == snapshot.changes_made && snapshot.resolved_main.empty()) {
 			continue;
