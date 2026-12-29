@@ -7638,8 +7638,9 @@ static DuckLakeInlinedInsert InlinedDataInsert(ClientContext &context, DuckLakeT
 	if (!row_visibility) {
 		result.columns.emplace_back(col_names.end_snapshot, LogicalType::BIGINT);
 	}
-	for (idx_t c = 0; c < table_columns.size(); c++) {
-		result.columns.emplace_back(table_columns[c].name, data.Types()[c]);
+	for (auto &column : table_columns) {
+		// a later ALTER of the same transaction leaves the rows with their old type
+		result.columns.emplace_back(column.name, DuckLakeTypes::FromColumnInfo(column));
 	}
 	if (row_visibility) {
 		result.columns.emplace_back(col_names.branch_id, LogicalType::BIGINT);
@@ -7662,6 +7663,7 @@ static DuckLakeInlinedInsert InlinedDataInsert(ClientContext &context, DuckLakeT
 }
 
 string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, DuckLakeSnapshot &commit_snapshot,
+                                                    DuckLakeSnapshot transaction_snapshot,
                                                     const vector<DuckLakeInlinedDataInfo> &new_data,
                                                     const vector<DuckLakeTableInfo> &new_tables,
                                                     const vector<DuckLakeTableInfo> &new_inlined_data_tables_result,
@@ -7774,8 +7776,8 @@ string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, Duck
 			if (new_inlined_table) {
 				table_columns = new_inlined_table->columns;
 			} else {
-				auto table =
-				    transaction.GetCatalog().GetEntryById(transaction, transaction.GetSnapshot(), entry.table_id);
+				// a retry does not load the catalog of the latest snapshot, a change of the columns is a conflict
+				auto table = transaction.GetCatalog().GetEntryById(transaction, transaction_snapshot, entry.table_id);
 				table_columns = table->Cast<DuckLakeTableEntry>().GetTableColumns();
 			}
 			inlined_inserts.push_back(
