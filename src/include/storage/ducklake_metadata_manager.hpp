@@ -317,6 +317,10 @@ public:
 	bool MetadataCatalogIsReadCommitted() const;
 	//! Whether every query of a metadata transaction reads the state of its first one
 	bool ReadsOneState() const;
+	//! Whether an open transaction finds a table that was created since, without its rows
+	virtual bool FindsNewerTables() const {
+		return false;
+	}
 	//! The type of a metadata column that a migration adds for a timestamp with time zone
 	string TimestampTzColumnType() const;
 	//! Whether transactions that started before a metadata table was dropped still read it

@@ -193,3 +193,54 @@ FROM inlined_bounds()
 ----
 >= 59
 >= 59
+
+# a measure that finds no live row keeps the last one, where a table without rows can be one that was made again
+statement ok
+CREATE TABLE dl.queue AS SELECT range AS i FROM range(1000)
+
+statement ok
+INSERT INTO dl.queue VALUES (1000)
+
+statement ok
+DELETE FROM dl.queue WHERE i < 1000
+
+loop read 0 3
+
+query I
+SELECT sum(i) FROM dl.queue
+----
+1000
+
+endloop
+
+query I
+FROM inlined_bounds()
+----
+<= 63 >= 63 >= 65
+<= 63 >= 63 >= 65
+
+statement ok
+DELETE FROM dl.queue
+
+loop i 0 16
+
+statement ok
+INSERT INTO dl.few VALUES ({i}, 0)
+
+endloop
+
+loop read 0 2
+
+query I
+SELECT sum(i) FROM dl.queue
+----
+NULL
+
+endloop
+
+query I
+SELECT bounds = CASE WHEN catalog_type = 'postgres' THEN '<= 63 >= 63 >= 65' ELSE '>= 82' END
+FROM inlined_bounds(), ducklake_settings('dl')
+----
+true
+true

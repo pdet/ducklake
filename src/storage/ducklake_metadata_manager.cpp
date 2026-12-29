@@ -8449,9 +8449,10 @@ DuckLakeMetadataManager::ReadLiveInlinedRows(DuckLakeSnapshot snapshot, const Id
 	auto rows = TransformInlinedData(*result, expected_types, inlined_table_name,
 	                                 measure ? optional_ptr<DuckLakeInlinedMeasure>(measured) : nullptr);
 	if (measure) {
-		// an open transaction finds a Postgres table that was created again and none of its rows
-		bool can_miss_rows = rows->data->Count() == 0 && !DroppedTablesStayReadable();
-		gaps = can_miss_rows ? vector<DuckLakeInlinedGap>() : measured.GetGaps(snapshot.snapshot_id);
+		// a table without rows can be one that was created again since the transaction began
+		if (rows->data->Count() > 0 || !FindsNewerTables()) {
+			gaps = measured.GetGaps(snapshot.snapshot_id);
+		}
 		catalog.SetInlinedGaps(transaction, table_name, snapshot.snapshot_id, std::move(gaps));
 	}
 	return rows;
