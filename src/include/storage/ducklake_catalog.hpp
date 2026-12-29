@@ -239,7 +239,7 @@ public:
 	void SetMetadataTarget(DuckLakeTransaction &transaction) {
 		metadata_target = ResolveMetadataTarget(transaction);
 	}
-	//! Whether both attaches are of one DuckLake, two whose secrets share a metadata path differ in the data path
+	//! Whether both attaches have one metadata path and one data path, two DuckLakes behind secrets can share both
 	bool SharesDuckLake(const DuckLakeCatalog &other) const {
 		return this == &other ||
 		       (!metadata_target.empty() && metadata_target == other.metadata_target &&
