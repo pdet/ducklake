@@ -7635,6 +7635,7 @@ static DuckLakeInlinedInsert InlinedDataInsert(ClientContext &context, DuckLakeT
 }
 
 string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, DuckLakeSnapshot &commit_snapshot,
+                                                    DuckLakeSnapshot transaction_snapshot,
                                                     const vector<DuckLakeInlinedDataInfo> &new_data,
                                                     const vector<DuckLakeTableInfo> &new_tables,
                                                     const vector<DuckLakeTableInfo> &new_inlined_data_tables_result,
@@ -7747,8 +7748,8 @@ string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, Duck
 			if (new_inlined_table) {
 				table_columns = new_inlined_table->columns;
 			} else {
-				auto table =
-				    transaction.GetCatalog().GetEntryById(transaction, transaction.GetSnapshot(), entry.table_id);
+				// a retry does not load the catalog of the latest snapshot, a change of the columns is a conflict
+				auto table = transaction.GetCatalog().GetEntryById(transaction, transaction_snapshot, entry.table_id);
 				table_columns = table->Cast<DuckLakeTableEntry>().GetTableColumns();
 			}
 			inlined_inserts.push_back(
