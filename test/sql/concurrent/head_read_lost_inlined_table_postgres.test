@@ -35,14 +35,14 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'head_read_types'
     DATA_INLINING_ROW_LIMIT 10)
 
 # the scanner keeps the columns that one attach reads for the others of its metadata catalog too
-foreach attach,catalog shared,shared shared_reader,shared alone,alone alone_reader,alone undone,undone
+foreach attach,catalog shared,shared shared_reader,shared alone,alone alone_reader,alone undone,undone branched,branched
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {attach} (METADATA_SCHEMA 'head_read_types', METADATA_CATALOG 'meta_{catalog}')
 
 endloop
 
-foreach attach shared alone undone
+foreach attach shared alone undone branched
 
 query I
 FROM {attach}.t
@@ -70,6 +70,13 @@ ALTER TABLE other.t ADD COLUMN j BIGINT
 statement ok
 INSERT INTO other.t VALUES (2, 20)
 
+statement ok
+CALL ducklake_create_branch('other', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS branch_reader (METADATA_SCHEMA 'head_read_types',
+    METADATA_CATALOG 'meta_branched', BRANCH 'dev')
+
 statement ok con1
 BEGIN
 
@@ -85,7 +92,7 @@ FROM undone_reader.t ORDER BY i
 statement ok con1
 ROLLBACK
 
-foreach attach dl shared_reader alone_reader
+foreach attach dl shared_reader alone_reader branch_reader
 
 query II
 FROM {attach}.t ORDER BY i
@@ -102,17 +109,22 @@ DETACH alone_reader
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS idle (METADATA_SCHEMA 'head_read_types', METADATA_CATALOG 'meta_idle')
 
+# the rows of the older snapshots stay as they are, as behind a restore of the files of the server
 statement ok
 CALL postgres_execute('pg', 'DO $p$
 DECLARE
     name TEXT;
 BEGIN
-    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_read_types'' LOOP
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_read_types''
+            AND tablename <> ''ducklake_snapshot'' LOOP
         EXECUTE format(''DELETE FROM head_read_types.%I'', name);
     END LOOP;
-    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_read_types_backup'' LOOP
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_read_types_backup''
+            AND tablename <> ''ducklake_snapshot'' LOOP
         EXECUTE format(''INSERT INTO head_read_types.%I TABLE head_read_types_backup.%I'', name, name);
     END LOOP;
+    DELETE FROM head_read_types.ducklake_snapshot
+    WHERE snapshot_id NOT IN (SELECT snapshot_id FROM head_read_types_backup.ducklake_snapshot);
     FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_read_types''
             AND tablename NOT IN (SELECT tablename FROM pg_tables WHERE schemaname = ''head_read_types_backup'') LOOP
         EXECUTE format(''DROP TABLE head_read_types.%I'', name);
@@ -120,12 +132,22 @@ BEGIN
 END $p$')
 
 statement ok
+BEGIN
+
+statement ok
 ALTER TABLE other.t ADD COLUMN j DOUBLE
 
 statement ok
 INSERT INTO other.t VALUES (2, 2.5)
 
-foreach attach idle shared shared_reader alone undone dl
+statement ok
+COMMIT
+
+statement ok
+CALL enable_logging('QueryLog', storage => 'memory')
+
+# the new commit has an older id than the last one that these attaches read
+foreach attach idle undone
 
 query II
 FROM {attach}.t ORDER BY i
@@ -135,11 +157,43 @@ FROM {attach}.t ORDER BY i
 
 endloop
 
+loop i 3 6
+
+statement ok
+INSERT INTO other.t VALUES ({i}, {i} + 0.5)
+
+endloop
+
+loop round 0 2
+
+foreach attach shared shared_reader alone branched idle undone dl
+
+query II
+FROM {attach}.t WHERE i < 4 ORDER BY i
+----
+1	NULL
+2	2.5
+3	3.5
+
+endloop
+
+endloop
+
+# one clear for each of the six metadata catalogs
+query I
+SELECT count(*) FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE '%clear_catalog_cache = true%'
+----
+6
+
+statement ok
+CALL disable_logging()
+
 statement ok
 UPDATE dl.t SET j = j + 1
 
 query II
-FROM other.t ORDER BY i
+FROM other.t WHERE i < 4 ORDER BY i
 ----
 1	NULL
 2	3.5
+3	4.5

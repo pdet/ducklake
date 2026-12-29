@@ -1,0 +1,298 @@
+# name: test/sql/concurrent/head_read_second_loss_postgres.test
+# description: The attaches of a metadata catalog notice every loss of commits, one behind the other too
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+foreach schema head_read_twice head_read_twice_first head_read_twice_second head_read_twice_tools
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS {schema} CASCADE')
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA head_read_twice_tools')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE PROCEDURE head_read_twice_tools.keep(target TEXT)
+LANGUAGE plpgsql AS $p$
+DECLARE
+    name TEXT;
+BEGIN
+    EXECUTE format(''CREATE SCHEMA %I'', target);
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_read_twice'' LOOP
+        EXECUTE format(''CREATE TABLE %I.%I AS TABLE head_read_twice.%I'', target, name, name);
+    END LOOP;
+END $p$')
+
+# the rows that the kept state has too stay as they are, as behind a restore of the files of the server
+statement ok
+CALL postgres_execute('pg', 'CREATE PROCEDURE head_read_twice_tools.put_back(source TEXT)
+LANGUAGE plpgsql AS $p$
+DECLARE
+    name TEXT;
+BEGIN
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''head_read_twice'' LOOP
+        IF to_regclass(format(''%I.%I'', source, name)) IS NULL THEN
+            EXECUTE format(''DROP TABLE head_read_twice.%I'', name);
+            CONTINUE;
+        END IF;
+        EXECUTE format(''DELETE FROM head_read_twice.%I r WHERE r::TEXT NOT IN (SELECT k::TEXT FROM %I.%I k)'',
+            name, source, name);
+        EXECUTE format(''INSERT INTO head_read_twice.%I SELECT * FROM %I.%I k
+            WHERE k::TEXT NOT IN (SELECT r::TEXT FROM head_read_twice.%I r)'', name, source, name, name);
+    END LOOP;
+END $p$')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'head_read_twice', METADATA_CATALOG 'meta_other', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE other.t (i INTEGER)
+
+statement ok
+INSERT INTO other.t VALUES (1)
+
+statement ok
+CREATE TABLE other.commits (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('other', 'dev')
+
+statement ok
+CALL postgres_execute('pg', 'CALL head_read_twice_tools.keep(''head_read_twice_first'')')
+
+statement ok
+ALTER TABLE other.t ADD COLUMN j BIGINT
+
+statement ok
+INSERT INTO other.t VALUES (2, 20)
+
+statement ok
+CALL postgres_execute('pg', 'CALL head_read_twice_tools.keep(''head_read_twice_second'')')
+
+foreach attach dl reader
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {attach} (METADATA_SCHEMA 'head_read_twice', METADATA_CATALOG 'meta')
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_SCHEMA 'head_read_twice', METADATA_CATALOG 'meta',
+    BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (3)
+
+query I
+FROM dev.t ORDER BY i
+----
+1
+3
+
+query II
+FROM dl.t ORDER BY i
+----
+1	NULL
+2	20
+
+# only the branch loses a commit
+statement ok
+CALL postgres_execute('pg', 'CALL head_read_twice_tools.put_back(''head_read_twice_second'')')
+
+query I
+FROM dev.t
+----
+1
+
+# now main loses the commits that made the inlined data table with the column
+statement ok
+CALL postgres_execute('pg', 'CALL head_read_twice_tools.put_back(''head_read_twice_first'')')
+
+statement ok
+ALTER TABLE other.t ADD COLUMN j DOUBLE
+
+statement ok
+INSERT INTO other.t VALUES (2, 2.5)
+
+query II
+FROM dl.t ORDER BY i
+----
+1	NULL
+2	2.5
+
+# this attach reads a head that is far above the next losses
+loop i 0 20
+
+statement ok
+INSERT INTO other.commits VALUES ({i})
+
+endloop
+
+query I
+SELECT count(*) FROM dl.commits
+----
+20
+
+statement ok
+CALL postgres_execute('pg', 'CALL head_read_twice_tools.put_back(''head_read_twice_first'')')
+
+statement ok
+ALTER TABLE other.t ADD COLUMN j BIGINT
+
+statement ok
+INSERT INTO other.t VALUES (2, 20)
+
+query II
+FROM reader.t ORDER BY i
+----
+1	NULL
+2	20
+
+statement ok
+CALL postgres_execute('pg', 'CALL head_read_twice_tools.put_back(''head_read_twice_first'')')
+
+statement ok
+ALTER TABLE other.t ADD COLUMN j DOUBLE
+
+statement ok
+INSERT INTO other.t VALUES (2, 2.5)
+
+loop i 0 20
+
+statement ok
+INSERT INTO other.commits VALUES ({i})
+
+endloop
+
+query II
+FROM dl.t ORDER BY i
+----
+1	NULL
+2	2.5
+
+# a transaction that began before a loss can load the columns of a lost table behind the read that noticed it
+# its head is above the new one, then far below it, then under the same id
+foreach type bigint double float
+
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_branches('dl')
+
+statement ok
+CALL postgres_execute('pg', 'CALL head_read_twice_tools.put_back(''head_read_twice_first'')')
+
+statement ok
+ALTER TABLE other.t ADD COLUMN j {type}
+
+statement ok
+INSERT INTO other.t VALUES (2, 2.5)
+
+loop i 0 20
+
+skipif type=bigint
+statement ok
+INSERT INTO other.commits VALUES ({i})
+
+endloop
+
+# this read clears the cached tables and loads none
+statement ok
+FROM ducklake_current_snapshot('dl')
+
+statement maybe con1
+FROM dl.t
+----
+does not exist
+
+statement ok con1
+ROLLBACK
+
+query II
+SELECT i, j = 2.5::{type} FROM reader.t ORDER BY i
+----
+1	NULL
+2	true
+
+endloop
+
+# the head of a branch without own commits is a commit of its parent, below the one that others read of the parent
+foreach type bigint double
+
+statement ok
+CALL postgres_execute('pg', 'CALL head_read_twice_tools.put_back(''head_read_twice_first'')')
+
+statement ok
+ALTER TABLE other.t ADD COLUMN j {type}
+
+statement ok
+INSERT INTO other.t VALUES (2, 2.5)
+
+statement ok
+CALL ducklake_create_branch('other', 'kid')
+
+onlyif type=bigint
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (METADATA_SCHEMA 'head_read_twice', METADATA_CATALOG 'meta',
+    BRANCH 'kid')
+
+onlyif type=bigint
+statement ok
+FROM reader.t
+
+query II
+SELECT i, j = 2.5::{type} FROM kid.t ORDER BY i
+----
+1	NULL
+2	true
+
+endloop
+
+loop i 0 20
+
+statement ok
+INSERT INTO other.commits VALUES ({i})
+
+endloop
+
+statement ok
+FROM reader.t
+
+statement ok
+CALL enable_logging('QueryLog', storage => 'memory')
+
+foreach attach kid reader
+
+query II
+FROM {attach}.t ORDER BY i
+----
+1	NULL
+2	2.5
+
+endloop
+
+# nothing is cleared again, and the head at 27 is looked for from 16 snapshots below it on
+query II
+SELECT count(*) FILTER (message LIKE '%clear_catalog_cache = true%'),
+    max(TRY_CAST(regexp_extract(message, ' AND snapshot_id >= (\d+)', 1) AS INTEGER))
+FROM duckdb_logs WHERE type = 'QueryLog' AND message NOT LIKE '%duckdb_logs%'
+----
+0	11

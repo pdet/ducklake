@@ -15,6 +15,9 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
 CREATE TABLE dl.counted AS SELECT range AS i FROM range(11)
 
 statement ok
@@ -153,13 +156,19 @@ FROM dl.altered
 ----
 1
 
-statement ok con1
-FROM dl.widened
-
 query II con1
 SELECT i, j FROM dl.mapped
 ----
 1	10
+
+foreach catalog <variable:catalog_type>
+
+# a table that is dropped on PostgreSQL is gone for every transaction
+skipif catalog=postgres
+statement ok con1
+FROM dl.widened
+
+endloop
 
 query I con2
 SELECT count(*) FROM dl.counted

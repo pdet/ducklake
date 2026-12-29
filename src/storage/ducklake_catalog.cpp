@@ -2027,9 +2027,24 @@ void DuckLakeCatalog::PutStatsCacheEntries(idx_t generation, idx_t next_file_id,
 	stats_cache_entries_prune_size = MaxValue<idx_t>(stats_cache_entries_prune_size, stats_cache_entries.size() * 2);
 }
 
-DuckLakeReadHead DuckLakeCatalog::LastReadHead() const {
+optional_idx DuckLakeCatalog::HeadReadStart() const {
 	lock_guard<mutex> guard(last_read_head_lock);
-	return last_read_head;
+	optional_idx first_id;
+	if (last_read_head.snapshot_id.IsValid()) {
+		auto last_id = last_read_head.snapshot_id.GetIndex();
+		first_id = last_id - MinValue(last_id, DuckLakeReadHead::COMMIT_DISTANCE);
+	}
+	lock_guard<mutex> commits_guard(read_commits->lock);
+	auto &commits = read_commits->commits[MetadataSchemaName()][attached_chain.BranchId()];
+	if (!commits.empty() && (!first_id.IsValid() || commits.begin()->first < first_id.GetIndex())) {
+		first_id = commits.begin()->first;
+	}
+	return first_id;
+}
+
+void DuckLakeCatalog::ClearTablesAtNextRead() {
+	lock_guard<mutex> guard(read_commits->lock);
+	read_commits->clears_tables = true;
 }
 
 bool DuckLakeReadHead::SharesCommit(const DuckLakeReadHead &other, idx_t shared_snapshot) const {
@@ -2039,8 +2054,54 @@ bool DuckLakeReadHead::SharesCommit(const DuckLakeReadHead &other, idx_t shared_
 	       Value::NotDistinctFrom(entry->second, other_entry->second);
 }
 
+void DuckLakeCatalog::KeepReadCommits(DuckLakeMetadataManager &metadata_manager, const DuckLakeReadHead &head) {
+	auto head_id = head.snapshot_id.GetIndex();
+	auto branch_id = attached_chain.BranchId();
+	lock_guard<mutex> guard(read_commits->lock);
+	// where a transaction reads one state, read_time can end before that state is taken
+	auto recorded = EndStateRead();
+	auto &branches = read_commits->commits[MetadataSchemaName()];
+	auto &commits = branches[branch_id];
+	// an expiry keeps the head of a branch, so a later read finds an older head only when commits are lost
+	for (auto newer = commits.upper_bound(head_id); newer != commits.end();) {
+		if (newer->second.recorded <= head.read_time.begin) {
+			newer = commits.erase(newer);
+			read_commits->clears_tables = true;
+		} else {
+			++newer;
+		}
+	}
+	for (auto entry = head.identities.rbegin(); entry != head.identities.rend(); ++entry) {
+		auto snapshot_id = entry->first;
+		// the newest commit that is read of a parent branch goes into the list of that branch too
+		for (auto list_id : {branch_id, attached_chain.OwnerOf(snapshot_id)}) {
+			auto &known_commits = branches[list_id];
+			auto known = known_commits.find(snapshot_id);
+			if (known == known_commits.end()) {
+				auto is_head = list_id == branch_id && snapshot_id == head_id;
+				if (is_head || known_commits.empty() || known_commits.rbegin()->first < snapshot_id) {
+					known_commits.emplace(snapshot_id, DuckLakeReadCommit {entry->second, recorded});
+				}
+			} else if (!Value::NotDistinctFrom(known->second.identity, entry->second)) {
+				known->second = DuckLakeReadCommit {entry->second, recorded};
+				read_commits->clears_tables = true;
+			}
+		}
+	}
+	if (head.first_id.IsValid()) {
+		// where an older commit is lost the head is too, a commit that was not looked for stays for the next read
+		commits.erase(commits.lower_bound(head.first_id.GetIndex()), commits.lower_bound(head_id));
+	}
+	if (read_commits->clears_tables) {
+		// another commit can have made an inlined data table under the name of a lost one, with other columns
+		metadata_manager.ClearCache();
+		read_commits->clears_tables = false;
+	}
+}
+
 idx_t DuckLakeCatalog::SetLastReadHead(DuckLakeMetadataManager &metadata_manager, DuckLakeReadHead head) {
 	lock_guard<mutex> guard(last_read_head_lock);
+	KeepReadCommits(metadata_manager, head);
 	auto &last_head = last_read_head;
 	if (head.read_time.end <= last_head.read_time.begin) {
 		// the last head is of a later state, what is read from this one is kept if that state knows its head
@@ -2059,16 +2120,10 @@ idx_t DuckLakeCatalog::SetLastReadHead(DuckLakeMetadataManager &metadata_manager
 		if (last_head.snapshot_id.IsValid()) {
 			// an open transaction of any DuckLake on the catalog can still read the state from before
 			NoticeRestore();
-			// a scanner that caches the metadata tables can hold an inlined data table under the columns it had
-			metadata_manager.ClearCache();
 		}
 		ForgetLoadedCatalog(head.read_time.end);
 	} else if (below_last) {
 		return catalog_generation;
-	} else if (head.schema_version != last_head.schema_version && shared_metadata_catalog &&
-	           metadata_manager.CachesMetadataTables()) {
-		// the scanner keeps the tables that another attach of the metadata catalog read, also those that were lost
-		metadata_manager.ClearCache();
 	}
 	last_head = std::move(head);
 	return catalog_generation;
@@ -2147,9 +2202,9 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		auto &other_name = other.GetAttached().GetName();
-		if (other.OwnsMetadataDatabase() && other.MetadataDatabaseName() == MetadataDatabaseName()) {
-			shared_metadata_catalog = true;
-			other.shared_metadata_catalog = true;
+		if (other.OwnsMetadataDatabase() && other.MetadataDatabaseName() == MetadataDatabaseName() &&
+		    other.MetadataType() == MetadataType() && other.MetadataPath() == MetadataPath()) {
+			read_commits = other.read_commits;
 		}
 		if (other_name == name) {
 			if (!replace) {

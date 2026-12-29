@@ -1073,13 +1073,21 @@ Connection &DuckLakeTransaction::GetConnection() {
 	return *connection;
 }
 
+DuckLakeReadTime DuckLakeTransaction::StateReadTime() {
+	lock_guard<mutex> lock(connection_lock);
+	if (state_read_time.end == 0) {
+		state_read_time.end = ducklake_catalog.EndStateRead();
+	}
+	return state_read_time;
+}
+
 void DuckLakeTransaction::BeginMetadataTransaction() {
 	restores_at_begin = ducklake_catalog.NoticedRestores();
+	state_read_time = DuckLakeReadTime {ducklake_catalog.BeginStateRead(), 0};
 	connection->BeginTransaction();
 	connection->context->transaction.SetInvalidationPolicy(
 	    TransactionInvalidationPolicy::SYNTACTIC_ERRORS_DO_NOT_INVALIDATE);
 	metadata_transaction_released = false;
-	state_read_time = DuckLakeReadTime {ducklake_catalog.BeginStateRead(), 0};
 }
 
 bool DuckLakeTransaction::ChecksBaseAtHead() {
@@ -1105,14 +1113,6 @@ bool DuckLakeTransaction::SharesDuckMetadata() {
 	// a commit that was still being synced when the transaction began is not visible to it
 	return lowest_active_start != transaction.start_time || next_start != transaction.start_time + 1 ||
 	       !transaction.view.Sees(manager.GetLastCommit());
-}
-
-DuckLakeReadTime DuckLakeTransaction::StateReadTime() {
-	lock_guard<mutex> lock(connection_lock);
-	if (state_read_time.end == 0) {
-		state_read_time.end = ducklake_catalog.EndStateRead();
-	}
-	return state_read_time;
 }
 
 void DuckLakeTransaction::ReleaseMetadataTransaction() {
@@ -1821,13 +1821,13 @@ void DuckLakeTransaction::RunPostCommitCleanup(const std::function<void()> &clea
 		connection->Commit();
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
+		if (!waits_for_locks) {
+			// the loss of a commit is not noticed when its snapshot was not read as the head
+			ducklake_catalog.ClearTablesAtNextRead();
+		}
 		try {
 			if (connection->HasActiveTransaction()) {
 				connection->Rollback();
-			}
-			if (metadata_manager->CachesMetadataTables()) {
-				// the loss of a commit is not noticed when its snapshot was not read as the head
-				metadata_manager->ClearCache();
 			}
 		} catch (std::exception &) { // NOLINT
 		}
