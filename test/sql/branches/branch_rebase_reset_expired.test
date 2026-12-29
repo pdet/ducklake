@@ -79,7 +79,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 0	main	NULL	NULL
 3	dev	0	6
 
-# the branch gets no snapshot for the expired one, the record of the expiry names it under its new id
+# the branch gets no snapshot for an expired one, and its copy of the record of the expiry names none
 query T
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 3
 ----
@@ -88,7 +88,7 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE 
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 3 AND snapshot_id = 9
 ----
-expired_snapshot:7
+NULL
 
 query IITT
 SELECT merge_snapshot_id, old_branch_id, list(old_snapshot_id ORDER BY old_snapshot_id),
