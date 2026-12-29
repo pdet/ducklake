@@ -132,6 +132,26 @@ CALL ducklake_revert('lake', 4)
 ----
 it inserted row 10 of table "t", which the attached branch holds with other values
 
+# with prefer_revert it goes with its value, an updated row that was changed since keeps what stands there
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET amount = 51, s = {'p': 5, 'q': 5, 'z': 9}, x = 50 WHERE id = 5
+
+query TTIII
+CALL ducklake_revert('lake', 4, resolve_tables => MAP {1: 'prefer_revert'})
+----
+main	t	0	1	1
+
+query IITTI
+SELECT id, amount, b, s, x FROM lake.t WHERE id IN (5, 102) ORDER BY id
+----
+5	50	found	{'p': 5, 'q': 5, 'z': 9}	50
+
+statement ok
+ROLLBACK
+
 # what a revert writes into a dropped column has no place and needs none
 statement ok
 ALTER TABLE lake.t DROP COLUMN b
@@ -168,6 +188,17 @@ SELECT id, amount, s, x FROM lake.t WHERE id IN (3) ORDER BY id
 
 statement ok
 ROLLBACK
+
+# so no row needs an answer for it
+statement error
+CALL ducklake_revert('lake', 5, resolve_tables => MAP {1: 'prefer_revert'})
+----
+resolve_tables has an answer for table "t", which needs none
+
+statement error
+CALL ducklake_revert('lake', 6, resolve_tables => MAP {1: 'prefer_revert'})
+----
+resolve_tables has an answer for table 1, of which it wrote no row
 
 # a column that takes no NULL and has no default refuses the row that comes back, an updated row keeps its value
 statement ok

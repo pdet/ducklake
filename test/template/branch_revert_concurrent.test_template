@@ -292,3 +292,79 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 ----
 26	{tables_dropped=[3]}
 27	{tables_dropped=[2]}
+
+# 28 updates a row of t1 and deletes a row of t4, 29 updates that row of t1 again
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t1 SET a = 200 WHERE id = 2
+
+statement ok
+DELETE FROM lake.t4 WHERE id = 3
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE lake.t1 SET a = 201 WHERE id = 2
+
+# a call with an answer that keeps the row ends beside the same call, which brings the row of t4 back as well
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 28, resolve_tables => MAP {1: 'prefer_attached'})
+----
+main	t1	0	0	0
+main	t4	1	0	0
+
+query TTIII con2
+CALL ducklake_revert('lake', 28, resolve_tables => MAP {1: 'prefer_attached'})
+----
+main	t1	0	0	0
+main	t4	1	0	0
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to revert snapshot 28 of branch main - but another transaction has reverted it already
+
+# 31 deletes that row of t4 again beside an update of t1, the revert of 28 brings it back beside that of 31
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t1 SET a = 202 WHERE id = 2
+
+statement ok
+DELETE FROM lake.t4 WHERE id = 3
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE lake.t1 SET a = 203 WHERE id = 2
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', 31, resolve_tables => MAP {1: 'prefer_attached'})
+
+statement ok con2
+CALL ducklake_revert('lake', 28, resolve_tables => MAP {1: 'prefer_attached'})
+
+statement error con1
+COMMIT
+----
+attempting to revert snapshot 31 of branch main - but another transaction has added rows to the attached branch that can be its own
+
+query II
+SELECT id, a FROM lake.t4 ORDER BY id
+----
+1	10
+2	222
+3	30
+4	40
+21	210

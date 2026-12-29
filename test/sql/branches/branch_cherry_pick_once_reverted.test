@@ -134,4 +134,45 @@ Cannot cherry pick snapshot 2 of branch "dev": this transaction inserted its row
 statement ok
 ROLLBACK
 
+# snapshot 20 reverts the pick in snapshot 18 and keeps the row that snapshot 19 changed
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+
+statement ok
+UPDATE lake.t SET i = 12 WHERE i = 11
+
+query TTIII
+CALL ducklake_revert('lake', 18, resolve_tables => MAP {1: 'prefer_attached'})
+----
+main	t	0	0	1
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+----
+Cannot cherry pick snapshot 2 of branch "dev": the attached branch holds it already by snapshot 18, delete the rows that snapshot inserted into table "t" first to cherry pick it again
+
+# snapshot 21 deletes that row beside an insert, the pick in snapshot 22 brings it again
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+statement ok
+DELETE FROM lake.t WHERE i = 12
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+
+statement ok
+UPDATE lake.t SET i = 4 WHERE i = 3
+
+statement error
+CALL ducklake_revert('lake', 21, resolve_tables => MAP {1: 'prefer_attached'})
+----
+Cannot revert snapshot 21 of branch "main": rows that it deleted from table "t" stand there again by snapshot 22
+
 include test/template/branch_write_invariants.test_template

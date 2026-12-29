@@ -77,6 +77,28 @@ CALL ducklake_revert('lake', 9)
 ----
 Cannot revert snapshot 9 of branch "main": it updated row 1 of table "upd", which the attached branch holds with other
 
+# with an answer the inlined rows go back
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 9, resolve_tables => MAP {3: 'prefer_revert'})
+----
+main	upd	0	1	0
+
+query TTIII
+CALL ducklake_revert('lake', 2, resolve_tables => MAP {1: 'prefer_attached'})
+----
+main	ins	0	0	1
+
+query TI
+SELECT (SELECT list(id || v ORDER BY id) FROM lake.upd), (SELECT count(*) FROM lake.ins)
+----
+[1a, 2b]	0
+
+statement ok
+ROLLBACK
+
 include test/template/branch_lake_state.test_template
 
 # snapshot 11 flushes the inlined rows of ins and upd, the calls answer behind it what they answered
