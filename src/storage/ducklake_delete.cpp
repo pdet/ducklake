@@ -708,8 +708,8 @@ SinkFinalizeType DuckLakeDelete::Finalize(Pipeline &pipeline, Event &event, Clie
 	}
 	tasks.Finish();
 	vector<DuckLakeDeleteFile> delete_files;
+	vector<DuckLakeDeleteFile> local_delete_files;
 	for (auto &entry : global_state.written_files) {
-		auto &data_file_path = entry.first;
 		auto delete_file = std::move(entry.second);
 		if (delete_file.data_file_id.IsValid()) {
 			// deleting from a committed file - add to delete files directly
@@ -717,9 +717,10 @@ SinkFinalizeType DuckLakeDelete::Finalize(Pipeline &pipeline, Event &event, Clie
 		} else {
 			// deleting from a transaction local file - find the file we are deleting from
 			delete_file.overwrites_existing_delete = false;
-			transaction.TransactionLocalDelete(context, table.GetTableId(), data_file_path, std::move(delete_file));
+			local_delete_files.push_back(std::move(delete_file));
 		}
 	}
+	transaction.TransactionLocalDelete(context, table.GetTableId(), std::move(local_delete_files));
 	transaction.AddDeletes(context, table.GetTableId(), std::move(delete_files));
 	return SinkFinalizeType::READY;
 }

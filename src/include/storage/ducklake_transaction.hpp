@@ -189,8 +189,7 @@ public:
 
 	void GetLocalInlinedFileDeletesForFile(TableIndex table_id, idx_t file_id, set<idx_t> &result) const;
 
-	void TransactionLocalDelete(ClientContext &context, TableIndex table_id, const string &data_file_path,
-	                            DuckLakeDeleteFile delete_file);
+	void TransactionLocalDelete(ClientContext &context, TableIndex table_id, vector<DuckLakeDeleteFile> files);
 	void AddDeletes(ClientContext &context, TableIndex table_id, vector<DuckLakeDeleteFile> files);
 	bool HasDatedNewDeletes() const;
 	void SetDeleteCommitSnapshot(ClientContext &context, DuckLakeTransaction &transaction, idx_t commit_snapshot);
@@ -484,8 +483,7 @@ public:
 	bool GetLocalDeleteFile(TableIndex table_id, const string &path, DuckLakeDeleteFile &result) const;
 	bool GetLocalDeleteForFile(TableIndex table_id, const string &path, DuckLakeFileData &delete_file,
 	                           optional_idx &begin_snapshot) const;
-	void TransactionLocalDelete(ClientContext &context, TableIndex table_id, const string &data_path,
-	                            DuckLakeDeleteFile delete_file);
+	void TransactionLocalDelete(ClientContext &context, TableIndex table_id, vector<DuckLakeDeleteFile> files);
 
 	bool HasLocalInlinedFileDeletes(TableIndex table_id) const;
 	void GetLocalInlinedFileDeletesForFile(TableIndex table_id, idx_t file_id, set<idx_t> &result) const;

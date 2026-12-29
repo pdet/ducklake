@@ -712,7 +712,10 @@ void LocalTableChanges::GetLocalInlinedFileDeletesForFile(TableIndex table_id, i
 }
 
 void LocalTableChanges::TransactionLocalDelete(ClientContext &context, TableIndex table_id,
-                                               const string &data_file_path, DuckLakeDeleteFile delete_file) {
+                                               vector<DuckLakeDeleteFile> files) {
+	if (files.empty()) {
+		return;
+	}
 	lock_guard<mutex> guard(lock);
 	auto table_changes = Find(table_id);
 	if (!table_changes) {
@@ -721,19 +724,24 @@ void LocalTableChanges::TransactionLocalDelete(ClientContext &context, TableInde
 		    "Transaction local delete called for table which does not have transaction local insertions");
 		// LCOV_EXCL_STOP
 	}
-	for (auto &file : table_changes->new_data_files) {
-		if (file.file_name == data_file_path) {
-			vector<string> replaced_files;
-			for (auto &old_file : file.delete_files) {
-				replaced_files.push_back(old_file.file_name);
-			}
-			file.delete_files.clear();
-			file.delete_files.push_back(std::move(delete_file));
-			DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), replaced_files);
-			return;
+	auto &data_files = table_changes->new_data_files;
+	vector<string> replaced_files;
+	for (auto &delete_file : files) {
+		auto file = std::find_if(data_files.begin(), data_files.end(), [&](const DuckLakeDataFile &data_file) {
+			return data_file.file_name == delete_file.data_file_path;
+		});
+		if (file == data_files.end()) {
+			// LCOV_EXCL_START
+			throw InternalException("Failed to find matching transaction-local file for written delete file");
+			// LCOV_EXCL_STOP
 		}
+		for (auto &old_file : file->delete_files) {
+			replaced_files.push_back(old_file.file_name);
+		}
+		file->delete_files.clear();
+		file->delete_files.push_back(std::move(delete_file));
 	}
-	throw InternalException("Failed to find matching transaction-local file for written delete file");
+	DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), replaced_files);
 }
 
 void LocalTableChanges::CleanupFiles(ClientContext &context, TableIndex table_id) {
@@ -3703,8 +3711,8 @@ void DuckLakeTransaction::GetLocalInlinedFileDeletesForFile(TableIndex table_id,
 }
 
 void DuckLakeTransaction::TransactionLocalDelete(ClientContext &context, TableIndex table_id,
-                                                 const string &data_file_path, DuckLakeDeleteFile delete_file) {
-	state->local_changes.TransactionLocalDelete(context, table_id, data_file_path, std::move(delete_file));
+                                                 vector<DuckLakeDeleteFile> files) {
+	state->local_changes.TransactionLocalDelete(context, table_id, std::move(files));
 }
 
 DuckLakeTransaction &DuckLakeTransaction::Get(ClientContext &context, Catalog &catalog) {

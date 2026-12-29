@@ -1,5 +1,5 @@
 # name: test/sql/transaction/written_files_removal_requests.test
-# description: The files of a dropped table and of a rolled back transaction are removed from an object store together
+# description: The files that a transaction wrote and does not need any more are removed from an object store together
 # group: [transaction]
 
 require ducklake
@@ -41,13 +41,25 @@ INSERT INTO lake.dropped SELECT i, i % 8 FROM range(80) r(i)
 statement ok
 DELETE FROM lake.dropped WHERE i < 16
 
+statement ok
+CALL enable_logging('HTTP', storage => 'memory')
+
+# each of the eight files gets another delete file
+statement ok
+DELETE FROM lake.dropped WHERE i < 24
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('HTTP') WHERE request.type = 'POST'
+----
+1
+
 query I
 SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
 20
 
 statement ok
-CALL enable_logging('HTTP', storage => 'memory')
+CALL truncate_duckdb_logs()
 
 statement ok
 DROP TABLE lake.dropped
