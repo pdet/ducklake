@@ -20,7 +20,7 @@ CREATE TABLE lake.t (k INTEGER, b INTEGER, c INTEGER, e VARCHAR, s STRUCT(a INTE
 
 statement ok
 CREATE TABLE lake.u (b INTEGER, c INTEGER DEFAULT 1, d INTEGER, e INTEGER, f INTEGER, s STRUCT(a INTEGER),
-    r STRUCT(a INTEGER, b INTEGER))
+    r STRUCT(a INTEGER, b INTEGER), z TIMESTAMPTZ, m MAP(STRUCT(x INTEGER), STRUCT(a INTEGER)[]))
 
 statement ok
 CREATE TABLE lake.o (b INTEGER, c INTEGER) PARTITIONED BY (bucket(4, b)) SORTED BY (b + c)
@@ -483,6 +483,47 @@ CALL ducklake_cherry_pick('lake', 'dev', {snapshot})
 the attached branch does not hold column "e" of table "own_u" as it was before that snapshot
 
 endloop
+
+# another writer has names of its own for what a list and a map hold
+statement ok
+UPDATE meta.ducklake_column SET column_name = column_name || 's' WHERE column_name IN ('element', 'key', 'value')
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 35 sets a default that 36 takes back, so the range leaves that of main alone, 37 widens fields of a map
+statement ok
+ALTER TABLE dev.u2 ALTER z SET DEFAULT '2020-01-01 00:00:00+00'
+
+statement ok
+ALTER TABLE dev.u2 ALTER z DROP DEFAULT
+
+statement ok
+ALTER TABLE dev.u2 ALTER m TYPE MAP(STRUCT(x BIGINT), STRUCT(a BIGINT)[])
+
+statement ok
+ALTER TABLE lake.own_u ALTER z SET DEFAULT '2021-01-01 00:00:00+00'
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 35, end_snapshot => 37)
+----
+main	own_u	0	0	0
+
+query TT
+SELECT data_type, column_default FROM duckdb_columns()
+WHERE database_name = 'lake' AND table_name = 'own_u' AND column_name IN ('z', 'm') ORDER BY column_index
+----
+TIMESTAMP WITH TIME ZONE	CAST('2021-01-01 00:00:00+00' AS TIMESTAMPTZ)
+MAP(STRUCT(x BIGINT), STRUCT(a BIGINT)[])	NULL
 
 statement ok
 DETACH dev

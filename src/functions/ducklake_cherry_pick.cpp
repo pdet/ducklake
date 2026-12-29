@@ -1199,7 +1199,7 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 			alters.push_back(make_uniq<DropNotNullInfo>(entry, path));
 		}
 		if (default_text(column) != default_text(new_column)) {
-			auto new_default = new_column.HasDefaultValue() ? new_column.DefaultValue().Copy() : nullptr;
+			auto new_default = default_text(new_column).empty() ? nullptr : new_column.DefaultValue().Copy();
 			alters.push_back(make_uniq<SetDefaultInfo>(entry, path, std::move(new_default)));
 		}
 		if (!Value::NotDistinctFrom(column.Comment(), new_column.Comment())) {
@@ -1558,16 +1558,16 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 				DropNotNullInfo open_column(alter->GetAlterEntryData(), {alter->GetColumnName()});
 				auto &open_alter = remove ? open_column : *alter;
 				auto &open_table = commit.open_tables[table.GetTableId()];
-				while (change_type && change_type->column_path.size() > 1) {
+				for (; change_type && change_type->column_path.size() > 1; change_type->column_path.pop_back()) {
 					// the type of a nested column names the fields it has now
-					auto name = std::move(change_type->column_path.back());
-					change_type->column_path.pop_back();
-					auto &type = (open_table ? *open_table : table).GetFieldId(change_type->column_path).Type();
-					auto types = LogicalType::GetNamedChildTypes(type);
-					for (auto &child : types) {
-						child.second = child.first == name ? change_type->target_type : child.second;
+					auto &path = change_type->column_path;
+					auto &holder = (open_table ? *open_table : table).GetFieldId({path.begin(), path.end() - 1});
+					child_list_t<LogicalType> types;
+					for (auto &child : holder.Children()) {
+						auto &type = child->Name() == path.back() ? change_type->target_type : child->Type();
+						types.emplace_back(child->Name(), type);
 					}
-					change_type->target_type = LogicalType::ConstructNestedType(type, std::move(types));
+					change_type->target_type = LogicalType::ConstructNestedType(holder.Type(), std::move(types));
 				}
 				auto opened = (open_table ? *open_table : table).Alter(binder.context, transaction, open_alter);
 				if (opened) {
