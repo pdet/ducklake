@@ -4031,6 +4031,16 @@ void DuckLakeTransaction::DropFile(TableIndex table_id, DataFileIndex data_file_
 	stats.file_size_bytes += file_size_bytes;
 }
 
+void DuckLakeTransaction::AddRemovedFile(DataFileIndex file_id) {
+	lock_guard<mutex> guard(planned_changes_lock);
+	removed_data_files.insert(file_id);
+}
+
+bool DuckLakeTransaction::FileIsRemoved(DataFileIndex file_id) const {
+	lock_guard<mutex> guard(planned_changes_lock);
+	return removed_data_files.count(file_id) > 0;
+}
+
 void DuckLakeTransaction::MarkDeleteAttempted(TableIndex table_id) {
 	lock_guard<mutex> guard(delete_attempted_lock);
 	state->tables_delete_attempted.insert(table_id);

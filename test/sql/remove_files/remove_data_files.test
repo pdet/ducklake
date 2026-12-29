@@ -293,9 +293,11 @@ was removed by this transaction
 statement ok
 ROLLBACK
 
-# nor delete from a file that was added to it
+# nor delete all or some rows of a file that was added to it, also beside another file
 statement ok
 COPY (SELECT range::INTEGER AS i, 'h' || range AS s FROM range(300, 310)) TO '{DATA_PATH}/remove_data_files_added.parquet'
+
+loop n 0 3
 
 statement ok
 BEGIN
@@ -304,13 +306,45 @@ statement ok
 CALL ducklake_add_data_files('ducklake', 't', '{DATA_PATH}/remove_data_files_added.parquet')
 
 statement ok
+INSERT INTO ducklake.t SELECT range, 'k' || range FROM range(400, 400 + greatest({n} - 1, 0))
+
+statement ok
 SET VARIABLE added_file = (SELECT filename FROM ducklake.t WHERE i = 305)
 
 statement error
-DELETE FROM ducklake.t
-WHERE i = 305 AND (SELECT count(*) FROM ducklake_remove_data_files('ducklake', 't', getvariable('added_file'))) = 0
+DELETE FROM ducklake.t WHERE i BETWEEN 300 + 5 * least({n}, 1) AND 309
+    AND (SELECT count(*) FROM ducklake_remove_data_files('ducklake', 't', getvariable('added_file'))) = 0
 ----
 was removed by this transaction
+
+statement ok
+ROLLBACK
+
+endloop
+
+# a change and a query ahead of it read the table without the committed file that their statement removes
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t SELECT range, 'i' || range FROM range(400, 403)
+
+statement ok
+SET VARIABLE committed_file = (SELECT filename FROM ducklake.t WHERE i = 1)
+
+query I
+WITH r AS MATERIALIZED (
+    SELECT i FROM ducklake.t
+    WHERE (SELECT count(*) FROM ducklake_remove_data_files('ducklake', 't', getvariable('committed_file'))) = 0
+)
+UPDATE ducklake.t SET i = (SELECT count(*) FROM r)
+----
+3
+
+query I
+SELECT DISTINCT i FROM ducklake.t
+----
+3
 
 statement ok
 ROLLBACK

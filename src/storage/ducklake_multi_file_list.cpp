@@ -851,6 +851,12 @@ void DuckLakeMultiFileList::AddLocalEntries(DuckLakeTransaction &transaction) co
 	if (read_info.include_local_changes) {
 		if (local_state) {
 			ApplyLocalChanges(*local_state);
+			// a change reads the table without the files that its statement removes
+			files.erase(std::remove_if(files.begin(), files.end(),
+			                           [&](const DuckLakeFileListEntry &entry) {
+				                           return transaction.FileIsRemoved(entry.file_id);
+			                           }),
+			            files.end());
 		} else {
 			ApplyLocalChanges(transaction);
 		}

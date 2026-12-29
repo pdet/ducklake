@@ -422,6 +422,9 @@ public:
 	void DropScalarMacro(DuckLakeScalarMacroEntry &macro);
 	void DropTableMacro(DuckLakeTableMacroEntry &macro);
 	void DropFile(TableIndex table_id, DataFileIndex data_file_id, string path, idx_t row_count, idx_t file_size_bytes);
+	//! Takes a dropped file also from the scans that keep an earlier state
+	void AddRemovedFile(DataFileIndex file_id);
+	bool FileIsRemoved(DataFileIndex file_id) const;
 	//! Record that a delete predicate was evaluated against a table, even if no rows matched
 	void MarkDeleteAttempted(TableIndex table_id);
 
@@ -754,6 +757,8 @@ private:
 	//! What each connection planned on a table
 	mutable mutex planned_changes_lock;
 	map<pair<connection_t, TableIndex>, DuckLakePlannedChanges> planned_changes;
+	//! The committed files that ducklake_remove_data_files dropped
+	set<DataFileIndex> removed_data_files;
 	//! The expiry criteria of this transaction, applied by its commit
 	vector<DuckLakeSnapshotFilter> expiry_filters;
 	//! The snapshots the statements of this transaction expired, and the latest snapshot the first expiry saw
