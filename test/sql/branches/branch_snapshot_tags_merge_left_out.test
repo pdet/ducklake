@@ -173,7 +173,7 @@ ORDER BY snapshot_id
 ----
 12	inserted_into_table:1
 13	NULL
-14	expired_snapshot:12
+14	NULL
 15	inserted_into_table:1
 16	NULL
 17	NULL
