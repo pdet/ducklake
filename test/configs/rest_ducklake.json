@@ -1184,6 +1184,7 @@
         "test/sql/branches/branch_merge_first_branch_deletion.test",
         "test/sql/branches/branch_merge_keeps_deleted_files.test",
         "test/sql/branches/branch_name_map_reload_main.test",
+        "test/sql/branches/branch_name_read_over_attach.test",
         "test/sql/branches/branch_named_by_another_branch.test",
         "test/sql/branches/branch_nested_chain.test",
         "test/sql/branches/branch_nested_delete_replacement.test",

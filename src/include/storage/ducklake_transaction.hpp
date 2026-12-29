@@ -472,10 +472,10 @@ public:
 	[[noreturn]] static void ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason);
 	//! The branches this transaction creates in the order of their creation
 	const vector<DuckLakeBranchInfo> &GetNewBranches() const;
-	//! Notes the branch that the transaction first found under a name and returns its id
-	idx_t NoteBranch(const string &name, idx_t branch_id);
-	idx_t NoteBranch(const DuckLakeBranchInfo &branch) {
-		return NoteBranch(branch.name, branch.branch_id);
+	//! Notes the branch that the transaction first found under a name
+	void NoteBranch(const string &name, idx_t branch_id);
+	void NoteBranch(const DuckLakeBranchInfo &branch) {
+		NoteBranch(branch.name, branch.branch_id);
 	}
 	//! The id of the branch that the transaction first found under a name, if any
 	optional_idx GetNamedBranch(const string &name);
@@ -599,7 +599,7 @@ private:
 	unique_ptr<DuckLakeSnapshot> FindBranchSnapshot(const DuckLakeBranchChain &chain, const string &branch_name,
 	                                                optional_ptr<const BoundAtClause> at_clause, const char *action,
 	                                                unique_ptr<DuckLakeSnapshot> &head);
-	//! Notes a branch that a call names, fails when its name stood for another one in this transaction
+	//! Notes a branch that a call names, fails when its name stood for another one in the transaction of the client
 	void CheckNamedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
 	//! Loads the branches and returns the committed one of the name, fails for a name none has
 	const DuckLakeBranchInfo &LoadNamedBranch(const string &name, vector<DuckLakeBranchInfo> &branches);
@@ -653,6 +653,8 @@ private:
 private:
 	DuckLakeCatalog &ducklake_catalog;
 	DatabaseInstance &db;
+	//! The transaction of the client, which holds one for each database that it uses
+	MetaTransaction &meta_transaction;
 	const Identifier name_at_start;
 	//! Settings of the creating connection that are copied to the metadata connection
 	vector<pair<idx_t, Value>> extension_settings;

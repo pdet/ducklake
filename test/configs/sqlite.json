@@ -370,6 +370,7 @@
         "test/sql/branches/branch_merge_stats_late_inlined_table.test",
         "test/sql/branches/branch_merge_beside_open_main.test",
         "test/sql/branches/branch_merge_maintained_between.test",
+        "test/sql/branches/branch_name_read_over_attach.test",
         "test/sql/branches/branch_merge_written_concurrent.test",
         "test/sql/branches/branch_rebase_concurrent.test",
         "test/sql/branches/branch_rebase_concurrent_attempts.test",

@@ -239,6 +239,13 @@ public:
 	void SetMetadataTarget(DuckLakeTransaction &transaction) {
 		metadata_target = ResolveMetadataTarget(transaction);
 	}
+	//! Whether both attaches are of one DuckLake, two whose secrets share a metadata path differ in the data path
+	bool SharesDuckLake(const DuckLakeCatalog &other) const {
+		return this == &other ||
+		       (!metadata_target.empty() && metadata_target == other.metadata_target &&
+		        DataPath() == other.DataPath() &&
+		        (metadata_target[1] != IN_MEMORY_PATH || MetadataDatabaseName() == other.MetadataDatabaseName()));
+	}
 	const DuckLakeMetadataProfile &MetadataProfile() const;
 	//! Set once the metadata database is attached, when its extension has had the chance to register the profile
 	void SetMetadataProfile(shared_ptr<const DuckLakeMetadataProfile> profile);

@@ -1,0 +1,101 @@
+# name: test/sql/branches/branch_name_read_over_attach.test
+# description: refuse a call by a name whose branch was replaced since the transaction found it over another attach
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+foreach metadata {DUCKLAKE_CONNECTION} :memory:
+
+statement ok
+ATTACH 'ducklake:{metadata}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the transaction finds the branch by a read over an attach, then by an attach of its own
+foreach found_by read attach
+
+onlyif found_by=read
+statement ok
+ATTACH 'ducklake:{metadata}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev')
+
+statement ok con1
+BEGIN
+
+onlyif found_by=read
+statement ok con1
+FROM at_dev.t
+
+onlyif found_by=attach
+statement ok con1
+ATTACH 'ducklake:{metadata}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev')
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'dev')
+
+statement error con1
+CALL ducklake_drop_branch('dl', 'dev')
+----
+Transaction conflict - attempting to use branch with name dev - but another transaction has dropped, merged, rebased or reset it already
+
+statement ok con1
+ROLLBACK
+
+# the rollback took back an attach of the transaction itself
+statement ok
+DETACH DATABASE IF EXISTS at_dev
+
+endloop
+
+statement ok
+DETACH dl
+
+endloop
+
+# a name found in another DuckLake refuses no call, also where both are in memory and have one data path
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_other')
+
+statement ok
+ATTACH 'ducklake::memory:' AS one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_one')
+
+statement ok
+ATTACH 'ducklake::memory:' AS two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_one')
+
+# dev has the id 1 in other and in one, the id 2 in two
+foreach branch ('other','dev') ('one','dev') ('two','older') ('two','dev')
+
+statement ok
+CALL ducklake_create_branch{branch}
+
+endloop
+
+statement ok
+BEGIN
+
+foreach lake other one
+
+statement ok
+FROM ducklake_branches('{lake}')
+
+endloop
+
+statement ok
+CALL ducklake_merge_branch('two', 'dev', dry_run => true)
+
+statement ok
+ROLLBACK

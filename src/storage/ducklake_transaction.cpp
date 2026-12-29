@@ -843,7 +843,8 @@ LocalTableChangeIterationHelper LocalTableChanges::Changes() const {
 DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, TransactionManager &manager,
                                          Context &context, MetaTransaction &meta_transaction)
     : Transaction(manager, context), ducklake_catalog(ducklake_catalog), db(context.GetDatabase()),
-      name_at_start(ducklake_catalog.GetName()), extension_settings(DuckLakeUtil::GetExtensionSettings(context)),
+      meta_transaction(meta_transaction), name_at_start(ducklake_catalog.GetName()),
+      extension_settings(DuckLakeUtil::GetExtensionSettings(context)),
       local_catalog_id(DuckLakeConstants::TRANSACTION_LOCAL_ID_START), catalog_version(0) {
 	metadata_manager = DuckLakeMetadataManager::Create(*this);
 	schema_pins = make_uniq<DuckLakeSchemaPinState>();
@@ -2527,12 +2528,30 @@ const DuckLakeBranchInfo &DuckLakeTransaction::LoadNamedBranch(const string &nam
 
 void DuckLakeTransaction::CheckNamedBranch(const vector<DuckLakeBranchInfo> &branches,
                                            const DuckLakeBranchInfo &branch) {
-	auto first_id = NoteBranch(branch);
-	auto first = DuckLakeBranchChain::FindBranch(branches, first_id);
-	// two rows written by hand can share a name
-	if (first_id != branch.branch_id && (!first || !StringUtil::CIEquals(first->name, branch.name))) {
-		DuckLakeTransactionState::ThrowNameConflict(branch.name, "use branch",
-		                                            "dropped, merged, rebased or reset it already");
+	NoteBranch(branch);
+	vector<reference<AttachedDatabase>> databases {ducklake_catalog.GetAttached()};
+	// the other connections of a shared transaction can open databases meanwhile
+	if (!meta_transaction.IsShared()) {
+		// the client can have found the name over another attach of this DuckLake
+		databases = meta_transaction.OpenedTransactions();
+	}
+	for (auto &opened : databases) {
+		auto &catalog = opened.get().GetCatalog();
+		if (catalog.GetCatalogType() != "ducklake" ||
+		    !catalog.Cast<DuckLakeCatalog>().SharesDuckLake(ducklake_catalog)) {
+			continue;
+		}
+		auto &transaction = meta_transaction.TryGetTransaction(opened)->Cast<DuckLakeTransaction>();
+		auto first_id = transaction.GetNamedBranch(branch.name);
+		if (!first_id.IsValid() || first_id.GetIndex() == branch.branch_id) {
+			continue;
+		}
+		auto first = DuckLakeBranchChain::FindBranch(branches, first_id.GetIndex());
+		// two rows written by hand can share a name
+		if (!first || !StringUtil::CIEquals(first->name, branch.name)) {
+			DuckLakeTransactionState::ThrowNameConflict(branch.name, "use branch",
+			                                            "dropped, merged, rebased or reset it already");
+		}
 	}
 }
 
@@ -3000,9 +3019,9 @@ const vector<DuckLakeBranchInfo> &DuckLakeTransaction::GetNewBranches() const {
 	return state->new_branches;
 }
 
-idx_t DuckLakeTransaction::NoteBranch(const string &name, idx_t branch_id) {
+void DuckLakeTransaction::NoteBranch(const string &name, idx_t branch_id) {
 	lock_guard<mutex> guard(named_branches_lock);
-	return named_branches.emplace(name, branch_id).first->second;
+	named_branches.emplace(name, branch_id);
 }
 
 optional_idx DuckLakeTransaction::GetNamedBranch(const string &name) {
@@ -3409,6 +3428,10 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 	if (!snapshot) {
 		// no snapshot loaded yet for this transaction - load it
 		snapshot = metadata_manager->GetSnapshot();
+		if (ducklake_catalog.OnBranch()) {
+			// a call over another attach can name the branch
+			NoteBranch(ducklake_catalog.AttachedBranchName(), ducklake_catalog.AttachedBranchId());
+		}
 	} else if (branch_checked_query != GetActiveQuery()) {
 		// a later statement checks the row of the attached branch once
 		VerifyAttachedBranchRow();

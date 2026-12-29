@@ -174,10 +174,23 @@ concurrentloop threadid 0 2
 
 # the reader lists dev under the id 10, behind the drop and the creation the id 11 reads snapshot 4 for dev
 onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
 query I
 SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'dev')
 ----
 [2, 3, 4]
+
+# the read found the id 11 under the name, not the id 10 that it listed first
+onlyif threadid=0
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+onlyif threadid=0
+statement ok
+ROLLBACK
 
 onlyif threadid=1
 statement ok

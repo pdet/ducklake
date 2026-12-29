@@ -174,6 +174,7 @@ void DuckLakeInitializer::ResolveAttachedChain(DuckLakeMetadataManager &metadata
 		throw InvalidInputException("No branch with the name \"%s\" exists", options.branch_name);
 	}
 	catalog.SetAttachedChain(DuckLakeBranchChain::Resolve(branches, branch->branch_id));
+	DuckLakeTransaction::Get(context, catalog).NoteBranch(*branch);
 }
 
 void DuckLakeInitializer::VerifyCanChangeLayout() const {
