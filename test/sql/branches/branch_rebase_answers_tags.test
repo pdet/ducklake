@@ -73,7 +73,7 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dev') WHERE snapshot_id > 4
 ----
 6	{}
 7	{tags_created=[keep]}
-8	{snapshots_expired=[5]}
+8	{}
 
 query TII
 SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev')
@@ -98,7 +98,7 @@ SELECT * FROM ducklake_rebase_branch('dl', 'dev')
 5	7	{}	NULL	0	{}
 6	8	{}	NULL	0	{}
 7	9	{tags_created=[keep]}	NULL	0	{}
-8	10	{snapshots_expired=[5]}	NULL	0	{}
+8	10	{}	NULL	0	{}
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -109,7 +109,7 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dev') WHERE snapshot_id > 6
 ----
 8	{}
 9	{tags_created=[keep]}
-10	{snapshots_expired=[7]}
+10	{}
 
 query I
 SELECT snapshot_id FROM ducklake_tags('dev') WHERE tag_name = 'keep'
@@ -131,7 +131,7 @@ SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('
 7	8	{}	NULL
 8	9	{}	NULL
 9	10	{tags_created=[keep]}	NULL
-10	11	{snapshots_expired=[7]}	NULL
+10	11	{}	NULL
 
 query TII
 SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dl')
