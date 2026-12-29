@@ -21,10 +21,10 @@ CREATE TABLE dl.t (i INTEGER)
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
-# the transaction finds the branch by a read over an attach, then by an attach of its own
-foreach found_by read attach
+# the transaction finds the branch by a read or the current branch of an attach, then by an attach of its own
+foreach found_by read current attach
 
-onlyif found_by=read
+skipif found_by=attach
 statement ok
 ATTACH 'ducklake:{metadata}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     BRANCH 'dev')
@@ -35,6 +35,10 @@ BEGIN
 onlyif found_by=read
 statement ok con1
 FROM at_dev.t
+
+onlyif found_by=current
+statement ok con1
+FROM ducklake_current_branch('at_dev')
 
 onlyif found_by=attach
 statement ok con1
