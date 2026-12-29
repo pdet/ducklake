@@ -2921,6 +2921,7 @@ void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit) {
 		commit.snapshots_found = true;
 		return;
 	}
+	metadata_manager.AddUnlistedInserts(commit);
 	// an expiry of the snapshot before a commit can remove files the commit emptied, so its feed is whole no longer
 	commit.previous_branch_id = commit.chain.OwnerOf(snapshot_id - 1);
 	auto snapshots = DuckLakeTransactionState::PickedSnapshots(commit);
@@ -2930,7 +2931,6 @@ void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit) {
 		                      StringUtil::Format("snapshot %d, the snapshot before it, was expired", snapshot_id - 1));
 	}
 	commit.snapshots_found = true;
-	metadata_manager.AddUnlistedInserts(commit);
 }
 
 void DuckLakeTransaction::CheckPickedSource(const DuckLakePickedCommit &commit) {
