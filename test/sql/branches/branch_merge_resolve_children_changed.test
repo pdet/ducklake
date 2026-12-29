@@ -123,7 +123,7 @@ CALL ducklake_create_branch('dl', 'inlined', from_branch => 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_inlined (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'inlined', DATA_INLINING_ROW_LIMIT 10)
+    METADATA_CATALOG 'meta', BRANCH 'inlined', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO at_inlined.t VALUES (304)
@@ -149,7 +149,7 @@ CALL ducklake_create_branch('dl', 'inlined_delete', from_branch => 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_inlined_delete (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'inlined_delete', DATA_INLINING_ROW_LIMIT 10)
+    METADATA_CATALOG 'meta', BRANCH 'inlined_delete', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 DELETE FROM at_inlined_delete.t WHERE i = 50

@@ -35,7 +35,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 # a transaction of the branch writes an order and its lines, the next one an order and stock
 statement ok
@@ -113,7 +113,7 @@ SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion),
 # no transaction of the branch is left in half, and the next one lands whole
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query TTI
 SELECT (SELECT list(id ORDER BY id) FROM dev.orders), (SELECT list(amount ORDER BY amount) FROM dev.lines),
