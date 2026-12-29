@@ -658,14 +658,14 @@ static unique_ptr<LogicalOperator> ScanAttachedRows(ClientContext &context, Bind
 	return PlanScan(binder, table, std::move(scan_function), std::move(bind_data), table_columns, virtual_columns);
 }
 
-//! A comparison of two values of one type as the binder binds it, with the collation of the type
+//! A comparison of two values as the binder binds it, with the collation of their common type
 static unique_ptr<Expression> CompareValues(ClientContext &context, Binder &binder, ExpressionType comparison,
                                             unique_ptr<Expression> left, unique_ptr<Expression> right) {
 	ExpressionBinder expression_binder(binder, context);
 	ErrorData error;
 	auto result = expression_binder.CreateBoundComparison(comparison, std::move(left), std::move(right), error);
 	if (!result) {
-		error.Throw(); // LCOV_EXCL_LINE: the two sides of every comparison bound here have one type
+		error.Throw(); // LCOV_EXCL_LINE: the two sides of every comparison bound here have a common type
 	}
 	return result;
 }
@@ -674,17 +674,16 @@ static unique_ptr<Expression> CompareValues(ClientContext &context, Binder &bind
 static unique_ptr<LogicalOperator> JoinRowIds(ClientContext &context, Binder &binder, JoinType join_type,
                                               unique_ptr<LogicalOperator> left, const Expression &left_row_id,
                                               unique_ptr<LogicalOperator> right, const Expression &right_row_id,
-                                              optional_ptr<const Expression> left_snapshot = nullptr,
-                                              optional_ptr<const Expression> right_snapshot = nullptr,
-                                              ExpressionType snapshot_comparison = ExpressionType::COMPARE_EQUAL) {
+                                              optional_ptr<const Expression> left_value = nullptr,
+                                              optional_ptr<const Expression> right_value = nullptr,
+                                              ExpressionType value_comparison = ExpressionType::COMPARE_EQUAL) {
 	auto condition =
 	    CompareValues(context, binder, ExpressionType::COMPARE_EQUAL, left_row_id.Copy(), right_row_id.Copy());
-	if (left_snapshot || right_snapshot) {
-		// the snapshots of both sides or of none, one given alone fails where the other is read
+	if (left_value || right_value) {
+		// the values of both sides or of none, one given alone fails where the other is read
 		vector<unique_ptr<Expression>> conditions;
 		conditions.push_back(std::move(condition));
-		conditions.push_back(
-		    CompareValues(context, binder, snapshot_comparison, left_snapshot->Copy(), right_snapshot->Copy()));
+		conditions.push_back(CompareValues(context, binder, value_comparison, left_value->Copy(), right_value->Copy()));
 		condition = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(conditions));
 	}
 	return LogicalComparisonJoin::CreateJoin(context, join_type, JoinRefType::REGULAR, std::move(left),
