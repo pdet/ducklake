@@ -119,7 +119,7 @@ CALL postgres_execute('pg', 'ALTER TABLE topn_held.ducklake_{gate} RENAME TO duc
 
 statement ok
 CALL postgres_execute('pg', 'CREATE VIEW topn_held.ducklake_{gate} AS
-    SELECT * FROM topn_held.ducklake_{gate}_rows WHERE topn_held.hold_first_read()')
+    SELECT *, xmin FROM topn_held.ducklake_{gate}_rows WHERE topn_held.hold_first_read()')
 
 concurrentloop threadid 0 2
 
