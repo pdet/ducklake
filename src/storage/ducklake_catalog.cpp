@@ -2035,7 +2035,7 @@ optional_idx DuckLakeCatalog::HeadReadStart() const {
 		first_id = last_id - MinValue(last_id, DuckLakeReadHead::COMMIT_DISTANCE);
 	}
 	lock_guard<mutex> commits_guard(read_commits->lock);
-	auto &commits = read_commits->commits[MetadataSchemaName()][attached_chain.BranchId()];
+	auto &commits = read_commits->commits[MetadataSchemaName().GetIdentifierName()][attached_chain.BranchId()];
 	if (!commits.empty() && (!first_id.IsValid() || commits.begin()->first < first_id.GetIndex())) {
 		first_id = commits.begin()->first;
 	}
@@ -2060,7 +2060,7 @@ void DuckLakeCatalog::KeepReadCommits(DuckLakeMetadataManager &metadata_manager,
 	lock_guard<mutex> guard(read_commits->lock);
 	// where a transaction reads one state, read_time can end before that state is taken
 	auto recorded = EndStateRead();
-	auto &branches = read_commits->commits[MetadataSchemaName()];
+	auto &branches = read_commits->commits[MetadataSchemaName().GetIdentifierName()];
 	auto &commits = branches[branch_id];
 	// an expiry keeps the head of a branch, so a later read finds an older head only when commits are lost
 	for (auto newer = commits.upper_bound(head_id); newer != commits.end();) {
