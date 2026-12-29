@@ -152,8 +152,12 @@ SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE path LIKE '%.parquet
 
 # the files of inlined span the snapshots 1 to 9 now, one without the column of their ids names no table
 statement ok
-UPDATE meta.ducklake_file_visibility SET snapshot_id = 1 WHERE table_id = 2;
+UPDATE meta.ducklake_file_visibility SET snapshot_id = 1 WHERE table_id = 2 AND NOT is_delete;
 UPDATE meta.ducklake_data_file SET partial_max = 9 WHERE table_id = 2
+
+# DuckDB 1.3 listed a table of whose rows it also wrote a file
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1' WHERE snapshot_id = 8
 
 query TTIII
 CALL ducklake_cherry_pick('early', 'main', 8)
@@ -168,7 +172,7 @@ statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS later (METADATA_CATALOG 'meta', BRANCH 'early',
     DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', OVERRIDE_DATA_PATH TRUE)
 
-statement error
-CALL ducklake_cherry_pick('later', 'main', 8)
+query TTIII
+CALL ducklake_cherry_pick('later', 'main', 7)
 ----
-Cannot cherry pick snapshot 8 of branch "main": it changed no rows
+main	t	0	0	1
