@@ -19,6 +19,8 @@ ATTACH '{DUCKLAKE_CONNECTION}' AS pg
 
 include test/template/postgres_restore_over_catalog.test_template
 
+foreach way clean data_only table_by_table in_groups
+
 foreach first merge open_merge pick rebase write
 
 statement ok
@@ -28,7 +30,7 @@ statement ok
 CALL postgres_execute('pg', 'CREATE SCHEMA restored_branches_backup')
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{first}',
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{first}_{way}',
     METADATA_SCHEMA 'restored_branches')
 
 statement ok
@@ -76,7 +78,7 @@ statement ok
 DETACH lake
 
 statement ok
-CALL postgres_execute('pg', 'CALL put_tables(''restored_branches_backup'', ''restored_branches'')')
+CALL postgres_execute('pg', 'CALL put_tables(''restored_branches_backup'', ''restored_branches'', ''{way}'')', use_transaction = false)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'restored_branches')
@@ -144,5 +146,7 @@ DETACH dev
 
 statement ok
 DETACH lake
+
+endloop
 
 endloop
