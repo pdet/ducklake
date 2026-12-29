@@ -142,7 +142,11 @@ i ASC NULLS_LAST	19
 
 # 22 sets both keys behind a pick of a rename, on the new name of the column, its revert leaves the table of 20
 statement ok
-CREATE TABLE lake.p (a INTEGER, b INTEGER)
+CREATE TABLE lake.p (a INTEGER, b INTEGER) SORTED BY (-b)
+
+# an older version printed the sort key otherwise
+statement ok
+UPDATE meta.ducklake_sort_expression SET expression = '-(b)' WHERE expression LIKE '%-%'
 
 statement ok
 CALL ducklake_create_branch('lake', 'dev')
@@ -153,8 +157,33 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 
 statement ok
 ALTER TABLE dev.p RENAME COLUMN a TO c
 
+# the new name of another column leaves its text
+query T
+SELECT expression FROM meta.ducklake_sort_expression ORDER BY sort_id DESC LIMIT 1
+----
+-(b)
+
+statement ok
+ALTER TABLE dev.p SET SORTED BY (c)
+
+# so main takes snapshot 22 of dev alone, and 21 beside a column of its own that has a new name too
 statement ok
 BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 22)
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.p ADD COLUMN x INTEGER
+
+statement ok
+ALTER TABLE lake.p RENAME COLUMN x TO y
 
 statement ok
 CALL ducklake_cherry_pick('lake', 'dev', 21)
@@ -173,7 +202,7 @@ CALL ducklake_revert('lake', 22)
 ----
 main	p	0	0	0
 
-# so the pick lands again, it takes a table with the keys and names of the snapshot before its own alone
+# so the pick lands again, the column has the name that it had ahead of it
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 21)
 ----
@@ -182,9 +211,15 @@ main	p	0	0	0
 statement ok
 DETACH dev
 
+statement ok
+ALTER TABLE lake.t SET SORTED BY (d::DATE)
+
 # another engine wrote a sort field in its own dialect, one partition key on field s.i and one on a column that is gone
 statement ok
 UPDATE meta.ducklake_sort_expression SET dialect = 'spark', expression = 'a DIV 2' WHERE sort_key_index = 1
+
+statement ok
+UPDATE meta.ducklake_sort_expression SET expression = 'CAST(d AS "DATE")' WHERE expression LIKE 'CAST%'
 
 statement ok
 UPDATE meta.ducklake_partition_column SET column_id = 5 WHERE transform = 'identity'
@@ -218,6 +253,15 @@ CALL ducklake_revert('lake', {snapshot})
 it changed a partition key that names no column of table "t", which a revert does not undo
 
 endloop
+
+# snapshot 25 set a key that stands in the text of an older version, a column it does not name is gone since
+statement ok
+ALTER TABLE lake.t DROP COLUMN i
+
+query TTIII
+CALL ducklake_revert('lake', 25)
+----
+main	t	0	0	0
 
 statement ok
 DETACH lake

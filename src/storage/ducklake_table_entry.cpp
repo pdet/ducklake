@@ -780,9 +780,9 @@ void DuckLakeSort::RenameColumn(const Identifier &old_name, const Identifier &ne
 			    *parsed[0], [&](ColumnRefExpression &colref) {
 				    if (!colref.IsQualified() && colref.GetColumnName() == old_name) {
 					    colref.ColumnNamesMutable().back() = new_name;
+					    sort_field.expression = parsed[0]->ToString();
 				    }
 			    });
-			sort_field.expression = parsed[0]->ToString();
 		}
 	}
 }

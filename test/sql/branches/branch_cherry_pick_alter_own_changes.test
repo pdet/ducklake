@@ -29,7 +29,11 @@ statement ok
 CREATE TABLE lake.p (b INTEGER, c INTEGER)
 
 statement ok
-CREATE TABLE lake.f (k INTEGER, "S""1" STRUCT(a INTEGER, b INTEGER), r STRUCT(a INTEGER, b INTEGER))
+CREATE TABLE lake.f (k INTEGER, "S""1" STRUCT(a INTEGER, b INTEGER), r STRUCT(a INTEGER, b INTEGER)) SORTED BY (k)
+
+# another writer left a sort key that does not parse, snapshot 28 of dev sets one that does
+statement ok
+UPDATE meta.ducklake_sort_expression SET expression = 'k +' WHERE expression = 'k'
 
 statement ok
 INSERT INTO lake.t VALUES (1, 10, 100, 'x', {'a': 1, 'b': 2, 'd': 3, 'n': {'x': 4}}, [{'a': 4, 'b': 5}],
