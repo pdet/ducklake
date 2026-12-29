@@ -2067,8 +2067,10 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	}
 	auto deleted_from = changes.tables_deleted_from;
 	auto flushed_inlined = changes.tables_flushed_inlined;
-	// a client of a catalog before 2.0 looks for the delete files of a commit only where its list names a delete
-	auto &flushed_deletions = context.SupportsBranching() ? flushed_inlined : deleted_from;
+	// a client of a catalog before 2.0 looks for the delete files of a commit only where its list names a delete, and
+	// the plan of a merge reads a flush of a branch as one of inlined rows
+	auto &flushed_deletions =
+	    context.SupportsBranching() && !context.commit_chain.OnBranch() ? flushed_inlined : deleted_from;
 	flushed_deletions.insert(changes.tables_flushed_deletions.begin(), changes.tables_flushed_deletions.end());
 	AddChangeInfo(commit_state, changes_made, changes.tables_inserted_into, "inserted_into_table");
 	AddChangeInfo(commit_state, changes_made, deleted_from, "deleted_from_table");

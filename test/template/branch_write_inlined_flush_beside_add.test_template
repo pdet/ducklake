@@ -138,7 +138,7 @@ SELECT count(*) FROM meta.ducklake_inlined_data_1_2_1
 ----
 0
 
-# with a deletion row on a data file the later of the two is refused, as on main, and leaves no file
+# with a deletion row on a data file an add behind the flush is refused, as on main, and leaves no file
 statement ok
 SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 
@@ -185,17 +185,16 @@ CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/mai
 statement ok con_add
 COMMIT
 
-statement error con_flush
+# the flush moves a deletion that is committed, so it lands behind the add
+statement ok con_flush
 COMMIT
-----
-Transaction conflict - attempting to
 
-# the first round wrote one delete file, the second registered the file of the caller
+# each round wrote one delete file, the second registered the file of the caller
 query II
 SELECT count(*) - getvariable('files'), (SELECT count(*) FROM meta.ducklake_inlined_delete_1)
 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
-1	1
+2	0
 
 query I
 SELECT count(*) FROM dev.t
