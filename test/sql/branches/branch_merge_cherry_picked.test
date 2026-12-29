@@ -179,12 +179,19 @@ COMMIT
 statement ok
 INSERT INTO part.t VALUES (31, 'part')
 
+# its 14 is inlined and its 15 flushes it, a flush stops a merge and a rebase once main has committed
+statement ok
+DETACH part
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS part (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'part', DATA_INLINING_ROW_LIMIT 10)
+
 statement ok
 INSERT INTO part.t VALUES (32, 'part')
 
-# its 14 lists a flush by hand as no branch attach runs one, it stops a merge and a rebase once main has committed
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inline_flush:1' WHERE branch_id = 3 AND snapshot_id = 14
+CALL ducklake_flush_inlined_data('part')
 
 # 13 of main picks 12, 14 deletes its row of u and picks 12 and 13, both delete what they inserted into t
 statement ok
@@ -235,6 +242,7 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('lake', '
 12	15	snapshot 13 of main - attempting to insert into table with index "2" - but another transaction has cherry picked this change already
 13	16	NULL
 14	17	NULL
+15	18	NULL
 
 # a reset to the fork gives part a new id, so its next 12 is not the one main took
 statement ok
