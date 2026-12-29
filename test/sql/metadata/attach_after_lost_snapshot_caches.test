@@ -245,7 +245,7 @@ include test/template/catalog_put_back.test_template
 statement ok
 DROP TABLE IF EXISTS meta.ducklake_inlined_data_5_5
 
-# a transaction from before the restore finds a value in the column of the lost table
+# a transaction from before the restore finds a value in the column of the lost table, but its commit fails
 statement ok
 CREATE TABLE dl.bounds AS SELECT unnest([100, NULL]) AS i
 
@@ -274,8 +274,13 @@ NULL
 statement ok con1
 INSERT INTO dl.bounds VALUES (50)
 
-statement ok con1
+statement error con1
 COMMIT
+----
+the catalog was restored since the transaction began
+
+statement ok
+INSERT INTO dl.bounds VALUES (50)
 
 query II
 SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 5
