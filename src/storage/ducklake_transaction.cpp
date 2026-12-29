@@ -909,8 +909,8 @@ public:
 };
 
 void DuckLakeTransaction::CountWrite(ClientContext &context) {
-	if (state->picks_in_flight > 0) {
-		// the commit of a pick that ended with an error fails, so its steps are not counted
+	if (state->pick_count > 0) {
+		// the commit of a pick or revert that ended with an error fails, so its steps are not counted
 		return;
 	}
 	// a filter query runs on a connection of its own within the statement of its base client
@@ -1068,6 +1068,7 @@ void DuckLakeTransaction::Rollback() {
 	state->rebased_branches.clear();
 	state->picked_commits.clear();
 	state->picks_in_flight.clear();
+	state->pick_count = 0;
 	state->keeps_merged_branch = false;
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
@@ -3290,6 +3291,7 @@ void DuckLakeTransaction::BindWithoutPick(ClientContext &context, const string &
 void DuckLakeTransaction::BeginPick(const string &function_name) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	state->picks_in_flight[function_name]++;
+	state->pick_count++;
 }
 
 void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {
@@ -3302,6 +3304,7 @@ void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {
 	}
 	state->picked_commits.push_back(commit);
 	state->picks_in_flight[commit.FunctionName()]--;
+	state->pick_count--;
 	if (commit.revert) {
 		// the commit of a revert keeps the author, message and extra info of its own transaction
 		return;
