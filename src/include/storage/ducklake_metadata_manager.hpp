@@ -1451,12 +1451,12 @@ protected:
 	enum class FileListType : uint8_t { SCAN, EXTENDED };
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
-	//! The query for the newest snapshot a chain reads. With the head known before it reads every snapshot from shortly
-	//! below that one on, with their identities.
+	//! The query for the newest snapshot a chain reads. For a read head it also reads the identities of the snapshots
+	//! from first_id on.
 	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain,
-	                                      optional_ptr<const DuckLakeReadHead> known_head = nullptr) const;
-	//! Looks for the head from shortly below the one known before on, then among all snapshots
-	unique_ptr<DuckLakeSnapshot> TryGetSnapshot(const DuckLakeReadHead &known_head);
+	                                      optional_ptr<const DuckLakeReadHead> head = nullptr) const;
+	//! Looks for the head among the snapshots from first_id on, then among all of them
+	unique_ptr<DuckLakeSnapshot> TryGetSnapshot(optional_idx first_id);
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
 	//! The same for the snapshots of the attached branch
