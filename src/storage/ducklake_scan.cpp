@@ -310,11 +310,8 @@ static void PruneFiles(Optimizer &optimizer, unique_ptr<LogicalOperator> &op) {
 	while (source.get()->type == LogicalOperatorType::LOGICAL_FILTER) {
 		source = source.get()->children[0];
 	}
-	// joins that share an aggregate, a window or a filter above a list of values have equal filters below it
-	if (CTEInlining::IsAggregateOrWindow(*source.get()) ||
-	    (op->type == LogicalOperatorType::LOGICAL_FILTER &&
-	     source.get()->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-	     source.get()->Cast<LogicalComparisonJoin>().join_type == JoinType::MARK)) {
+	// joins that share an aggregate or a window have equal filters below it
+	if (CTEInlining::IsAggregateOrWindow(*source.get())) {
 		return;
 	}
 	for (auto &child : source.get()->children) {
