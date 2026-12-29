@@ -654,8 +654,8 @@ static void ReadBesideFlushes(DuckLakeRESTRequest &request, DuckLakeTableEntry &
 		}
 		if (attempt > 1) {
 			// an expiry can have removed files and rows of the snapshots ahead of the repeated reads
-			for (auto snapshot_id : set<idx_t> {MinValue(start_snapshot.snapshot_id, snapshot.snapshot_id),
-			                                    snapshot.snapshot_id}) {
+			for (auto snapshot_id :
+			     set<idx_t> {MinValue(start_snapshot.snapshot_id, snapshot.snapshot_id), snapshot.snapshot_id}) {
 				BoundAtClause at_clause(Identifier("version"), Value::UBIGINT(snapshot_id));
 				metadata_manager.GetSnapshot(at_clause, SnapshotBound::UPPER_BOUND, snapshot_id);
 			}
