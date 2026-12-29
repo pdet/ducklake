@@ -34,7 +34,7 @@ foreach name dev side
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH '{name}')
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 DELETE FROM {name}.t WHERE i = 1
@@ -109,7 +109,7 @@ FROM meta.ducklake_snapshot_remap ORDER BY ALL
 # the branch and main change t again, the merge takes both where the last rebase with an answer took main
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query TT
 SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i) FROM dev.o)
@@ -150,7 +150,7 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE changes::VARCHAR
 # the branch beside it stands on its own rebase
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'side')
+    METADATA_CATALOG 'meta', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
 
 query TT
 SELECT (SELECT list(i ORDER BY i) FROM side.t), (SELECT list(i) FROM side.o)
