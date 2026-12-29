@@ -68,6 +68,10 @@ SELECT (SELECT list((i, v) ORDER BY i) FROM dev.t), (SELECT list((i, v) ORDER BY
 ----
 [(1, new), (2, b), (3, c)]	[(1, new), (2, b), (3, c)]
 
+# a file that DuckDB 1.4 merged has no partial_max behind the migration to 2.0
+statement ok
+UPDATE meta.ducklake_data_file SET partial_max = NULL WHERE table_id = 2
+
 query TTIII
 CALL ducklake_cherry_pick('dev', 'main', 7)
 ----
@@ -93,6 +97,16 @@ query II
 SELECT (SELECT list((i, v) ORDER BY i) FROM dev.t), (SELECT list((i, v) ORDER BY i) FROM lake.t AT (VERSION => 8))
 ----
 [(1, new), (3, c), (4, d)]	[(1, new), (3, c), (4, d)]
+
+# DuckDB 1.4 ended every file of a rewrite at the delete of the last of them, main holds later rows from there on
+statement ok
+INSERT INTO meta.ducklake_file_visibility SELECT * REPLACE (if(table_id = 3, 8, 9) AS snapshot_id, true AS is_delete)
+FROM meta.ducklake_file_visibility WHERE table_id > 1 AND branch_id = 0
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 9)
+----
+Cannot cherry pick snapshot 9 of branch "main": it changed no rows
 
 statement ok
 INSERT INTO lake.t VALUES (5, 'e')
@@ -136,14 +150,15 @@ SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE path LIKE '%.parquet
 ----
 0
 
-# every file spans the snapshots 1 to 9 now, a read of one without the column of their ids fails
+# the files of inlined span the snapshots 1 to 9 now, one without the column of their ids names no table
 statement ok
-UPDATE meta.ducklake_file_visibility SET snapshot_id = 1; UPDATE meta.ducklake_data_file SET partial_max = 9
+UPDATE meta.ducklake_file_visibility SET snapshot_id = 1 WHERE table_id = 2;
+UPDATE meta.ducklake_data_file SET partial_max = 9 WHERE table_id = 2
 
-statement error
-CALL ducklake_cherry_pick('dev', 'main', 8)
+query TTIII
+CALL ducklake_cherry_pick('early', 'main', 8)
 ----
-snapshot column was not present in file
+main	t	1	0	0
 
 # a lake of another release lists every insert, so a pick goes by the lists alone
 statement ok

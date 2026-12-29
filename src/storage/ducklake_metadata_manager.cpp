@@ -6385,8 +6385,8 @@ static bool HoldsRowOfSnapshot(ClientContext &context, const DuckLakeFileData &f
 	auto snapshot_column = DuckLakeMultiFileReader::FindColumnByFieldId(
 	    scanner.GetColumns(), MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID);
 	if (!snapshot_column.IsValid()) {
-		// the read of its rows refuses such a file
-		return true;
+		// a file without the column does not tell the snapshots of its rows
+		return false;
 	}
 	auto snapshot = Value::BIGINT(NumericCast<int64_t>(snapshot_id));
 	auto filters = make_uniq<TableFilterSet>();
@@ -6412,6 +6412,7 @@ SELECT data.table_id, data.path, data.path_is_relative, data.file_size_bytes, da
        data.partial_max > data.begin_snapshot
 FROM %s data
 WHERE data.begin_snapshot <= {SNAPSHOT_ID} AND COALESCE(data.partial_max, data.begin_snapshot) >= {SNAPSHOT_ID}
+AND (data.end_snapshot IS NULL OR data.end_snapshot > {SNAPSHOT_ID})
 AND NOT EXISTS (
 	SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id <= {SNAPSHOT_ID}
 	AND regexp_matches(regexp_replace(changes_made, '"[^"]*"', '', 'g'), 'inline|merge_adjacent'))
