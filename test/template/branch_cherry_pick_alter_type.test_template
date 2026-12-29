@@ -102,22 +102,16 @@ INSERT INTO dev.b (k, v) VALUES (-9000000000, NULL), (3, 9)
 statement ok
 COMMIT
 
-# 9 changes a type beside the name of a field two levels down
-statement ok
-BEGIN
-
+# 9 renames a field two levels down
 statement ok
 ALTER TABLE dev.t RENAME COLUMN s.p.x TO z
 
-statement ok
-ALTER TABLE dev.t ALTER i TYPE BIGINT
-
-statement ok
-COMMIT
-
-# 10 changes the type of the field that it renames in case alone, the two are matched by name
+# 10 changes a type beside the one of the field that it renames in case alone, the two are matched by name
 statement ok
 BEGIN
+
+statement ok
+ALTER TABLE dev.t ALTER i TYPE BIGINT
 
 statement ok
 ALTER TABLE dev.t ALTER s TYPE STRUCT(p STRUCT(z HUGEINT), y VARCHAR)
@@ -267,6 +261,12 @@ statement error
 CALL ducklake_cherry_pick('rel', 'main', 13, end_snapshot => 15)
 ----
 its range to snapshot 15 changed the type of column "r" of table "b" by way of another one, which a cherry pick does not take yet
+
+# 14 needs the type that 13 gave to a field
+statement error
+CALL ducklake_cherry_pick('rel', 'main', 14)
+----
+the columns, keys or comments of table "b" on the attached branch are not those it had before that snapshot
 
 query TTIII
 CALL ducklake_cherry_pick('rel', 'main', 13, end_snapshot => 14)

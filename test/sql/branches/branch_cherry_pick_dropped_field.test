@@ -25,11 +25,11 @@ FROM range(1, 5) t(i)
 # a map in a struct, a struct beside it and the key of a map hold a field that goes
 statement ok
 CREATE TABLE lake.k (n STRUCT(m MAP(INTEGER, STRUCT(a INTEGER, x INTEGER)), p STRUCT(a INTEGER, key INTEGER),
-    q INTEGER), m MAP(STRUCT(a INTEGER, n STRUCT(x INTEGER, y INTEGER)), INTEGER))
+    q INTEGER), m MAP(INTEGER, MAP(STRUCT(a INTEGER, n MAP(INTEGER, STRUCT(x INTEGER, y INTEGER))), INTEGER)))
 
 statement ok
 INSERT INTO lake.k VALUES ({'m': MAP {1: {'a': 1, 'x': 0}}, 'p': {'a': 1, 'key': 2}, 'q': 3},
-    MAP {{'a': 1, 'n': {'x': 0, 'y': 2}}: 1})
+    MAP {1: MAP {{'a': 1, 'n': MAP {1: {'x': 0, 'y': 2}}}: 1}})
 
 # rel inlines what it writes
 foreach name,limit dev,0 rel,10
@@ -73,7 +73,7 @@ statement ok
 COMMIT
 
 # 9 to 13 drop a field in a list, in the value of two maps, in a struct and in the key of a map, 14 widens that map
-foreach table,field t,l.element.x t,m.value.x k,n.m.value.x k,n.p.key k,m.key.n.x
+foreach table,field t,l.element.x t,m.value.x k,n.m.value.x k,n.p.key k,m.value.key.n.value.x
 
 statement ok
 ALTER TABLE dev.{table} DROP COLUMN {field}
@@ -81,7 +81,7 @@ ALTER TABLE dev.{table} DROP COLUMN {field}
 endloop
 
 statement ok
-ALTER TABLE dev.k ALTER m TYPE MAP(STRUCT(a INTEGER, n STRUCT(y INTEGER)), BIGINT)
+ALTER TABLE dev.k ALTER m TYPE MAP(INTEGER, MAP(STRUCT(a INTEGER, n MAP(INTEGER, STRUCT(y INTEGER))), BIGINT))
 
 # values that the attached branch wrote into the fields beside them, a NULL and a row it deleted hold nothing back
 foreach name lake rel
@@ -173,18 +173,18 @@ foreach last 13 14
 statement error
 CALL ducklake_cherry_pick('{name}', 'dev', 13, end_snapshot => {last})
 ----
-dropped field "m.key.n.x" of table "k", which a cherry pick does not take yet
+dropped field "m.value.key.n.value.x" of table "k", which a cherry pick does not take yet
 
 endloop
 
 query TT
 FROM {name}.k
 ----
-{'m': {1={'a': 1}}, 'p': {'a': 1}, 'q': 4}	{{'a': 1, 'n': {'x': 0, 'y': 2}}=1}
+{'m': {1={'a': 1}}, 'p': {'a': 1}, 'q': 4}	{1={{'a': 1, 'n': {1={'x': 0, 'y': 2}}}=1}}
 
 endloop
 
-# the COMMIT is refused where another transaction writes a row meanwhile
+# the table stands in the list that refuses the COMMIT beside a row that another transaction writes meanwhile
 query T
 SELECT changes['tables_delete_attempted'] FROM ducklake_snapshots('rel') ORDER BY snapshot_id DESC LIMIT 1
 ----

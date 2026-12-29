@@ -998,7 +998,7 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
                             bool keeps_order, bool removes_rows, vector<unique_ptr<LogicalOperator>> &steps) {
 	auto &open_table = commit->open_tables[table.GetTableId()];
 	auto &written_table = open_table ? *open_table : table;
-	// rows whose fields differ are read through the copy too, it has theirs
+	// the rows of a table whose fields change are read through its copy, which has the fields they hold
 	auto &read_table = written_table.GetTypes() != table.GetTypes() ? written_table : table;
 	if (removes_rows) {
 		steps.push_back(PlanStepResult(binder, table,
