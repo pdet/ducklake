@@ -603,8 +603,8 @@ static bool AnswerAggregates(DuckLakeRESTRequest &request, DuckLakeTableEntry &t
 
 //! Reads the files and the inlined rows of a table, and reads them again if a flush moved some of them meanwhile. The
 //! statement that looks for a flushed file reads the partition values of the files too
-static void ReadBesideFlushes(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
-                              vector<DuckLakeFileListEntry> &files,
+static void ReadBesideFlushes(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
+                              DuckLakeSnapshot snapshot, vector<DuckLakeFileListEntry> &files,
                               const std::function<void(bool read_partitions)> &read) {
 	static constexpr idx_t MAX_ATTEMPTS = 10;
 	auto &metadata_manager = request.GetMetadataManager();
@@ -627,11 +627,10 @@ static void ReadBesideFlushes(DuckLakeRESTRequest &request, DuckLakeTableEntry &
 	}
 	auto metadata_oid = transaction.GetMetadataCatalog().GetOid();
 	for (idx_t attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+		bool moved = true;
 		try {
 			read(false);
-			if (!metadata_manager.ReadFilePartitions(table_id, snapshot, files, &next_file_id)) {
-				return;
-			}
+			moved = metadata_manager.ReadFilePartitions(table_id, snapshot, files, &next_file_id);
 		} catch (std::exception &) {
 			if (attempt == MAX_ATTEMPTS) {
 				throw;
@@ -651,6 +650,18 @@ static void ReadBesideFlushes(DuckLakeRESTRequest &request, DuckLakeTableEntry &
 				transaction.SetSnapshot(*metadata_manager.GetSnapshot());
 			}
 		}
+		if (moved) {
+			continue;
+		}
+		if (attempt > 1) {
+			// an expiry can have removed files and rows of the snapshots ahead of the repeated reads
+			for (auto snapshot_id : set<idx_t> {MinValue(start_snapshot.snapshot_id, snapshot.snapshot_id),
+			                                    snapshot.snapshot_id}) {
+				BoundAtClause at_clause(Identifier("version"), Value::UBIGINT(snapshot_id));
+				metadata_manager.GetSnapshot(at_clause, SnapshotBound::UPPER_BOUND, snapshot_id);
+			}
+		}
+		return;
 	}
 	throw TransactionException("Transaction conflict - the inlined data of table %s kept moving to files while "
 	                           "it was read",
@@ -698,7 +709,7 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 		}
 	}
 	auto page_size = request.server->FilesPerPage();
-	ReadBesideFlushes(request, table, snapshot, result.files, [&](bool read_partitions) {
+	ReadBesideFlushes(request, table, snapshot, snapshot, result.files, [&](bool read_partitions) {
 		if (parameters.extended) {
 			result.extended_files = metadata_manager.GetExtendedFilesForTable(table, snapshot, filters.get());
 		} else {
@@ -783,7 +794,7 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 	auto page_size = request.server->FilesPerPage();
 	// the files of a change feed have no partition values
 	vector<DuckLakeFileListEntry> no_files;
-	ReadBesideFlushes(request, table, snapshot, no_files, [&](bool) {
+	ReadBesideFlushes(request, table, start_snapshot, snapshot, no_files, [&](bool) {
 		if (deletions) {
 			result.deletions = metadata_manager.GetTableDeletions(table, start_snapshot, snapshot);
 		} else {

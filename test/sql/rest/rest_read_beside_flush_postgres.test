@@ -360,6 +360,100 @@ scanned	[1, 2, 3, 4]
 shared	[1, 2, 3, 4]
 trimmed	[1, 2, 3, 4]
 
+# another attach drops a table and expires its snapshots, which deletes by the ctid of the rows
+statement ok
+CALL ducklake_drop_branch('other', 'next')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE OR REPLACE VIEW {schema}.{gated} AS
+    SELECT *, ctid FROM {schema}.{gated}_rows WHERE {schema}.hold_first_read()')
+
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query I
+SELECT response->>'$.error.message'
+FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/7/scan', '{}')
+----
+<REGEX>:No snapshot found at version [0-9]+
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+DROP TABLE other.dropped
+
+onlyif threadid=1
+statement ok
+CALL ducklake_expire_snapshots('other', older_than => now())
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# the first or the last snapshot of a feed expires, a flush makes the server read again
+statement ok
+SET VARIABLE base = (SELECT max(snapshot_id) FROM ducklake_snapshots('other'))
+
+set variable base <variable:base>
+
+loop n 0 2
+
+foreach row 5 6
+
+statement ok
+INSERT INTO other.shared VALUES ({row})
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'SELECT setval(''{schema}.scans'', 1, false)')
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query I
+SELECT response->>'$.error.message'
+FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/6/changes', json_object('changes', 'insertions',
+    'start_snapshot_id', {base} + 4 * {n}, 'snapshot_id', {base} + 4 * {n} + 1)::VARCHAR)
+----
+<REGEX>:No snapshot found at version [0-9]+
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'DO $w$ BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF (SELECT last_value >= 5 + {n} FROM {schema}.holds) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''no scan waited'';
+END $w$')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_expire_snapshots('other', versions => [{base} + 5 * {n}])
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('other', table_name => 'shared')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('pg', 'SELECT nextval(''{schema}.releases'')')
+
+endloop
+
+endloop
+
 # requests that fail at every attempt leave the pages of another request among the ones that the server keeps
 statement ok
 SET VARIABLE page_token = (SELECT response->>'$.page_tokens[0]'
@@ -376,7 +470,7 @@ query II
 SELECT scan.status, feed.status
 FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/1/scan', '{}') scan,
     ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl/tables/1/changes',
-        '{"changes": "insertions", "start_snapshot_id": 0}') feed
+        '{"changes": "insertions"}') feed
 ----
 404	404
 
