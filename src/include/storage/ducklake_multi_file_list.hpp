@@ -36,6 +36,9 @@ public:
 	                                                MultiFilePushdownInfo &info,
 	                                                vector<unique_ptr<Expression>> &filters) const override;
 
+	//! Copy the list without the filters that a scan holds itself, null if it has none of them
+	unique_ptr<DuckLakeMultiFileList> DropColumnFilters() const;
+
 	FileExpandResult GetExpandResult() const override;
 	idx_t GetTotalFileCount() const override;
 	unique_ptr<NodeStatistics> GetCardinality(ClientContext &context) const override;

@@ -37,7 +37,7 @@ public:
 	static void RestrictLateMaterialization(BaseTableFunction &function, DuckLakeTransaction &transaction);
 
 	static CopyFunctionCatalogEntry &GetCopyFunction(ClientContext &context, const Identifier &name);
-	//! Optimizer hook that prunes the files of the scans below a shared join by the filters of all joins that share it
+	//! Optimizer hook that prunes the files of a shared scan by the filters of all parts of the plan that share it
 	static void PruneSharedScans(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan);
 };
 
@@ -62,6 +62,8 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	DuckLakeSnapshot snapshot;
 	TableIndex table_id;
 	DuckLakeScanType scan_type = DuckLakeScanType::SCAN_TABLE;
+	//! The filter trees of the scan that this one was copied from, its own list is not cut by them
+	string filter_trees;
 	//! Start snapshot - only set for DuckLakeScanType::SCAN_INSERTIONS and DuckLakeScanType::SCAN_DELETIONS
 	unique_ptr<DuckLakeSnapshot> start_snapshot;
 	//! Sort order of the flushed file, only set for flush scans

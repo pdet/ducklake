@@ -208,7 +208,9 @@ DuckLakeMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynam
 	// the filter set carries the static filters over, so the per-column filters are rebuilt from it - but a
 	// TableFilterSet cannot round-trip a tree, so those have to be carried over by hand
 	auto pushdown_info = make_uniq<FilterPushdownInfo>();
-	if (filter_info) {
+	if (filter_info && filter_info->keep_column_filters) {
+		pushdown_info = filter_info->Copy();
+	} else if (filter_info) {
 		for (const auto &tree : filter_info->filter_trees) {
 			pushdown_info->filter_trees.push_back(tree.Copy());
 		}
@@ -358,8 +360,8 @@ unique_ptr<DuckLakeFilterNode> DuckLakeMultiFileList::BuildFilterTree(ClientCont
 			// LCOV_EXCL_STOP
 		}
 	}
-	// the combiner only expresses a subset of what we can evaluate against column stats
-	auto node = GetExpressionFilterNode(info, expr);
+	// the combiner only expresses a subset of what we can evaluate against column stats, none of which can fail
+	auto node = expr.CanThrow() ? nullptr : GetExpressionFilterNode(info, expr);
 	if (!node) {
 		return nullptr;
 	}
@@ -370,7 +372,7 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientCon
                                                                        const MultiFileOptions &options,
                                                                        MultiFilePushdownInfo &info,
                                                                        vector<unique_ptr<Expression>> &filters) const {
-	// joins can share this scan later, only the optimizer hook prunes it by the filters of all of them
+	// without the optimizer hook a shared scan would keep a list that the filters of one part of the plan have cut
 	if (!SupportsFilterPushdown() || filters.empty() ||
 	    Optimizer::OptimizerDisabled(context, OptimizerType::EXTENSION)) {
 		return nullptr;
@@ -425,6 +427,7 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientCon
 		DuckLakeFilterTree tree;
 		tree.root = std::move(root);
 		tree.source = filter->Copy();
+		tree.held_by_scan = DuckLakeUtil::GetFilterSubject(*filter) && !filter->IsVolatile() && !filter->CanThrow();
 		pushdown_info->filter_trees.push_back(std::move(tree));
 	}
 
@@ -432,6 +435,21 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientCon
 		return nullptr;
 	}
 
+	return make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
+	                                        std::move(pushdown_info));
+}
+
+unique_ptr<DuckLakeMultiFileList> DuckLakeMultiFileList::DropColumnFilters() const {
+	auto pushdown_info = make_uniq<FilterPushdownInfo>();
+	pushdown_info->keep_column_filters = true;
+	for (const auto &tree : filter_info->filter_trees) {
+		if (!tree.held_by_scan) {
+			pushdown_info->filter_trees.push_back(tree.Copy());
+		}
+	}
+	if (filter_info->column_filters.empty() && pushdown_info->filter_trees.size() == filter_info->filter_trees.size()) {
+		return nullptr;
+	}
 	return make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
 	                                        std::move(pushdown_info));
 }

@@ -201,3 +201,9 @@ query I
 SELECT count(*) FROM dl.t WHERE month(ts) IS NULL
 ----
 10
+
+# a filter that both sides of a shared scan have skips the same files, also where statistics rewrite it
+query II
+EXPLAIN ANALYZE SELECT (SELECT count(*) FROM dl.t WHERE (k = 5 OR k > 5000) AND (k < 100 OR k IS NULL)), (SELECT max(k) FROM dl.t WHERE (k = 5 OR k > 5000) AND (k < 100 OR k IS NULL))
+----
+analyzed_plan	<REGEX>:.*__common_subplan.*Total Files Read: 1.*

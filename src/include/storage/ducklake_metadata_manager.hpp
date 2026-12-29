@@ -162,6 +162,18 @@ struct DuckLakeFilterNode {
 		}
 		return result;
 	}
+
+	//! Names the fields by their ids and sorts the branches, so equal filters of two scans have the same text
+	string ToString() const {
+		if (type == DuckLakeFilterNodeType::COLUMN_FILTER) {
+			return column_filter->table_filter->ToString("#" + to_string(column_filter->column_field_index));
+		}
+		set<string> branches;
+		for (const auto &child : children) {
+			branches.insert(child->ToString());
+		}
+		return to_string(static_cast<uint8_t>(type)) + "(" + StringUtil::Join(branches, ", ") + ")";
+	}
 };
 
 //! A filter tree together with the expression it was derived from
@@ -169,11 +181,14 @@ struct DuckLakeFilterTree {
 	unique_ptr<DuckLakeFilterNode> root;
 	//! Used to recognize the same filter being pushed down again
 	unique_ptr<Expression> source;
+	//! Whether a scan holds the filter itself, as it reads one column, is not volatile and cannot fail
+	bool held_by_scan = false;
 
 	DuckLakeFilterTree Copy() const {
 		DuckLakeFilterTree result;
 		result.root = root->Copy();
 		result.source = source->Copy();
+		result.held_by_scan = held_by_scan;
 		return result;
 	}
 };
@@ -189,6 +204,8 @@ struct DuckLakeFileListOrder {
 
 struct FilterPushdownInfo {
 	unordered_map<idx_t, ColumnFilterInfo> column_filters;
+	//! Whether a scan that starts adds its own single-column filters to these instead of replacing them
+	bool keep_column_filters = false;
 	//! Filter trees, which must hold alongside the single-column filters above. Usually cross-column -
 	//! a single-column tree is only kept when it expresses something the per-column filters cannot.
 	vector<DuckLakeFilterTree> filter_trees;
@@ -208,6 +225,7 @@ struct FilterPushdownInfo {
 		for (const auto &entry : column_filters) {
 			result->column_filters.emplace(entry.first, entry.second);
 		}
+		result->keep_column_filters = keep_column_filters;
 		for (const auto &tree : filter_trees) {
 			result->filter_trees.push_back(tree.Copy());
 		}

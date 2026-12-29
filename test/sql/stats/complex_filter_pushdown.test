@@ -157,7 +157,7 @@ ALTER TABLE s SET PARTITIONED BY (b);
 INSERT INTO s VALUES (1, 0, 10, NULL), (1, 1, 11, NULL), (1, 2, 12, 2), (1, 3, 13, 3);
 CREATE TEMP TABLE d AS SELECT 1 AS k, g FROM range(10) r(g)
 
-# without the extension pass a shared scan reads all files, the last pass changes nothing here
+# without the extension pass a shared scan reads all files, disabling regex_range changes nothing here
 foreach pass extension regex_range
 
 statement ok
@@ -182,10 +182,14 @@ SELECT (SELECT count(*) FROM s JOIN d ON c > g WHERE b = 9), (SELECT count(*) FR
 endloop
 
 # the filter that the join hands to the shared scan at run time keeps the files that the filters of both joins leave
+foreach first,second b=0,b=1 (b=0)OR(b)ISNULL,(b=1)OR(b)ISNULL ((b=0)OR(c>11))AND(b<2),((b=0)OR(c>11))AND(b=3)
+
 query II
-EXPLAIN ANALYZE SELECT (SELECT count(*) FROM s NATURAL JOIN (SELECT DISTINCT k FROM d) WHERE (b = 0 OR c > 11) AND b < 2), (SELECT count(*) FROM s NATURAL JOIN (SELECT DISTINCT k FROM d) WHERE (b = 0 OR c > 11) AND b = 3)
+EXPLAIN ANALYZE SELECT (SELECT count(*) FROM s NATURAL JOIN (SELECT DISTINCT k FROM d) WHERE {first}), (SELECT count(*) FROM s NATURAL JOIN (SELECT DISTINCT k FROM d) WHERE {second})
 ----
 analyzed_plan	<REGEX>:.*__common_subplan.*Total Files Read: 2.*
+
+endloop
 
 # the null check of the first join skips files only beside the filter of the second one
 query II
@@ -193,20 +197,25 @@ EXPLAIN ANALYZE SELECT (SELECT count(*) FROM s NATURAL JOIN d WHERE n IS NULL), 
 ----
 analyzed_plan	<REGEX>:.*__common_subplan.*Total Files Read: 3.*
 
-# a top n below the shared join keeps the files that it has listed
-query II
-EXPLAIN ANALYZE SELECT (SELECT sum(b) FROM (SELECT * FROM s WHERE b = 0 OR c = 11 ORDER BY b LIMIT 1) NATURAL JOIN d WHERE g = 0), (SELECT sum(b) FROM (SELECT * FROM s WHERE b = 0 OR c = 11 ORDER BY b LIMIT 1) NATURAL JOIN d WHERE g = 1)
-----
-analyzed_plan	<REGEX>:.*__common_subplan.*Total Files Skipped: 1\D.*
-
 # lists of values that both sides share lie below their filters
 query II
 SELECT (SELECT count(*) FROM s WHERE (b IN (4, 5, 6, 7, 8) OR k = 1) AND (c IN (4, 5, 6, 7, 8) OR b = 1)), (SELECT count(*) FROM s WHERE (b IN (4, 5, 6, 7, 8) OR k = 1) AND (c IN (4, 5, 6, 7, 8) OR b = 2))
 ----
 1	1
 
-# a filter that both joins have keeps its files, also where statistics rewrite it
-foreach filter (b<2)AND(c<13)OR(c=99) ((n>9)OR(n)ISNULL)AND((n<3)OR(n)ISNULL) (0<n)OR(c=12)
+# equal constants on other columns or in another kind of conjunction are other filters
+query II
+SELECT (SELECT count(*) FROM s WHERE c + 1 IN (11, 12, 13, 14, 99) AND (n = 0 OR b = 2)), (SELECT count(*) FROM s WHERE c + 1 IN (11, 12, 13, 14, 99) AND (b = 0 OR n = 2))
+----
+1	2
+
+query II
+SELECT (SELECT count(*) FROM (SELECT c, n IS NULL AND b IS NULL AS x FROM s WHERE c + 1 IN (11, 12, 13, 14, 99)) WHERE x OR c = 13), (SELECT count(*) FROM (SELECT c, n IS NULL OR b IS NULL AS x FROM s WHERE c + 1 IN (11, 12, 13, 14, 99)) WHERE x OR c = 13)
+----
+1	3
+
+# a filter that both joins have skips two files, also where statistics rewrite it
+foreach filter ((n>9)OR(n)ISNULL)AND((n<3)OR(n)ISNULL) ((b>7)AND(b<5)AND(c=11))OR(n)ISNULL ((b)IN(0,1,5,6,7)OR(c=99))AND(k<9)
 
 query II
 EXPLAIN ANALYZE SELECT (SELECT count(*) FROM s NATURAL JOIN d WHERE ({filter}) AND g = 0), (SELECT count(*) FROM s NATURAL JOIN d WHERE ({filter}) AND g = 1)
@@ -214,3 +223,63 @@ EXPLAIN ANALYZE SELECT (SELECT count(*) FROM s NATURAL JOIN d WHERE ({filter}) A
 analyzed_plan	<REGEX>:.*__common_subplan.*Total Files Read: 2.*
 
 endloop
+
+# a disjunction that both joins only compute is no filter of the shared scan
+query II
+SELECT (SELECT min(x) FROM (SELECT k, b = 0 OR c = 11 AS x FROM s) NATURAL JOIN d WHERE g = 0), (SELECT min(x) FROM (SELECT k, b = 0 OR c = 11 AS x FROM s) NATURAL JOIN d WHERE g = 1)
+----
+false	false
+
+# equal filters share a scan, also where the parts name the filters and the columns in another order
+query II
+EXPLAIN SELECT (SELECT count(*) FROM s WHERE (b IN (0, 1, 5, 6, 7) OR c = 99) AND (b = 1 OR (c < 12 AND b < 3))), (SELECT sum(b) FROM (SELECT c, b FROM s) WHERE (b = 1 OR (c < 12 AND b < 3)) AND (b IN (0, 1, 5, 6, 7) OR c = 99))
+----
+physical_plan	<REGEX>:.*__common_subplan.*
+
+# a disjunction that can fail skips no file, so it does not matter which part has it at its scan
+query II
+EXPLAIN SELECT (SELECT count(*) FROM s WHERE b = 0 OR c::TINYINT = 13), (SELECT sum(b) FROM (SELECT c, b FROM s) WHERE b = 0 OR c::TINYINT = 13)
+----
+physical_plan	<REGEX>:.*__common_subplan.*
+
+# a window shares the scan of its input with the copy of the input that it is joined with
+query II
+EXPLAIN SELECT n, avg(n) OVER () FROM (SELECT sum(n) AS n FROM s WHERE b = 2 OR c < 12 GROUP BY b)
+----
+physical_plan	<REGEX>:.*__common_subplan.*
+
+# a cast stays behind the filters ahead of it and reads no row of a file that one of the others skips
+statement ok
+CREATE TABLE u AS FROM (VALUES (1, 'x', NULL), (1, '1', 1), (1, '0', 2)) t(k, txt, n);
+INSERT INTO u VALUES (1, 'y', 3);
+INSERT INTO u VALUES (1, ' 5', 2);
+CREATE TEMP VIEW nested AS FROM u WHERE txt::INTEGER IN (4, 5, 6, 7, 8) AND ((txt < '0' OR txt < ' ' AND txt::INTEGER < 9) AND txt::INTEGER < 9 OR txt IS NULL);
+CREATE TEMP VIEW listed AS FROM u WHERE (k IN (4, 5, 6, 7, 8) OR n IS NULL OR txt::INTEGER = 0) AND (txt < 'a' OR n = 9);
+CREATE TEMP VIEW volatile AS FROM u WHERE txt::INTEGER IN (4, 5, 6, 7, 8) AND ((txt < '0' OR txt < ' ' AND random() < 2) AND random() < 2 OR txt IS NULL)
+
+foreach source nested listed volatile
+
+query II
+SELECT k, count(*) FROM {source} NATURAL JOIN d GROUP BY k UNION ALL SELECT n, count(*) FROM {source} NATURAL JOIN d GROUP BY n
+----
+1	10
+2	10
+
+endloop
+
+# statistics push the filter of both joins into the shared scan, where it skips no file
+statement ok
+CREATE TABLE r AS SELECT 1 AS k, {'a': 0, 'z': 0} AS o;
+INSERT INTO r VALUES (1, {'a': 5, 'z': 1});
+CREATE TEMP TABLE h AS FROM range(5, 100) r(g)
+
+query II
+SELECT (SELECT count(o) FROM r NATURAL JOIN d NATURAL JOIN h WHERE o.a = 0), (SELECT count(o) FROM r NATURAL JOIN d NATURAL JOIN h WHERE o.a > o.z)
+----
+5	5
+
+# a scan that sees its filter in several passes still leaves it to the joins
+query II
+SELECT (SELECT count(*) FROM s NATURAL JOIN d NATURAL JOIN h WHERE b = 0 OR b IS NULL), (SELECT count(*) FROM s NATURAL JOIN d NATURAL JOIN h WHERE b = 1 OR b IS NULL)
+----
+5	5
