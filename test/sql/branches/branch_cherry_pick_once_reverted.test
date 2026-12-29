@@ -175,4 +175,28 @@ CALL ducklake_revert('lake', 21, resolve_tables => MAP {1: 'prefer_attached'})
 ----
 Cannot revert snapshot 21 of branch "main": rows that it deleted from table "t" can stand there again by snapshot 22
 
+# snapshot 24 deletes a row of the pick in 22, the expired pick in 18 cannot have brought it back
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET i = 5 WHERE i = 4
+
+statement ok
+DELETE FROM lake.t WHERE i = 10
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE lake.t SET i = 6 WHERE i = 5
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [18])
+
+query TTIII
+CALL ducklake_revert('lake', 24, resolve_tables => MAP {1: 'prefer_attached'})
+----
+main	t	1	0	0
+
 include test/template/branch_write_invariants.test_template

@@ -341,9 +341,27 @@ CALL ducklake_revert('lake', 21, resolve_tables => MAP {getvariable('td'): 'pref
 ----
 Cannot revert snapshot 21 of branch "main": rows that it deleted from table "td" can stand there again by snapshot 23
 
-# nothing tells which rows came back once the revert that wrote the two copies is expired
+# snapshot 25 brings two more copies and 26 deletes them, those of snapshot 23 still stand
 statement ok
-CALL ducklake_expire_snapshots('lake', versions => [15])
+CALL ducklake_revert('lake', 22)
+
+statement ok
+CALL ducklake_revert('lake', 21)
+
+statement ok
+DELETE FROM lake.td WHERE rowid >= (SELECT max(rowid) - 1 FROM lake.td)
+
+statement error
+CALL ducklake_revert('lake', 21, resolve_tables => MAP {getvariable('td'): 'prefer_attached'})
+----
+Cannot revert snapshot 21 of branch "main": rows that it deleted from table "td" can stand there again by snapshot 23
+
+# nothing tells that the copies are gone once the reverts that wrote them are expired
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [15, 23])
+
+statement ok
+DELETE FROM lake.td WHERE rowid >= (SELECT max(rowid) - 1 FROM lake.td)
 
 statement error
 CALL ducklake_revert('lake', 21, resolve_tables => MAP {getvariable('td'): 'prefer_attached'})

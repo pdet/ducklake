@@ -190,6 +190,11 @@ main	t	1	1	0
 main	u	0	1	0
 main	d	1	0	0
 
+statement error
+CALL ducklake_revert('lake', 4, resolve_tables => MAP {1: 'prefer_attached', 2: 'prefer_attached'})
+----
+Cannot revert snapshot 4 of branch "main": rows that it deleted from table "t" can stand there again by snapshot 8
+
 query IIT
 SELECT id, a, b FROM lake.t ORDER BY id
 ----

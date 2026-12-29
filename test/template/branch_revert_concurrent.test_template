@@ -350,7 +350,7 @@ statement ok con1
 BEGIN
 
 statement ok con1
-CALL ducklake_revert('lake', 31, resolve_tables => MAP {1: 'prefer_attached'})
+CALL ducklake_revert('lake', 31, resolve_tables => MAP {1: 'prefer_revert'})
 
 statement ok con2
 CALL ducklake_revert('lake', 28, resolve_tables => MAP {1: 'prefer_attached'})

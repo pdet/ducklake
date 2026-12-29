@@ -60,7 +60,7 @@ statement ok
 UPDATE lake.t SET a = 20 WHERE id IN (1, 2)
 
 # the keys are table ids and the words those of a pick
-foreach answers {1:'main'} {1:'prefer_branch'} {1:'prefer_commits'} {1:NULL} {-1:'prefer_commit'}
+foreach answers {1:'main'} {1:'prefer_branch'} {1:'prefer_commits'} {1:'prefer_revert'} {1:NULL} {-1:'prefer_commit'}
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {answers})

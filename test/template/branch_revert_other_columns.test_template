@@ -130,7 +130,7 @@ it inserted row 8 of table "t", which the attached branch holds with other value
 statement error
 CALL ducklake_revert('lake', 4)
 ----
-it inserted row 10 of table "t", which the attached branch holds with other values
+<REGEX>:.*it inserted row 10 of table "t", which the attached branch holds with other values\n
 
 # with prefer_revert it goes with its value, an updated row that was changed since keeps what stands there
 statement ok
