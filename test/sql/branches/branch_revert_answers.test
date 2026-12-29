@@ -1,0 +1,315 @@
+# name: test/sql/branches/branch_revert_answers.test
+# description: resolve_tables of a revert takes back the rows of its commit that a later one changed or keeps them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the row ids of the tables are the values of id
+foreach name t u d
+
+statement ok
+CREATE TABLE lake.{name} AS SELECT i AS id, i * 10 AS a, 'before' AS b FROM range(4) r(i)
+
+endloop
+
+# snapshot 4 updates two rows of t, deletes one and inserts three, updates two rows of u and deletes one of d
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET b = 'commit' WHERE id IN (0, 1)
+
+statement ok
+DELETE FROM lake.t WHERE id = 2
+
+statement ok
+INSERT INTO lake.t VALUES (100, 1000, 'commit'), (101, 1010, 'commit'), (102, 1020, 'commit')
+
+statement ok
+UPDATE lake.u SET b = 'commit' WHERE id IN (0, 1)
+
+statement ok
+DELETE FROM lake.d WHERE id = 2
+
+statement ok
+COMMIT
+
+# the words are those of a revert
+foreach answers {1:'prefer_commit'} {1:'main'} {1:NULL} {-1:'prefer_revert'}
+
+statement error
+CALL ducklake_revert('lake', 4, resolve_tables => MAP {answers})
+----
+The resolve_tables option of a revert must map table ids to 'prefer_revert' or 'prefer_attached'
+
+endloop
+
+statement error
+CALL ducklake_revert('lake', 4, resolve_tables => NULL)
+----
+The resolve_tables option must be a non-null map.
+
+# main holds the rows as the commit left them
+statement error
+CALL ducklake_revert('lake', 4, resolve_tables => MAP {1: 'prefer_attached'})
+----
+Cannot revert snapshot 4 of branch "main": resolve_tables has an answer for table "t", which needs none, the attached branch holds the rows it wrote as it left them
+
+# snapshot 5 changes an updated and an inserted row of t, deletes another inserted one and deletes an updated row of u
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET a = a + 1 WHERE id IN (1, 101)
+
+statement ok
+DELETE FROM lake.t WHERE id = 102
+
+statement ok
+DELETE FROM lake.u WHERE id = 1
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+Cannot revert snapshot 4 of branch "main": it updated row 1 of table "t", which the attached branch holds with other values
+
+# an answer holds for its table alone, the commit only deleted from d
+statement error
+CALL ducklake_revert('lake', 4, resolve_tables => MAP {1: 'prefer_attached'})
+----
+Cannot revert snapshot 4 of branch "main": it updated row 1 of table "u", which the attached branch does not hold
+
+statement error
+CALL ducklake_revert('lake', 4, resolve_tables => MAP {3: 'prefer_revert'})
+----
+Cannot revert snapshot 4 of branch "main": resolve_tables has an answer for table 3, of which it wrote no row
+
+# the updated row that is gone can stand under another row id, so its old version is not written
+statement error
+CALL ducklake_revert('lake', 4, resolve_tables => MAP {1: 'prefer_attached', 2: 'prefer_revert'})
+----
+Cannot revert snapshot 4 of branch "main": it updated row 1 of table "u", which the attached branch does not hold and prefer_revert does not bring back
+
+# every row of t that main holds goes back, the inserted row that snapshot 5 deleted is gone already
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 4, resolve_tables => MAP {1: 'PREFER_REVERT', 2: 'prefer_attached'})
+----
+main	t	1	2	2
+main	u	0	1	0
+main	d	1	0	0
+
+query IIT
+SELECT id, a, b FROM lake.t ORDER BY id
+----
+0	0	before
+1	10	before
+2	20	before
+3	30	before
+
+# the rows that this call brought back stand in the transaction
+statement error
+CALL ducklake_revert('lake', 4, resolve_tables => MAP {1: 'prefer_attached', 2: 'prefer_attached'})
+----
+Cannot revert snapshot 4 of branch "main": rows that it deleted from table "t" can stand there again by this transaction
+
+statement ok
+ROLLBACK
+
+# snapshot 6 keeps the rows of t that snapshot 5 changed
+query TTIII
+CALL ducklake_revert('lake', 4, resolve_tables => MAP {1: 'prefer_attached', 2: 'prefer_attached'})
+----
+main	t	1	1	1
+main	u	0	1	0
+main	d	1	0	0
+
+query IIT
+SELECT id, a, b FROM lake.t ORDER BY id
+----
+0	0	before
+1	11	commit
+2	20	before
+3	30	before
+101	1011	commit
+
+query IIT
+SELECT id, a, b FROM lake.u ORDER BY id
+----
+0	0	before
+2	20	before
+3	30	before
+
+query TIIT rowsort
+SELECT change_type, id, a, b FROM lake.table_changes('t', 6, 6)
+----
+delete	100	1000	commit
+insert	2	20	before
+update_postimage	0	0	before
+update_preimage	0	0	commit
+
+# the change list names the commit for the tables to which rows came back and no answer
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 6
+----
+inserted_into_table:1,inserted_into_table:2,inserted_into_table:3,deleted_from_table:1,deleted_from_table:2,inserted_into_table:1:-0.4,inserted_into_table:3:-0.4
+
+# the rows that the commit deleted stand again, so no answer lets a second revert pass
+statement error
+CALL ducklake_revert('lake', 4, resolve_tables => MAP {1: 'prefer_revert', 2: 'prefer_attached'})
+----
+Cannot revert snapshot 4 of branch "main": rows that it deleted from table "t" stand there again by snapshot 6
+
+# behind the revert of the revert it lands, row 100 came back by that one as another row and stays
+query TTIII
+CALL ducklake_revert('lake', 6)
+----
+main	t	1	1	1
+main	u	0	1	0
+main	d	0	0	1
+
+query TTIII
+CALL ducklake_revert('lake', 4, resolve_tables => MAP {1: 'prefer_attached', 2: 'prefer_attached'})
+----
+main	t	1	1	0
+main	u	0	1	0
+main	d	1	0	0
+
+query IIT
+SELECT id, a, b FROM lake.t ORDER BY id
+----
+0	0	before
+1	11	commit
+2	20	before
+3	30	before
+100	1000	commit
+101	1011	commit
+
+# snapshot 9 updates a row alone and 10 updates it again
+loop k 9 11
+
+statement ok
+UPDATE lake.u SET a = {k} WHERE id = 2
+
+endloop
+
+statement error
+CALL ducklake_revert('lake', 9, resolve_tables => MAP {2: 'prefer_attached'})
+----
+Cannot revert snapshot 9 of branch "main": the answers in resolve_tables leave nothing of it to undo
+
+# snapshot 11 renames a column beside an update, 12 updates that row again
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.u RENAME COLUMN b TO c
+
+statement ok
+UPDATE lake.u SET c = 'commit' WHERE id = 2
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE lake.u SET c = 'later' WHERE id = 2
+
+# the ALTER goes back whatever the answer, the row that it keeps stands under the old name of the column
+query TTIII
+CALL ducklake_revert('lake', 11, resolve_tables => MAP {2: 'prefer_attached'})
+----
+main	u	0	0	0
+
+query T
+SELECT b FROM lake.u WHERE id = 2
+----
+later
+
+# 14 updates a row of u and deletes one of d, 16 keeps the change that 15 makes to that row and 17 undoes it as well
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.u SET b = 'commit' WHERE id = 3
+
+statement ok
+DELETE FROM lake.d WHERE id = 0
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE lake.u SET a = 31 WHERE id = 3
+
+statement ok
+CALL ducklake_revert('lake', 14, resolve_tables => MAP {2: 'prefer_attached'})
+
+statement ok
+CALL ducklake_revert('lake', 15)
+
+# the row of d is told ahead of an answer that nothing needs, a call without one would bring it back twice
+statement error
+CALL ducklake_revert('lake', 14, resolve_tables => MAP {2: 'prefer_revert'})
+----
+Cannot revert snapshot 14 of branch "main": rows that it deleted from table "d" stand there again by snapshot 16
+
+statement ok
+DELETE FROM lake.d WHERE id = 0
+
+statement error
+CALL ducklake_revert('lake', 14, resolve_tables => MAP {2: 'prefer_revert'})
+----
+Cannot revert snapshot 14 of branch "main": resolve_tables has an answer for table "u", which needs none, the attached branch holds the rows it wrote as it left them
+
+query TTIII
+CALL ducklake_revert('lake', 14)
+----
+main	u	0	1	0
+main	d	1	0	0
+
+# 20 deletes the row of d and brings it back itself, the change of 21 must not stand beside the deleted version
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.d WHERE id = 0
+
+statement ok
+CALL ducklake_revert('lake', 18)
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE lake.d SET a = 1 WHERE id = 0
+
+statement error
+CALL ducklake_revert('lake', 20, resolve_tables => MAP {3: 'prefer_attached'})
+----
+Cannot revert snapshot 20 of branch "main": rows that it deleted from table "d" stand there again by snapshot 20
+
+# no refused call left a snapshot
+query I
+SELECT max(snapshot_id) FROM lake.snapshots()
+----
+21
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

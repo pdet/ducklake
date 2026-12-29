@@ -1713,7 +1713,9 @@ DuckLakeTransactionState::HeldInserts(const std::function<unique_ptr<QueryResult
 		}
 		auto name = PickedSnapshotName(copy.snapshot.branch_id, copy.snapshot.snapshot_id);
 		for (auto &table : NamedInserts(copy, name)) {
+			// a row that a reverted commit deleted cannot have come back ahead of that commit
 			table.second->held = chain.Contains(copy.snapshot.branch_id, copy.snapshot.snapshot_id) &&
+			                     !(commit.revert && table.second->IsAhead(commit)) &&
 			                     row.GetValue<bool>(5) == since_snapshot;
 			inserts[table.first].push_back(table.second);
 		}
@@ -1744,8 +1746,8 @@ optional_idx DuckLakeTransactionState::InsertsPicked(const DuckLakePickedCommit 
 
 void DuckLakeTransactionState::CheckPickedOnce(const DuckLakeCommitContext &context) const {
 	for (auto &commit : picked_commits) {
-		if (commit.revert) {
-			// a revert asks for no copy of its rows
+		if (commit.revert && commit.answers.empty()) {
+			// a revert without an answer asks for no copy of its rows
 			continue;
 		}
 		for (auto &table : HeldInserts(context.conflict_query_executor, context.commit_chain, commit, true)) {
@@ -1754,9 +1756,10 @@ void DuckLakeTransactionState::CheckPickedOnce(const DuckLakeCommitContext &cont
 					if (called->possible_names.Shared(copy->possible_names).empty()) {
 						continue;
 					}
+					auto landed = commit.revert ? "reverted it already" : "added it to the attached branch already";
 					ThrowPickConflict(called->commit, called->names.Shared(copy->names).empty()
 					                                      ? "added rows to the attached branch that can be its own"
-					                                      : "added it to the attached branch already");
+					                                      : landed);
 				}
 			}
 		}
@@ -2638,7 +2641,9 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 			AddPickedChangeInfo(changes_made, later, changes);
 		}
 		for (auto &answer : commit.answers) {
-			pick_answers[answer.second].insert(answer.first);
+			if (!commit.revert) {
+				pick_answers[answer.second].insert(answer.first);
+			}
 		}
 	}
 	for (auto &answer : pick_answers) {

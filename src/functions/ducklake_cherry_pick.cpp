@@ -170,8 +170,9 @@ public:
 			// the rows were listed behind the source, a drop, a reset, a merge or an expiry since is told first
 			transaction.CheckPickedSource(commit);
 			if (!commit.answers.empty()) {
-				DuckLakeTransaction::ThrowCannotCherryPick(commit,
-				                                           "the answers in resolve_tables leave none of its changes");
+				DuckLakeTransaction::ThrowCannotCherryPick(
+				    commit, commit.revert ? "the answers in resolve_tables leave nothing of it to undo"
+				                          : "the answers in resolve_tables leave none of its changes");
 			}
 			ThrowChangedNoRows(commit);
 		}
@@ -461,12 +462,14 @@ public:
 			// a pick names what the commit does to the row, a revert what the commit did to it
 			auto updated = commit->revert ? "updated" : "updates";
 			auto removed = commit->revert ? "inserted" : "deletes";
+			auto stays_gone =
+			    commit->revert ? " and prefer_revert does not bring back" : " and prefer_commit does not bring back";
 			DuckLakeTransaction::ThrowCannotCherryPick(
 			    commit->At(gstate.refused_snapshot),
 			    StringUtil::Format("it %s row %d of table \"%s\", which the attached branch %s%s",
 			                       gstate.refused_row_updated ? updated : removed, gstate.refused_row.GetIndex(),
 			                       table_name, gstate.refused_row_held ? "holds with other values" : "does not hold",
-			                       resolved && resolved->answer ? " and prefer_commit does not bring back" : ""));
+			                       resolved && resolved->answer ? stays_gone : ""));
 		}
 		if (resolved && resolved->answer && !resolved->lacks_columns && !gstate.answer_taken) {
 			// a source that is gone since the bind is told first, its rows are gone as well
@@ -474,8 +477,9 @@ public:
 			DuckLakeTransaction::ThrowCannotCherryPick(
 			    *commit,
 			    StringUtil::Format("resolve_tables has an answer for table \"%s\", which needs none, the attached "
-			                       "branch holds the rows it updates and deletes as the commit found them",
-			                       table_name));
+			                       "branch holds the rows it %s them",
+			                       table_name,
+			                       commit->revert ? "wrote as it left" : "updates and deletes as the commit found"));
 		}
 		return SinkFinalizeType::READY;
 	}
@@ -1311,6 +1315,11 @@ static string CopyRefusal(const DuckLakePickedInserts &inserts, const DuckLakePi
                           const string &table_name, bool only_inserts) {
 	bool exact = inserts.exact && copy.exact;
 	auto snapshot_id = copy.commit.snapshot.snapshot_id;
+	if (inserts.commit.revert) {
+		return StringUtil::Format("rows that it deleted from table \"%s\" %s there again by %s", table_name,
+		                          exact && copy.finds_rows ? "stand" : "can stand",
+		                          copy.local ? "this transaction" : StringUtil::Format("snapshot %d", snapshot_id));
+	}
 	string refusal;
 	string way_on;
 	if (copy.local) {
@@ -1746,24 +1755,28 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	if (!commit->revert) {
 		transaction.GetMetadataManager().ReadPickedMove(*commit);
 		copies = transaction.ReadPickedCopies(*commit);
+	} else if (!commit->answers.empty()) {
+		// an answer lets a second revert pass, which would bring the deleted rows back twice
+		auto call = *commit;
+		call.inserted_tables = tables;
+		copies = transaction.ReadPickedCopies(call);
 	}
 	// a table that is gone or cannot take the rows is named ahead of one whose entry lacks an inlined data table
 	vector<DuckLakePickedTable> entries;
-	auto resolved_tables = deleted_tables;
+	auto resolved_tables = removed_tables;
 	for (auto &table_id : tables) {
 		// the rows of a table that a pick alters are written to the columns it had ahead of the commit
 		bool altered = !commit->revert && changes.altered_tables.count(table_id) > 0;
 		entries.push_back(GetPickedTable(transaction, *commit, table_id, altered ? previous : commit->snapshot));
-		if (!entries.back().lacking_fields.empty()) {
+		if (!commit->revert && !entries.back().lacking_fields.empty()) {
 			resolved_tables.insert(table_id);
 		}
 	}
 	for (auto &answer : commit->answers) {
 		if (resolved_tables.count(answer.first) == 0) {
 			DuckLakeTransaction::ThrowCannotCherryPick(
-			    *commit,
-			    StringUtil::Format("resolve_tables has an answer for table %d, of which it updates and deletes no row",
-			                       answer.first.index));
+			    *commit, StringUtil::Format("resolve_tables has an answer for table %d, of which it %s no row",
+			                                answer.first.index, commit->revert ? "wrote" : "updates and deletes"));
 		}
 	}
 	// the steps of a table run one after the other, as the members of an ordered union
@@ -1773,7 +1786,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		auto &inserts = copies[table.GetTableId()];
 		for (auto &copy : inserts.held) {
 			copy->finds_rows = !copy->local && ReadPickedSnapshot(transaction, *commit, copy->commit);
-			if (!copy->finds_rows) {
+			if (!copy->finds_rows || commit->revert) {
 				// a refusal without a way on is told ahead of one whose way on leads to it
 				PlanCopyCheck(context, binder, transaction, commit, table, inserts.called, copy, false, nullptr, steps);
 			}
@@ -1803,7 +1816,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		if (removes_rows && (has_answer || !kept_columns.empty())) {
 			resolved = make_shared_ptr<DuckLakeResolvedRows>(context, table, std::move(kept_columns));
 		}
-		bool lacks_columns = writes_rows && !entry.lacking_fields.empty();
+		bool lacks_columns = !commit->revert && writes_rows && !entry.lacking_fields.empty();
 		if (resolved && has_answer) {
 			resolved->answer = answer->second;
 			resolved->lacks_columns = lacks_columns;
@@ -1811,7 +1824,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 			plan_check();
 		}
 		for (auto &copy : inserts.held) {
-			if (copy->finds_rows) {
+			if (copy->finds_rows && !commit->revert) {
 				PlanCopyCheck(context, binder, transaction, commit, table, inserts.called, copy, deleted_tables.empty(),
 				              has_answer ? resolved : nullptr, steps);
 			}
@@ -1819,7 +1832,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		if (removes_rows && !has_answer) {
 			plan_check();
 		}
-		if (lacks_columns && !has_answer && !commit->revert) {
+		if (lacks_columns && !has_answer) {
 			PlanLackingFieldCheck(context, binder, transaction, commit, entry, removes_rows, steps);
 		}
 		PlanPickedTable(context, binder, transaction, commit, table, writes_rows, !commit->revert && inserts_inlined,
@@ -1833,7 +1846,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 }
 
 //! The answers a call gives by table id
-static map<TableIndex, DuckLakePickAnswer> BindPickAnswers(const TableFunctionBindInput &input) {
+static map<TableIndex, DuckLakePickAnswer> BindPickAnswers(const TableFunctionBindInput &input, bool revert) {
 	map<TableIndex, DuckLakePickAnswer> answers;
 	Value option;
 	if (!DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "resolve_tables", "map", option)) {
@@ -1846,14 +1859,14 @@ static map<TableIndex, DuckLakePickAnswer> BindPickAnswers(const TableFunctionBi
 		bool taken = false;
 		for (auto answer : {DuckLakePickAnswer::PREFER_COMMIT, DuckLakePickAnswer::PREFER_ATTACHED}) {
 			if (table_id >= 0 && !word.IsNull() &&
-			    StringUtil::CIEquals(StringValue::Get(word), PickAnswerName(answer))) {
+			    StringUtil::CIEquals(StringValue::Get(word), PickAnswerName(answer, revert))) {
 				answers[TableIndex(NumericCast<idx_t>(table_id))] = answer;
 				taken = true;
 			}
 		}
 		if (!taken) {
-			throw BinderException("The resolve_tables option of a cherry pick must map table ids to 'prefer_commit' or "
-			                      "'prefer_attached'");
+			throw BinderException("The resolve_tables option of a %s must map table ids to '%s' or 'prefer_attached'",
+			                      revert ? "revert" : "cherry pick", revert ? "prefer_revert" : "prefer_commit");
 		}
 	}
 	return answers;
@@ -1872,7 +1885,7 @@ static unique_ptr<LogicalOperator> BindPick(ClientContext &context, TableFunctio
 	if (end_snapshot_id.IsValid() && end_snapshot_id.GetIndex() < snapshot_id) {
 		throw BinderException("The end_snapshot option must not be less than snapshot_id.");
 	}
-	auto answers = BindPickAnswers(input);
+	auto answers = BindPickAnswers(input, revert);
 	if (end_snapshot_id.IsValid() && !answers.empty()) {
 		throw BinderException("ducklake_cherry_pick: specify either resolve_tables or end_snapshot, not both");
 	}
@@ -1948,6 +1961,9 @@ DuckLakeRevertFunction::DuckLakeRevertFunction()
                         .AddPositionalOnly("snapshot_id", LogicalType::BIGINT),
                     nullptr, nullptr, nullptr) {
 	bind_operator = RevertBind;
+	GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
+		options.Add("resolve_tables", LogicalType::MAP(LogicalType::BIGINT, LogicalType::VARCHAR));
+	});
 }
 
 } // namespace duckdb

@@ -1320,6 +1320,7 @@
         "test/sql/branches/branch_revert_alter_refusals.test",
         "test/sql/branches/branch_revert_alter_rows.test",
         "test/sql/branches/branch_revert_alter_statement.test",
+        "test/sql/branches/branch_revert_answers.test",
         "test/sql/branches/branch_revert_beside_merge.test",
         "test/sql/branches/branch_revert_call_reads.test",
         "test/sql/branches/branch_revert_changed_twice.test",
