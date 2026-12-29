@@ -75,7 +75,7 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 		if (!removed && local_entry != local_by_path.end()) {
 			auto &file = local_files[local_entry->second];
 			removed_paths.insert(path);
-			auto drop_result = transaction.TryDropTransactionLocalFile(context, table_id, file.file_name);
+			auto drop_result = transaction.TryDropTransactionLocalFile(context, table_id, file.file_name, true);
 			if (drop_result == LocalFileDropResult::KEEPS_HISTORY) {
 				throw InvalidInputException("Cannot remove file \"%s\" - it holds rows flushed from earlier snapshots",
 				                            input_path);

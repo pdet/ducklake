@@ -487,7 +487,7 @@ bool DuckLakeDelete::TryDropFullyDeletedFile(ClientContext &context, DuckLakeTra
 		auto drop_result =
 		    transaction.TryDropTransactionLocalFile(context, table.GetTableId(), data_file_info.file.path);
 		if (drop_result == LocalFileDropResult::NOT_FOUND) {
-			throw InternalException("Failed to find matching transaction-local file for TryDropTransactionLocalFile");
+			DuckLakeTransaction::ThrowRemovedFile(data_file_info.file.path);
 		}
 		return drop_result == LocalFileDropResult::DROPPED;
 	}

@@ -178,6 +178,7 @@ void DuckLakeRetainedFiles::Cleanup(FileSystem &fs) {
 	lock_guard<mutex> guard(lock);
 	DuckLakeUtil::TryRemoveFiles(fs, vector<string>(files.begin(), files.end()));
 	files.clear();
+	removed_files.clear();
 }
 
 void DuckLakeRetainedFiles::StatementEnd(ClientContext &context) {
@@ -185,12 +186,15 @@ void DuckLakeRetainedFiles::StatementEnd(ClientContext &context) {
 	context.GetContext().GetRegisteredState().Remove(KEY);
 }
 
-void LocalTableChanges::RemoveReplacedFiles(ClientContext &context, const vector<string> &files) {
+void LocalTableChanges::RemoveReplacedFiles(ClientContext &context, const vector<string> &files, bool refuse_reads) {
 	if (files.empty()) {
 		return;
 	}
 	lock_guard<mutex> guard(retained_files->lock);
 	retained_files->files.insert(files.begin(), files.end());
+	if (refuse_reads) {
+		retained_files->removed_files.insert(files.begin(), files.end());
+	}
 	context.GetContext().GetRegisteredState().Insert(DuckLakeRetainedFiles::KEY, retained_files);
 }
 
@@ -207,6 +211,7 @@ void LocalTableChanges::KeepAddedFiles(DuckLakeMetadataManager &metadata_manager
 		auto entry = retained_paths.find(metadata_manager.CanonicalFilePath(file.file_name));
 		if (entry != retained_paths.end()) {
 			retained_files->files.erase(entry->second);
+			retained_files->removed_files.erase(entry->second);
 			file.created_by_ducklake = true;
 		}
 	}
@@ -253,7 +258,7 @@ shared_ptr<DuckLakeInlinedData> LocalTableChanges::GetTransactionLocalInlinedDat
 }
 
 LocalFileDropResult LocalTableChanges::TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id,
-                                                                   const string &path) {
+                                                                   const string &path, bool refuse_reads) {
 	lock_guard<mutex> guard(lock);
 	auto entry = Find(table_id);
 	if (!entry) {
@@ -280,11 +285,18 @@ LocalFileDropResult LocalTableChanges::TryDropTransactionLocalFile(ClientContext
 				// no more files remaining
 				changes.erase(table_id);
 			}
-			RemoveReplacedFiles(context, dropped_files);
+			RemoveReplacedFiles(context, dropped_files, refuse_reads);
 			return LocalFileDropResult::DROPPED;
 		}
 	}
 	return LocalFileDropResult::NOT_FOUND;
+}
+
+void LocalTableChanges::VerifyFile(const string &path) const {
+	lock_guard<mutex> guard(retained_files->lock);
+	if (retained_files->removed_files.count(path) > 0) {
+		DuckLakeTransaction::ThrowRemovedFile(path);
+	}
 }
 
 void LocalTableChanges::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {
@@ -778,10 +790,7 @@ void LocalTableChanges::TransactionLocalDelete(ClientContext &context, TableInde
 	lock_guard<mutex> guard(lock);
 	auto table_changes = Find(table_id);
 	if (!table_changes) {
-		// LCOV_EXCL_START
-		throw InternalException(
-		    "Transaction local delete called for table which does not have transaction local insertions");
-		// LCOV_EXCL_STOP
+		DuckLakeTransaction::ThrowRemovedFile(data_file_path);
 	}
 	for (auto &file : table_changes->new_data_files) {
 		if (file.file_name == data_file_path) {
@@ -795,7 +804,7 @@ void LocalTableChanges::TransactionLocalDelete(ClientContext &context, TableInde
 			return;
 		}
 	}
-	throw InternalException("Failed to find matching transaction-local file for written delete file");
+	DuckLakeTransaction::ThrowRemovedFile(data_file_path);
 }
 
 void LocalTableChanges::CleanupFiles(ClientContext &context, TableIndex table_id) {
@@ -3801,8 +3810,12 @@ shared_ptr<DuckLakeInlinedData> DuckLakeTransaction::GetTransactionLocalInlinedD
 }
 
 LocalFileDropResult DuckLakeTransaction::TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id,
-                                                                     const string &path) {
-	return state->local_changes.TryDropTransactionLocalFile(context, table_id, path);
+                                                                     const string &path, bool refuse_reads) {
+	return state->local_changes.TryDropTransactionLocalFile(context, table_id, path, refuse_reads);
+}
+
+void DuckLakeTransaction::ThrowRemovedFile(const string &path) {
+	throw TransactionException("Transaction conflict - file \"%s\" was removed by this transaction", path);
 }
 
 void DuckLakeTransaction::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {

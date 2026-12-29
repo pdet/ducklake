@@ -77,6 +77,8 @@ public:
 
 	mutex lock;
 	set<string> files;
+	//! The ones that ducklake_remove_data_files removed, its statement cannot open them any more
+	set<string> removed_files;
 };
 
 //! Marks the connection that switches the branch of a DuckLake with the catalog that is attached
@@ -176,7 +178,11 @@ public:
 	bool HasTransactionInlinedData(TableIndex table_id) const;
 	vector<DuckLakeDataFile> GetTransactionLocalFiles(TableIndex table_id) const;
 	shared_ptr<DuckLakeInlinedData> GetTransactionLocalInlinedData(ClientContext &context, TableIndex table_id) const;
-	LocalFileDropResult TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id, const string &path);
+	//! Drops a file that the transaction wrote, the running statement can still read it unless its reads are refused
+	LocalFileDropResult TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id, const string &path,
+	                                                bool refuse_reads = false);
+	//! Throws when a call of the running statement has removed the file
+	void VerifyFile(const string &path) const;
 	void AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files);
 	void AppendDeleteFiles(TableIndex table_id, const string &data_file_path, vector<DuckLakeDeleteFile> files);
 	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> new_data);
@@ -232,7 +238,7 @@ private:
 	void AddDeletesToMap(ClientContext &context, vector<DuckLakeDeleteFile> new_deletes,
 	                     unordered_map<string, vector<DuckLakeDeleteFile>> &delete_file_map);
 	//! Removes files that the transaction dropped or replaced once the statement ends
-	void RemoveReplacedFiles(ClientContext &context, const vector<string> &files);
+	void RemoveReplacedFiles(ClientContext &context, const vector<string> &files, bool refuse_reads = false);
 
 private:
 	mutable mutex lock;
@@ -368,7 +374,10 @@ public:
 	void GetWrittenFiles(vector<string> &result) const;
 	vector<DuckLakeDataFile> GetTransactionLocalFiles(TableIndex table_id) const;
 	shared_ptr<DuckLakeInlinedData> GetTransactionLocalInlinedData(ClientContext &context, TableIndex table_id) const;
-	LocalFileDropResult TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id, const string &path);
+	LocalFileDropResult TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id, const string &path,
+	                                                bool refuse_reads = false);
+	//! Refuses a file that another part of the statement has removed from the transaction
+	[[noreturn]] static void ThrowRemovedFile(const string &path);
 	bool HasTransactionLocalInserts(TableIndex table_id) const;
 	//! Notes that the connection planned an operator that changes the table
 	void AddPlannedChange(ClientContext &context, TableIndex table_id);

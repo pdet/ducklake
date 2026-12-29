@@ -603,6 +603,9 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &
 	if (reader) {
 		return reader;
 	}
+	if (read_info.include_local_changes) {
+		read_info.GetTransaction()->GetLocalChanges().VerifyFile(file.path);
+	}
 	return MultiFileReader::CreateReader(context, gstate, file, file_idx, bind_data);
 }
 

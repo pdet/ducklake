@@ -273,3 +273,44 @@ query I
 SELECT count(*) FROM glob(getvariable('local_file') || '*')
 ----
 0
+
+# a statement cannot read the file of its transaction that it removed
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t SELECT range, 'g' || range FROM range(200, 210);
+
+statement ok
+SET VARIABLE local_file = (SELECT filename FROM ducklake.t WHERE i = 205)
+
+statement error
+INSERT INTO ducklake.t SELECT i + 1000, s FROM ducklake.t
+WHERE (SELECT count(*) FROM ducklake_remove_data_files('ducklake', 't', getvariable('local_file'))) = 0
+----
+was removed by this transaction
+
+statement ok
+ROLLBACK
+
+# nor delete from a file that was added to it
+statement ok
+COPY (SELECT range::INTEGER AS i, 'h' || range AS s FROM range(300, 310)) TO '{DATA_PATH}/remove_data_files_added.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 't', '{DATA_PATH}/remove_data_files_added.parquet')
+
+statement ok
+SET VARIABLE added_file = (SELECT filename FROM ducklake.t WHERE i = 305)
+
+statement error
+DELETE FROM ducklake.t
+WHERE i = 305 AND (SELECT count(*) FROM ducklake_remove_data_files('ducklake', 't', getvariable('added_file'))) = 0
+----
+was removed by this transaction
+
+statement ok
+ROLLBACK
