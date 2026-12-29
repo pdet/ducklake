@@ -25,6 +25,7 @@
 
 #include "httplib.hpp"
 #include "re2/re2.h"
+#include "utf8proc_wrapper.hpp"
 
 namespace duckdb {
 
@@ -311,6 +312,8 @@ static string ErrorBody(ExceptionType type, const string &message, int32_t statu
 	RESTErrorResponse response;
 	response.error.type = Exception::ExceptionTypeToString(type);
 	response.error.message = message;
+	// the text can hold bytes of the request that are no UTF-8, which JSON cannot hold
+	Utf8Proc::MakeValid(&response.error.message[0], message.size());
 	response.error.code = status;
 	return DuckLakeRESTSerializer::ToJSON(response);
 }

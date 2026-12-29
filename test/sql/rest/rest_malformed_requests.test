@@ -52,6 +52,12 @@ SELECT status, response->>'$.error.message' LIKE '%invalid timestamp%' FROM duck
 ----
 400	true
 
+# a byte that is no UTF-8 is a question mark in the error
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots?page_size=1%FF', '')
+----
+400	DuckLake REST: "1?" is not a valid value for the parameter "page_size"
+
 # merge_adjacent_files sends the bounds of the timestamps of the files
 statement ok
 SELECT * FROM ducklake_merge_adjacent_files('dl', newer_than => TIMESTAMPTZ '2000-01-01', older_than => now())
