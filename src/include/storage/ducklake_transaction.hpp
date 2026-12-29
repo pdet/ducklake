@@ -473,7 +473,12 @@ public:
 	//! The branches this transaction creates in the order of their creation
 	const vector<DuckLakeBranchInfo> &GetNewBranches() const;
 	//! Notes the branch that the transaction first found under a name and returns its id
-	idx_t NoteBranch(const DuckLakeBranchInfo &branch);
+	idx_t NoteBranch(const string &name, idx_t branch_id);
+	idx_t NoteBranch(const DuckLakeBranchInfo &branch) {
+		return NoteBranch(branch.name, branch.branch_id);
+	}
+	//! The id of the branch that the transaction first found under a name, if any
+	optional_idx GetNamedBranch(const string &name);
 	//! The committed branches this transaction drops or resets
 	vector<DuckLakeBranchInfo> GetDroppedBranches();
 

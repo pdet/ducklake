@@ -226,6 +226,9 @@ unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot(BoundAtClause &at_
 	}
 	request.newest_snapshot_id = newest_snapshot_id;
 	auto response = GetClient().GetSnapshotAt(request);
+	if (response.branch_id.IsValid()) {
+		transaction.NoteBranch(request.value, response.branch_id.GetIndex());
+	}
 	return make_uniq<DuckLakeSnapshot>(response.snapshot);
 }
 

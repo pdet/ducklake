@@ -1625,6 +1625,7 @@ A snapshot with its catalog and statistics.
 | `snapshot` | [`Snapshot`](#snapshot) | The snapshot. |
 | `catalog` | [`CatalogInfo`](#cataloginfo) (optional) | The catalog of the snapshot. |
 | `stats` | list of [`GlobalTableStats`](#globaltablestats) (optional) | The statistics of the tables of the snapshot. |
+| `branch_id` | `uint64` (optional) | The id of the branch that the `value` of the request names. It is absent for `main`, the branch the catalog is attached at, a tag, a snapshot id and a timestamp. |
 
 ### `SnapshotIncludes`
 

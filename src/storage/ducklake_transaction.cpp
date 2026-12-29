@@ -3000,9 +3000,15 @@ const vector<DuckLakeBranchInfo> &DuckLakeTransaction::GetNewBranches() const {
 	return state->new_branches;
 }
 
-idx_t DuckLakeTransaction::NoteBranch(const DuckLakeBranchInfo &branch) {
+idx_t DuckLakeTransaction::NoteBranch(const string &name, idx_t branch_id) {
 	lock_guard<mutex> guard(named_branches_lock);
-	return named_branches.emplace(branch.name, branch.branch_id).first->second;
+	return named_branches.emplace(name, branch_id).first->second;
+}
+
+optional_idx DuckLakeTransaction::GetNamedBranch(const string &name) {
+	lock_guard<mutex> guard(named_branches_lock);
+	auto entry = named_branches.find(name);
+	return entry == named_branches.end() ? optional_idx() : entry->second;
 }
 
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetDroppedBranches() {

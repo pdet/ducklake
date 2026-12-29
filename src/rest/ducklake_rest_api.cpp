@@ -1574,6 +1574,7 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTSna
 	                                                        !RESTIsNull(value.catalog));
 	RESTWriteOptional<RESTListCodec<RESTObjectCodec<DuckLakeGlobalStatsInfo>>>(writer, result, "stats", value.stats,
 	                                                                           !RESTIsNull(value.stats));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "branch_id", value.branch_id, !RESTIsNull(value.branch_id));
 	return result;
 }
 
@@ -1584,6 +1585,7 @@ RESTSnapshotData DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadValue<RESTObjectCodec<DuckLakeSnapshot>>(in.Get("snapshot"), result.snapshot);
 	RESTReadOptional<RESTObjectCodec<DuckLakeCatalogInfo>>(in, "catalog", result.catalog);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeGlobalStatsInfo>>>(in, "stats", result.stats);
+	RESTReadOptional<RESTUInt64Codec>(in, "branch_id", result.branch_id);
 	return result;
 }
 

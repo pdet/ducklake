@@ -247,6 +247,7 @@ RESTSnapshotData DuckLakeRESTEndpoints::GetSnapshotAt(DuckLakeRESTRequest &reque
 	RESTSnapshotData result;
 	auto &metadata_manager = request.GetMetadataManager();
 	result.snapshot = *metadata_manager.GetSnapshot(at_clause, bound, newest_snapshot_id);
+	result.branch_id = request.transaction->GetNamedBranch(parameters.value);
 	if (bound == SnapshotBound::TIME_TRAVEL && at_clause.Unit() == "timestamp" &&
 	    request.catalog->RecordsExpiredSnapshots()) {
 		// time travel by timestamp refuses times before expired snapshots

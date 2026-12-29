@@ -1094,6 +1094,8 @@ struct RESTSnapshotData {
 	unique_ptr<DuckLakeCatalogInfo> catalog;
 	//! The statistics of the tables of the snapshot.
 	RESTOptional<vector<DuckLakeGlobalStatsInfo>> stats;
+	//! The id of the branch that the `value` of the request names.
+	optional_idx branch_id;
 };
 
 //! What a request for a snapshot returns besides the snapshot.

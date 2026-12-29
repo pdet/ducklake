@@ -364,6 +364,24 @@ Transaction conflict - attempting to use branch with name beside - but another t
 statement ok con1
 ROLLBACK
 
+# a read by the name of the branch finds it as well, the answer of the server holds its id
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM lake.t AT (VERSION => 'group0')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_reset_branch('rest_lake', 'group0', version => 1)
+
+statement error con1
+CALL ducklake_drop_branch('lake', 'group0')
+----
+Transaction conflict - attempting to use branch with name group0 - but another transaction has dropped, merged, rebased or reset it already
+
+statement ok con1
+ROLLBACK
+
 # a branch that the transaction created and listed is not one it found under the name
 statement ok con1
 BEGIN

@@ -133,6 +133,10 @@ structure SnapshotData {
     /// The statistics of the tables of the snapshot.
     @cppType("RESTOptional<vector<DuckLakeGlobalStatsInfo>>")
     stats: GlobalTableStatsList
+
+    /// The id of the branch that the `value` of the request names.
+    /// It is absent for `main`, the branch the catalog is attached at, a tag, a snapshot id and a timestamp.
+    branch_id: UInt64
 }
 
 /// Plans a scan of a table.

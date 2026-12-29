@@ -83,18 +83,18 @@ SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'main')
 ----
 [2, 3, 4, 6]
 
-# a request that names no newest snapshot reads the head of main and the snapshot dev continues from
+# a request that names no newest snapshot reads the head of main and the snapshot dev continues from, with the id of dev
 query II
 SELECT status, response->>'$.snapshot.snapshot_id'
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=version&value=main', '')
 ----
 200	6
 
-query II
-SELECT status, response->>'$.snapshot.snapshot_id'
+query III
+SELECT status, response->>'$.snapshot.snapshot_id', response->>'$.branch_id'
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=version&value=dev', '')
 ----
-200	2
+200	2	1
 
 query II
 SELECT status, response->>'$.error.message'
