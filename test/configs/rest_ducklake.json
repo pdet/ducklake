@@ -1744,6 +1744,7 @@
         "test/sql/branches/branch_rebase_rewritten_dated.test",
         "test/sql/branches/branch_rebase_rewritten_deletion_vector.test",
         "test/sql/branches/branch_rebase_rewritten_expired.test",
+        "test/sql/branches/branch_rebase_rewritten_inlined_rows.test",
         "test/sql/branches/branch_rebase_since.test",
         "test/sql/branches/branch_rebase_statements.test",
         "test/sql/branches/branch_rebase_unknown_publication_files.test",
