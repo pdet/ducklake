@@ -173,6 +173,10 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const DuckLakeSnapshot &snapsh
 
 DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &reference) {
 	if (!reference.catalog_token.empty()) {
+		if (RESTIsNull(reference.snapshot)) {
+			// the head read forgets the token once the metadata are those of another DuckLake
+			transaction->GetSnapshot();
+		}
 		VerifyCatalogToken(reference.catalog_token);
 	}
 	return GetSnapshot(reference.snapshot, reference.snapshot_id);
