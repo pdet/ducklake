@@ -22,7 +22,7 @@ statement ok
 CREATE TABLE lake.u AS SELECT k FROM range(1, 5) r(k)
 
 statement ok
-INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'e')
 
 statement ok
 INSERT INTO lake.u VALUES (5), (6), (7)
@@ -97,6 +97,7 @@ SELECT rowid, i, v FROM one.t ORDER BY i
 1	2	B
 2	3	c
 3	4	d
+4	5	e
 
 query TTIII
 CALL ducklake_cherry_pick('one', 'main', 9, end_snapshot => 10)
@@ -145,6 +146,7 @@ SELECT rowid, i, v FROM {target}.t ORDER BY i
 1	2	B
 2	3	c
 3	4	d
+4	5	e
 
 statement ok
 ROLLBACK
@@ -166,6 +168,7 @@ SELECT rowid, i, v FROM {target}.t ORDER BY i
 1	2	B
 2	3	C
 3	4	D
+4	5	e
 
 statement ok
 ROLLBACK
@@ -187,6 +190,7 @@ SELECT rowid, i, v FROM {target}.t ORDER BY i
 1	2	b
 2	3	C
 3	4	D
+4	5	e
 
 statement ok
 ROLLBACK
@@ -204,5 +208,6 @@ SELECT rowid, i, v FROM {target}.t ORDER BY i
 1	2	B
 2	3	C
 3	4	D
+4	5	e
 
 endloop
