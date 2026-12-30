@@ -51,6 +51,10 @@ DELETE FROM meta.ducklake_table
 statement ok
 INSERT INTO meta.ducklake_table SELECT * FROM copied ORDER BY begin_snapshot DESC
 
+# no snapshot with the schema version of the inlined rows is left
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [1, 2])
+
 statement ok
 DETACH dl
 

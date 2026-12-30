@@ -632,8 +632,8 @@ public:
 	//! The begin snapshot and schema version of the latest version row of the table at or below the schema version.
 	//! The table is the same at both versions, and the snapshot has the version, so it can load the cached schema
 	virtual DuckLakeSnapshot GetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version);
-	//! The snapshot that loads a table without a version row at or below the schema version: one that has the version,
-	//! or the creation of the table with a schema version that no snapshot has if all of them were expired
+	//! The snapshot that loads a table without a version row at or below the schema version: one of the version that
+	//! has the table, or the creation of the table with a schema version that no snapshot has
 	DuckLakeSnapshot GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version);
 	//! The snapshot that loads a table at a schema version, on a branch its own, that of the fork or of a version row
 	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version, idx_t registrar = 0);

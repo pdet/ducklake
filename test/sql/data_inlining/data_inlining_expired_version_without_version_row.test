@@ -1,5 +1,5 @@
 # name: test/sql/data_inlining/data_inlining_expired_version_without_version_row.test
-# description: tables without a version row are read when every snapshot with the schema version of their inlined rows is expired
+# description: a table without a version row is read when no snapshot with the schema version of its inlined rows shows it
 # group: [data_inlining]
 
 require ducklake
@@ -12,61 +12,52 @@ test-env DATA_PATH {TEST_DIR}
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t(a INTEGER, b INTEGER)
 
 statement ok
 CREATE TABLE dl.x(a INTEGER, b INTEGER)
 
-statement ok
-INSERT INTO dl.x VALUES (1, 100), (3, 300)
-
-statement ok
-CREATE TABLE dl.t(i INTEGER)
-
-statement ok
-CREATE TABLE dl.u(i INTEGER)
-
-# another writer can leave out the version rows of its tables
-statement ok
-DELETE FROM meta.ducklake_schema_versions WHERE table_id IN (2, 3)
-
-statement ok
-DETACH dl
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
-
-# x exchanges the names of its columns in the commit of the first inlined rows of t and u
+# both tables exchange the names of their columns in one commit
 statement ok
 BEGIN
 
-statement ok
-ALTER TABLE dl.x RENAME COLUMN a TO c
+foreach table t x
 
 statement ok
-ALTER TABLE dl.x RENAME COLUMN b TO a
+ALTER TABLE dl.{table} RENAME COLUMN a TO c
 
 statement ok
-ALTER TABLE dl.x RENAME COLUMN c TO b
+ALTER TABLE dl.{table} RENAME COLUMN b TO a
 
 statement ok
-INSERT INTO dl.t VALUES (7)
+ALTER TABLE dl.{table} RENAME COLUMN c TO b
 
-statement ok
-INSERT INTO dl.u VALUES (8)
+endloop
 
 statement ok
 COMMIT
 
+foreach table t x
+
 statement ok
-INSERT INTO dl.x(a, b) VALUES (200, 2)
+INSERT INTO dl.{table}(a, b) VALUES (1, 100)
+
+endloop
 
 statement ok
 ALTER TABLE dl.x ADD COLUMN d INTEGER
 
+# another writer can leave out the version rows of its tables
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [3, 4, 5, 6])
+DELETE FROM meta.ducklake_schema_versions WHERE table_id = 1
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [3, 4, 5])
+
+foreach first,second t,x x,t
 
 statement ok
 DETACH dl
@@ -76,28 +67,94 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
     METADATA_CATALOG 'meta')
 
 query II
-SELECT (SELECT i FROM dl.t), (SELECT i FROM dl.u)
+SELECT a, b FROM dl.{first}
 ----
-7	8
+1	100
 
 query II
-SELECT a, b FROM dl.x ORDER BY ALL
+SELECT a, b FROM dl.{second}
 ----
-100	1
-200	2
-300	3
+1	100
+
+endloop
+
+# the first inlined rows of two tables that the same commit drops are at a version that has neither of them
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+foreach table v w
+
+statement ok
+CREATE TABLE dl.{table} AS SELECT 42 AS i
+
+endloop
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE table_id IN (3, 4)
+
+statement ok
+SET VARIABLE before_drop = (SELECT max(snapshot_id) FROM dl.snapshots())
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.x RENAME COLUMN b TO e
+
+foreach table v w
+
+statement ok
+INSERT INTO dl.{table} VALUES (99)
+
+statement ok
+DROP TABLE dl.{table}
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dl.x(a, e, d) VALUES (2, 200, 7)
+
+statement ok
+ALTER TABLE dl.x DROP COLUMN d
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+foreach table v w
+
+query I
+SELECT i FROM dl.{table} AT (VERSION => getvariable('before_drop'))
+----
+42
+
+endloop
+
+query II
+SELECT a, e FROM dl.x ORDER BY ALL
+----
+1	100
+2	200
 
 statement ok
 CALL ducklake_flush_inlined_data('dl')
 
 query II
-SELECT a, b FROM dl.x ORDER BY ALL
+SELECT a, b FROM dl.t
 ----
-100	1
-200	2
-300	3
+1	100
 
 query II
-SELECT (SELECT i FROM dl.t), (SELECT i FROM dl.u)
+SELECT a, e FROM dl.x ORDER BY ALL
 ----
-7	8
+1	100
+2	200

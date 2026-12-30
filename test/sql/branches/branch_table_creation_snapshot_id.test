@@ -134,7 +134,8 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# the last snapshot with the schema version of u belongs to dev, main has given u another column before it
+# the last snapshot with the schema version of u belongs to dev and a version row of that version to old, main has given
+# u another column before both
 statement ok
 ALTER TABLE dl.u ADD COLUMN j INTEGER DEFAULT 5
 
@@ -144,6 +145,9 @@ statement ok
 INSERT INTO dev.u VALUES (9)
 
 endloop
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions VALUES (12, 4, 1, 1)
 
 query II
 SELECT branch_id, max(snapshot_id) FROM meta.ducklake_snapshot WHERE schema_version = 4 GROUP BY ALL ORDER BY ALL

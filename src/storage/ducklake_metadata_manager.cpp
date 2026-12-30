@@ -3805,23 +3805,6 @@ LIMIT 1)",
 	return GetTableCreationSnapshot(table_id, schema_version);
 }
 
-DuckLakeSnapshot DuckLakeMetadataManager::GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version) {
-	auto result = Query(StringUtil::Format(R"(
-SELECT MAX(snapshot_id)
-FROM {METADATA_CATALOG}.ducklake_snapshot
-WHERE schema_version = %d%s)",
-	                                       schema_version, BranchLineageFilter()));
-	result->ThrowIfError("Failed to get the snapshot of a schema version from DuckLake: ");
-	for (auto &row : *result) {
-		if (!row.IsNull(0)) {
-			return DuckLakeSnapshot(row.GetValue<idx_t>(0), schema_version, 0, 0);
-		}
-	}
-	// without a snapshot of that version the schema of the creation is cached under a version that no snapshot has
-	auto begin_snapshot = GetBeginSnapshotForTable(table_id);
-	return DuckLakeSnapshot(begin_snapshot, DuckLakeConstants::TRANSACTION_LOCAL_ID_START + begin_snapshot, 0, 0);
-}
-
 string DuckLakeMetadataManager::VersionSnapshotSql(const DuckLakeBranchChain &chain, TableIndex table_id,
                                                    idx_t schema_version,
                                                    optional_ptr<const DuckLakeSnapshot> snapshot) {
@@ -4026,6 +4009,36 @@ static string LiveRowFilter(bool row_visibility, const DuckLakeBranchChain &chai
 	}
 	return StringUtil::Format("%s >= %s.begin_snapshot AND (%s < %s.end_snapshot OR %s.end_snapshot IS NULL)",
 	                          read_snapshot, alias, read_snapshot, alias, alias);
+}
+
+DuckLakeSnapshot DuckLakeMetadataManager::GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version) {
+	auto &catalog = transaction.GetCatalog();
+	// a version whose snapshots were all expired is still named by the version rows of other tables
+	auto result = Query(StringUtil::Format(R"(
+SELECT MAX(versions.snapshot_id)
+FROM {METADATA_CATALOG}.ducklake_table tbl, (
+	SELECT snapshot_id
+	FROM {METADATA_CATALOG}.ducklake_snapshot
+	WHERE schema_version = %d%s
+	UNION ALL
+	SELECT begin_snapshot
+	FROM {METADATA_CATALOG}.ducklake_schema_versions
+	WHERE schema_version = %d%s
+) versions
+WHERE tbl.table_id = %d AND %s)",
+	                                       schema_version, BranchLineageFilter(), schema_version,
+	                                       SchemaVersionsLineageFilter(""), table_id.index,
+	                                       LiveRowFilter(catalog.SupportsRowVisibility(), catalog.AttachedChain(),
+	                                                     "tbl", "table", "versions.snapshot_id")));
+	result->ThrowIfError("Failed to get the snapshot of a schema version from DuckLake: ");
+	for (auto &row : *result) {
+		if (!row.IsNull(0)) {
+			return DuckLakeSnapshot(row.GetValue<idx_t>(0), schema_version, 0, 0);
+		}
+	}
+	// without such a snapshot the schema of the creation is cached under a version that no snapshot has
+	auto begin_snapshot = GetBeginSnapshotForTable(table_id);
+	return DuckLakeSnapshot(begin_snapshot, DuckLakeConstants::TRANSACTION_LOCAL_ID_START + begin_snapshot, 0, 0);
 }
 
 string DuckLakeMetadataManager::GetTableColumnSchemaSql(TableIndex table_id, bool row_visibility,
