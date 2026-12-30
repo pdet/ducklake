@@ -3522,6 +3522,15 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		auto counted_files = added;
 		counted_files.insert(ended.begin(), ended.end());
 		bool merges_bounds = !added.empty() && !clear_column_stats;
+		// a column whose bounds would miss a row of the table keeps its stats row without them
+		auto set_unknown = [&](const map<FieldIndex, LogicalType> &columns) {
+			for (auto &column : columns) {
+				if (!DuckLakeTypes::IsNested(column.second)) {
+					new_stats.column_stats.erase(column.first);
+					new_stats.column_stats.emplace(column.first, DuckLakeColumnStats::Unknown(column.second));
+				}
+			}
+		};
 		if (!counted_files.empty()) {
 			auto file_stats = context.conflict_query_executor(
 			    DuckLakeMetadataManager::FileColumnStatsQuery(counted_files, context.SupportsV1_1Metadata()));
@@ -3548,12 +3557,14 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 				files_with_stats[field_idx]++;
 				new_stats.MergeStats(field_idx, ReadFileColumnStats(row, type_it->second, has_exactness));
 			}
-			for (auto &entry : new_stats.column_stats) {
-				if (!ended.empty() || files_with_stats[entry.first] != added.size()) {
-					// the bounds can stem from rows that are gone, or miss the rows of a file without stats
-					entry.second = DuckLakeColumnStats::Unknown(entry.second.type);
+			auto unknown_columns = type_by_field;
+			for (auto &entry : files_with_stats) {
+				if (ended.empty() && entry.second == added.size()) {
+					unknown_columns.erase(entry.first);
 				}
 			}
+			// the bounds can stem from rows that are gone, or miss the rows of a file without stats
+			set_unknown(unknown_columns);
 		}
 		for (auto &inlined_table : merge.inlined_tables) {
 			if (inlined_table.table_id != table_id || !inlined_table.holds_rows) {
@@ -3578,12 +3589,7 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 			for (const auto &row : *aggregates) {
 				added_rows += MergeInlinedAggregates(row, folded_columns, sources, new_stats);
 			}
-			for (auto &column : unknown_columns) {
-				if (!DuckLakeTypes::IsNested(column.second)) {
-					new_stats.column_stats.erase(column.first);
-					new_stats.column_stats.emplace(column.first, DuckLakeColumnStats::Unknown(column.second));
-				}
-			}
+			set_unknown(unknown_columns);
 			// a column without bounds by its option keeps the counts of the moved rows and gets no bounds
 			for (const auto &field_index : ReadSkippedStatsFields(table_id, context)) {
 				auto entry = new_stats.column_stats.find(field_index);

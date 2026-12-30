@@ -142,3 +142,49 @@ i	NULL	5	5
 k	NULL	00000000-0000-0000-0000-000000000005	00000000-0000-0000-0000-000000000005
 a	NULL	5	5
 element	NULL	5	5
+
+# another writer can leave the stats of a column out of a file, the bounds of the inlined rows beside it are not enough
+foreach type INTEGER UUID
+
+statement ok
+CREATE TABLE files.left_out_{type} (i INTEGER, k {type})
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'last')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS last (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'last', DATA_INLINING_ROW_LIMIT 10)
+
+foreach type INTEGER UUID
+
+statement ok
+INSERT INTO last.left_out_{type} SELECT CASE WHEN range > 0 THEN 1000 + range END, NULL FROM range(20)
+
+statement ok
+INSERT INTO last.left_out_{type} VALUES (1, NULL)
+
+statement ok
+DELETE FROM meta.ducklake_file_column_stats WHERE column_id = 1
+    AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'left_out_{type}')
+
+endloop
+
+statement ok
+CALL ducklake_merge_branch('dl', 'last')
+
+foreach type INTEGER UUID
+
+query II
+SELECT min(i), max(i) FROM dl.left_out_{type}
+----
+1	1019
+
+query II
+SELECT (SELECT count(*) FROM dl.left_out_{type} WHERE i IS NULL), (SELECT count(*) FROM dl.left_out_{type} WHERE i > 1)
+----
+1	19
+
+endloop
