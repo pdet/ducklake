@@ -150,6 +150,10 @@ UPDATE meta.ducklake_partition_column SET column_id = 5 WHERE transform = 'ident
 statement ok
 UPDATE meta.ducklake_partition_column SET column_id = 9 WHERE transform = 'bucket(4)'
 
+# the lists are set by hand to name no undone snapshot, so each commit can be asked for again
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = split_part(changes_made, ',reverted_snapshot:', 1)
+
 statement ok
 DETACH lake
 
