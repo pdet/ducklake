@@ -1154,8 +1154,7 @@ static vector<unique_ptr<AlterInfo>> GetAlters(const DuckLakePickedCommit &commi
 			}
 			if (&field != &column) {
 				entry.qualified_name = Identifier(FieldText(field.Path()));
-				auto cast = make_uniq<CastExpression>(other.Type(), make_uniq<ColumnRefExpression>(field.Name()));
-				alters.push_back(make_uniq<ChangeColumnTypeInfo>(entry, field.Path(), other.Type(), std::move(cast)));
+				alters.push_back(make_uniq<ChangeColumnTypeInfo>(entry, field.Path(), other.Type(), nullptr));
 			}
 		}
 		if (names.begin()->first != new_names.second.begin()->first && &field != &column) {
@@ -1559,15 +1558,16 @@ static vector<unique_ptr<LogicalOperator>> PlanAlters(Binder &binder, DuckLakeTr
 				auto &open_alter = remove ? open_column : *alter;
 				auto &open_table = commit.open_tables[table.GetTableId()];
 				for (; change_type && change_type->column_path.size() > 1; change_type->column_path.pop_back()) {
-					// the type of a nested column names the fields it has now
+					// a statement casts the whole column, its type names the fields it has now
 					auto &path = change_type->column_path;
+					auto &type = change_type->target_type;
 					auto &holder = (open_table ? *open_table : table).GetFieldId({path.begin(), path.end() - 1});
 					child_list_t<LogicalType> types;
 					for (auto &child : holder.Children()) {
-						auto &type = child->Name() == path.back() ? change_type->target_type : child->Type();
-						types.emplace_back(child->Name(), type);
+						types.emplace_back(child->Name(), child->Name() == path.back() ? type : child->Type());
 					}
-					change_type->target_type = LogicalType::ConstructNestedType(holder.Type(), std::move(types));
+					type = LogicalType::ConstructNestedType(holder.Type(), std::move(types));
+					change_type->expression = make_uniq<CastExpression>(type, make_uniq<ColumnRefExpression>(path[0]));
 				}
 				auto opened = (open_table ? *open_table : table).Alter(binder.context, transaction, open_alter);
 				if (opened) {
