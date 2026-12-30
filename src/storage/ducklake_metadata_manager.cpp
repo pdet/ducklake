@@ -2277,15 +2277,20 @@ string DuckLakeMetadataManager::MovedSnapshotsQuery(const set<idx_t> &old_branch
 
 string DuckLakeMetadataManager::NamedSnapshotsQuery(const DuckLakeBranchChain &chain, const set<string> &names,
                                                     bool since_snapshot) {
-	vector<string> filters;
+	map<idx_t, set<idx_t>> snapshots;
 	for (auto &name : names) {
-		auto branch_id = StringUtil::ToUnsigned(name);
 		auto snapshot_id = StringUtil::ToUnsigned(name.substr(name.find('.') + 1));
-		// a list that holds a longer name is passed over where it is parsed
+		snapshots[StringUtil::ToUnsigned(name)].insert(snapshot_id);
+	}
+	vector<string> filters;
+	for (auto &branch : snapshots) {
+		auto snapshot_ids = GenerateIDList(branch.second);
+		// a list that holds another name of the branch is passed over where it is parsed
+		auto name = branch.second.size() == 1 ? snapshot_ids : string();
 		filters.push_back(StringUtil::Format(
-		    "(c.branch_id = %llu AND c.snapshot_id = %llu) OR (m.old_branch_id = %llu AND m.old_snapshot_id = %llu) OR "
-		    "c.changes_made LIKE '%%:%llu.%llu%%'",
-		    branch_id, snapshot_id, branch_id, snapshot_id, branch_id, snapshot_id));
+		    "(c.branch_id = %llu AND c.snapshot_id IN (%s)) OR (m.old_branch_id = %llu AND m.old_snapshot_id IN (%s)) "
+		    "OR c.changes_made LIKE '%%:%llu.%s%%'",
+		    branch.first, snapshot_ids, branch.first, snapshot_ids, branch.first, name));
 	}
 	return StringUtil::Format(
 	    "SELECT c.branch_id, c.snapshot_id, COALESCE(c.changes_made, ''), m.old_branch_id, m.old_snapshot_id FROM "
