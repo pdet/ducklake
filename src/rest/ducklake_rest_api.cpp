@@ -504,7 +504,7 @@ RESTCommitTransactionResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTExpectObject(in, "CommitTransactionResponse");
 	RESTCommitTransactionResponse result;
 	RESTReadOptional<RESTObjectCodec<DuckLakeSnapshot>>(in, "snapshot", result.snapshot);
-	RESTReadOptional<RESTListCodec<RESTObjectCodec<RESTCreatedEntry>>>(in, "entry_ids", result.entry_ids);
+	RESTReadValue<RESTListCodec<RESTObjectCodec<RESTCreatedEntry>>>(in.Get("entry_ids"), result.entry_ids);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<RESTOptionSetting>>>(in, "table_options", result.table_options);
 	return result;
 }
@@ -779,7 +779,7 @@ RESTErrorInfo DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTErrorInfo result;
 	RESTReadOptional<RESTStringCodec>(in, "type", result.type, string("Error"));
 	RESTReadOptional<RESTStringCodec>(in, "message", result.message, string(""));
-	RESTReadOptional<RESTUInt64Codec>(in, "code", result.code, 500);
+	RESTReadOptional<RESTUInt64Codec>(in, "code", result.code, 0);
 	return result;
 }
 

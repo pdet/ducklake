@@ -52,7 +52,8 @@ structure CommitTransactionResponse {
     snapshot: Snapshot
 
     /// The entries the transaction created, with the ids the commit gave them.
-    entry_ids: CreatedEntryList = []
+    @required
+    entry_ids: CreatedEntryList
 
     /// The options of the tables the transaction created or altered, with the ids the commit gave the tables.
     table_options: OptionSettingList = []

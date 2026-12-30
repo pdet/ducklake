@@ -208,6 +208,12 @@ RESTHttpResponse DuckLakeRESTClient::Call(const string &endpoint, const string &
 			throw IOException("DuckLake REST request \"%s %s\" failed with status %d", route.method, target, status);
 		} // LCOV_EXCL_STOP
 		auto type = Exception::StringToExceptionType(error.error.type);
+		if (status > 501 || error.error.code != NumericCast<idx_t>(status) ||
+		    Exception::ExceptionTypeToString(type) != error.error.type) {
+			// a DuckLake server never answers above 501, repeats the status and names a type of DuckDB
+			throw IOException("DuckLake REST request \"%s %s\" failed with status %d: %s", route.method, target, status,
+			                  error.error.message);
+		}
 		ErrorData(type, error.error.message).Throw();
 	}
 	return result;

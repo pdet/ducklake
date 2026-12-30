@@ -1065,7 +1065,7 @@ The result of a commit.
 | Field | Type | Description |
 |-------|------|-------------|
 | `snapshot` | [`Snapshot`](#snapshot) (optional) | The committed snapshot, absent if the requests did not create a snapshot (e.g. if they only set options). If other transactions created snapshots since the snapshot of the request, its id is more than one above the id of the snapshot of the request. |
-| `entry_ids` | list of [`CreatedEntry`](#createdentry) (default `[]`) | The entries the transaction created, with the ids the commit gave them. |
+| `entry_ids` | list of [`CreatedEntry`](#createdentry) | The entries the transaction created, with the ids the commit gave them. |
 | `table_options` | list of [`OptionSetting`](#optionsetting) (default `[]`) | The options of the tables the transaction created or altered, with the ids the commit gave the tables. |
 
 ### `CompactionResult`
@@ -1214,16 +1214,18 @@ The details of an error.
 |-------|------|-------------|
 | `type` | `string` (default `"Error"`) | The type of the DuckDB exception, e.g. `Catalog`. |
 | `message` | `string` (default `""`) | The message of the error. |
-| `code` | `uint64` (default `500`) | The HTTP status code of the response. |
+| `code` | `uint64` (default `0`) | The HTTP status code of the response. |
 
 ### `ErrorResponse`
 
 The body of a response with a status code other than 200: `409` for transaction conflicts, `404` for catalog errors
 (e.g. entries that do not exist or unknown endpoints), `400` for invalid input, `401` for a missing or invalid token,
 `501` for operations that are not supported and `500` otherwise. The status code is repeated in the `code` of the error.
+An error with a status above `501`, with a `type` that is not one of DuckDB, or with a `code` that is not the status
+code does not come from a DuckLake server. A client takes it for an IO error.
 
 ```json
-{"error": {"type": "Catalog", "message": "Table with id 1000 does not exist at snapshot 3"}}
+{"error": {"type": "Catalog", "message": "Table with id 1000 does not exist at snapshot 3", "code": 404}}
 ```
 
 | Field | Type | Description |
