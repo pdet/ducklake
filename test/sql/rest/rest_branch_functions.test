@@ -83,27 +83,30 @@ DESCRIBE SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 ----
 DuckLake REST catalogs do not support branches
 
+# the server looks for the branch, which is dropped here, the client checks the arguments
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 1)
 ----
-DuckLake REST catalogs do not support branches
+A branch with the name "dev" does not exist
 
-statement error
-DESCRIBE SELECT * FROM ducklake_cherry_pick('dl', 'dev', 1)
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_cherry_pick('dl', 'dev', 1))
 ----
-DuckLake REST catalogs do not support branches
+schema_name	VARCHAR
+table_name	VARCHAR
+rows_inserted	BIGINT
+rows_updated	BIGINT
+rows_deleted	BIGINT
 
-# the refusal answers ahead of the checks of the name and of the snapshot
 statement error
 CALL ducklake_cherry_pick('dl', NULL, -1)
 ----
-DuckLake REST catalogs do not support branches
+Branch name cannot be NULL or empty
 
-# and ahead of the check of the end of a range, which stands below its start here
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 3, end_snapshot => 2)
 ----
-DuckLake REST catalogs do not support branches
+The end_snapshot option must not be less than snapshot_id.
 
 query IIII
 FROM ducklake_branches('dl')

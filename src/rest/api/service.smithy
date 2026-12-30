@@ -76,6 +76,7 @@ service DuckLake {
         ListSnapshots
         ListBranches
         Compact
+        CherryPick
         TableChanges
         CommitTransaction
         GroupCommitTransaction

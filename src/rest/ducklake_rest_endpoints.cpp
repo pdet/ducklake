@@ -823,6 +823,37 @@ RESTCompactResponse DuckLakeRESTEndpoints::Compact(DuckLakeRESTRequest &request,
 	return response;
 }
 
+RESTCherryPickResponse DuckLakeRESTEndpoints::CherryPick(DuckLakeRESTRequest &request,
+                                                         const RESTCherryPickRequest &parameters) {
+	if (request.catalog->IsREST()) {
+		throw NotImplementedException("Calling ducklake_cherry_pick on another server through a DuckLake REST server "
+		                              "is not supported yet");
+	}
+	request.VerifyCatalogToken(parameters.catalog_token);
+	vector<string> arguments {SQLString::ToString(request.catalog->GetName().GetIdentifierName()),
+	                          SQLString::ToString(parameters.branch_name), to_string(parameters.snapshot_id)};
+	for (auto &option : parameters.options) {
+		// the function refuses an option that it does not know
+		arguments.push_back(SQLIdentifier::ToString(option.first) + " => " + SQLString::ToString(option.second));
+	}
+	auto result = request.connection.Query("CALL ducklake_cherry_pick(" + StringUtil::Join(arguments, ", ") + ")");
+	result->ThrowIfError();
+	RESTCherryPickResponse response;
+	for (auto &row : *result) {
+		RESTCherryPickedTable table;
+		table.schema_name = row.GetValue<string>(0);
+		table.table_name = row.GetValue<string>(1);
+		table.rows_inserted = row.GetValue<idx_t>(2);
+		table.rows_updated = row.GetValue<idx_t>(3);
+		table.rows_deleted = row.GetValue<idx_t>(4);
+		response.tables.push_back(std::move(table));
+	}
+	auto transaction = request.transaction->shared_from_this();
+	request.connection.Commit();
+	response.snapshot_id = transaction->GetCommittedSnapshot().snapshot_id;
+	return response;
+}
+
 //===--------------------------------------------------------------------===//
 // Commit
 //===--------------------------------------------------------------------===//

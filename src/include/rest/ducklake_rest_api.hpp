@@ -129,6 +129,7 @@ struct RESTAddField;
 struct RESTAggregate;
 struct RESTAggregateResult;
 struct RESTChangeColumnType;
+struct RESTCherryPickedTable;
 struct RESTColumnDefinition;
 struct RESTColumnIdentifier;
 struct RESTCommitTransactionRequest;
@@ -178,6 +179,8 @@ struct RESTSelectRequest;
 struct RESTSelectResponse;
 struct RESTTableChangesRequest;
 struct RESTTableChangesResponse;
+struct RESTCherryPickRequest;
+struct RESTCherryPickResponse;
 struct RESTCompactRequest;
 struct RESTCompactResponse;
 struct RESTCreateSchemaRequest;
@@ -256,6 +259,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeBranchInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeCatalogInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTChangeColumnType &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTCherryPickedTable &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTColumnDefinition &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTColumnIdentifier &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeColumnInfo &value);
@@ -333,6 +337,8 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTSelectResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTTableChangesRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTTableChangesResponse &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTCherryPickRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTCherryPickResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCompactRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCompactResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCreateSchemaRequest &value);
@@ -364,6 +370,8 @@ template <>
 DuckLakeCatalogInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTChangeColumnType DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTCherryPickedTable DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTColumnDefinition DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -518,6 +526,10 @@ template <>
 RESTTableChangesRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTTableChangesResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTCherryPickRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTCherryPickResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTCompactRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -754,6 +766,20 @@ struct RESTChangeColumnType : public RESTAlteration {
 	LogicalType column_type;
 	//! The `USING` expression that converts the old values.
 	string expression;
+};
+
+//! The rows that a cherry pick changed in a table.
+struct RESTCherryPickedTable {
+	//! The schema of the table.
+	string schema_name;
+	//! The name of the table.
+	string table_name;
+	//! The number of rows that the pick inserted.
+	idx_t rows_inserted = 0;
+	//! The number of rows that the pick updated.
+	idx_t rows_updated = 0;
+	//! The number of rows that the pick deleted.
+	idx_t rows_deleted = 0;
 };
 
 //! A column that a request reads, as the field id of a top-level column, or of a field of a struct.
@@ -1247,6 +1273,24 @@ struct RESTTableChangesResponse {
 	vector<DuckLakeColumnMappingInfo> column_mappings;
 };
 
+struct RESTCherryPickRequest {
+	//! The branch that holds the commit, `main` included.
+	string branch_name;
+	//! The snapshot of the commit, the first one of a range.
+	idx_t snapshot_id = 0;
+	//! The other options of `ducklake_cherry_pick` as text, e.g. `{"end_snapshot": "12"}`.
+	map<string, string> options;
+	//! The `catalog_token` that `config` returned, absent for `main`.
+	string catalog_token;
+};
+
+struct RESTCherryPickResponse {
+	//! The snapshot that holds the pick.
+	idx_t snapshot_id = 0;
+	//! The tables that the pick changed.
+	vector<RESTCherryPickedTable> tables;
+};
+
 struct RESTCompactRequest {
 	//! The type of the compaction.
 	string type;
@@ -1525,6 +1569,8 @@ struct DuckLakeRESTEndpoints {
 	//! Returns the files that hold the changes of a table between two snapshots, for change data feeds.
 	static RESTTableChangesResponse TableChanges(DuckLakeRESTRequest &request,
 	                                             const RESTTableChangesRequest &parameters);
+	//! Cherry picks a commit of a branch, or a range of commits, on the server.
+	static RESTCherryPickResponse CherryPick(DuckLakeRESTRequest &request, const RESTCherryPickRequest &parameters);
 	//! Compacts the DuckLake on the server.
 	static RESTCompactResponse Compact(DuckLakeRESTRequest &request, const RESTCompactRequest &parameters);
 	//! Commits a set of changes atomically.
@@ -1635,6 +1681,8 @@ public:
 	RESTSelectResponse Select(const RESTSelectRequest &request);
 	//! Returns the files that hold the changes of a table between two snapshots, for change data feeds.
 	RESTTableChangesResponse TableChanges(const RESTTableChangesRequest &request);
+	//! Cherry picks a commit of a branch, or a range of commits, on the server.
+	RESTCherryPickResponse CherryPick(const RESTCherryPickRequest &request);
 	//! Compacts the DuckLake on the server.
 	RESTCompactResponse Compact(const RESTCompactRequest &request);
 	//! Commits a set of changes atomically.

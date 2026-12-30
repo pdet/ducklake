@@ -106,10 +106,10 @@ attached nowhere else in the process: two databases on one file lose commits.
 
 A client attaches such a catalog with the same branch. It names the branch once, in `config`. A catalog at a branch
 fails a `config` that names another branch or none, and returns the name of its branch and a `catalog_token`, which the
-client sends with its reads of a snapshot, scans, requests for changes and commits. A catalog at `main` returns neither
-and an older server the name alone, and a client that named a branch does not connect without both. So a client that
-names no branch connects to a catalog at `main` only. A branch that no catalog is served at is read through a catalog at
-`main` by its name, as long as its head is a snapshot of `main`.
+client sends with its reads of a snapshot, scans, requests for changes, cherry picks and commits. A catalog at `main`
+returns neither and an older server the name alone, and a client that named a branch does not connect without both. So a
+client that names no branch connects to a catalog at `main` only. A branch that no catalog is served at is read through
+a catalog at `main` by its name, as long as its head is a snapshot of `main`.
 
 A catalog at a branch differs from a catalog at `main` in this. It takes commits that add data files, add delete files
 or end data files, and a client at a branch is writable. Such a client inlines nothing, it writes every row and every
@@ -117,7 +117,8 @@ deletion to a file. A commit fails with a `400` unless its `verify_catalog` name
 fork of the branch or from a snapshot of the branch and fails with a `400` when it names an older snapshot, and its
 conflicts are those with the later commits of the branch. A schema change, an option and the creation or the drop of a
 branch fail with a `501`, every other change fails the commit with a `409`, and `compact`, which a client at a branch
-does not send, fails with a `501`. The files of a served branch are merged and rewritten and its inlined rows are
+does not send, fails with a `501`. A `cherry_pick` lands on the branch and fails with a `400` unless its `catalog_token`
+is the one of the catalog. The files of a served branch are merged and rewritten and its inlined rows are
 flushed by running the maintenance functions on an attachment at the branch of the DuckLake that the server serves. A
 catalog at a branch that is attached read only fails every commit with a `400`: one at a snapshot, one with `READ_ONLY`,
 or one whose metadata catalog reads at READ COMMITTED. `snapshots/latest` and `snapshots/at` return no statistics and
@@ -140,13 +141,14 @@ request under its prefix fails with a `501` until it is attached at the branch i
 dropped, merged or reset fails every request under its prefix, with a `400` in place of an answer, and a branch that was
 reset or created again is another branch. Such a prefix is stopped with `ducklake_rest_stop`, and the other branch is
 served under a prefix of its own: clients that are attached to a prefix keep what they loaded for its branch. Once
-another branch or another DuckLake is served under the prefix, the reads of a snapshot, scans, requests for changes and
-commits of a client at the former branch, and the further pages of its file lists, fail with a `400`, as their
-`catalog_token` is not the one of the catalog, and the client has to attach again. The lists of snapshots and branches
-and the options carry no token and are answered for the catalog that is served. An older server ignores the token of a
-read and returns none with its snapshot, which the client refuses, and it refuses a commit that carries one. A client at
-`main` sends no token: its reads are answered for the other catalog, and its commits and the further pages of
-its file lists fail with a `400` if that is at a branch. A DuckLake keeps its token when it is attached again, served by
+another branch or another DuckLake is served under the prefix, the reads of a snapshot, scans, requests for changes,
+cherry picks and commits of a client at the former branch, and the further pages of its file lists, fail with a `400`,
+as their `catalog_token` is not the one of the catalog, and the client has to attach again. The lists of snapshots and
+branches and the options carry no token and are answered for the catalog that is served. An older server ignores the
+token of a read and returns none with its snapshot, which the client refuses, and it refuses a commit that carries one.
+A client at `main` sends no token: its reads are answered for the other catalog, and its commits, its cherry picks and
+the further pages of its file lists fail with a `400` if that is at a branch.
+A DuckLake keeps its token when it is attached again, served by
 another process or moved to another metadata database. A copy of it with a data path of its own has another token. A
 backup that is put back and a copy at the same data path have its token where a branch of the same name has the same id
 and continues from the same commit.
@@ -159,6 +161,9 @@ branches with `ducklake_create_branch` and `ducklake_drop_branch`. They are chan
 commit (`create_branch`, `drop_branch`). A client lists the branches with `ducklake_branches` (`GET /v1/branches`) and
 reads `main`, a snapshot tag or a branch by its name wherever it names a version. A client refuses a read by the name of
 a branch in the transaction that creates or drops the branch, until that transaction commits.
+
+A client picks commits of a branch with `ducklake_cherry_pick`, onto `main` or onto the branch that it is attached at.
+The server runs the pick and commits it (`POST /v1/cherry-picks`).
 
 ### Commit scheduling
 
@@ -176,7 +181,7 @@ A server whose catalog is on another server passes its commits on to that server
 
 Clients choose the endpoint with the `ducklake_rest_group_commit` setting. A plain `SET ducklake_rest_group_commit = true` changes it for all connections of the database. `SET SESSION` changes it for the connection only.
 
-Direct writers, Quack writers, maintenance calls, and separate attachments of the same metadata database do not participate in this queue. They can still cause metadata retries. When the server expires snapshots and has to retry that commit, the queue waits for the end of the retry.
+Direct writers, Quack writers, maintenance calls, cherry picks, and separate attachments of the same metadata database do not participate in this queue. They can still cause metadata retries. When the server expires snapshots and has to retry that commit, the queue waits for the end of the retry.
 
 ### Publishing inline rows for a scan
 
@@ -348,7 +353,7 @@ Response:
 | `overrides` | object of `string` (default `{}`) | Properties that the client uses instead of its own values, e.g. `prefix`. |
 | `endpoints` | list of `string` (default `[]`) | The requests that the server supports. |
 | `branch_name` | `string` (optional) | The name of the branch that the catalog is attached at, absent for `main`. A client that named a branch does not connect unless the response has it. |
-| `catalog_token` | `string` (optional) | Identifies the DuckLake and the branch that the catalog is attached at, absent for `main`. A client returns it with every read of a snapshot, scan, request for changes and commit. |
+| `catalog_token` | `string` (optional) | Identifies the DuckLake and the branch that the catalog is attached at, absent for `main`. A client returns it with every read of a snapshot, scan, request for changes, cherry pick and commit. |
 
 ### `get_latest_snapshot`
 
@@ -560,6 +565,36 @@ Response:
 
 These endpoints make the server perform work on the DuckLake outside of a client transaction, and commit it in a
 transaction of its own.
+
+### `cherry_pick`
+
+Cherry picks a commit of a branch, or a range of commits, on the server.
+
+The server runs `ducklake_cherry_pick` on the catalog that it serves, writes the rows itself and commits them in the
+transaction of the request. A server whose catalog is on another server answers with a `501`.
+
+The server finishes a pick also when its client has gone or stopped waiting. A snapshot of the pick means that it
+landed. No snapshot can mean that the server is still at work, and a request that is sent again then can pick the
+commit twice. The client repeats it only when the server has ended the first request, which a stop of the server
+(`ducklake_rest_stop`) waits for.
+
+`POST /v1/cherry-picks`
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branch_name` | `string` | The branch that holds the commit, `main` included. |
+| `snapshot_id` | `uint64` | The snapshot of the commit, the first one of a range. |
+| `options` | object of `string` (default `{}`) | The other options of `ducklake_cherry_pick` as text, e.g. `{"end_snapshot": "12"}`. The request fails if the server does not know an option. |
+| `catalog_token` | `string` (optional) | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. |
+
+Response:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `snapshot_id` | `uint64` | The snapshot that holds the pick. |
+| `tables` | list of [`CherryPickedTable`](#cherrypickedtable) (default `[]`) | The tables that the pick changed. |
 
 ### `compact`
 
@@ -972,6 +1007,18 @@ The catalog at a snapshot.
 | `column_path` | list of `string` | The path of the column. |
 | `column_type` | `logical_type` | The new type. |
 | `expression` | `string` (optional) | The `USING` expression that converts the old values. |
+
+### `CherryPickedTable`
+
+The rows that a cherry pick changed in a table.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `schema_name` | `string` | The schema of the table. |
+| `table_name` | `string` | The name of the table. |
+| `rows_inserted` | `uint64` | The number of rows that the pick inserted. |
+| `rows_updated` | `uint64` | The number of rows that the pick updated. |
+| `rows_deleted` | `uint64` | The number of rows that the pick deleted. |
 
 ### `ColumnDefinition`
 

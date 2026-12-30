@@ -364,6 +364,28 @@ RESTChangeColumnType DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCherryPickedTable &value) {
+	auto result = writer.CreateObject();
+	result.Add("schema_name", RESTWriteValue<RESTStringCodec>(writer, value.schema_name));
+	result.Add("table_name", RESTWriteValue<RESTStringCodec>(writer, value.table_name));
+	result.Add("rows_inserted", RESTWriteValue<RESTUInt64Codec>(writer, value.rows_inserted));
+	result.Add("rows_updated", RESTWriteValue<RESTUInt64Codec>(writer, value.rows_updated));
+	result.Add("rows_deleted", RESTWriteValue<RESTUInt64Codec>(writer, value.rows_deleted));
+	return result;
+}
+
+template <>
+RESTCherryPickedTable DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "CherryPickedTable");
+	RESTCherryPickedTable result;
+	RESTReadValue<RESTStringCodec>(in.Get("schema_name"), result.schema_name);
+	RESTReadValue<RESTStringCodec>(in.Get("table_name"), result.table_name);
+	RESTReadValue<RESTUInt64Codec>(in.Get("rows_inserted"), result.rows_inserted);
+	RESTReadValue<RESTUInt64Codec>(in.Get("rows_updated"), result.rows_updated);
+	RESTReadValue<RESTUInt64Codec>(in.Get("rows_deleted"), result.rows_deleted);
+	return result;
+}
+
 JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTColumnDefinition &value) {
 	auto result = writer.CreateObject();
 	result.Add("column_name", RESTWriteValue<RESTStringCodec>(writer, value.column_name));
@@ -2114,6 +2136,43 @@ RESTTableChangesResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCherryPickRequest &value) {
+	auto result = writer.CreateObject();
+	result.Add("branch_name", RESTWriteValue<RESTStringCodec>(writer, value.branch_name));
+	result.Add("snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.snapshot_id));
+	result.Add("options", RESTWriteValue<RESTDictCodec<RESTStringCodec>>(writer, value.options));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "catalog_token", value.catalog_token,
+	                                   !RESTIsNull(value.catalog_token));
+	return result;
+}
+
+template <>
+RESTCherryPickRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "CherryPickRequest");
+	RESTCherryPickRequest result;
+	RESTReadValue<RESTStringCodec>(in.Get("branch_name"), result.branch_name);
+	RESTReadValue<RESTUInt64Codec>(in.Get("snapshot_id"), result.snapshot_id);
+	RESTReadOptional<RESTDictCodec<RESTStringCodec>>(in, "options", result.options);
+	RESTReadOptional<RESTStringCodec>(in, "catalog_token", result.catalog_token);
+	return result;
+}
+
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCherryPickResponse &value) {
+	auto result = writer.CreateObject();
+	result.Add("snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.snapshot_id));
+	result.Add("tables", RESTWriteValue<RESTListCodec<RESTObjectCodec<RESTCherryPickedTable>>>(writer, value.tables));
+	return result;
+}
+
+template <>
+RESTCherryPickResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "CherryPickResponse");
+	RESTCherryPickResponse result;
+	RESTReadValue<RESTUInt64Codec>(in.Get("snapshot_id"), result.snapshot_id);
+	RESTReadOptional<RESTListCodec<RESTObjectCodec<RESTCherryPickedTable>>>(in, "tables", result.tables);
+	return result;
+}
+
 JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCompactRequest &value) {
 	auto result = writer.CreateObject();
 	result.Add("type", RESTWriteValue<RESTCompactionTypeCodec>(writer, value.type));
@@ -2840,6 +2899,12 @@ static string TableChangesEndpoint(DuckLakeRESTRequest &request, const string &b
 	return DuckLakeRESTSerializer::ToResponse(request, result);
 }
 
+static string CherryPickEndpoint(DuckLakeRESTRequest &request, const string &body) {
+	auto parameters = DuckLakeRESTSerializer::ReadRequest<RESTCherryPickRequest>(request, body);
+	auto result = DuckLakeRESTEndpoints::CherryPick(request, parameters);
+	return DuckLakeRESTSerializer::ToResponse(request, result);
+}
+
 static string CompactEndpoint(DuckLakeRESTRequest &request, const string &body) {
 	auto parameters = DuckLakeRESTSerializer::ReadRequest<RESTCompactRequest>(request, body);
 	auto result = DuckLakeRESTEndpoints::Compact(request, parameters);
@@ -2868,6 +2933,7 @@ const unordered_map<string, rest_endpoint_t> &DuckLakeRESTAPI::GetEndpoints() {
 	    {"list_snapshots", ListSnapshotsEndpoint},
 	    {"select", SelectEndpoint},
 	    {"table_changes", TableChangesEndpoint},
+	    {"cherry_pick", CherryPickEndpoint},
 	    {"compact", CompactEndpoint},
 	    {"commit_transaction", CommitTransactionEndpoint},
 	    {"group_commit_transaction", GroupCommitTransactionEndpoint},
@@ -2914,6 +2980,7 @@ const vector<RESTRoute> &DuckLakeRESTAPI::GetRoutes() {
 	      {"page_token", RESTParameterType::STRING, "page_token"}}},
 	    {"select", "POST", "/v1/tables/{table_id}/scan", {{"table_id", RESTParameterType::UINT, ""}}},
 	    {"table_changes", "POST", "/v1/tables/{table_id}/changes", {{"table_id", RESTParameterType::UINT, ""}}},
+	    {"cherry_pick", "POST", "/v1/cherry-picks", {}},
 	    {"compact", "POST", "/v1/compactions", {}},
 	    {"commit_transaction", "POST", "/v1/transactions/commit", {}},
 	    {"group_commit_transaction", "POST", "/v1/transactions/group-commit", {}},
@@ -2962,6 +3029,10 @@ void DuckLakeRESTAPI::ValidateResponse(const string &endpoint, const string &res
 	}
 	if (endpoint == "table_changes") {
 		DuckLakeRESTSerializer::Read<RESTTableChangesResponse>(document.Root());
+		return;
+	}
+	if (endpoint == "cherry_pick") {
+		DuckLakeRESTSerializer::Read<RESTCherryPickResponse>(document.Root());
 		return;
 	}
 	if (endpoint == "compact") {
@@ -3059,6 +3130,16 @@ RESTTableChangesResponse DuckLakeRESTClientAPI::TableChanges(const RESTTableChan
 	auto response = Call("table_changes", DuckLakeRESTSerializer::ToJSON(request), true, parts);
 	response.context = context.get();
 	return DuckLakeRESTSerializer::ReadResponse<RESTTableChangesResponse>(response);
+}
+
+RESTCherryPickResponse DuckLakeRESTClientAPI::CherryPick(const RESTCherryPickRequest &request) {
+	RESTPathScope paths(GetPathMapper());
+	auto context = GetContext();
+	vector<RESTBodyPart> parts;
+	DuckLakeRESTSerializer::AddParts(*context, request, parts);
+	auto response = Call("cherry_pick", DuckLakeRESTSerializer::ToJSON(request), false, parts);
+	response.context = context.get();
+	return DuckLakeRESTSerializer::ReadResponse<RESTCherryPickResponse>(response);
 }
 
 RESTCompactResponse DuckLakeRESTClientAPI::Compact(const RESTCompactRequest &request) {
