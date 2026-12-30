@@ -2319,7 +2319,8 @@
         "test/sql/branches/branch_merge_keep_branch_concurrent.test",
         "test/sql/branches/branch_merge_into_parent_keep_branch.test",
         "test/sql/branches/branch_rebase_reset_inlined_rows_moved.test",
-        "test/sql/branches/branch_merge_into_parent_flush.test"
+        "test/sql/branches/branch_merge_into_parent_flush.test",
+        "test/sql/branches/branch_merge_resolve_flushed.test"
       ]
     },
     {
