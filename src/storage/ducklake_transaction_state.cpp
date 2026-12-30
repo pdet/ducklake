@@ -633,6 +633,13 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 				merged_kept_commits[kept.branch_id] = kept.last_snapshot.GetIndex();
 			}
 		}
+		if (keeps_merged_branch && !merge.LandsOnCommit()) {
+			// the branch a kept one continues from takes a snapshot as for a creation, above those that land
+			auto record = *parent_heads[merge.moved_to];
+			record.snapshot_id = merge.head + merge.snapshot_offset + 1;
+			record.schema_version = MaxValue(record.schema_version, merge.schema_version + merge.schema_version_offset);
+			parent_records.emplace(merge.moved_to, record);
+		}
 	}
 	retired_branches.clear();
 	deleted_branches.clear();
@@ -2073,15 +2080,12 @@ map<idx_t, DuckLakeSnapshot>
 DuckLakeTransactionState::ParentRecords(const vector<DuckLakeBranchInfo> &branches,
                                         const map<idx_t, unique_ptr<DuckLakeSnapshot>> &heads) const {
 	map<idx_t, DuckLakeSnapshot> records;
+	if (new_branches.empty()) {
+		// a head read for a merge takes no record here
+		return records;
+	}
 	for (auto &head : heads) {
 		auto branch_id = head.first;
-		auto child = std::find_if(new_branches.begin(), new_branches.end(), [&](const DuckLakeBranchInfo &branch) {
-			return branch.parent_id.GetIndex() == branch_id;
-		});
-		if (child == new_branches.end()) {
-			// a head read for a merge takes no record
-			continue;
-		}
 		auto parent = DuckLakeBranchChain::FindBranch(branches, branch_id);
 		if (!parent || parent->name.empty()) {
 			// nothing commits on a row that is gone or holds no name, so it takes no snapshot
@@ -2089,6 +2093,9 @@ DuckLakeTransactionState::ParentRecords(const vector<DuckLakeBranchInfo> &branch
 		}
 		if (!head.second) {
 			// LCOV_EXCL_START
+			auto child = std::find_if(new_branches.begin(), new_branches.end(), [&](const DuckLakeBranchInfo &branch) {
+				return branch.parent_id.GetIndex() == branch_id;
+			});
 			throw InvalidInputException("Corrupt DuckLake - branch %llu holds no snapshot, but a new branch continues "
 			                            "from its snapshot %llu",
 			                            branch_id, child->parent_branch_snapshot.GetIndex());
@@ -2296,9 +2303,14 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	return DuckLakeMetadataManager::WriteSnapshotChangesSql(change_info, commit_info, context.SupportsBranching());
 }
 
-string DuckLakeTransactionState::WriteParentRecordSnapshots() const {
+string DuckLakeTransactionState::WriteParentRecordSnapshots(const DuckLakeSnapshot &commit_snapshot) const {
 	string result;
-	for (auto &record : parent_records) {
+	for (auto record : parent_records) {
+		if (keeps_merged_branch) {
+			// the record takes the next ids of the commit, as the snapshots that land below it do
+			record.second.next_catalog_id = commit_snapshot.next_catalog_id;
+			record.second.next_file_id = commit_snapshot.next_file_id;
+		}
 		result +=
 		    DuckLakeMetadataManager::FillSnapshotIds(record.second, DuckLakeMetadataManager::InsertSnapshotSql(true));
 	}
@@ -2309,7 +2321,7 @@ string DuckLakeTransactionState::WriteParentRecordChanges() const {
 	string result;
 	for (auto &record : parent_records) {
 		vector<string> changes_made;
-		for (auto &branch : new_branches) {
+		for (auto &branch : created_branches) {
 			if (branch.parent_id.GetIndex() == record.first) {
 				changes_made.push_back("created_branch:" + SQLQuotedIdentifier::ToString(branch.name));
 			}
@@ -4697,7 +4709,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	// a merged or rebased branch gives its rows away and ends as a dropped branch does, its files stay with the rows
 	auto ended_branches = deleted_branches;
 	auto ended_branch_keys = dropped_branch_keys;
-	auto created_branches = new_branches;
+	created_branches = new_branches;
 	for (auto &merge : branch_merges) {
 		try {
 			ReadMergedInlinedTables(merge, inlined_tables, context.registered_inlined_table_exists,
@@ -4724,14 +4736,16 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			auto rebased = merge.branch;
 			rebased.parent_branch_snapshot = merge.branch.parent_branch_snapshot.GetIndex() + merge.snapshot_offset;
 			created_branches.push_back(std::move(rebased));
+		} else if (keeps_merged_branch) {
+			// the snapshots of a merge into a branch land on it, that of the commit stays on main
+			auto kept = merge.branch;
+			kept.parent_branch_snapshot =
+			    merge.LandsOnCommit() ? commit_snapshot.snapshot_id : merge.head + merge.snapshot_offset;
+			created_branches.push_back(std::move(kept));
 		}
 		if (!merge.LandsOnCommit()) {
 			// its inlined data tables moved with it, the end of the branch drops none of them
 			inlined_tables.branch_payloads.erase(merge.branch.branch_id);
-		} else if (keeps_merged_branch) {
-			auto kept = merge.branch;
-			kept.parent_branch_snapshot = commit_snapshot.snapshot_id;
-			created_branches.push_back(std::move(kept));
 		}
 	}
 	if (!branch_merges.empty() && !commit_state.took_file_id) {
@@ -5622,7 +5636,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				// write the new snapshot
 				batch_queries = DuckLakeMetadataManager::InsertSnapshotSql(context.SupportsBranching());
 				// the parent snapshots are inserted before the id counter moves, the order of a commit on a branch
-				batch_queries += WriteParentRecordSnapshots();
+				batch_queries += WriteParentRecordSnapshots(commit_snapshot);
 				for (const auto &merge : branch_merges) {
 					// the commits a reset kept take the id of the branch ahead of every statement that names it
 					batch_queries += DuckLakeMetadataManager::FoldKeptCommitsSql(merge);

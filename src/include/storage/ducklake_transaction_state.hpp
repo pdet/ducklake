@@ -378,7 +378,7 @@ public:
 	map<idx_t, DuckLakeSnapshot> ParentRecords(const vector<DuckLakeBranchInfo> &branches,
 	                                           const map<idx_t, unique_ptr<DuckLakeSnapshot>> &heads) const;
 	//! The snapshot rows of the batch for those snapshots
-	string WriteParentRecordSnapshots() const;
+	string WriteParentRecordSnapshots(const DuckLakeSnapshot &commit_snapshot) const;
 	//! Their changes rows, each names the new branches under its parent in the order of the calls
 	string WriteParentRecordChanges() const;
 	//! The id of the first branch this commit creates
@@ -635,7 +635,7 @@ public:
 	optional_idx merged_schema_version;
 	//! Whether the commit attempt ended with a refusal of a merge or a rebase, a text that no rule for a retry reads
 	bool merge_refused = false;
-	//! Whether the name of the merged branch goes to a new branch at the snapshot of the merge
+	//! Whether the name of the merged branch goes to a new branch where the merge lands
 	bool keeps_merged_branch = false;
 	//! The commits of branches this transaction picked
 	vector<DuckLakePickedCommit> picked_commits;
@@ -657,6 +657,8 @@ public:
 	bool deleted_branch_holds_snapshot = false;
 	//! The snapshot the commit attempt writes on a named parent of a new branch, by the id of the parent
 	map<idx_t, DuckLakeSnapshot> parent_records;
+	//! The branches the commit attempt creates, also those that take the name of a merged or rebased branch
+	vector<DuckLakeBranchInfo> created_branches;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id
 	map<TableIndex, TableIndex> committed_tables;
 	//! The oids of the entries the commit created, by their committed id

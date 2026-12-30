@@ -1270,7 +1270,8 @@
         "test/sql/branches/sqlite_wal_branch_merge_keep_branch_concurrent.test",
         "test/sql/branches/branch_snapshot_tags_kept.test",
         "test/sql/branches/branch_snapshot_tags_kept_concurrent.test",
-        "test/sql/branches/sqlite_wal_branch_snapshot_tags_kept_concurrent.test"
+        "test/sql/branches/sqlite_wal_branch_snapshot_tags_kept_concurrent.test",
+        "test/sql/branches/branch_merge_into_parent_keep_branch.test"
       ]
     }
   ]
