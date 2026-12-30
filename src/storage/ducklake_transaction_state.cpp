@@ -1344,7 +1344,8 @@ void LinkInserts(DuckLakeTableInserts &table, const vector<shared_ptr<DuckLakePi
 	};
 	for (auto &entry : entries) {
 		if (entry->held && !is_apart(entry)) {
-			table.held.push_back(entry);
+			// a call is refused for the inserts of its own transaction first
+			table.held.insert(entry->local ? table.held.begin() : table.held.end(), entry);
 		}
 		for (auto &reverted : entry->reverted) {
 			auto &deleted = reverted.inserts;

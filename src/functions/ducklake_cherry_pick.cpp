@@ -938,7 +938,7 @@ static void PlanRestoredNames(ClientContext &context, Binder &binder, DuckLakeTr
 
 //! Why a commit of a call is refused while the attached branch holds a row of it by the inserts of a snapshot
 static string CopyRefusal(const DuckLakePickedInserts &inserts, const DuckLakePickedInserts &copy,
-                          const string &table_name, bool only_inserts) {
+                          const string &table_name, bool can_pick_again) {
 	bool exact = inserts.exact && copy.exact;
 	auto snapshot_id = copy.commit.snapshot.snapshot_id;
 	string refusal;
@@ -965,15 +965,14 @@ static string CopyRefusal(const DuckLakePickedInserts &inserts, const DuckLakePi
 		refusal = StringUtil::Format("the attached branch may hold it already by snapshot %d, which was expired",
 		                             snapshot_id);
 	}
-	// behind a delete of the inserted rows the check of the removed rows refuses a commit that removed any
-	return only_inserts ? refusal + way_on : refusal;
+	return can_pick_again ? refusal + way_on : refusal;
 }
 
 //! Plans the step that refuses a call while the attached branch holds a row of its commits by the inserts of a snapshot
 static void PlanCopyCheck(ClientContext &context, Binder &binder, DuckLakeTransaction &transaction,
                           const shared_ptr<DuckLakePickedCommit> &commit, DuckLakeTableEntry &table,
                           const vector<shared_ptr<DuckLakePickedInserts>> &called,
-                          const shared_ptr<DuckLakePickedInserts> &copy, bool only_inserts,
+                          const shared_ptr<DuckLakePickedInserts> &copy, bool can_pick_again,
                           vector<unique_ptr<LogicalOperator>> &steps) {
 	bool brings_back = false;
 	for (auto &inserts : called) {
@@ -1004,12 +1003,12 @@ static void PlanCopyCheck(ClientContext &context, Binder &binder, DuckLakeTransa
 		                              std::move(copy_rows));
 		rows = LogicalCrossProduct::Create(std::move(rows), FirstRow(binder, std::move(held_rows)));
 	}
-	auto refuse = [called, copy, table_name, only_inserts](const set<idx_t> &snapshot_ids) {
+	auto refuse = [called, copy, table_name, can_pick_again](const set<idx_t> &snapshot_ids) {
 		for (auto &inserts : called) {
 			if (snapshot_ids.count(inserts->commit.snapshot.snapshot_id) > 0 &&
 			    !inserts->names.Shared(copy->names).empty()) {
 				DuckLakeTransaction::ThrowCannotCherryPick(inserts->commit,
-				                                           CopyRefusal(*inserts, *copy, table_name, only_inserts));
+				                                           CopyRefusal(*inserts, *copy, table_name, can_pick_again));
 			}
 		}
 	};
@@ -1113,20 +1112,17 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	for (auto &table_id : tables) {
 		entries.push_back(GetPickedTable(transaction, *commit, table_id));
 	}
-	// the steps of a table run one after the other, as the members of an ordered union
-	vector<unique_ptr<LogicalOperator>> steps;
-	for (auto &entry : entries) {
-		auto &table = entry.get();
-		auto &inserts = copies[table.GetTableId()];
-		for (auto &copy : inserts.held) {
+	// a commit that removed rows or has a copy that no scan finds is refused behind a delete of its rows too
+	auto can_pick_again = deleted_tables.empty();
+	for (auto &table_copies : copies) {
+		for (auto &copy : table_copies.second.held) {
 			copy->finds_rows =
-			    !copy->local && ReadPickedSnapshot(transaction, *commit, copy->commit, table.GetTableId());
-			if (!copy->finds_rows) {
-				// a refusal without a way on is told ahead of one whose way on leads to it
-				PlanCopyCheck(context, binder, transaction, commit, table, inserts.called, copy, false, steps);
-			}
+			    !copy->local && ReadPickedSnapshot(transaction, *commit, copy->commit, table_copies.first);
+			can_pick_again = can_pick_again && copy->finds_rows;
 		}
 	}
+	// the steps of a table run one after the other, as the members of an ordered union
+	vector<unique_ptr<LogicalOperator>> steps;
 	for (auto &entry : entries) {
 		auto &table = entry.get();
 		auto table_id = table.GetTableId();
@@ -1143,10 +1139,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 			CheckInlinedRowsKept(transaction, *commit, table, inlined);
 		}
 		for (auto &copy : inserts.held) {
-			if (copy->finds_rows) {
-				PlanCopyCheck(context, binder, transaction, commit, table, inserts.called, copy, deleted_tables.empty(),
-				              steps);
-			}
+			PlanCopyCheck(context, binder, transaction, commit, table, inserts.called, copy, can_pick_again, steps);
 		}
 		PlanPickedTable(context, binder, transaction, commit, table, written_tables.count(table_id) > 0,
 		                removed_tables.count(table_id) > 0, steps);

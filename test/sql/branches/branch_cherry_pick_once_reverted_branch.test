@@ -160,6 +160,14 @@ CALL ducklake_revert('lake', 19)
 statement error
 CALL ducklake_cherry_pick('late', 'main', 20)
 ----
+<REGEX>:.*Cannot cherry pick snapshot 20 of branch "main": it brings back rows that snapshot 19 deleted from table "t", which the attached branch still holds\n
+
+statement ok
+DELETE FROM late.t WHERE i = 10
+
+statement error
+CALL ducklake_cherry_pick('late', 'main', 20)
+----
 <REGEX>:.*Cannot cherry pick snapshot 20 of branch "main": it brings back rows that snapshot 19 deleted from table "u", which the attached branch can still hold\n
 
 # later reads that delete itself and picks a revert of the delete behind it
