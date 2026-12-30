@@ -192,6 +192,13 @@ UPDATE meta.ducklake_partition_column SET column_id = 5 WHERE transform = 'ident
 statement ok
 UPDATE meta.ducklake_partition_column SET column_id = 9 WHERE transform = 'bucket(4)'
 
+# the lists of three reverts are set by hand to name no undone snapshot, so 7, 4 and 16 can be asked for again
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:1' WHERE snapshot_id IN (8, 11)
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:12' WHERE snapshot_id = 17
+
 statement ok
 DETACH lake
 
