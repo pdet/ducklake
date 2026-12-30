@@ -150,3 +150,84 @@ DETACH lake
 endloop
 
 endloop
+
+# the branch that took the id of a lost one has a snapshot with the number that the attaches at the lost one began on
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS restored_branches, restored_branches_backup CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA restored_branches_backup')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_lost_branch',
+    METADATA_SCHEMA 'restored_branches')
+
+loop i 0 2
+
+statement ok
+CREATE TABLE lake.t{i} AS SELECT {i} AS i
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_branches'', ''restored_branches_backup'')')
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+foreach attach dev open_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {attach} (METADATA_SCHEMA 'restored_branches',
+    METADATA_CATALOG '{attach}_meta', BRANCH 'dev')
+
+endloop
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO open_dev.t0 VALUES (1)
+
+statement ok
+INSERT INTO dev.t0 VALUES (1)
+
+statement ok
+CALL postgres_execute('pg', 'CALL put_tables(''restored_branches_backup'', ''restored_branches'', ''in_place'')')
+
+statement ok
+CALL ducklake_create_branch('lake', 'next', version => 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS next (METADATA_SCHEMA 'restored_branches', METADATA_CATALOG 'next_meta',
+    BRANCH 'next')
+
+loop i 2 4
+
+statement ok
+INSERT INTO next.t0 VALUES ({i})
+
+endloop
+
+query II
+SELECT branch_id, snapshot_id FROM next_meta.restored_branches.ducklake_snapshot WHERE snapshot_id = 2 ORDER BY ALL
+----
+0	2
+1	2
+
+statement error con1
+COMMIT
+----
+The branch "dev" that DuckLake "open_dev" is attached at was dropped
+
+statement error
+FROM dev.t0
+----
+The branch "dev" that DuckLake "dev" is attached at was dropped
+
+query I
+FROM next.t0 ORDER BY i
+----
+0
+2
+3

@@ -637,8 +637,8 @@ DuckLakeSchemaVersionFloor PostgresMetadataManager::RemoveLostInlinedRows(option
 	// not a self join of pg_class, which is slow while its statistics are older than the tables
 	auto remote_query = StringUtil::Format(R"(
 WITH written_by AS (
-  SELECT id, (SELECT xmin FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id = id%s) AS snapshot,
-         (SELECT xmin FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id = id%s) AS changes
+  SELECT id, (SELECT xmin FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id = id%s LIMIT 1) AS snapshot,
+         (SELECT xmin FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id = id%s LIMIT 1) AS changes
   FROM (VALUES (%s, NULL::xid), (%s - 1, NULL)) AS last_two(id, xmin)
 ), left_tables AS (
   SELECT lost.relname
@@ -779,8 +779,9 @@ string PostgresMetadataManager::RowVersionColumn(const DuckLakeBranchChain &chai
 		return string();
 	}
 	// a view in place of the table has no xmin, its subquery takes the NULL of the outer one
+	// where another branch took the id of a lost one, two snapshots of the chain can have this number
 	return StringUtil::Format(", (SELECT (SELECT xmin FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id = "
-	                          "id%s)::TEXT FROM (VALUES (%llu, NULL::xid)) AS last_look(id, xmin))",
+	                          "id%s LIMIT 1)::TEXT FROM (VALUES (%llu, NULL::xid)) AS last_look(id, xmin))",
 	                          BranchLineageFilter(chain), snapshot_id.GetIndex());
 }
 
