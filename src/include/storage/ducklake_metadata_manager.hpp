@@ -410,6 +410,9 @@ public:
 	//! The columns of the snapshot tables keyed by branch and snapshot, from 2.0 on
 	static string BranchedSnapshotTableColumns();
 	static string BranchedSnapshotChangesTableColumns();
+	virtual string GetColumnMappingTableStatement();
+	//! The columns of the column mapping table keyed by mapping_id, from 2.0 on
+	static string KeyedColumnMappingTableColumns();
 	virtual string GetSchemaTableStatement();
 	virtual string GetTableTableStatement();
 	virtual string GetViewTableStatement();
@@ -609,9 +612,9 @@ public:
 	                  bool include_local_changes = true,
 	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
 	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
-	//! The earlier delete files of the view dating the rows the undated chosen files of the entries copied
+	//! The earlier delete files of the view dating the rows the chosen files of the entries copied
 	void ReadEarlierDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
-	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &undated_entries,
+	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &copied_entries,
 	                            const DuckLakeBranchChain &chain);
 	//! The snapshots of the range that rewrote data files of the table and still exist, memoized for the attached chain
 	set<idx_t> GetTableRewriteSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
@@ -966,6 +969,9 @@ public:
 	unique_ptr<DuckLakeSnapshot> GetHeadSnapshot(const DuckLakeBranchChain &chain);
 	//! Reads the commit a pick names by the branch and the id of its snapshot, false when the branch holds none
 	bool ReadPickedCommit(DuckLakePickedCommit &commit);
+	//! Reads the commits the chain of a picked commit holds between two snapshot ids, by their snapshot id
+	map<idx_t, DuckLakePickedCommit> ReadPickedCommits(const DuckLakePickedCommit &commit, idx_t first_snapshot_id,
+	                                                   idx_t last_snapshot_id);
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
 	map<idx_t, DuckLakeColumnRow> GetTableColumnRows(TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                                 const DuckLakeBranchChain &chain);
@@ -1019,6 +1025,8 @@ public:
 	                              bool write_branch_id);
 
 	virtual vector<DuckLakeSnapshotInfo> GetAllSnapshots(const DuckLakeSnapshotFilter &filter = {});
+	//! When a snapshot of the branch was committed, zero for one that does not exist
+	timestamp_tz_t GetSnapshotTime(idx_t branch_id, idx_t snapshot_id);
 	//! The snapshots in the column order of ducklake_snapshots, then next_file_id
 	unique_ptr<QueryResult> ReadSnapshots(const string &filter);
 	//! The chain predicate of the attached branch over the columns of the prefix, preceded by AND, empty before 2.0
@@ -1365,6 +1373,8 @@ public:
 	                            const std::function<string(const string &)> &bounded_lock_wait_sql);
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
+	//! The uuid of the first schema, empty once its row is gone
+	string GetFirstSchemaUUID();
 	//! The resolved chain of every branch other than main, checks the attach that read no head or lost its row
 	vector<DuckLakeBranchChain> LoadBranchChains();
 	//! The snapshots of a branch that the chains of the other branches continue from, the root caps for main
@@ -1404,6 +1414,19 @@ public:
 	static string V2_0SnapshotRenameSql(const V2_0SnapshotAdditions &add);
 	//! The other additions, the second batch of a rebuild copies from the renamed tables
 	string V2_0SnapshotAdditionsSql(const V2_0SnapshotAdditions &add) const;
+	//! The column mapping table against its rebuild with the key on mapping_id, probed so an interrupted one resumes
+	struct V2_0ColumnMapping {
+		bool has_table = false;
+		bool has_rebuild = false;
+		bool has_old = false;
+	};
+	V2_0ColumnMapping ProbeV2_0ColumnMapping();
+	//! The first batch of the rebuild, which takes the column mapping table away by name and commits
+	static string V2_0ColumnMappingRenameSql(const V2_0ColumnMapping &mapping);
+	//! The second batch of the rebuild, which copies the renamed table into one keyed by mapping_id
+	static string V2_0ColumnMappingRebuildSql(const V2_0ColumnMapping &mapping);
+	//! Refuses the mappings the key cannot hold, a mapping_id that is NULL or appears more than once
+	void VerifyV2_0ColumnMapping(const V2_0ColumnMapping &mapping);
 	//! The shape of a catalog kind against the row companions, probed so an interrupted step resumes
 	struct V2_0RowCompanion {
 		string kind;
@@ -1502,6 +1525,7 @@ public:
 	//! The shape of the catalog against the steps of 2.0, one probe of the metadata schema
 	struct V2_0Layout {
 		V2_0SnapshotAdditions additions;
+		V2_0ColumnMapping mapping;
 		V2_0FileRanges ranges;
 		V2_0RowCompanions rows;
 		V2_0LineageColumns lineage;
@@ -1519,8 +1543,8 @@ public:
 	bool HasListedFileDeletions(const string &deletion_table);
 	//! The renames that move the tables of the first batch back, while nothing else of the migration ran
 	string V2_0RenameUndoSql(const V2_0Layout &layout);
-	//! Verifies the inlined step, a refused catalog gets its first batch moved back and attaches at its version
-	void VerifyV2_0InlinedStep(const V2_0Layout &layout, const string &from_version);
+	//! Verifies the steps that refuse rows, a refused catalog gets its first batch moved back and keeps its version
+	void VerifyV2_0RefusingSteps(const V2_0Layout &layout, const string &from_version);
 	//! The first step of 2.0 the catalog lacks, empty for a complete layout
 	string MissingV2_0Step();
 	bool HasMetadataColumn(const string &table, const string &column);
@@ -1631,10 +1655,14 @@ protected:
 	string GetColumnDefinitions(const vector<DuckLakeColumnInfo> &columns);
 	string GetKnownFilesForCleanupQuery(CleanupType type, const string &older_than) const;
 	//! The canonical path of a file, resolving each directory only once when given a cache of directories
-	string CanonicalFilePath(const string &path, optional_ptr<unordered_map<string, string>> directories = nullptr);
+	//! An exact name keeps its case, its backslashes and its query string
+	string CanonicalFilePath(const string &path, optional_ptr<unordered_map<string, string>> directories = nullptr,
+	                         bool exact_name = false);
 	//! The canonical paths of the files the metadata or an open transaction refers to
 	unordered_set<string> GetKnownFiles(CleanupType type, const string &older_than,
 	                                    optional_ptr<unordered_map<string, string>> directories = nullptr);
+	//! Rewrites the absolute paths below the stored data path whose files are now below the attached one
+	void UpdateMovedFilePaths(bool as_spelled = false);
 
 	//! Optimized data file writing using DuckDB Appender API (DuckDB and SQLite metadata managers)
 	void WriteNewDataFilesWithAppender(DuckLakeSnapshot &commit_snapshot, const vector<DuckLakeFileInfo> &new_files,
