@@ -185,7 +185,7 @@ commit on main	5	[lake]
 query ITT
 FROM step_statements('call on main')
 ----
-1	head	SELECT snapshot_id, schema_version, next_catalog_id, next_file_id,\n(SELECT MAX(value) FROM "meta"."main".ducklake_metadata WHERE key = 'version'), branch_id\nFROM "meta"."main".ducklake_snapshot\nWHERE (branch_id = 0) AND snapshot_id = (SELECT MAX(snapshot_id) FROM "meta"."main".ducklake_snapshot WHERE branch_id = 0);
+1	head	SELECT snapshot_id, schema_version, next_catalog_id, next_file_id,\n(SELECT MAX(value) FROM "meta"."main".ducklake_metadata WHERE key = 'version'), branch_id, snapshot_time\nFROM "meta"."main".ducklake_snapshot\nWHERE (branch_id = 0) AND snapshot_id >= 0;
 2	branch rows	\nSELECT branch_id, branch_name, parent_id, parent_branch_snapshot\nFROM "meta"."main".ducklake_branch;
 3	commit	\nSELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,\n       s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id\nFROM "meta"."main".ducklake_snapshot_changes c\nLEFT JOIN "meta"."main".ducklake_snapshot s ON s.branch_id = c.branch_id AND s.snapshot_id = c.snapshot_id\nWHERE c.branch_id = 1 AND c.snapshot_id = 3;
 4	snapshot rows	SELECT snapshot_id, branch_id FROM "meta"."main".ducklake_snapshot WHERE (branch_id = 1 AND snapshot_id = 3) OR (branch_id = 0 AND snapshot_id = 2)
@@ -266,7 +266,7 @@ commit onto tgt	6	[tgt]
 query ITT
 FROM step_statements('call onto tgt')
 ----
-1	head	SELECT snapshot_id, schema_version, next_catalog_id, next_file_id,\n(SELECT MAX(value) FROM "meta"."main".ducklake_metadata WHERE key = 'version'), branch_id\nFROM "meta"."main".ducklake_snapshot\nWHERE ((branch_id = 0 AND snapshot_id <= 3) OR branch_id = 2) AND snapshot_id = (SELECT MAX(snapshot_id) FROM "meta"."main".ducklake_snapshot WHERE (branch_id = 0 AND snapshot_id <= 3) OR branch_id = 2);
+1	head	SELECT snapshot_id, schema_version, next_catalog_id, next_file_id,\n(SELECT MAX(value) FROM "meta"."main".ducklake_metadata WHERE key = 'version'), branch_id, snapshot_time\nFROM "meta"."main".ducklake_snapshot\nWHERE ((branch_id = 0 AND snapshot_id <= 3) OR branch_id = 2) AND snapshot_id >= 0;
 2	branch rows	as 2 of the call on main
 3	branch rows	as 2 of the call on main
 4	commit	as 3 of the call on main

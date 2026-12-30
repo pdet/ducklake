@@ -105,7 +105,7 @@ statement ok
 CREATE MACRO rounds(n) AS ([{'held': 'ducklake_data_file', 'read': 1, 'rebased': 'r1'},
     {'held': 'ducklake_branch', 'read': 18, 'rebased': 'r2'},
     {'held': 'ducklake_id_counter', 'read': 1, 'rebased': 'r3'},
-    {'held': 'ducklake_snapshot', 'read': 19, 'rebased': 'dev4'},
+    {'held': 'ducklake_snapshot', 'read': 18, 'rebased': 'dev4'},
     {'held': 'ducklake_id_counter', 'read': 1, 'rebased': 'dev5'},
     {'held': 'ducklake_data_file', 'read': 16, 'rebased': 'dev6'},
     {'held': 'ducklake_snapshot_changes', 'read': 1, 'rebased': 'r7'},
