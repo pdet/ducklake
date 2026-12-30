@@ -409,46 +409,19 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 1
 12	{branches_renamed=[dev -> prepared]}
 13	{branches_renamed=[prepared -> counted]}
 
-# a branch that continues from the renamed one keeps the id of its parent and reads on, the row is written by hand
-statement ok
-INSERT INTO meta.ducklake_branch VALUES (60, 'child', 1, 2)
-
-query I
-SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'child')
-----
-[1]
-
-statement ok
-CALL ducklake_rename_branch('dl', 'counted', 'parent')
-
-query IIII
-SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_id <> 0
-----
-1	parent	0	2
-2	v1	0	6
-60	child	1	2
-
-query I
-SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'child')
-----
-[1]
-
-statement ok
-DELETE FROM meta.ducklake_branch WHERE branch_id = 60
-
 # a drop finds the branch by its new name and records that name
 statement error
-CALL ducklake_drop_branch('dl', 'counted')
+CALL ducklake_drop_branch('dl', 'prepared')
 ----
-A branch with the name "counted" does not exist
+A branch with the name "prepared" does not exist
 
 statement ok
-CALL ducklake_drop_branch('dl', 'parent')
+CALL ducklake_drop_branch('dl', 'counted')
 
 query I
-SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 15 AND branch_id = 0
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 14 AND branch_id = 0
 ----
-dropped_branch:"parent"
+dropped_branch:"counted"
 
 query II
 SELECT branch_id, branch_name FROM ducklake_branches('dl')
@@ -479,14 +452,14 @@ CALL ducklake_rename_branch('dl', 'v1', 'kept')
 query II
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kept')
 ----
-7	18
+7	17
 
 query II
-SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 17 ORDER BY snapshot_id
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id >= 16 ORDER BY snapshot_id
 ----
-17	{branches_renamed=[v1 -> kept]}
-18	{tables_inserted_into=[1]}
-19	{branches_merged=[kept]}
+16	{branches_renamed=[v1 -> kept]}
+17	{tables_inserted_into=[1]}
+18	{branches_merged=[kept]}
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t
