@@ -113,7 +113,14 @@ CALL ducklake_revert('early', 6)
 ----
 main	r	1	0	0
 
-# but the compaction of main changed the files that early shares
+# but the compaction of main changed the files that early shares, whose snapshots 9 and 10 are reverts of its own
+foreach snapshot 8 9
+
+statement ok
+CALL ducklake_revert('early', {snapshot})
+
+endloop
+
 statement error
 CALL ducklake_revert('early', 2)
 ----
