@@ -1677,7 +1677,11 @@
         "test/sql/branches/branch_snapshot_tags_kept.test",
         "test/sql/branches/branch_snapshot_tags_kept_concurrent.test",
         "test/sql/branches/sqlite_wal_branch_snapshot_tags_kept_concurrent.test",
-        "test/sql/branches/branch_merge_into_parent_keep_branch.test"
+        "test/sql/branches/branch_merge_into_parent_keep_branch.test",
+        "test/sql/branches/branch_merge_children_inlined_rows.test",
+        "test/sql/branches/branch_merge_children_keep_branch.test",
+        "test/sql/branches/branch_merge_into_parent_keep_branch_expiry.test",
+        "test/sql/branches/sqlite_wal_branch_merge_into_parent_keep_branch_expiry.test"
       ]
     },
     {
