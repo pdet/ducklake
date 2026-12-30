@@ -253,8 +253,8 @@ CALL postgres_execute('meta', 'SELECT wait_for(''pg_locks WHERE NOT granted
 
 onlyif threadid=1
 statement ok
-CALL postgres_execute('meta', 'UPDATE restored_batch.ducklake_snapshot
-    SET snapshot_time = snapshot_time - INTERVAL ''1 hour''')
+CALL postgres_execute('meta', 'WITH removed AS (DELETE FROM restored_batch.ducklake_snapshot RETURNING *)
+    INSERT INTO restored_batch.ducklake_snapshot SELECT * FROM removed')
 
 onlyif threadid=1
 statement ok

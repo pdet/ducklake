@@ -1,5 +1,5 @@
 # name: test/sql/concurrent/commit_beside_restore_postgres.test
-# description: A transaction does not commit on a Postgres catalog where a restore gave the number of its snapshot to another commit
+# description: A transaction does not commit on a Postgres catalog that was restored under it, also from a backup with its snapshot
 # group: [concurrent]
 
 require ducklake
@@ -20,7 +20,7 @@ ATTACH '{DUCKLAKE_CONNECTION}' AS pg
 # at READ COMMITTED each statement of the commit reads the restored rows
 foreach committed false true
 
-foreach name restored_commit restored_commit_before restored_commit_after restored_commit_lost restored_commit_removed restored_commit_replaced restored_commit_branch restored_commit_main restored_commit_fork_40 restored_commit_fork_41 restored_commit_tools
+foreach name restored_commit restored_commit_new restored_commit_damaged restored_commit_before restored_commit_after restored_commit_lost restored_commit_removed restored_commit_replaced restored_commit_branch restored_commit_main restored_commit_fork_40 restored_commit_fork_41 restored_commit_tools
 
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS {name} CASCADE')
@@ -56,6 +56,53 @@ BEGIN
             INSERT INTO restored_commit.%I SELECT * FROM removed'', name, name);
     END LOOP;
 END $p$')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (10)
+
+# the restored schema holds the snapshot of the transaction, in a row that another transaction wrote
+statement ok
+CALL postgres_execute('pg', 'DO $s$
+DECLARE
+    name TEXT;
+BEGIN
+    CREATE SCHEMA restored_commit_new;
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''restored_commit'' LOOP
+        EXECUTE format(''CREATE TABLE restored_commit_new.%I (LIKE restored_commit.%I INCLUDING ALL)'', name, name);
+        EXECUTE format(''INSERT INTO restored_commit_new.%I TABLE restored_commit.%I'', name, name);
+    END LOOP;
+    ALTER SCHEMA restored_commit RENAME TO restored_commit_damaged;
+    ALTER SCHEMA restored_commit_new RENAME TO restored_commit;
+END $s$')
+
+# this read notices the restore
+query I
+FROM dl.t
+----
+1
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 1 - but the catalog was restored since the transaction began
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (20)
+
+# nothing notices this restore before the commit
+statement ok
+CALL postgres_execute('pg', 'CALL restored_commit_tools.write_again()')
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to commit on top of snapshot 1 - but the catalog was restored since the transaction began
 
 statement ok
 CALL postgres_execute('pg', 'CREATE PROCEDURE restored_commit_tools.keep(target TEXT)
@@ -310,27 +357,6 @@ statement ok
 CALL postgres_execute('pg', 'CALL restored_commit_tools.put_back(''restored_commit_fork_41'')')
 
 endloop
-
-# a restore can bring back the commit that the transaction continues from, its changes land then
-statement ok con1
-BEGIN
-
-statement ok con1
-INSERT INTO dl.t VALUES (20)
-
-statement ok
-CALL postgres_execute('pg', 'CALL restored_commit_tools.write_again()')
-
-statement ok con1
-COMMIT
-
-query II
-SELECT rowid, i FROM dl.t ORDER BY rowid
-----
-0	1
-1	1000
-2	41
-3	20
 
 foreach name dev dl
 
