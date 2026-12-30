@@ -252,7 +252,24 @@ FROM dev_feed() ORDER BY snapshot_id, row_id, change_type
 5	11	insert	12	z
 
 statement ok
+INSERT INTO dev.t VALUES (13, 'w')
+
+statement ok
 DETACH dev
+
+# the listing by name gives the ids that a pick takes, no attach at dev is needed
+statement ok
+SET VARIABLE picked = (SELECT max(snapshot_id) FROM ducklake_snapshots_since('lake', 'main', branch => 'dev'))
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', getvariable('picked'))
+----
+main	t	1	0	0
+
+query I
+SELECT max(snapshot_id) = getvariable('picked') FROM ducklake_snapshots_since('lake', 'main', branch => 'dev')
+----
+true
 
 include test/template/branch_write_invariants.test_template
 

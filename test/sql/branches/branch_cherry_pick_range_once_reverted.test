@@ -52,9 +52,15 @@ INSERT INTO lake.t VALUES (20)
 statement ok
 CALL ducklake_revert('lake', 6)
 
-# the range deletes the row that its first commit inserted and keeps the one of its last
+# the range deletes the row of its first commit again, which side would keep
 statement error
 CALL ducklake_cherry_pick('side', 'main', 4, end_snapshot => 8)
+----
+<REGEX>:.*Cannot cherry pick snapshot 4 of branch "main": the attached branch holds it already by snapshot 2\n*
+
+# a range that starts behind it is refused for the commit that brings the row back
+statement error
+CALL ducklake_cherry_pick('side', 'main', 5, end_snapshot => 8)
 ----
 Cannot cherry pick snapshot 8 of branch "main": the attached branch can hold it already by snapshot 2
 
