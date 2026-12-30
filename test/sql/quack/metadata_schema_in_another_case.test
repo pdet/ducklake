@@ -60,6 +60,12 @@ CALL quack_query('{DUCKLAKE_CONNECTION}', 'ATTACH '':memory:'' AS other; CREATE 
     CREATE TABLE LÄKES.ducklake_inlined_delete_2 AS FROM other.läkes.ducklake_inlined_delete_2;
     SET GLOBAL preserve_identifier_case = ''uppercase''')
 
+# no macro of the server stands in for a function of DuckDB
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE MACRO lower(s) AS s; CREATE MACRO url_encode(s) AS s;
+    CREATE MACRO url_decode(s) AS upper(s); CREATE MACRO starts_with(s, t) AS false;
+    CREATE MACRO current_database() AS ''other''')
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_lakes',
     METADATA_SCHEMA 'läkes', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1')
@@ -74,7 +80,7 @@ CREATE TABLE lake.t AS SELECT range AS id FROM range(100)
 statement ok
 DELETE FROM lake.t WHERE id < 5
 
-# IMPORT DATABASE stores the first name in upper case on such a server, the second table is none of the lake
+# IMPORT DATABASE stores the first name in upper case on such a server, the second table is unrelated
 statement ok
 CALL quack_query('{DUCKLAKE_CONNECTION}',
     'ALTER TABLE läkes.ducklake_inlined_delete_1 RENAME TO ducklake_inlined_delete_1;

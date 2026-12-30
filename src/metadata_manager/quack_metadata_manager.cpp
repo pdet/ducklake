@@ -70,13 +70,14 @@ unique_ptr<QueryResult> QuackMetadataManager::ExecuteInTransaction(string &query
 
 //! Folds the case of A to Z alone as DuckDB does, url_encode hides every other letter from lower
 static string FoldedName(const string &name) {
-	return DuckLakeUtil::WithBinaryCollation("lower(url_encode(" + name + "))");
+	// the server can have macros with these names
+	return DuckLakeUtil::WithBinaryCollation("system.main.lower(system.main.url_encode(" + name + "))");
 }
 
 //! The filter on the metadata schema for a listing with the given database and schema columns
 static string InMetadataSchema(const string &database, const string &schema) {
-	return FoldedName(database) + " = " + FoldedName("current_database()") + " AND " + FoldedName(schema) + " = " +
-	       FoldedName("{METADATA_SCHEMA_NAME_LITERAL}");
+	return FoldedName(database) + " = " + FoldedName("system.main.current_database()") + " AND " + FoldedName(schema) +
+	       " = " + FoldedName("{METADATA_SCHEMA_NAME_LITERAL}");
 }
 
 string QuackMetadataManager::MetadataExistsQuery() const {
@@ -95,8 +96,8 @@ string QuackMetadataManager::CastStatsToTarget(const string &stats, const Logica
 unordered_set<string> QuackMetadataManager::ListInlinedDeletionTables() {
 	// duckdb_tables() builds a row for every table on the server
 	string query = "SELECT " + FoldedName("table_name") + " FROM duckdb_tables() WHERE " +
-	               InMetadataSchema("database_name", "schema_name") + " AND starts_with(" + FoldedName("table_name") +
-	               ", 'ducklake_inlined_delete_')";
+	               InMetadataSchema("database_name", "schema_name") + " AND system.main.starts_with(" +
+	               FoldedName("table_name") + ", 'ducklake_inlined_delete_')";
 	return ReadTableNames(*Query(query));
 }
 
@@ -109,7 +110,7 @@ void QuackMetadataManager::ClearCache() {
 bool QuackMetadataManager::ProbeMetadataColumns() {
 	// duckdb_columns() lists every column of the server's metadata schema, so one statement serves every probe
 	return ProbeMetadataColumnsFromListing(
-	    "SELECT url_decode(" + FoldedName("table_name") + "), column_name FROM duckdb_columns() WHERE " +
+	    "SELECT system.main.url_decode(" + FoldedName("table_name") + "), column_name FROM duckdb_columns() WHERE " +
 	    InMetadataSchema("database_name", "schema_name") + " ORDER BY table_name, column_index");
 }
 
