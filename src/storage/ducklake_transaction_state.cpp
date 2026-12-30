@@ -2872,6 +2872,15 @@ static void CountInlinedRows(const vector<Identifier> &inlined_table_names, Duck
 	}
 }
 
+//! The names and types of these columns in an inlined data table
+static child_list_t<LogicalType> InlinedColumnTypes(const vector<reference<const DuckLakeColumnSchemaEntry>> &sources) {
+	child_list_t<LogicalType> columns;
+	for (auto &source : sources) {
+		columns.emplace_back(source.get().column_name, source.get().column_type);
+	}
+	return columns;
+}
+
 //! The select list that counts the rows of an inlined data table and reads the bounds of each of its columns
 static string InlinedAggregatesSelectList(const vector<reference<const DuckLakeColumnSchemaEntry>> &sources,
                                           const DuckLakeCommitContext &context) {
@@ -2968,11 +2977,7 @@ bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
 		auto select_list = InlinedAggregatesSelectList(sources, context);
 		auto sql = DuckLakeMetadataManager::ReadInlinedDataAggregatesSql(
 		    inlined_table_name, select_list, context.InlinedColNames(), context.SupportsRowVisibility());
-		child_list_t<LogicalType> table_columns;
-		for (auto &source : sources) {
-			table_columns.emplace_back(source.get().column_name, source.get().column_type);
-		}
-		context.refresh_inlined_columns(inlined_table_name, table_columns);
+		context.refresh_inlined_columns(inlined_table_name, InlinedColumnTypes(sources));
 		auto result = context.query_metadata_with_snapshot(snapshot, sql);
 		result->ThrowIfError("Failed to read inlined-data aggregates from DuckLake: ");
 		for (auto &row : *result) {
@@ -3576,6 +3581,7 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 			if (folds_bounds) {
 				sources.assign(root_columns.begin(), root_columns.end());
 			}
+			context.refresh_inlined_columns(inlined_table.table_name, InlinedColumnTypes(sources));
 			auto aggregates = context.conflict_query_executor(DuckLakeMetadataManager::MergedInlinedAggregatesQuery(
 			    inlined_table.table_name, InlinedAggregatesSelectList(sources, context), merge.branch.branch_id));
 			aggregates->ThrowIfError("Failed to read the inlined rows of a merged branch from DuckLake: ");
