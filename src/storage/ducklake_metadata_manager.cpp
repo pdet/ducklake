@@ -2301,35 +2301,27 @@ string DuckLakeMetadataManager::MoveFileEndsSql(const DuckLakeMergedRewrite &rew
 	return result + InsertValuesSql("ducklake_file_visibility", ends);
 }
 
-string DuckLakeMetadataManager::SnapshotDataFilesQuery(idx_t branch_id, TableIndex table_id, idx_t snapshot_id) {
+string DuckLakeMetadataManager::RewrittenDataFilesQuery(idx_t branch_id, TableIndex table_id, idx_t after_snapshot) {
+	// a written file stores row ids where it has no first row id or a merge of files wrote it, of older rows alone
 	return StringUtil::Format(R"(
 SELECT event.is_delete, file.data_file_id, file.row_id_start, file.record_count, file.path, file.path_is_relative,
        file.file_size_bytes, file.footer_size, file.encryption_key, file.mapping_id,
-       (SELECT MIN(tbl.schema_id) FROM {METADATA_CATALOG}.ducklake_table tbl WHERE tbl.table_id = %llu)
+       (SELECT MIN(tbl.schema_id) FROM {METADATA_CATALOG}.ducklake_table tbl WHERE tbl.table_id = %llu),
+       event.snapshot_id, COALESCE(file.partial_max < event.snapshot_id, FALSE)
 FROM {METADATA_CATALOG}.ducklake_file_visibility event
 JOIN {METADATA_CATALOG}.ducklake_data_file file ON file.data_file_id = event.data_file_id
-WHERE event.branch_id = %llu AND event.table_id = %llu AND event.snapshot_id = %llu
+WHERE event.branch_id = %llu AND event.table_id = %llu AND event.snapshot_id > %llu
+  AND (event.is_delete = TRUE OR file.row_id_start IS NULL OR file.partial_max < event.snapshot_id)
 ORDER BY file.data_file_id ASC;)",
-	                          table_id.index, branch_id, table_id.index, snapshot_id);
+	                          table_id.index, branch_id, table_id.index, after_snapshot);
 }
 
-DuckLakeMergedRewrite DuckLakeMetadataManager::ReadRewriteFiles(QueryResult &result) {
-	DuckLakeMergedRewrite rewrite;
+map<idx_t, DuckLakeMergedRewrite> DuckLakeMetadataManager::ReadRewriteFiles(QueryResult &result) {
+	map<idx_t, DuckLakeMergedRewrite> rewrites;
 	for (auto &row : result) {
+		auto &rewrite = rewrites[row.GetValue<idx_t>(11)];
 		if (!row.IsNull(10)) {
 			rewrite.schema_id = SchemaIndex(row.GetValue<idx_t>(10));
-		}
-		bool ended = row.GetValue<bool>(0);
-		if (!ended && !row.IsNull(2)) {
-			// a written file with a first row id stores none, it holds rows the commit added or files it merged
-			auto first_row_id = row.GetValue<idx_t>(2);
-			auto end_row_id = first_row_id + row.GetValue<idx_t>(3);
-			for (auto entry = rewrite.sources.begin(); entry != rewrite.sources.end();) {
-				auto &start = entry->second.row_id_start;
-				bool merged = start.IsValid() && start.GetIndex() >= first_row_id && start.GetIndex() < end_row_id;
-				entry = merged ? rewrite.sources.erase(entry) : std::next(entry);
-			}
-			continue;
 		}
 		DuckLakeRewriteFile file;
 		file.data_file_id = DataFileIndex(row.GetValue<idx_t>(1));
@@ -2340,7 +2332,8 @@ DuckLakeMergedRewrite DuckLakeMetadataManager::ReadRewriteFiles(QueryResult &res
 			file.footer_size = row.GetValue<idx_t>(7);
 		}
 		ReadEncryptionKey(row, 8, file.encryption_key);
-		if (!ended) {
+		if (!row.GetValue<bool>(0)) {
+			rewrite.merged = rewrite.merged || row.GetValue<bool>(12);
 			rewrite.outputs.push_back(std::move(file));
 			continue;
 		}
@@ -2352,7 +2345,7 @@ DuckLakeMergedRewrite DuckLakeMetadataManager::ReadRewriteFiles(QueryResult &res
 		source.file = std::move(file);
 		rewrite.sources.emplace(file_id, std::move(source));
 	}
-	return rewrite;
+	return rewrites;
 }
 
 string DuckLakeMetadataManager::EndedLaterRowFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot) {

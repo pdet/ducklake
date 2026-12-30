@@ -1,0 +1,84 @@
+# name: test/sql/branches/branch_merge_across_merged_files_mixed_later.test
+# description: a merge follows a file main rewrote and then merged in a commit that rewrote another file as well
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# three data files at snapshots 2 to 4, main deletes rows of the first and the third at 5, the branch is created at 6
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(200, 300)
+
+statement ok
+DELETE FROM dl.t WHERE i < 60 OR i = 200
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main rewrites the first file at 7
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.5)
+----
+1	1
+
+# one transaction merges the written file with the second one and rewrites the third at 8
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+COMMIT
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 8
+----
+merge_adjacent:1,rewrite_delete:1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 70
+
+statement ok
+DETACH dev
+
+# main deleted no row behind the fork
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+6	9	NULL
+
+query III
+SELECT count(*), count(*) FILTER (WHERE i = 70), (SELECT count(*) FROM dl.t AT (VERSION => 8)) FROM dl.t
+----
+238	0	239

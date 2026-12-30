@@ -455,13 +455,15 @@ struct DuckLakeRewriteSource {
 	optional_idx end_snapshot;
 };
 
-//! What a merged branch did to the data files that one rewrite of the target ended
+//! What a merged branch did to the data files of a table that rewrites and merges of files of the target ended
 struct DuckLakeMergedRewrite {
 	TableIndex table_id;
 	//! The schema of the table, its options are asked with both
 	SchemaIndex schema_id;
-	//! The files the rewrite wrote, which hold the rows of the files it ended
+	//! The files the target wrote, in the plan of a merge the live ones that hold the rows of the ended files
 	vector<DuckLakeRewriteFile> outputs;
+	//! Whether the commit was a merge of files that kept its sources in the catalog, not told in a plan
+	bool merged = false;
 	map<DataFileIndex, DuckLakeRewriteSource> sources;
 	//! The delete files the merge wrote for the written files, one for each that keeps a deletion of the branch
 	vector<DuckLakeDeleteFile> delete_files;

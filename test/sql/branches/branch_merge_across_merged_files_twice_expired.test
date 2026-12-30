@@ -1,0 +1,86 @@
+# name: test/sql/branches/branch_merge_across_merged_files_twice_expired.test
+# description: a merge of files in the middle of three whose snapshot main expired keeps main alone for the file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two data files at snapshots 2 and 3, the creation of the branch is snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the two files at 5, adds a file at 6 and at 8 and merges each with the merged file, at 7 and at 9
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(200, 300)
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(300, 400)
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 30
+
+statement ok
+DETACH dev
+
+query TIIT
+SELECT unit, table_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+table	1	6	[main, both]
+
+# main expires the snapshot of its second merge of files at 10, the third stands
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [7])
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY unit
+----
+data file	1	0	5	[main]
+table	1	NULL	6	[main]
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+4	11	NULL
+
+query II
+SELECT count(*), count(*) FILTER (i = 30) FROM dl.t
+----
+400	1

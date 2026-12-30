@@ -1217,10 +1217,10 @@ public:
 	static string EndedDataFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot);
 	//! The statements that take the ends a branch wrote on rewritten data files and end the written files instead
 	static string MoveFileEndsSql(const DuckLakeMergedRewrite &rewrite, idx_t branch_id, idx_t offset);
-	//! The statement that reads the data files of a table that a snapshot of a branch ended or added
-	static string SnapshotDataFilesQuery(idx_t branch_id, TableIndex table_id, idx_t snapshot_id);
-	//! The data files a rewrite ended, and the files it wrote that store the row ids of their rows
-	static DuckLakeMergedRewrite ReadRewriteFiles(QueryResult &result);
+	//! The data files of a table that a branch ended above a snapshot, and those it began there with older rows
+	static string RewrittenDataFilesQuery(idx_t branch_id, TableIndex table_id, idx_t after_snapshot);
+	//! The same by the snapshot that ended or wrote them
+	static map<idx_t, DuckLakeMergedRewrite> ReadRewriteFiles(QueryResult &result);
 	//! The data files of others a branch ended after a snapshot that hold a row born after it, with the end
 	static string EndedLaterRowFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot);
 	//! The statement that reads the data files with inlined deletions of a branch above a snapshot, newest first

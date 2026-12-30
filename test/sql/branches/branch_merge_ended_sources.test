@@ -53,17 +53,12 @@ SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
 ----
 2	1
 
-# the delete of the first branch meets that merge
+# the delete of the first branch would follow its row into the merged file
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
-4	7	snapshot 6 of main - attempting to delete from file with index "0" - but another transaction has compacted it
+4	7	NULL
 5	8	NULL
-
-statement error
-CALL ducklake_merge_branch('dl', 'dev')
-----
-its snapshot 4 meets snapshot 6 of main - attempting to delete from file with index "0" - but another transaction has compacted it
 
 query I
 SELECT list(i ORDER BY i) FROM dl.t

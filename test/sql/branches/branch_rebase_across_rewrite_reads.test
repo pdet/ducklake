@@ -50,7 +50,7 @@ UPDATE meta.ducklake_data_file SET row_id_start = row_id_start + 5000 WHERE data
 statement error
 CALL ducklake_rebase_branch('dl', 'dev')
 ----
-<REGEX>:.*Cannot rebase a deletion from a data file of table 1 that main rewrote, none of the 1 files of the rewrite holds a row with the row id (5500|6500)([^0-9].*)?
+<REGEX>:.*Cannot rebase a deletion from a data file of table 1 that main rewrote or merged, none of the 1 files it wrote holds a row with the row id (5500|6500)([^0-9].*)?
 
 # the second old file numbers its rows as before: the written file holds the row of one deletion of the
 # branch and no row for the other
@@ -60,7 +60,7 @@ UPDATE meta.ducklake_data_file SET row_id_start = 1000 WHERE data_file_id = 1
 statement error
 CALL ducklake_rebase_branch('dl', 'dev')
 ----
-<REGEX>:.*Cannot rebase a deletion from a data file of table 1 that main rewrote, none of the 1 files of the rewrite holds a row with the row id 5500([^0-9].*)?
+<REGEX>:.*Cannot rebase a deletion from a data file of table 1 that main rewrote or merged, none of the 1 files it wrote holds a row with the row id 5500([^0-9].*)?
 
 # the failed call left the branch where it stood and no file behind
 query ITII

@@ -1,0 +1,109 @@
+# name: test/sql/branches/branch_rebase_across_merged_files_converged.test
+# description: a merged and a rewritten file of main that a later merge of files took get one delete file of a branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the data files 0 to 2 at snapshots 2 to 4, main deletes a row of the third at 5, the branch is created at 6
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(200, 300)
+
+statement ok
+DELETE FROM dl.t WHERE i = 250
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the first two files at 7, rewrites the third at 8 and merges the two written files into one at 9
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+query I
+SELECT max(data_file_id) FROM meta.ducklake_data_file
+----
+6
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes a row of the first file and a row of the third at 6
+statement ok
+DELETE FROM dev.t WHERE i IN (30, 220)
+
+statement ok
+DETACH dev
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev')
+----
+6	10	2	NULL
+
+include test/template/branch_stored_files.test_template
+
+# one delete file of the branch stands on the one live file
+query IIIII
+SELECT f.data_file_id, f.delete_count, f.partial_max, v.branch_id, v.snapshot_id
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE NOT v.is_delete AND v.branch_id <> 0
+----
+6	2	NULL	2	10
+
+query I
+SELECT count(*) FROM dl.t
+----
+299
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# no row is read twice
+query IIIII
+SELECT count(*), count(DISTINCT i), count(*) FILTER (i IN (30, 220, 250)), count(*) FILTER (rowid = i),
+       (SELECT count(*) FROM dev.t AT (VERSION => 9))
+FROM dev.t
+----
+297	297	0	297	299
+
+query III
+SELECT count(*), count(DISTINCT data_file), count(DISTINCT delete_file) FROM ducklake_list_files('dev', 't')
+----
+1	1	1
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dev', 'main', 't', 10, 10) ORDER BY rowid
+----
+30	10	30
+220	10	220

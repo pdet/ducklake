@@ -1,0 +1,108 @@
+# name: test/sql/branches/branch_merge_across_merged_files_removed_sources.test
+# description: a merge of files that ended no file, as an older DuckLake wrote it, keeps the conflict of an earlier one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two data files of t at snapshots 2 and 3, two of u at 5 and 6, the creation of the branch is snapshot 7
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+statement ok
+INSERT INTO dl.u VALUES (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the files of u at 8, those of t at 9 and those of u again at 11
+foreach table u t
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', '{table}')
+----
+2	1
+
+endloop
+
+statement ok
+INSERT INTO dl.u VALUES (3)
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 'u')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (30, 150)
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+# a catalog whose changes row of 8 names a merge of files of t as well shows no file of t that it ended
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'merge_adjacent:1,merge_adjacent:2'
+WHERE branch_id = 0 AND snapshot_id = 8
+
+# that merge stands ahead of the one that took the two files, so it took none of their rows
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'merge_adjacent:1,merge_adjacent:2'
+WHERE branch_id = 0 AND snapshot_id = 11
+
+# where one behind it put the rows of the merged file is not in such a catalog, so the two files keep their conflict
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY data_file_id
+----
+data file	1	0	9	[main]
+data file	1	1	9	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*its snapshot 7 meets snapshot 9 of main - attempting to delete from file with index "0".*
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+7	12	NULL
+
+query II
+SELECT count(*), count(*) FILTER (i IN (30, 150)) FROM dl.t
+----
+200	2

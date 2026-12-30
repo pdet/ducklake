@@ -1,0 +1,127 @@
+# name: test/sql/branches/branch_rebase_across_merged_files_ended.test
+# description: a rebase of a branch that deleted every row of two data files main merged ends the merged file for it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the data files 0 and 1 at snapshots 2 and 3, the branch is created at 4, main merges the files at 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch ends the first file at 4, deletes a row of the second at 5 and ends it at 6
+statement ok
+DELETE FROM dev.t WHERE i < 100
+
+statement ok
+DELETE FROM dev.t WHERE i = 150
+
+statement ok
+DELETE FROM dev.t
+
+statement ok
+DETACH dev
+
+query III
+SELECT branch_id, data_file_id, snapshot_id FROM meta.ducklake_file_visibility
+WHERE CAST(is_delete AS BOOLEAN) ORDER BY ALL
+----
+0	0	5
+0	1	5
+1	0	4
+1	1	6
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev')
+ORDER BY source_snapshot
+----
+4	6	0	NULL
+5	7	1	NULL
+6	8	0	NULL
+
+include test/template/branch_stored_files.test_template
+
+# the merged file ends for the branch at its last end, the first end and the deletion behind it are deletions there
+query III
+SELECT branch_id, data_file_id, snapshot_id FROM meta.ducklake_file_visibility
+WHERE CAST(is_delete AS BOOLEAN) ORDER BY ALL
+----
+0	0	5
+0	1	5
+2	2	8
+
+query IIIII
+SELECT f.data_file_id, f.delete_count, f.partial_max, v.branch_id, v.snapshot_id
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE NOT v.is_delete ORDER BY ALL
+----
+2	101	7	2	6
+
+query I
+SELECT count(*) FROM dl.t
+----
+200
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query IIIII
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 5)), (SELECT count(*) FROM dev.t AT (VERSION => 6)),
+       (SELECT count(*) FROM dev.t AT (VERSION => 7)), (SELECT count(*) FROM dev.t AT (VERSION => 8)),
+       (SELECT count(*) FROM dev.t)
+----
+200	100	99	0	0
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 7) WHERE i BETWEEN 149 AND 151
+----
+[149, 151]
+
+statement ok
+INSERT INTO dev.t VALUES (7)
+
+statement ok
+DETACH dev
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
+----
+6	7	NULL
+7	8	NULL
+8	9	NULL
+9	10	NULL
+
+query IIIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t AT (VERSION => 7)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 8)), (SELECT count(*) FROM dl.t AT (VERSION => 9)),
+       (SELECT list(i) FROM dl.t)
+----
+200	100	99	0	[7]

@@ -1,0 +1,91 @@
+# name: test/sql/branches/branch_merge_across_merged_files_mixed_commit.test
+# description: a merge of a branch across one commit of main that merged two files and rewrote a third
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# three data files at snapshots 2 to 4, main deletes a row of the third at 5, the creation of the branch is snapshot 6
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(200, 300)
+
+statement ok
+DELETE FROM dl.t WHERE i = 200
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# one transaction of main merges the two clean files and rewrites the third at 7
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+COMMIT
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 7
+----
+merge_adjacent:1,rewrite_delete:1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch ends the first file at 6, it deletes every row it reads of it, and deletes a row of the third at 7
+statement ok
+DELETE FROM dev.t WHERE i < 100
+
+statement ok
+DELETE FROM dev.t WHERE i = 250
+
+statement ok
+DETACH dev
+
+# the first file had no deletion of main, so it went into the merge of files, and the end follows it there
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+6	8	NULL
+7	9	NULL
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 7)), (SELECT count(*) FROM dl.t AT (VERSION => 8)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 9)), (SELECT min(i) FROM dl.t)
+----
+299	199	198	100
+
+query II
+SELECT snapshot_id, count(*) FROM ducklake_table_deletions('dl', 'main', 't', 8, 9) GROUP BY snapshot_id
+ORDER BY snapshot_id
+----
+8	100
+9	1

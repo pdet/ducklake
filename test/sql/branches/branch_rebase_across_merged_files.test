@@ -1,0 +1,165 @@
+# name: test/sql/branches/branch_rebase_across_merged_files.test
+# description: a rebase follows a merge of files of main that took two data files the branch deleted from
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the data files 0 and 1 at snapshots 2 and 3, the creation of the branch is snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the branch deletes a row of the first file at 4, before main merges the two files into the data file 3 at 5
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 30
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+# it still reads the two files and deletes a row of the second at 5 and another at 6
+statement ok
+DELETE FROM dev.t WHERE i = 150
+
+statement ok
+DELETE FROM dev.t WHERE i = 170
+
+statement ok
+DETACH dev
+
+statement ok
+CREATE TEMP TABLE stats_before AS SELECT * FROM meta.ducklake_table_stats
+
+statement ok
+CREATE TEMP TABLE column_stats_before AS SELECT * FROM meta.ducklake_table_column_stats
+
+# main changed no row: no conflict, both delete files of the branch are written again
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+ORDER BY source_snapshot
+----
+4	6	1	NULL
+5	7	1	NULL
+6	8	0	NULL
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev')
+ORDER BY source_snapshot
+----
+4	6	1	NULL
+5	7	1	NULL
+6	8	0	NULL
+
+include test/template/branch_stored_files.test_template
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	dev	0	5
+
+# one delete file on the merged file holds the three deletions, an event of the branch at its first moved snapshot
+query IIIII
+SELECT f.data_file_id, f.delete_count, f.partial_max, v.branch_id, v.snapshot_id
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE NOT v.is_delete ORDER BY ALL
+----
+3	3	8	2	6
+
+# the rows of main and what its stats count stay
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 3)), (SELECT count(*) FROM dl.t AT (VERSION => 5)),
+       (SELECT count(*) FROM dl.t)
+----
+200	200	200
+
+statement ok
+CREATE TEMP TABLE stats_behind AS SELECT * FROM meta.ducklake_table_stats
+
+query I
+SELECT count(*) FROM ((SELECT * FROM stats_behind EXCEPT SELECT * FROM stats_before)
+    UNION ALL (SELECT * FROM stats_before EXCEPT SELECT * FROM stats_behind))
+----
+0
+
+statement ok
+CREATE TEMP TABLE column_stats_behind AS SELECT * FROM meta.ducklake_table_column_stats
+
+query I
+SELECT count(*) FROM ((SELECT * FROM column_stats_behind EXCEPT SELECT * FROM column_stats_before)
+    UNION ALL (SELECT * FROM column_stats_before EXCEPT SELECT * FROM column_stats_behind))
+----
+0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch reads the merged file: all of it at its new fork, each deletion from its moved snapshot on
+query IIIII
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 5)), (SELECT count(*) FROM dev.t AT (VERSION => 6)),
+       (SELECT count(*) FROM dev.t AT (VERSION => 7)), (SELECT count(*) FROM dev.t AT (VERSION => 8)),
+       (SELECT count(*) FROM dev.t WHERE i IN (30, 150, 170))
+----
+200	199	198	197	0
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dev', 'main', 't', 6, 8) ORDER BY rowid
+----
+30	6	30
+150	7	150
+170	8	170
+
+# it goes on: a deletion from the merged file at 9
+statement ok
+DELETE FROM dev.t WHERE i = 40
+
+query II
+SELECT count(*), count(*) FILTER (rowid = i) FROM dev.t
+----
+196	196
+
+statement ok
+DETACH dev
+
+# and merges as any branch
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
+----
+6	7	NULL
+7	8	NULL
+8	9	NULL
+9	10	NULL
+
+query III
+SELECT count(*), count(*) FILTER (i IN (30, 40, 150, 170)), count(*) FILTER (rowid = i) FROM dl.t
+----
+196	0	196
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('dl', 't')
+----
+1	1

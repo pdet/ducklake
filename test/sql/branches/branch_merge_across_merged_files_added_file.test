@@ -1,0 +1,72 @@
+# name: test/sql/branches/branch_merge_across_merged_files_added_file.test
+# description: the answers of a merge where main merged a file the branch deleted from with a file it added since
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a data file at snapshot 2, the creation of the branch is snapshot 3, main adds a file at 4 and merges the two at 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch reads the first file alone and deletes two of its rows at 3
+statement ok
+DELETE FROM dev.t WHERE i IN (30, 60)
+
+statement ok
+DETACH dev
+
+# the insert of main beside the deletion is the one conflict, the merged file is none
+query TIIT
+SELECT unit, table_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+table	1	4	[main, both]
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+3	6	NULL
+
+# the deletions stand on the merged file among the rows main added
+query III
+SELECT count(*), count(*) FILTER (i IN (30, 60)), count(*) FILTER (i >= 100) FROM dl.t
+----
+198	0	100
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 6, 6) ORDER BY rowid
+----
+30	6	30
+60	6	60
+
+query II
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 5)), (SELECT count(*) FROM dl.t AT (VERSION => 6))
+----
+200	198

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_across_rewrite_merged.test
-# description: a merge of files of main keeps its conflict behind a rewrite and beside one in the same commit
+# description: a deletion of a branch follows its row through a merge of files of main behind a rewrite or beside one
 # group: [branches]
 
 require ducklake
@@ -43,11 +43,7 @@ FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
 ----
 2	2
 
-statement ok
-SET VARIABLE rewrite = (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
-    WHERE branch_id = 0 AND changes_made LIKE 'rewrite_delete%')
-
-# a merge of files ends the written file of the first partition and the added file
+# a merge of files takes the written file of the first partition and the added file
 query II
 SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
 ----
@@ -63,19 +59,22 @@ DELETE FROM dev.t WHERE p = 0 AND i = 500
 statement ok
 DETACH dev
 
-# both files the rewrite wrote stay in the catalog, one of them with an end at the merge
-query I
-SELECT count(*) FROM meta.ducklake_file_visibility
-WHERE branch_id = 0 AND snapshot_id = getvariable('rewrite') AND NOT CAST(is_delete AS BOOLEAN)
+# the row main inserted is the one conflict that is left
+query TTT
+SELECT unit, regexp_extract(rule, 'has (.*)', 1), answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-2
+table	inserted into it	[main, both]
 
-# main ended a file the rewrite wrote, so the old file of the first partition keeps its conflict
-query TT
-SELECT unit, regexp_extract(rule, 'has (.*)', 1) FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY unit
+query II
+SELECT rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
-data file	compacted it
-table	inserted into it
+1	NULL
+
+query III
+SELECT p, count(*), count(*) FILTER (i = 500) FROM dl.t GROUP BY p ORDER BY p
+----
+0	800	0
+1	800	1
 
 # one commit of main merges the first two files of a table and rewrites the third
 statement ok
@@ -124,27 +123,29 @@ SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 'u'
 statement ok
 COMMIT
 
-# a deletion follows the rewrite, the merge of files keeps its conflict
-query T
-SELECT regexp_extract(rule, 'has (.*)', 1) FROM ducklake_merge_conflicts('dl', 'merged')
-----
-compacted it
-
+# each deletion follows its row into the file that this commit wrote
 query I
-SELECT count(*) FROM ducklake_merge_conflicts('dl', 'rewritten')
+SELECT count(*) FROM (FROM ducklake_merge_conflicts('dl', 'merged')
+                      UNION ALL FROM ducklake_merge_conflicts('dl', 'rewritten'))
 ----
 0
 
 statement ok
-CALL ducklake_merge_branch('dl', 'rewritten')
+CALL ducklake_merge_branch('dl', 'merged')
 
 query I
 SELECT i FROM dl.u ORDER BY i
 ----
-0
 1
 2
 3
 4
 5
 7
+8
+
+# main has deleted from one of the files that the commit wrote now, which keeps the conflict of every file it took
+query TT
+SELECT regexp_extract(rule, 'has (.*)', 1), answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'rewritten')
+----
+deleted from it	[main]

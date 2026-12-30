@@ -1,0 +1,104 @@
+# name: test/sql/branches/branch_merge_across_merged_files_twice_partitioned.test
+# description: a merge of a branch across merges of files of a partitioned table, one partition merged twice
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two data files in each of two partitions at snapshots 3 to 6, the creation of the branch is snapshot 7
+statement ok
+CREATE TABLE dl.t (p INTEGER, i INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO dl.t SELECT 0, range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT 1, range FROM range(100, 200)
+
+statement ok
+INSERT INTO dl.t SELECT 0, range FROM range(200, 300)
+
+statement ok
+INSERT INTO dl.t SELECT 1, range FROM range(300, 400)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the files of each partition at 8, adds a file to the first at 9 and merges that partition again at 10
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+4	2
+
+statement ok
+INSERT INTO dl.t SELECT 0, range FROM range(400, 500)
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes three rows of the first partition at 7 and one of the second at 8
+statement ok
+DELETE FROM dev.t WHERE i IN (10, 20, 230)
+
+statement ok
+DELETE FROM dev.t WHERE i = 333
+
+statement ok
+DETACH dev
+
+# the files follow the merges of files of their partition, the insert of main is the one conflict
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+table	1	NULL	9	[main, both]
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+ORDER BY source_snapshot
+----
+7	11	NULL
+8	12	NULL
+
+# each deletion stands on the live file of its partition: the second merged file of the first, the first of the second
+query III
+SELECT p, count(*), count(*) FILTER (rowid = i) FROM dl.t GROUP BY p ORDER BY p
+----
+0	297	297
+1	199	199
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 11, 12) ORDER BY rowid
+----
+10	11	10
+20	11	20
+230	11	230
+333	12	333
+
+query III
+SELECT count(*), count(DISTINCT data_file), count(DISTINCT delete_file) FROM ducklake_list_files('dl', 't')
+----
+2	2	2
+
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 10)), (SELECT count(*) FROM dl.t AT (VERSION => 11)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 12))
+----
+500	497	496

@@ -1,0 +1,133 @@
+# name: test/sql/branches/branch_merge_across_merged_files_missing_row.test
+# description: a deletion whose rows the merged files do not hold ends the merge with their number
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two data files at snapshots 2 and 3, the creation of the branch is snapshot 4, main merges the files at 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 30 OR i = 130
+
+statement ok
+DETACH dev
+
+# a second branch from snapshot 3 deletes every row of each file by a commit of its own, its creation is snapshot 6
+statement ok
+CALL ducklake_create_branch('dl', 'whole', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS whole (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'whole', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM whole.t WHERE i < 100
+
+statement ok
+DELETE FROM whole.t WHERE i >= 100
+
+statement ok
+DETACH whole
+
+# the old file numbers its rows from another row id, by hand: the merged file holds no row for the deletion
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 5000 WHERE data_file_id = 0
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*Cannot merge a deletion from a data file of table 1 that main rewrote or merged, none of the 1 files it wrote holds a row with the row id 5030.*
+
+# from this row id it holds a row for half of the rows of the old file
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 150 WHERE data_file_id = 0
+
+statement error
+CALL ducklake_merge_branch('dl', 'whole')
+----
+<REGEX>:.*Cannot merge the deletion of all rows of a data file of table 1 that main rewrote or merged, the 1 files it wrote hold 50 of its 100 rows.*
+
+# from this one both files claim the same rows
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 100 WHERE data_file_id = 0
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*Cannot merge the deletions from the data files of table 1 that main rewrote or merged, these files hold two rows with the row id 130.*
+
+statement error
+CALL ducklake_merge_branch('dl', 'whole')
+----
+<REGEX>:.*Cannot merge the deletion of all rows of a data file of table 1 that main rewrote or merged, the 1 files it wrote hold 100 of its 200 rows.*
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE data_file_id = 0
+
+statement ok
+SET VARIABLE merged_path = (SELECT path FROM meta.ducklake_data_file WHERE data_file_id = 2)
+
+statement ok
+SET VARIABLE merged_size = (SELECT file_size_bytes FROM meta.ducklake_data_file WHERE data_file_id = 2)
+
+# a file stands in for the merged one, by hand: it holds the row id 0 twice and no row with the row id 1
+statement ok
+COPY (SELECT range AS i, CASE WHEN range = 1 THEN 0 ELSE range END AS _ducklake_internal_row_id FROM range(200))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/twice.parquet'
+(FIELD_IDS {i: 1, _ducklake_internal_row_id: 2147483540})
+
+statement ok
+SET VARIABLE crafted_size = (SELECT size FROM read_blob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/twice.parquet'))
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = 'twice.parquet', file_size_bytes = getvariable('crafted_size')
+WHERE data_file_id = 2
+
+statement error
+CALL ducklake_merge_branch('dl', 'whole')
+----
+<REGEX>:.*Cannot read the row ids of the data file .*twice.parquet, it holds a second row with the row id 0.*
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = getvariable('merged_path'), file_size_bytes = getvariable('merged_size')
+WHERE data_file_id = 2
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+4	7	NULL
+
+query II
+SELECT count(*), count(*) FILTER (i = 30 OR i = 130) FROM dl.t
+----
+198	0

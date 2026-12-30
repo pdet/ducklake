@@ -1,0 +1,89 @@
+# name: test/sql/branches/branch_merge_across_merged_files_removed_file_later_rows.test
+# description: a file with rows main added behind the fork keeps its refusals where main merged it into another
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# six inlined rows at 2, the creation of the branch is snapshot 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(6)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main inlines six more rows at 4, its flush at 5 writes all twelve into one data file
+statement ok
+INSERT INTO dl.t SELECT range FROM range(6, 12)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+query III
+SELECT record_count, partial_max, row_id_start FROM meta.ducklake_data_file
+----
+12	4	0
+
+statement ok
+SET VARIABLE file_of_t = (SELECT data_file FROM ducklake_list_files('dl', 't'))
+
+# main inlines six rows at 6, flushes them at 7 and merges the two files at 8
+statement ok
+INSERT INTO dl.t SELECT range FROM range(12, 18)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[0, 1, 2, 3, 4, 5]
+
+# the branch removes the first file, of which it reads the six rows it continues from
+statement ok
+CALL ducklake_remove_data_files('dev', 't', [getvariable('file_of_t')])
+
+statement ok
+DETACH dev
+
+query TIT
+SELECT unit, table_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+table	1	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+attempting to delete from table with index "1" - but another transaction has inserted into it
+
+# the end of the file would take the six rows main added behind the fork, which the branch never read
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+holds rows main added since snapshot 2, and snapshot 3 of the branch ended the file
+
+query III
+SELECT count(*), min(i), max(i) FROM dl.t
+----
+18	0	17

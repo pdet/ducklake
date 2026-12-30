@@ -1,0 +1,123 @@
+# name: test/sql/branches/branch_merge_across_merged_files_stored_rows.test
+# description: a branch ended a merged file whose rows are not the first of the table, main merged that file again
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the rows 50 to 99 stand in a file that main merged ahead of the fork, it stores their row ids
+statement ok
+CREATE TABLE dl.t (p INTEGER, i INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO dl.t SELECT 0, range FROM range(50)
+
+statement ok
+INSERT INTO dl.t SELECT 1, range FROM range(50, 75)
+
+statement ok
+INSERT INTO dl.t SELECT 1, range FROM range(75, 100)
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+SET VARIABLE merged_file = (SELECT max(data_file_id) FROM meta.ducklake_data_file)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main adds rows to both partitions and merges the files of each
+statement ok
+INSERT INTO dl.t SELECT range % 2, range FROM range(100, 120)
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+4	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE p = 1
+
+statement ok
+DETACH dev
+
+statement ok
+SET VARIABLE merged_path = (SELECT path FROM meta.ducklake_data_file WHERE data_file_id = getvariable('merged_file'))
+
+statement ok
+SET VARIABLE merged_size = (SELECT file_size_bytes FROM meta.ducklake_data_file
+    WHERE data_file_id = getvariable('merged_file'))
+
+# by hand, a file with a row fewer and one with a row more in the place of the one the branch ended
+foreach end 99 101
+
+statement ok
+COPY (SELECT 1 AS p, range AS i, range AS _ducklake_internal_row_id FROM range(50, {end}))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/to_{end}.parquet'
+(FIELD_IDS {p: 1, i: 2, _ducklake_internal_row_id: 2147483540})
+
+statement ok
+SET VARIABLE other_size = (SELECT size FROM read_blob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/to_{end}.parquet'))
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = 'to_{end}.parquet', file_size_bytes = getvariable('other_size')
+WHERE data_file_id = getvariable('merged_file')
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+<REGEX>:.*Cannot read the row ids of the data file .*parquet, it holds (49|51) rows and not 50.*
+
+endloop
+
+# by hand, one that holds the row id 50 twice
+statement ok
+COPY (SELECT 1 AS p, range AS i, CASE range WHEN 99 THEN 50 ELSE range END AS _ducklake_internal_row_id
+    FROM range(50, 100))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/twice.parquet'
+(FIELD_IDS {p: 1, i: 2, _ducklake_internal_row_id: 2147483540})
+
+statement ok
+SET VARIABLE other_size = (SELECT size FROM read_blob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/twice.parquet'))
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = 'twice.parquet', file_size_bytes = getvariable('other_size')
+WHERE data_file_id = getvariable('merged_file')
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+<REGEX>:.*Cannot merge the deletions from the data files of table 1 .*, these files hold two rows with the row id 50.*
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = getvariable('merged_path'), file_size_bytes = getvariable('merged_size')
+WHERE data_file_id = getvariable('merged_file')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+
+# the rows that main added stay, and so does the other partition
+query IIII
+SELECT p, count(*), min(i), max(i) FROM dl.t GROUP BY p ORDER BY p
+----
+0	60	0	118
+1	10	101	119

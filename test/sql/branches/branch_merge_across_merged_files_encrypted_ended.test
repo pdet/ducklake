@@ -1,0 +1,69 @@
+# name: test/sql/branches/branch_merge_across_merged_files_encrypted_ended.test
+# description: an end of a file by a branch across a merge of files in an encrypted catalog takes the key of the file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, ENCRYPTED)
+
+# the data files 0 and 1 at the snapshots 2 and 3, the creation of the branch is snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000, 2000)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges both into the data file 2 at 5, under a key of its own
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch ends its second file at 4 and writes no delete file
+statement ok
+DELETE FROM dev.t WHERE i >= 1000
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+0
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+4	6	0	NULL
+
+# the delete file the merge writes on the merged file has no delete file of the branch to take a key from
+query ITT
+SELECT d.delete_count, d.encryption_key = f.encryption_key, d.format
+FROM meta.ducklake_delete_file d JOIN meta.ducklake_data_file f USING (data_file_id) WHERE f.data_file_id = 2
+----
+1000	true	parquet
+
+query III
+SELECT count(*), min(i), max(i) FROM dl.t
+----
+1000	0	999
