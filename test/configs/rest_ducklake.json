@@ -2061,7 +2061,8 @@
         "test/sql/branches/branch_rebase_inlined_open_read.test",
         "test/sql/branches/branch_rebase_inlined_failed_batch.test",
         "test/sql/branches/branch_rebase_inlined_retried.test",
-        "test/sql/branches/branch_rebase_inlined_mixed_kinds.test"
+        "test/sql/branches/branch_rebase_inlined_mixed_kinds.test",
+        "test/sql/branches/branch_merge_resolve_flushed.test"
       ]
     },
     {
