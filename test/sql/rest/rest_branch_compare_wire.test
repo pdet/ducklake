@@ -77,7 +77,8 @@ SELECT status, response->>'$.error.message' AS message, response->>'$.page_token
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/tables/1/changes', body)
 
 query II rest_db:rest_server_con
-SELECT status, message FROM changes('{"changes": "insertions", "start_snapshot_id": 2, "first_needed_snapshot_id": 3}')
+SELECT status, message FROM changes('{"changes": "insertions", "start_snapshot_id": 2, "first_needed_snapshot_id": 3,
+    "snapshot": {"snapshot_id": 3, "schema_version": 1, "next_catalog_id": 2, "next_file_id": 2}}')
 ----
 400	Snapshot 3 of the DuckLake catalog has been expired by another connection
 
@@ -104,7 +105,7 @@ foreach kind insertions deletions
 
 statement ok rest_db:rest_server_con
 SET VARIABLE {kind}_page = (SELECT page
-    FROM changes('{"changes": "{kind}", "start_snapshot_id": 6, "first_needed_snapshot_id": 6}'))
+    FROM changes('{"changes": "{kind}", "start_snapshot_id": 6, "first_needed_snapshot_id": 5}'))
 
 endloop
 
@@ -168,6 +169,20 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%WHERE snapshot_id
 ----
 3	true
 
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query II
+FROM ducklake_shared_snapshot('dl', 'late')
+----
+0	9
+
+# the head of the client, the branches and the snapshots of the side
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+3
+
 # snapshot 10 expires while the server reads the files of the changes, a view in the place of each table plays that
 statement ok rest_db:rest_server_con
 USE __ducklake_metadata_rest_lake
@@ -210,9 +225,13 @@ CREATE VIEW ducklake_branch AS SELECT * REPLACE (
     CASE branch_name WHEN 'late' THEN branch_id + nextval('branch_reads') - 1 ELSE branch_id END AS branch_id)
 FROM ducklake_branch_rows
 
+foreach names 'main',branch=>'late' 'late',branch=>'dev'
+
 statement error
-FROM ducklake_shared_snapshot('dl', 'main', branch => 'late')
+FROM ducklake_shared_snapshot('dl', {names})
 ----
 Branch "late" was reset by another connection: call the function again
+
+endloop
 
 include test/template/rest_teardown.test_template

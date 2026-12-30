@@ -99,6 +99,21 @@ FROM ducklake_table_insertions_since('at_dev', 'main', 't', 'main')
 ----
 Cannot read the row changes since snapshot 3: snapshot 4 was expired and the rows it changed are not all kept
 
+# the snapshot 4 of main does not stand for the one of dev
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/changes',
+    '{"changes": "insertions", "start_snapshot_id": 5, "first_needed_snapshot_id": 4}')
+----
+400
+
+# kid continues from dev, a snapshot row written by hand can hold no time and no schema version
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'kid', from_branch => 'dev')
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_snapshot SET snapshot_time = NULL, schema_version = NULL
+WHERE branch_id = 1 AND snapshot_id = 5
+
 # every pair of names answers as on the direct attach of the server
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:rest:{rest_server}' AS remote_rest_lake
@@ -110,7 +125,7 @@ foreach function shared_snapshot snapshots_since tables_changed_since
 
 foreach lake rest_lake rest_lake_dev
 
-foreach names 'main' 'dev' 'main',branch=>'main' 'dev',branch=>'main' 'main',branch=>'dev' 'dev',branch=>'dev'
+foreach names 'main' 'dev' 'main',branch=>'main' 'dev',branch=>'main' 'main',branch=>'dev' 'dev',branch=>'dev' 'main',branch=>'kid'
 
 query I rest_db:rest_server_con
 SELECT count(*) FROM (
@@ -135,5 +150,16 @@ statement error
 FROM ducklake_tables_changed_since('dl', 'main', branch => 'nope')
 ----
 A branch with the name "nope" does not exist
+
+# more snapshots than one vector holds
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot SELECT s.* REPLACE (snapshot_id + range + 1 AS snapshot_id)
+FROM (FROM __ducklake_metadata_rest_lake.ducklake_snapshot WHERE branch_id = 0 ORDER BY snapshot_id DESC LIMIT 1) s,
+    range(3000)
+
+query I
+SELECT count(*) > 3000 FROM ducklake_snapshots_since('dl', 'dev')
+----
+true
 
 include test/template/rest_teardown.test_template

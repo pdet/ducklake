@@ -40,6 +40,11 @@ SELECT snapshot_id FROM ducklake_snapshots_since('dl', 'dev')
 2
 3
 
+query I
+SELECT max(snapshot_id) FROM ducklake_snapshots('dl')
+----
+3
+
 query II
 SELECT inserted_into, snapshots FROM ducklake_tables_changed_since('dl', 'dev')
 ----
@@ -53,6 +58,11 @@ SELECT snapshot_id, i FROM ducklake_table_insertions_since('dl', 'main', 't', 'd
 # the server does not know the branch that the transaction creates
 statement ok
 CALL ducklake_create_branch('dl', 'fresh')
+
+query II
+FROM ducklake_shared_snapshot('dl', 'dev')
+----
+0	1
 
 statement error
 FROM ducklake_shared_snapshot('dl', 'main', branch => 'fresh')
@@ -75,11 +85,6 @@ A branch with the name "dev" does not exist
 
 statement ok
 ROLLBACK
-
-query II
-FROM ducklake_shared_snapshot('dl', 'dev')
-----
-0	1
 
 # an expiry of the head of the transaction takes the version rows that no other snapshot has
 statement ok rest_db:rest_server_con
@@ -104,7 +109,7 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('rest_lake', versions => [5])
 statement error
 FROM ducklake_tables_changed_since('dl', 'dev')
 ----
-Snapshot 5 of the DuckLake catalog has been expired by another connection
+Snapshot 5 of the DuckLake catalog has been expired by another connection: start a new transaction and call the function again
 
 statement ok
 ROLLBACK
