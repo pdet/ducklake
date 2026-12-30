@@ -3645,6 +3645,17 @@ idx_t DuckLakeTransaction::GetNewestVisibleSnapshotId() {
 	return GetLatestSnapshot().snapshot_id;
 }
 
+bool DuckLakeTransaction::PredatesInlinedTables(const DuckLakeTableEntry &table) {
+	if (!HasLatestSnapshot()) {
+		lock_guard<mutex> lock(connection_lock);
+		if (state_read_time.begin >= table.InlinedTablesReadTime()) {
+			// the state was read behind the list, so the head need not be read for it
+			return false;
+		}
+	}
+	return GetNewestVisibleSnapshotId() < table.InlinedTablesSnapshotId();
+}
+
 bool DuckLakeTransaction::HasLatestSnapshot() {
 	lock_guard<mutex> guard(snapshot_lock);
 	return snapshot != nullptr;
