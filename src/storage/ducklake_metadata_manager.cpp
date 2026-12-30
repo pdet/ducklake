@@ -2493,7 +2493,7 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	                     V2_0FileEventsSql(layout.ranges) + V2_0RowCompanionsSql(layout.rows) +
 	                     V2_0InlinedCompanionSql(layout.inlined);
 	migrate_query += V2_0SnapshotRemapSql(layout.remap);
-	migrate_query += V2_0LineageColumnsSql(layout.lineage);
+	migrate_query += V2_0PartitionValuesSql() + V2_0LineageColumnsSql(layout.lineage);
 	migrate_query += V2_0IdCounterSql(layout.id_counter);
 	migrate_query += V2_0ColumnIdCounterSql(layout.column_id_counter);
 	migrate_query += "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '2.0-dev1' WHERE key = 'version';\n";
@@ -2770,6 +2770,33 @@ UPDATE {METADATA_CATALOG}.ducklake_inlined_data_tables AS idt SET begin_snapshot
 ) WHERE begin_snapshot IS NULL;
 )";
 	return query + BranchColumnSql("ducklake_inlined_data_tables", "branch_id", lineage.has_inlined_tables_branch);
+}
+
+string DuckLakeMetadataManager::V2_0PartitionValuesSql() {
+	// the bounds of a BOOLEAN are 0 and 1
+	auto partition_value = DuckLakeUtil::WithBinaryCollation("v.partition_value");
+	return StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_data_file SET partition_id = NULL
+WHERE mapping_id IS NULL AND footer_size IS NOT NULL AND data_file_id IN (
+	SELECT f.data_file_id
+	FROM {METADATA_CATALOG}.ducklake_data_file f
+	JOIN {METADATA_CATALOG}.ducklake_partition_column c ON c.partition_id = f.partition_id AND c.transform = 'identity'
+	LEFT JOIN {METADATA_CATALOG}.ducklake_file_partition_value v
+		ON v.data_file_id = f.data_file_id AND v.partition_key_index = c.partition_key_index
+	LEFT JOIN {METADATA_CATALOG}.ducklake_file_column_stats s
+		ON s.data_file_id = f.data_file_id AND s.column_id = c.column_id
+	WHERE NOT COALESCE(CASE
+		WHEN v.partition_value IS NULL THEN s.null_count = f.record_count
+		WHEN s.null_count <> 0 THEN FALSE
+		WHEN s.min_value = %s AND s.max_value = %s THEN TRUE
+		ELSE s.min_value = s.max_value AND s.min_value = CASE v.partition_value WHEN 'true' THEN '1' WHEN 'false' THEN '0' END
+	END, FALSE)
+);
+DELETE FROM {METADATA_CATALOG}.ducklake_file_partition_value WHERE data_file_id IN (
+	SELECT data_file_id FROM {METADATA_CATALOG}.ducklake_data_file WHERE partition_id IS NULL AND mapping_id IS NULL
+);
+)",
+	                          partition_value, partition_value);
 }
 
 DuckLakeMetadataManager::V2_0IdCounter DuckLakeMetadataManager::ProbeV2_0IdCounter() {
@@ -5615,6 +5642,10 @@ PartitionFiles DuckLakeMetadataManager::FindPartitionFiles(DuckLakeTableEntry &t
 	// a transaction-local spec has no committed files written with it, so there is nothing to find
 	if (!partition_data || DuckLakeTransaction::IsTransactionLocal(partition_data->partition_id) ||
 	    snapshot.next_file_id < MIN_FILES_FOR_PARTITION_LOOKUP) {
+		return files;
+	}
+	if (!transaction.GetCatalog().SupportsBranching()) {
+		// a catalog below 2.0 can hold wrong partition values, the migration to 2.0 removes them
 		return files;
 	}
 	auto &fields = partition_data->fields;

@@ -1383,6 +1383,8 @@ public:
 	V2_0LineageColumns ProbeV2_0LineageColumns();
 	//! Adds the lineage columns the catalog lacks and fills those of the existing rows
 	static string V2_0LineageColumnsSql(const V2_0LineageColumns &lineage);
+	//! Leaves a written file without a partition unless its statistics prove the values, DuckDB 1.4 stored wrong ones
+	static string V2_0PartitionValuesSql();
 	//! Whether the catalog holds the id counter table under its name, the one probe of the step
 	struct V2_0IdCounter {
 		bool has_table = false;

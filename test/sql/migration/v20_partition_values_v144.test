@@ -1,0 +1,61 @@
+# name: test/sql/migration/v20_partition_values_v144.test
+# description: a filter on a partition key finds the rows of files that DuckDB 1.4.4 stored with the partition of other rows
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# DuckDB 1.4.4 wrote it, a MERGE inserted ids 3 and 4 of tenants 7 and 8 into one file with the values 0 and 0, and
+# ducklake_rewrite_data_files wrote ids 0, 1, 100 and 101 of the regions us and us-east into one file of the region us
+unzip data/old_ducklake/partition_values_v144.db.gz {TEST_DIR}/partition_values_v144.db
+
+foreach version 1.0 1.1 2.0-dev1
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/partition_values_v144.db' AS lake (DATA_PATH 'data/old_ducklake/partition_values_v144/', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DUCKLAKE_VERSION '{version}', AUTOMATIC_MIGRATION TRUE)
+
+# only a catalog with many files looks up the files of a partition
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = 1000000
+
+query II
+SELECT id, tenant FROM lake.orders WHERE tenant = 7 ORDER BY id
+----
+1	7
+3	7
+
+query I
+SELECT list(id ORDER BY id) FROM lake.orders WHERE tenant IN (8, 9)
+----
+[2, 4]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.visits WHERE region = 'us-east'
+----
+[100, 101, 200]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.visits WHERE region = 'us'
+----
+[0, 1]
+
+statement ok
+DETACH lake
+
+endloop
+
+# the migration to 2.0 left the two files without a partition
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/partition_values_v144.db' AS lake (DATA_PATH 'data/old_ducklake/partition_values_v144/', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta')
+
+query IIIII
+SELECT table_name, data_file_id, record_count, partition_id, list(partition_value ORDER BY partition_key_index) FILTER (WHERE partition_value IS NOT NULL)
+FROM meta.ducklake_data_file LEFT JOIN meta.ducklake_file_partition_value USING (data_file_id, table_id) JOIN meta.ducklake_table USING (table_id)
+GROUP BY ALL ORDER BY data_file_id
+----
+orders	0	1	2	[7, 2025]
+orders	1	1	2	[8, 2025]
+orders	2	2	NULL	NULL
+visits	7	4	NULL	NULL
+visits	8	1	4	[us-east]

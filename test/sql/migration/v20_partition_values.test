@@ -1,0 +1,289 @@
+# name: test/sql/migration/v20_partition_values.test
+# description: the migration to 2.0 leaves a written file without a partition when its statistics do not prove the stored values
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+# for each type two files with rows of two partitions, one with the value of each, a file whose value is missing, one with the value
+# of another partition, one with its own value and one of rows without a value
+foreach name,type,low,high n,INTEGER,1,10 s,VARCHAR,us,us-east d,DATE,2025-01-01,2025-01-02 u,UUID,00000000-0000-0000-0000-000000000001,00000000-0000-0000-0000-00000000000a
+
+statement ok
+CREATE TABLE dl.{name} (k {type}, ts TIMESTAMP, id INTEGER)
+
+statement ok
+INSERT INTO dl.{name} VALUES ('{low}', '2025-01-01', 1), ('{high}', '2025-01-01', 2)
+
+statement ok
+INSERT INTO dl.{name} VALUES ('{low}', '2025-01-01', 3), ('{high}', '2025-01-01', 4)
+
+statement ok
+INSERT INTO dl.{name} VALUES ('{high}', '2025-01-01', 5)
+
+statement ok
+INSERT INTO dl.{name} VALUES ('{high}', '2025-01-01', 6)
+
+statement ok
+ALTER TABLE dl.{name} SET PARTITIONED BY (k, year(ts))
+
+# the values that DuckDB 1.4 stored for such files
+statement ok
+INSERT INTO meta.ducklake_file_partition_value
+SELECT data_file_id, table_id, unnest([0, 1]), unnest([['{low}', '{high}', NULL, '{low}'][file_number], '2025'])
+FROM (SELECT *, row_number() OVER (ORDER BY data_file_id) AS file_number FROM meta.ducklake_data_file WHERE partition_id IS NULL)
+
+statement ok
+UPDATE meta.ducklake_data_file SET partition_id = (SELECT max(partition_id) FROM meta.ducklake_partition_info) WHERE partition_id IS NULL
+
+statement ok
+INSERT INTO dl.{name} VALUES ('{high}', '2025-01-01', 7)
+
+statement ok
+INSERT INTO dl.{name} VALUES (NULL, '2025-01-01', 8)
+
+endloop
+
+# an earlier step of the migration clears the bounds of some columns
+statement ok
+UPDATE meta.ducklake_file_column_stats SET min_value = NULL, max_value = NULL
+WHERE column_id = 1 AND data_file_id IN (SELECT data_file_id FROM meta.ducklake_file_partition_value WHERE partition_key_index = 0 AND partition_value IS NULL)
+
+# only a catalog with many files looks up the files of a partition
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+# a catalog below 2.0 keeps the values and lists the files by their statistics
+query IIII
+SELECT (SELECT list(id ORDER BY id) FROM dl.n WHERE k = 10), (SELECT list(id ORDER BY id) FROM dl.s WHERE k = 'us-east'),
+    (SELECT list(id ORDER BY id) FROM dl.d WHERE k = DATE '2025-01-02'),
+    (SELECT list(id ORDER BY id) FROM dl.u WHERE k = '00000000-0000-0000-0000-00000000000a')
+----
+[2, 4, 5, 6, 7]	[2, 4, 5, 6, 7]	[2, 4, 5, 6, 7]	[2, 4, 5, 6, 7]
+
+# a BOOLEAN key has the values true and false and the bounds 1 and 0, the first file has rows of both
+statement ok
+CREATE TABLE dl.flags (b BOOLEAN, id INTEGER)
+
+statement ok
+INSERT INTO dl.flags VALUES (false, 1), (true, 2)
+
+statement ok
+ALTER TABLE dl.flags SET PARTITIONED BY (b)
+
+statement ok
+INSERT INTO meta.ducklake_file_partition_value SELECT data_file_id, table_id, 0, 'false' FROM meta.ducklake_data_file ORDER BY data_file_id DESC LIMIT 1
+
+statement ok
+UPDATE meta.ducklake_data_file SET partition_id = (SELECT max(partition_id) FROM meta.ducklake_partition_info)
+WHERE data_file_id = (SELECT max(data_file_id) FROM meta.ducklake_data_file)
+
+statement ok
+INSERT INTO dl.flags VALUES (true, 3)
+
+statement ok
+INSERT INTO dl.flags VALUES (false, 4)
+
+# the first file has the value of its first key alone, the second one also a row without a value, the third one no statistics
+statement ok
+CREATE TABLE dl.pairs (a INTEGER, b INTEGER, id INTEGER)
+
+statement ok
+INSERT INTO dl.pairs VALUES (1, 1, 1), (1, 2, 2)
+
+statement ok
+INSERT INTO dl.pairs VALUES (1, 1, 3), (1, NULL, 4)
+
+statement ok
+INSERT INTO dl.pairs VALUES (1, 1, 5)
+
+statement ok
+ALTER TABLE dl.pairs SET PARTITIONED BY (a, b)
+
+statement ok
+INSERT INTO meta.ducklake_file_partition_value SELECT data_file_id, table_id, unnest([0, 1]), '1' FROM meta.ducklake_data_file WHERE partition_id IS NULL
+
+statement ok
+UPDATE meta.ducklake_data_file SET partition_id = (SELECT max(partition_id) FROM meta.ducklake_partition_info) WHERE partition_id IS NULL
+
+statement ok
+DELETE FROM meta.ducklake_file_column_stats WHERE column_id = 2 AND data_file_id = (SELECT max(data_file_id) FROM meta.ducklake_data_file)
+
+statement ok
+INSERT INTO dl.pairs VALUES (1, 1, 6)
+
+# a file of iceberg_to_ducklake has no footer size, before DuckDB 1.5 its date was the number of days since 1970
+statement ok
+CREATE TABLE dl.iceberg (k DATE, id INTEGER)
+
+statement ok
+ALTER TABLE dl.iceberg SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.iceberg VALUES ('2025-01-01', 1)
+
+statement ok
+UPDATE meta.ducklake_data_file SET footer_size = NULL WHERE data_file_id = (SELECT max(data_file_id) FROM meta.ducklake_data_file)
+
+statement ok
+UPDATE meta.ducklake_file_partition_value SET partition_value = '20089' WHERE data_file_id = (SELECT max(data_file_id) FROM meta.ducklake_data_file)
+
+# an added file can have the text of its path
+statement ok
+CREATE TABLE dl.added (k VARCHAR, id INTEGER)
+
+statement ok
+ALTER TABLE dl.added SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.added VALUES ('a b', 1)
+
+statement ok
+UPDATE meta.ducklake_data_file SET mapping_id = 1000 WHERE data_file_id = (SELECT max(data_file_id) FROM meta.ducklake_data_file)
+
+statement ok
+UPDATE meta.ducklake_file_partition_value SET partition_value = 'a%20b' WHERE data_file_id = (SELECT max(data_file_id) FROM meta.ducklake_data_file)
+
+# a step that stopped behind its first statement
+statement ok
+CREATE TABLE dl.stopped (k INTEGER, id INTEGER)
+
+statement ok
+ALTER TABLE dl.stopped SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.stopped VALUES (1, 1)
+
+statement ok
+UPDATE meta.ducklake_data_file SET partition_id = NULL WHERE data_file_id = (SELECT max(data_file_id) FROM meta.ducklake_data_file)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+query IIIII
+SELECT table_name, data_file_id, partition_id IS NOT NULL, count(partition_key_index), string_agg(partition_value, ' ' ORDER BY partition_key_index)
+FROM meta.ducklake_data_file LEFT JOIN meta.ducklake_file_partition_value USING (data_file_id, table_id)
+JOIN meta.ducklake_table USING (table_id)
+GROUP BY ALL ORDER BY data_file_id
+----
+n	0	false	0	NULL
+n	1	false	0	NULL
+n	2	false	0	NULL
+n	3	false	0	NULL
+n	4	true	2	10 2025
+n	5	true	2	2025
+s	6	false	0	NULL
+s	7	false	0	NULL
+s	8	false	0	NULL
+s	9	false	0	NULL
+s	10	true	2	us-east 2025
+s	11	true	2	2025
+d	12	false	0	NULL
+d	13	false	0	NULL
+d	14	false	0	NULL
+d	15	false	0	NULL
+d	16	true	2	2025-01-02 2025
+d	17	true	2	2025
+u	18	false	0	NULL
+u	19	false	0	NULL
+u	20	false	0	NULL
+u	21	false	0	NULL
+u	22	true	2	00000000-0000-0000-0000-00000000000a 2025
+u	23	true	2	2025
+flags	1000024	false	0	NULL
+flags	1000025	true	1	true
+flags	1000026	true	1	false
+pairs	1000027	false	0	NULL
+pairs	1000028	false	0	NULL
+pairs	1000029	false	0	NULL
+pairs	1000030	true	2	1 1
+iceberg	1000031	true	1	20089
+added	1000032	true	1	a%20b
+stopped	1000033	false	0	NULL
+
+# the next file id is still above the limit of the lookup
+query IIII
+SELECT (SELECT list(id ORDER BY id) FROM dl.n WHERE k = 10), (SELECT list(id ORDER BY id) FROM dl.s WHERE k = 'us-east'),
+    (SELECT list(id ORDER BY id) FROM dl.d WHERE k = DATE '2025-01-02'),
+    (SELECT list(id ORDER BY id) FROM dl.u WHERE k = '00000000-0000-0000-0000-00000000000a')
+----
+[2, 4, 5, 6, 7]	[2, 4, 5, 6, 7]	[2, 4, 5, 6, 7]	[2, 4, 5, 6, 7]
+
+query I
+SELECT list(id ORDER BY id) FROM dl.pairs WHERE a = 1 AND b = 1
+----
+[1, 3, 5, 6]
+
+# a key that becomes a number is looked up from then on
+statement ok
+ALTER TABLE dl.flags ALTER COLUMN b SET DATA TYPE INTEGER
+
+query II
+SELECT list(id ORDER BY id) FILTER (WHERE b = 1), list(id ORDER BY id) FILTER (WHERE b = 0) FROM dl.flags WHERE b IN (0, 1)
+----
+[2, 3]	[1, 4]
+
+query I
+SELECT list(id ORDER BY id) FROM dl.flags WHERE b = 1
+----
+[2, 3]
+
+# a merge leaves its file without a partition too
+foreach name d u
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', '{name}')
+----
+4	1
+
+query II
+SELECT record_count, partition_id IS NOT NULL FROM meta.ducklake_data_file JOIN meta.ducklake_table USING (table_id)
+WHERE table_name = '{name}' AND data_file_id NOT IN (SELECT data_file_id FROM meta.ducklake_files_scheduled_for_deletion) ORDER BY data_file_id
+----
+1	true
+1	true
+6	false
+
+endloop
+
+foreach name,high n,10 s,'us-east' d,DATE'2025-01-02' u,UUID'00000000-0000-0000-0000-00000000000a'
+
+statement ok
+DELETE FROM dl.{name} WHERE k = {high}
+
+query I
+SELECT list(id ORDER BY id) FROM dl.{name}
+----
+[1, 3, 8]
+
+endloop
+
+# a rewrite of the files keeps their rows
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
+
+foreach name,low n,1 s,'us' d,DATE'2025-01-01' u,UUID'00000000-0000-0000-0000-000000000001'
+
+query II
+SELECT list(id ORDER BY id), (SELECT list(id ORDER BY id) FROM dl.{name} WHERE k = {low}) FROM dl.{name}
+----
+[1, 3, 8]	[1, 3]
+
+endloop
+
+# an older snapshot reads the files of before
+query I
+SELECT list(id ORDER BY id) FROM dl.n AT (VERSION => 7) WHERE k = 10
+----
+[2, 4, 5, 6, 7]
