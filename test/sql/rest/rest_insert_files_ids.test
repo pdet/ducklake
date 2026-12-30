@@ -168,4 +168,22 @@ SELECT i, j FROM rest_lake.b ORDER BY ALL
 1	20
 20	NULL
 
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# two files of an earlier partitioning take one lookup, a file of the present one takes none
+query II
+FROM commit_request('{rest_server}', '{"requests": [
+{"insert_files": {"table_id": 1, "files": [
+  {$file, "partition_id": 2, "partition_values": [{"partition_key_index": 0, "partition_value": "1"}]},
+  {$file, "partition_id": 2, "partition_values": [{"partition_key_index": 0, "partition_value": "1"}]},
+  {$file, "partition_id": 8, "partition_values": [{"partition_key_index": 0, "partition_value": "20"}]}]}}]}')
+----
+200	NULL
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs WHERE type = 'DuckLakeMetadata' AND message LIKE '%SELECT 1 FROM%ducklake_partition_column%'
+----
+1
+
 include test/template/rest_teardown.test_template
