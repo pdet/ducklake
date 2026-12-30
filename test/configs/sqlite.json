@@ -404,6 +404,7 @@
         "test/sql/branches/branch_maintenance_concurrent.test",
         "test/sql/branches/branch_merge_adjacent_conflict.test",
         "test/sql/branches/branch_merge_children_concurrent.test",
+        "test/sql/branches/branch_merge_into_parent_keep_branch_expiry.test",
         "test/sql/branches/branch_merge_concurrent.test",
         "test/sql/branches/branch_merge_concurrent_attempts.test",
         "test/sql/branches/branch_merge_create_from_branch_concurrent.test",
