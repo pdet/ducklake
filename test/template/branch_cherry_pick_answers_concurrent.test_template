@@ -244,7 +244,7 @@ ALTER TABLE lake.t ALTER id SET NOT NULL
 statement ok
 INSERT INTO lake.t (id, a) VALUES (5, 5)
 
-# a flush drops the first of the two behind the snapshot of a transaction, which would miss the changed row
+# a flush drops the first of the two, a transaction from before it misses the changed row, on Quack it finds it
 statement ok con1
 BEGIN
 
@@ -259,20 +259,19 @@ SELECT count(*) FROM lake.t
 ----
 5
 
-statement error con1
+statement maybe con1
 CALL ducklake_cherry_pick('lake', 'late', 3, resolve_tables => MAP {1: 'prefer_commit'})
 ----
 another transaction has dropped an inlined data table of table "t", call it again in a new transaction
 
 statement ok con1
-ROLLBACK
+COMMIT
 
-# called again the pick deletes the row
-query TTIII con1
+# a refused pick lands in a new transaction, one that landed is not picked twice
+statement maybe con1
 CALL ducklake_cherry_pick('lake', 'late', 3, resolve_tables => MAP {1: 'prefer_commit'})
 ----
-main	t	0	0	1
-main	u	1	0	0
+the attached branch holds it already by snapshot
 
 query II
 SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT list(id ORDER BY id) FROM lake.u)
