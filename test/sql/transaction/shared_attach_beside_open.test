@@ -1,0 +1,63 @@
+# name: test/sql/transaction/shared_attach_beside_open.test
+# description: One connection of a shared transaction attaches a DuckLake while another one uses further databases
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/shared_attach.ducklake' AS lake (DATA_PATH '{TEST_DIR}/shared_attach_files')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 42 AS i
+
+statement ok
+DETACH lake
+
+loop i 0 100
+
+statement ok
+ATTACH ':memory:' AS m{i}
+
+statement ok
+CREATE TABLE m{i}.t AS SELECT 1 AS i
+
+endloop
+
+statement ok
+BEGIN
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop c 0 4
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+loop i 0 100
+
+# connection 0 uses one more database in every round
+onlyif c=0
+statement ok
+FROM m{i}.t
+
+# the others attach the DuckLake
+skipif c=0
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/shared_attach.ducklake' AS lake_{c}_{i} (READ_ONLY)
+
+endloop
+
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+statement ok
+COMMIT
