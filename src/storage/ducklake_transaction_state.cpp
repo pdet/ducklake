@@ -1897,7 +1897,7 @@ void DuckLakeTransactionState::ReadMergedInlinedTables(DuckLakeBranchMerge &merg
 		    HoldsInlinedRows(inlined_tables.BranchPayloads(rows.branch_id), rows, executor)) {
 			// the rows of one row of the branch move, the row that holds its name
 			throw NotImplementedException(
-			    "Cannot merge branch \"%s\" yet, the commits its reset kept hold inlined rows", name);
+			    "Cannot %s branch \"%s\" yet, the commits its reset kept hold inlined rows", merge.Verb(), name);
 		}
 	}
 	// a registration that stands twice names its table once
