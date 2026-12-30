@@ -292,20 +292,35 @@ CALL ducklake_revert('lake', 30, resolve_tables => MAP {1: 'prefer_attached'})
 main	o	0	0	0
 main	f	1	0	0
 
+# 33 writes four rows of f to a file, 34 inlines the new version of one of them
+statement ok
+INSERT INTO lake.f SELECT i, i * 10 FROM range(9, 13) r(i)
+
+statement ok
+UPDATE lake.f SET a = 0 WHERE id = 9
+
 statement ok
 ALTER TABLE lake.f ALTER id DROP NOT NULL
 
 statement ok
 INSERT INTO lake.f VALUES (8, 80)
 
-# the look for an earlier revert of 30 would miss that row behind the flush
+# behind the flush the look for an earlier revert of 30 would miss a row, and so would the revert of 33
 statement ok con1
 BEGIN
 
 query I con1
 SELECT id FROM lake.current_snapshot()
 ----
-34
+36
+
+statement ok con3
+BEGIN
+
+query I con3
+SELECT id FROM lake.current_snapshot()
+----
+36
 
 statement ok con2
 CALL ducklake_flush_inlined_data('lake', table_name => 'f')
@@ -313,12 +328,20 @@ CALL ducklake_flush_inlined_data('lake', table_name => 'f')
 query I con2
 SELECT count(*) FROM lake.f
 ----
-9
+13
 
 statement error con1
 CALL ducklake_revert('lake', 30, resolve_tables => MAP {1: 'prefer_attached'})
 ----
 another transaction has dropped an inlined data table of table "f", call it again in a new transaction
 
+statement error con3
+CALL ducklake_revert('lake', 33, resolve_tables => MAP {5: 'prefer_revert'})
+----
+another transaction has dropped an inlined data table of table "f", call it again in a new transaction
+
 statement ok con1
+COMMIT
+
+statement ok con3
 COMMIT
