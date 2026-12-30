@@ -2471,6 +2471,10 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	VerifyV2_0RefusingSteps(layout, from_version);
 	auto rename_query = V2_0SnapshotRenameSql(layout.additions) + V2_0ColumnMappingRenameSql(layout.mapping) +
 	                    V2_0FileRenameSql(layout.ranges);
+	if (from_dev1) {
+		// the snapshot tables move back in the second batch, so a repair that stops in between resumes
+		rename_query += V2_0ColumnMappingRestoreSql();
+	}
 	if (!rename_query.empty()) {
 		ExecuteMigration(rename_query, false, from_version, "2.0-dev1");
 		transaction.ReleaseMetadataTransaction();
@@ -3310,6 +3314,19 @@ DROP TABLE {METADATA_CATALOG}.%s;
 	                             COLUMN_MAPPING_REBUILD_TABLE, COLUMN_MAPPING_OLD_TABLE, COLUMN_MAPPING_REBUILD_TABLE,
 	                             COLUMN_MAPPING_REBUILD_TABLE, COLUMN_MAPPING_TABLE, COLUMN_MAPPING_OLD_TABLE);
 	return result;
+}
+
+string DuckLakeMetadataManager::V2_0ColumnMappingRestoreSql() {
+	auto mapping = ProbeV2_0ColumnMapping();
+	if (mapping.has_table || !mapping.has_old) {
+		return string();
+	}
+	string result;
+	if (mapping.has_rebuild) {
+		result += StringUtil::Format("DROP TABLE {METADATA_CATALOG}.%s;\n", COLUMN_MAPPING_REBUILD_TABLE);
+	}
+	return result + StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.%s RENAME TO %s;\n", COLUMN_MAPPING_OLD_TABLE,
+	                                   COLUMN_MAPPING_TABLE);
 }
 
 void DuckLakeMetadataManager::VerifyV2_0ColumnMapping(const V2_0ColumnMapping &mapping) {

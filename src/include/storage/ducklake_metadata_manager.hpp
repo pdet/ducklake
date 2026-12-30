@@ -1304,6 +1304,8 @@ public:
 	static string V2_0ColumnMappingRenameSql(const V2_0ColumnMapping &mapping);
 	//! The second batch of the rebuild, which copies the renamed table into one keyed by mapping_id
 	static string V2_0ColumnMappingRebuildSql(const V2_0ColumnMapping &mapping);
+	//! Moves the column mapping table of a 2.0 catalog back that a late client took away by name
+	string V2_0ColumnMappingRestoreSql();
 	//! Refuses the mappings the key cannot hold, a mapping_id that is NULL or appears more than once
 	void VerifyV2_0ColumnMapping(const V2_0ColumnMapping &mapping);
 	//! The shape of a catalog kind against the row companions, probed so an interrupted step resumes

@@ -116,3 +116,40 @@ statement error
 INSERT INTO meta.ducklake_column_mapping VALUES (getvariable('added_mapping_id'), 0, 'map_by_name')
 ----
 <REGEX>:.*(PRIMARY KEY|primary key|UNIQUE|unique|duplicate).*
+
+# a client that is late in its migration renames the tables of the finished catalog, the next migration moves them back
+foreach leftover none ducklake_column_mapping_rebuild
+
+skipif leftover=none
+statement ok
+CREATE TABLE meta.{leftover}(mapping_id BIGINT PRIMARY KEY, table_id BIGINT, type VARCHAR)
+
+foreach table ducklake_snapshot ducklake_snapshot_changes ducklake_column_mapping
+
+statement ok
+ALTER TABLE meta.{table} RENAME TO {table}_old
+
+endloop
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+query IT
+SELECT * FROM dl.t
+----
+42	x
+
+query I
+SELECT COUNT(*) FROM duckdb_tables() WHERE database_name = 'meta' AND table_name LIKE 'ducklake_column_mapping_%'
+----
+0
+
+statement error
+INSERT INTO meta.ducklake_column_mapping VALUES (getvariable('added_mapping_id'), 0, 'map_by_name')
+----
+<REGEX>:.*(PRIMARY KEY|primary key|UNIQUE|unique|duplicate).*
+
+endloop
