@@ -969,6 +969,7 @@
         "test/sql/branches/branch_merge_resolve_both_inlined_deletions_replayed.test",
         "test/sql/branches/branch_merge_resolve_both_inlined_deletions_table.test",
         "test/sql/branches/branch_merge_resolve_both_refused.test",
+        "test/sql/branches/branch_merge_resolve_flushed.test",
         "test/sql/branches/branch_merge_resolve_both_stats_low_count.test",
         "test/sql/branches/branch_merge_resolve_commit_answered_table.test",
         "test/sql/branches/branch_merge_resolve_commit_attempts.test",
