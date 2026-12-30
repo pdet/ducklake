@@ -57,7 +57,7 @@ late	3
 latest	3
 v1.0	2
 
-# a prepared call takes a string that casts to an id and a name, also the name of a tag its transaction created
+# a prepared call takes an id as a string or a double and a name, also the name of a tag its transaction created
 statement ok
 PREPARE tag_at AS SELECT * FROM ducklake_create_tag('dl', $1, version => $2)
 
@@ -68,11 +68,15 @@ statement ok
 EXECUTE tag_at('by_id', '3')
 
 statement ok
+EXECUTE tag_at('by_double', 3::DOUBLE)
+
+statement ok
 EXECUTE tag_at('by_name', 'by_id')
 
 query II
 SELECT tag_name, snapshot_id FROM ducklake_tags('dl') WHERE tag_name LIKE 'by%' ORDER BY tag_name
 ----
+by_double	3
 by_id	3
 by_name	3
 
@@ -87,6 +91,11 @@ statement error
 CALL ducklake_create_tag('dl', 'x', version => TIMESTAMPTZ '2020-01-01 00:00:00+00')
 ----
 The version option must be a snapshot id or a tag name, timestamp takes a timestamp
+
+statement error
+EXECUTE tag_at('x', 1.1::DOUBLE)
+----
+The version option must be a whole number or a tag name, got "1.1"
 
 # a release typed without its letter is not read as a snapshot id
 statement error

@@ -184,7 +184,10 @@ unique_ptr<BoundAtClause> DuckLakeTableFunctionUtil::AtClauseFromOptions(ClientC
 			    "The version option must be a snapshot id or a tag name, timestamp takes a timestamp");
 		}
 		auto snapshot_id = version.TryCastAs(context, LogicalType::BIGINT);
-		if (snapshot_id && StringUtil::Contains(version.ToString(), ".")) {
+		// a client can bind a whole number as a DOUBLE
+		bool is_whole_double =
+		    snapshot_id && version.type().IsFloating() && snapshot_id->DefaultCastAs(version.type()) == version;
+		if (snapshot_id && !is_whole_double && StringUtil::Contains(version.ToString(), ".")) {
 			// the cast reads the release 1.0 as snapshot 1
 			throw BinderException("The version option must be a whole number or a tag name, got \"%s\"",
 			                      version.ToString());
