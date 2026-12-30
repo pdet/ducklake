@@ -129,6 +129,12 @@ CREATE TABLE lake.s.n AS SELECT 1 AS i
 statement ok
 INSERT INTO lake.s.n VALUES (2)
 
+# rows that went with their table leave nothing to undo
+statement error
+CALL ducklake_revert('lake', 13, end_snapshot => 14)
+----
+<REGEX>:.*snapshot 13 of branch "main": its range to snapshot 14 changed no rows\n
+
 # a later row holds the created table back, a later table the created schema
 statement ok
 INSERT INTO lake.s.n VALUES (3)
@@ -192,21 +198,23 @@ SELECT (SELECT list(table_name ORDER BY table_name) FROM duckdb_tables() WHERE d
 ----
 [old, t]	[a, main]	1	4	1	2	1
 
-# rows that went with their table leave nothing to undo, a view made anew as it was does not either
+# each commit of the range counts as undone, also one that left nothing to undo
+statement error
+CALL ducklake_revert('lake', 13, end_snapshot => 14)
+----
+Cannot revert snapshot 13 of branch "main": snapshot 38 has reverted snapshot 13 already
+
+# a view made anew as it was leaves nothing to undo either
 statement ok
 DROP VIEW lake.v
 
 statement ok
 CREATE VIEW lake.v AS SELECT 1 AS p
 
-foreach first,last 13,14 39,40
-
 statement error
-CALL ducklake_revert('lake', {first}, end_snapshot => {last})
+CALL ducklake_revert('lake', 39, end_snapshot => 40)
 ----
-<REGEX>:.*snapshot (13|39) of branch "main": its range to snapshot (14|40) changed no rows\n
-
-endloop
+<REGEX>:.*snapshot 39 of branch "main": its range to snapshot 40 changed no rows\n
 
 # a dropped table is told ahead of a dropped column, by the name and the version it had ahead of the range
 statement ok

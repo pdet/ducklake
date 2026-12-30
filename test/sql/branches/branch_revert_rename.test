@@ -234,10 +234,10 @@ main	r_old	0	0	0
 # the list is set by hand to name a tag beside a table
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."q",created_tag:"v1"'
-WHERE snapshot_id = 12
+WHERE snapshot_id = 17
 
 statement error
-CALL ducklake_revert('lake', 12)
+CALL ducklake_revert('lake', 17)
 ----
 it holds the change created_tag:"v1", only inserts
 

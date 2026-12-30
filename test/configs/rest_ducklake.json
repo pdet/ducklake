@@ -1940,6 +1940,7 @@
         "test/sql/branches/branch_revert_maintenance.test",
         "test/sql/branches/branch_revert_merged_branch.test",
         "test/sql/branches/branch_revert_named_files.test",
+        "test/sql/branches/branch_revert_old_marks.test",
         "test/sql/branches/branch_revert_open_transaction.test",
         "test/sql/branches/branch_revert_oracle.test",
         "test/sql/branches/branch_revert_pick.test",
@@ -1968,7 +1969,8 @@
         "test/sql/branches/branch_revert_end_snapshot_inlined.test",
         "test/sql/branches/branch_revert_end_snapshot_merge.test",
         "test/sql/branches/branch_revert_end_snapshot_older_files.test",
-        "test/sql/branches/branch_revert_end_snapshot_refusals.test"
+        "test/sql/branches/branch_revert_end_snapshot_refusals.test",
+        "test/sql/branches/branch_revert_end_snapshot_twice.test"
       ]
     }
   ]

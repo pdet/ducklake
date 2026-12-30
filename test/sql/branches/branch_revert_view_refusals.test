@@ -280,7 +280,16 @@ statement ok
 COMMENT ON COLUMN lake.w.j IS NULL
 
 statement ok
+BEGIN
+
+statement ok
 CALL ducklake_revert('lake', 20)
+
+statement ok
+ROLLBACK
+
+statement ok
+DROP VIEW lake.w
 
 statement ok
 CREATE TABLE lake.w (i INTEGER)
