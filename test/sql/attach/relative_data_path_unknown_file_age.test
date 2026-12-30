@@ -1,0 +1,87 @@
+# name: test/sql/attach/relative_data_path_unknown_file_age.test
+# description: Before its first data file a DuckLake looks for unknown files that are as old as an orphan, others can still be written
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+require notwindows
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the test directory as a path relative to the working directory
+statement ok
+SET VARIABLE files = CASE WHEN '{TEST_DIR}'[1] = '/'
+	THEN repeat('../', len(string_split('{WORKING_DIRECTORY}', '/')) - 1) || '{TEST_DIR}'[2:]
+	ELSE '{TEST_DIR}' END || '/unknown_file_age/'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH getvariable('files'), DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(5)
+
+# another client can have written a file that it did not commit yet
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/unknown_file_age/main/t/ducklake-in-flight.parquet'
+
+statement ok
+CALL lake.set_option('delete_older_than', '0 seconds')
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('lake'))
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+# a file that an orphan cleanup deletes is none that others still write
+statement error
+INSERT INTO lake.t SELECT range AS i FROM range(1000)
+----
+and the catalog names no file in it
+
+# another writer stored an age that is no interval, so a file is an orphan after two days
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_metadata SET value = 'P7D' WHERE key = 'delete_older_than'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+foreach catalog <variable:catalog_type>
+
+# no other process writes to a DuckLake whose catalog is a DuckDB file
+onlyif catalog=duckdb
+statement error
+INSERT INTO lake.t SELECT range AS i FROM range(1000)
+----
+and the catalog names no file in it
+
+skipif catalog=duckdb
+statement ok
+INSERT INTO lake.t SELECT range AS i FROM range(1000)
+
+onlyif catalog=duckdb
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+5	10
+
+skipif catalog=duckdb
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+1005	499510
+
+endloop
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/unknown_file_age/main/t/ducklake-in-flight.parquet')
+----
+1

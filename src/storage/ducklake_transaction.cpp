@@ -923,6 +923,19 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 	}
 	if (connection) {
 		GetConnection();
+		// ahead of the expiry, a catalog that commits each statement would keep it
+		if (ducklake_catalog.GuessesDataPath() && !FilesOwnedByClient()) {
+			vector<string> written_files;
+			state->GetWrittenFiles(written_files, false);
+			try {
+				if (!written_files.empty()) {
+					ducklake_catalog.VerifyGuessedDataPath(*this);
+				}
+			} catch (...) {
+				Rollback();
+				throw;
+			}
+		}
 	}
 	if (!expiry_filters.empty() && !ExpiresSnapshotsOnCommit()) {
 		try {

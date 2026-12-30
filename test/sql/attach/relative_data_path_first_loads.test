@@ -1,0 +1,50 @@
+# name: test/sql/attach/relative_data_path_first_loads.test
+# description: The first files of a DuckLake with a relative data path are written by several connections at once
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+require notwindows
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the test directory as a path relative to the working directory
+statement ok
+SET VARIABLE files = CASE WHEN '{TEST_DIR}'[1] = '/'
+	THEN repeat('../', len(string_split('{WORKING_DIRECTORY}', '/')) - 1) || '{TEST_DIR}'[2:]
+	ELSE '{TEST_DIR}' END || '/first_loads/'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH getvariable('files'))
+
+loop i 0 4
+
+statement ok
+CREATE TABLE lake.t{i} (a BIGINT)
+
+endloop
+
+# files are orphans at once
+statement ok
+CALL lake.set_option('delete_older_than', '0 seconds')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+# a load can commit while the others still write
+concurrentloop i 0 4
+
+statement ok
+INSERT INTO lake.t{i} FROM range((1000 * 16 ** {i})::BIGINT)
+
+endloop
+
+query IIII
+SELECT (SELECT count(*) FROM lake.t0), (SELECT count(*) FROM lake.t1), (SELECT count(*) FROM lake.t2), (SELECT count(*) FROM lake.t3)
+----
+1000	16000	256000	4096000

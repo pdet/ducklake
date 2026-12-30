@@ -35,7 +35,7 @@ TO '${BENCHMARK_DIR}/dml_filecount.csv' (FORMAT CSV, HEADER false);
 COPY (SELECT 1) TO '${BENCHMARK_DIR}/tpch05_ready.marker' (FORMAT CSV);
 DETACH DATABASE IF EXISTS lake;
 @copy ${lake}_pristine TO ${work}
-@attach ${work} AS lake
+@attach ${work} AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
 CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
 SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
 <> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))
@@ -46,7 +46,7 @@ ATTACH IF NOT EXISTS '${BENCHMARK_DIR}/tpch05_src.duckdb' AS src (READ_ONLY);
 reload
 DETACH DATABASE IF EXISTS lake;
 @copy ${lake}_pristine TO ${work}
-@attach ${work} AS lake
+@attach ${work} AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
 CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
 SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
 <> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))

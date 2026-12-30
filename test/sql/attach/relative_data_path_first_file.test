@@ -1,0 +1,335 @@
+# name: test/sql/attach/relative_data_path_first_file.test
+# description: A DuckLake without a data file does not write or delete files where its relative data path leads to those of others
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+require notwindows
+
+# the test directory as a path relative to the working directory
+statement ok
+SET VARIABLE files = CASE WHEN '{TEST_DIR}'[1] = '/'
+	THEN repeat('../', len(string_split('{WORKING_DIRECTORY}', '/')) - 1) || '{TEST_DIR}'[2:]
+	ELSE '{TEST_DIR}' END || '/first_file_'
+
+# all rows of the DuckLake are inlined, so its catalog names no file
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/first_file_lake.db' AS lake (DATA_PATH getvariable('files') || 'own/', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(5)
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/first_file_own/main/t/ducklake-left.parquet'
+
+# another DuckLake keeps its files in another directory
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/first_file_other.db' AS other (DATA_PATH getvariable('files') || 'other/')
+
+statement ok
+CREATE TABLE other.t AS SELECT range AS i FROM range(1000)
+
+# for a process in another working directory the same path leads elsewhere, here to the directory of the other DuckLake
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_metadata SET value = getvariable('files') || 'other/' WHERE key = 'data_path'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/first_file_lake.db' AS lake (DATA_INLINING_ROW_LIMIT 10)
+
+statement error
+INSERT INTO lake.t SELECT range AS i FROM range(1000)
+----
+<REGEX>:.*is relative and leads to ".*first_file_other", which holds the unknown file.*
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t SELECT range AS i FROM range(1000)
+
+statement error
+COMMIT
+----
+and the catalog names no file in it
+
+statement error
+CALL ducklake_flush_inlined_data('lake')
+----
+and the catalog names no file in it
+
+statement error
+CHECKPOINT lake
+----
+and the catalog names no file in it
+
+statement error
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+and the catalog names no file in it
+
+# a dry run deletes nothing, and by default a file is an orphan after two days
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake')
+----
+0
+
+# rows that are inlined write no file
+statement ok
+INSERT INTO lake.t VALUES (5)
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+6	15
+
+query III
+SELECT count(*), sum(i), (SELECT count(*) FROM glob('{TEST_DIR}/first_file_other/**')) FROM other.t
+----
+1000	499500	1
+
+# an ATTACH that names the directory is believed, whatever the directory holds
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/first_file_lake.db' AS lake (DATA_PATH getvariable('files') || 'own/', OVERRIDE_DATA_PATH TRUE)
+
+statement ok
+CHECKPOINT lake
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+6	15
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/first_file_own/**')
+----
+2
+
+# once the catalog names a data file, an unknown file beside it is an orphan
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_metadata SET value = getvariable('files') || 'own/' WHERE key = 'data_path'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/first_file_lake.db' AS lake
+
+statement ok
+INSERT INTO lake.t SELECT range AS i FROM range(1000)
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+1
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+1006	499515
+
+statement ok
+DETACH lake
+
+# a file that no DuckLake wrote does not stop the first write, the cleanup would delete it
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/first_file_raw.db' AS lake (DATA_PATH getvariable('files') || 'raw/', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(5)
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/first_file_raw/main/t/raw.parquet'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/first_file_raw.db' AS lake
+
+# a commit that fails for another reason leaves the data path as it was
+statement ok
+CALL lake.set_option('require_commit_message', true)
+
+statement error
+INSERT INTO lake.t SELECT range AS i FROM range(1000)
+----
+Commit Information for the snapshot is required
+
+statement ok
+CALL lake.set_option('require_commit_message', false)
+
+# so does one that removed all rows it wrote
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t SELECT range AS i FROM range(1000, 2000)
+
+statement ok
+DELETE FROM lake.t WHERE i BETWEEN 1000 AND 1009
+
+statement ok
+DELETE FROM lake.t WHERE i >= 1000
+
+statement ok
+COMMIT
+
+statement error
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+and the catalog names no file in it
+
+# an attach that was replaced can still write files of a commit, also behind one that names the data path
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/first_file_raw/main/t/ducklake-in-flight.parquet'
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/first_file_raw.db' AS lake (DATA_PATH getvariable('files') || 'raw/')
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/./first_file_raw.db' AS lake
+
+statement ok
+INSERT INTO lake.t SELECT range AS i FROM range(1000)
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+1005	499510
+
+statement ok
+DETACH lake
+
+# a DuckLake in another schema of the metadata database is another one
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/first_file_schemas.db' AS second (METADATA_SCHEMA 'second', DATA_PATH getvariable('files') || 'second/')
+
+statement ok
+CREATE TABLE second.t (i BIGINT)
+
+statement ok
+DETACH second
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/first_file_schemas.db' AS lake (METADATA_SCHEMA 'first', DATA_PATH getvariable('files') || 'first/')
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/first_file_second' (FORMAT parquet, PER_THREAD_OUTPUT, FILENAME_PATTERN 'ducklake-{uuid}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/first_file_schemas.db' AS second (METADATA_SCHEMA 'second', METADATA_CATALOG '__ducklake_metadata_lake')
+
+statement error
+INSERT INTO second.t SELECT range AS i FROM range(1000)
+----
+and the catalog names no file in it
+
+statement ok
+DETACH second
+
+statement ok
+DETACH lake
+
+# an added file is not written, so it does not tell where the data path leads
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/first_file_added.db' AS lake (DATA_PATH getvariable('files') || 'added/')
+
+statement ok
+CREATE TABLE lake.t (i BIGINT)
+
+statement ok
+COPY (SELECT range AS i FROM range(10)) TO '{TEST_DIR}/first_file_added.parquet'
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/first_file_added' (FORMAT parquet, PER_THREAD_OUTPUT, FILENAME_PATTERN 'ducklake-{uuid}')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/first_file_added.db' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/first_file_added.parquet')
+
+statement error
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+and the catalog names no file in it
+
+# the last step of a CHECKPOINT is such a cleanup
+statement ok
+CALL lake.set_option('delete_older_than', '0 seconds')
+
+statement error
+CHECKPOINT lake
+----
+and the catalog names no file in it
+
+# a delete file is written
+statement error
+DELETE FROM lake.t WHERE i = 1
+----
+and the catalog names no file in it
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/first_file_added' (FORMAT parquet, PER_THREAD_OUTPUT, OVERWRITE)
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+1
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+9	44
+
+statement ok
+DETACH lake
+
+# a path below the home directory does not depend on the working directory
+statement ok
+SET VARIABLE home = CASE WHEN '{TEST_DIR}'[1] = '/' THEN '{TEST_DIR}' ELSE '{WORKING_DIRECTORY}/{TEST_DIR}' END
+
+statement ok
+SET GLOBAL home_directory = getvariable('home')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/first_file_home.db' AS lake (DATA_PATH '~/first_file_home/', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(5)
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/first_file_home/main/t/ducklake-left.parquet'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/first_file_home.db' AS lake
+
+statement ok
+INSERT INTO lake.t SELECT range AS i FROM range(1000)
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+1005	499510
+
+statement ok
+RESET GLOBAL home_directory

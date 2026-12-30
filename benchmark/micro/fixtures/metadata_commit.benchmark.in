@@ -17,8 +17,8 @@ DETACH lake;
 COPY (SELECT 0) TO '${BENCHMARK_DIR}/${lake}_filecount.csv' (FORMAT CSV, HEADER false);
 COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
 @copy ${lake}_pristine TO ${work}
-@attach ${work} AS lake
+@attach ${work} AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
 
 reload
 @copy ${lake}_pristine TO ${work}
-@attach ${work} AS lake
+@attach ${work} AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')

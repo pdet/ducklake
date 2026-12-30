@@ -680,6 +680,9 @@ public:
 	virtual vector<string> GetKnownFilePaths(CleanupType type, const string &older_than);
 	//! Throws when another transaction committed beside the migration of this one, whose view misses that commit
 	void VerifyNoCommitBesideMigration();
+	//! Whether the catalog names a data or delete file by a path relative to that of its table
+	bool HasRelativeFile();
+	virtual string RelativeFileQuery(const string &schema) const;
 	//! The names of the tables of the metadata catalog
 	virtual vector<string> GetMetadataTableNames();
 	//! The contents of a table of the metadata catalog

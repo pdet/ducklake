@@ -2,10 +2,12 @@
 # description: The restore_cleanup block and a scan of ${warm_table}, so the timed statements find a loaded catalog
 # group: [fixtures]
 
+argument data_path ${lake}_files
+
 cleanup
 DETACH DATABASE IF EXISTS lake;
 @copy ${lake}_pristine TO ${work}
-@attach ${work} AS lake
+@attach ${work} AS lake (DATA_PATH '${BENCHMARK_DIR}/${data_path}')
 CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
 SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
 <> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))

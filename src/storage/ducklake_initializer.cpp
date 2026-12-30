@@ -426,7 +426,10 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 			if (options.data_path.empty()) {
 				options.data_path = metadata_manager.LoadPath(tag.value);
 				InitializeDataPath();
+				catalog.GuessDataPath(context);
 			} else {
+				// an attach that replaces this one can guess the data path
+				catalog.InheritAttachTime();
 				// the client of a REST catalog can have another view of the data path than the server
 				bool is_rest = catalog.MetadataType() == "rest";
 				if (is_rest && options.data_path != metadata_manager.LoadPath(tag.value)) {

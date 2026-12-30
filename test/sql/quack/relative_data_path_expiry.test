@@ -1,0 +1,59 @@
+# name: test/sql/quack/relative_data_path_expiry.test
+# description: Where the first file of a DuckLake is refused, the snapshots that its transaction expires stay
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require notwindows
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+# the test directory as a path relative to the working directory
+statement ok
+SET VARIABLE files = CASE WHEN '{TEST_DIR}'[1] = '/'
+	THEN repeat('../', len(string_split('{WORKING_DIRECTORY}', '/')) - 1) || '{TEST_DIR}'[2:]
+	ELSE '{TEST_DIR}' END || '/relative_data_path_expiry/'
+
+# at version 1.0 the server commits an expiry on its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH getvariable('files'), DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE lake.t (i BIGINT)
+
+statement ok
+CALL lake.set_option('delete_older_than', '0 seconds')
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/relative_data_path_expiry' (FORMAT parquet, PER_THREAD_OUTPUT, FILENAME_PATTERN 'ducklake-{uuid}')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DUCKLAKE_VERSION '1.0')
+
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [0])
+----
+0
+
+statement ok
+INSERT INTO lake.t SELECT range AS i FROM range(1000)
+
+statement error
+COMMIT
+----
+and the catalog names no file in it
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')
+----
+[0, 1]

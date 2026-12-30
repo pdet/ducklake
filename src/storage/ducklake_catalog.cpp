@@ -49,6 +49,7 @@
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 #include "common/ducklake_util.hpp"
+#include "functions/ducklake_table_functions.hpp"
 
 namespace duckdb {
 
@@ -1396,12 +1397,78 @@ string DuckLakeCatalog::GetDBPath() {
 	return options.metadata_path;
 }
 
+//! An unknown file is an orphan if it was written before this time
+static string GetOrphanCutoff(const string &age) {
+	try {
+		return DuckLakeTableFunctionUtil::FormatTimestampOlderThan("delete_older_than", age);
+	} catch (const Exception &) {
+		// an age that a cleanup refuses does not stop a write
+		return DuckLakeTableFunctionUtil::FormatTimestampOlderThan("delete_older_than", "2 days");
+	}
+}
+
+void DuckLakeCatalog::GuessDataPath(ClientContext &context) {
+	auto path = FileSystem::GetFileSystem(context).ExpandPath(DataPath());
+	guesses_data_path = !IsREST() && !Path::FromString(path).IsAbsolute();
+	InheritAttachTime();
+}
+
+void DuckLakeCatalog::InheritAttachTime() {
+	lock_guard<mutex> guard(attached_catalogs->lock);
+	for (auto &entry : attached_catalogs->catalogs) {
+		auto &other = entry.get();
+		if (other.metadata_target == metadata_target) {
+			attach_time = MinValue(attach_time, other.attach_time);
+		}
+	}
+}
+
+void DuckLakeCatalog::VerifyGuessedDataPath(DuckLakeTransaction &transaction, string unknown_file) {
+	if (!guesses_data_path) {
+		return;
+	}
+	auto &metadata_manager = transaction.GetMetadataManager();
+	if (metadata_manager.HasRelativeFile()) {
+		guesses_data_path = false;
+		return;
+	}
+	auto &fs = FileSystem::GetFileSystem(GetDatabase());
+	if (unknown_file.empty()) {
+		// a transaction of this process can have written files that it did not commit yet
+		auto older_than = DuckLakeTableFunctionUtil::FormatTimestampISO8601(attach_time);
+		if (!transaction.GetMetadataCatalog().IsDuckCatalog()) {
+			// so can another process
+			auto age = GetConfigOption<string>("delete_older_than", {}, "2 days");
+			older_than = MinValue(older_than, GetOrphanCutoff(age));
+		}
+		for (auto &file : metadata_manager.GetOrphanFilesForCleanup(older_than)) {
+			if (StringUtil::StartsWith(fs.ExtractName(file.path), "ducklake-")) {
+				unknown_file = file.path;
+				break;
+			}
+		}
+		if (unknown_file.empty()) {
+			return;
+		}
+	}
+	throw InvalidConfigurationException(
+	    "DuckLake %s cannot write or delete files: its data path \"%s\" is relative and leads to \"%s\", which holds "
+	    "the unknown file \"%s\", and the catalog names no file in it.\nAttach it in the working directory in "
+	    "which it was created, or name its DATA_PATH in the ATTACH, with OVERRIDE_DATA_PATH if it differs from the "
+	    "stored one.",
+	    GetName(), DataPath(), fs.CanonicalizePath(DataPath()), unknown_file);
+}
+
 bool DuckLakeCatalog::HasConflictingAttachOptions(const string &path, const AttachOptions &attach_options) {
 	if (Catalog::HasConflictingAttachOptions(path, attach_options) || OnBranch()) {
 		return true;
 	}
 	// a statement that names a branch resolves the name again
 	if (DuckLakeUtil::FindAttachOption(attach_options.options, "branch")) {
+		return true;
+	}
+	// a statement that names the data path takes the place of the guess
+	if (guesses_data_path && DuckLakeUtil::FindAttachOption(attach_options.options, "data_path")) {
 		return true;
 	}
 	return false;

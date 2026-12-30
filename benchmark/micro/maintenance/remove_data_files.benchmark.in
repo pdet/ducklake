@@ -6,6 +6,8 @@ argument lake remove_data_files_${files}
 
 argument work ${lake}_work
 
+argument data_path ${lake}_data
+
 name ${title}
 group micro
 subgroup maintenance
@@ -21,7 +23,7 @@ load
 COPY (SELECT i::INTEGER AS k, i AS v FROM range(${files}) t(i)) TO '${BENCHMARK_DIR}/${lake}_files'
 (FORMAT PARQUET, PARTITION_BY (k), WRITE_PARTITION_COLUMNS true, OVERWRITE);
 @create ${lake}_pristine
-@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_data')
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${data_path}')
 CREATE TABLE lake.t (k INTEGER, v BIGINT);
 CALL ducklake_add_data_files('lake', 't', '${BENCHMARK_DIR}/${lake}_files/**/*.parquet');
 SELECT CASE WHEN (SELECT count(*) FROM ducklake_list_files('lake', 't')) <> ${files}

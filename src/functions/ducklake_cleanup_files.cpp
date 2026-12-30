@@ -85,6 +85,9 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 		for (auto &file : result->files) {
 			result->rows.push_back({Value(file.path)});
 		}
+		if (type == CleanupType::ORPHANED_FILES && !result->dry_run && !result->files.empty()) {
+			ducklake_catalog.VerifyGuessedDataPath(transaction, result->files[0].path);
+		}
 	}
 
 	return_types.emplace_back(LogicalType::VARCHAR);

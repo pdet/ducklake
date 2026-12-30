@@ -2,11 +2,13 @@
 # description: Restore the work copy of a fixture lake from its pristine metadata when the fixture is cached
 # group: [fixtures]
 
+argument data_path ${lake}_files
+
 # The copy also discards commits that a killed process left behind
 reload
 DETACH DATABASE IF EXISTS lake;
 @copy ${lake}_pristine TO ${work}
-@attach ${work} AS lake
+@attach ${work} AS lake (DATA_PATH '${BENCHMARK_DIR}/${data_path}')
 CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
 SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
 <> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))

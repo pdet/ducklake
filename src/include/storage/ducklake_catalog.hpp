@@ -237,7 +237,10 @@ public:
 		metadata_catalog_type = std::move(catalog_type);
 	}
 	void SetMetadataTarget(DuckLakeTransaction &transaction) {
-		metadata_target = ResolveMetadataTarget(transaction);
+		auto target = ResolveMetadataTarget(transaction);
+		// the attach of another DuckLake can compare it
+		lock_guard<mutex> guard(attached_catalogs->lock);
+		metadata_target = std::move(target);
 	}
 	const DuckLakeMetadataProfile &MetadataProfile() const;
 	//! Set once the metadata database is attached, when its extension has had the chance to register the profile
@@ -274,6 +277,15 @@ public:
 	string &Separator() {
 		return separator;
 	}
+	//! Takes a relative data path that only the catalog names as a guess, the working directory decides where it leads
+	void GuessDataPath(ClientContext &context);
+	//! Takes over the time of an earlier attach of this DuckLake, its transactions can still write their first files
+	void InheritAttachTime();
+	bool GuessesDataPath() const {
+		return guesses_data_path;
+	}
+	//! Throws when a guessed data path holds an unknown file (looked for if not given) and the catalog names none in it
+	void VerifyGuessedDataPath(DuckLakeTransaction &transaction, string unknown_file = string());
 	//! The separator of a path without asking its file system, '/' for a URL and otherwise that of the data path
 	string PathSeparator(const string &path) const;
 	//! Sets a config option, returning what it held before so a rollback can put it back
@@ -708,6 +720,10 @@ private:
 	StorageLock commit_attempt_lock;
 	//! Optional callback for instrumenting metadata queries
 	QueryCallback query_callback;
+	//! Whether the relative data path of the catalog still has to be confirmed by a file that the catalog names
+	atomic<bool> guesses_data_path {false};
+	//! When this DuckLake was first attached, the files that its open transactions write are younger
+	timestamp_t attach_time = Timestamp::GetCurrentTimestamp();
 	//! Set once this DuckLake is registered
 	shared_ptr<DuckLakeAttachedCatalogs> attached_catalogs;
 };

@@ -10681,6 +10681,17 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadMetadataTable(const string 
 	return result;
 }
 
+bool DuckLakeMetadataManager::HasRelativeFile() {
+	auto result = Query(RelativeFileQuery("{METADATA_CATALOG}"));
+	result->ThrowIfError("Failed to look for a file in DuckLake: ");
+	return result->begin() != result->end();
+}
+
+string DuckLakeMetadataManager::RelativeFileQuery(const string &schema) const {
+	return "SELECT 1 FROM " + schema + ".ducklake_data_file WHERE path_is_relative UNION ALL SELECT 1 FROM " + schema +
+	       ".ducklake_delete_file WHERE path_is_relative LIMIT 1";
+}
+
 string DuckLakeMetadataManager::CanonicalFilePath(const string &path,
                                                   optional_ptr<unordered_map<string, string>> directories) {
 	auto normalized = StringUtil::Replace(path, "\\", "/");

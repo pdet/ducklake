@@ -55,6 +55,7 @@ public:
 	                                        const vector<string> &created_files) override;
 	bool ProbeMetadataColumns() override;
 	string ConfigOptionLockSql() const override;
+	string RelativeFileQuery(const string &) const override;
 	string BoundedLockWaitSql(const string &statements) const override;
 	string RowCompanionRenameSql(const string &kind) const override;
 

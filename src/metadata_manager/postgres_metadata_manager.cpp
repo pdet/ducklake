@@ -788,4 +788,10 @@ string PostgresMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	return PostgresQuery(remote_query);
 }
 
+string PostgresMetadataManager::RelativeFileQuery(const string &) const {
+	// the server stops at the first file, a scan of the table begins to read all of its parts
+	auto schema = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName());
+	return PostgresQuery(DuckLakeMetadataManager::RelativeFileQuery(schema));
+}
+
 } // namespace duckdb

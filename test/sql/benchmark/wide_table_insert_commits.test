@@ -44,7 +44,7 @@ statement ok
 COPY (SELECT ''::BLOB AS content) TO '{TEST_DIR}/wide_commit_work.db.wal' (FORMAT blob)
 
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/wide_commit_work.db' AS lake
+ATTACH 'ducklake:{TEST_DIR}/wide_commit_work.db' AS lake (DATA_PATH '{TEST_DIR}/wide_commit_files')
 
 statement ok
 CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
