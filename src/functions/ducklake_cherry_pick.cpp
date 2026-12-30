@@ -1800,9 +1800,12 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		auto table_id = table.GetTableId();
 		auto &inserts = copies[table_id];
 		bool inserts_inlined = tables_inserted_inlined.count(table_id) > 0;
-		if (commit->revert &&
-		    (!commit->answers.empty() || inserts_inlined || changes.tables_deleted_inlined.count(table_id) > 0)) {
-			// the scans of a pick list the inlined data tables of its chain themselves, the look of an answer does not
+		// the scans of a branch attach take their inlined data tables from the catalog and not from the entry
+		bool scans_copies = !inserts.held.empty() && !transaction.GetCatalog().OnBranch();
+		if (scans_copies ||
+		    (commit->revert &&
+		     (!commit->answers.empty() || inserts_inlined || changes.tables_deleted_inlined.count(table_id) > 0))) {
+			// the scans of a pick list the inlined data tables of its chain themselves, those of an answer do not
 			CheckInlinedDataTables(transaction, *commit, table);
 		}
 		bool writes_rows = written_tables.count(table_id) > 0;
