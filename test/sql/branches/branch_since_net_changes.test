@@ -361,3 +361,24 @@ statement error
 SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 'b', 'twice')
 ----
 Cannot tell the net change of row id 0
+
+# two values of a VARIANT with one text are two values
+statement ok
+CREATE TABLE dl.q AS SELECT '1'::VARIANT AS v
+
+statement ok
+CALL ducklake_create_branch('dl', 'text')
+
+statement ok
+INSERT INTO dl.q SELECT 1::VARIANT
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE table_id = (SELECT max(table_id) FROM meta.ducklake_table)
+
+statement ok
+DELETE FROM dl.q WHERE variant_typeof(v) = 'VARCHAR'
+
+statement error
+SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 'q', 'text')
+----
+Cannot tell the net change of row id 0
