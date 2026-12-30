@@ -256,6 +256,20 @@ CALL ducklake_revert('lake', 34)
 ----
 macro function "mixed" was altered, replaced or dropped since, another entry has its name
 
+statement ok
+ROLLBACK
+
+query TTIII
+CALL ducklake_revert('lake', 34)
+----
+main	mixed	0	0	0
+
+# that implementation does not come back
+statement error
+CALL ducklake_revert('lake', 35)
+----
+Cannot revert snapshot 35 of branch "main": macro "mixed" had an implementation before it that DuckDB cannot call
+
 # snapshots 36 and 37 are taken back one after the other, in one transaction and each in its own
 statement ok
 CREATE MACRO lake.starred() AS TABLE SELECT * EXCLUDE (m, n) REPLACE (i + 1 AS i, j + 1 AS j)
@@ -330,48 +344,25 @@ CALL ducklake_revert('lake', 43)
 statement ok
 CREATE OR REPLACE MACRO lake.copied() AS TABLE SELECT * REPLACE (i + 1 AS i, j + 1 AS j) FROM (SELECT 1 AS i, 2 AS j)
 
-query TTIII
-CALL ducklake_revert('lake', 44)
-----
-main	copied	0	0	0
+statement ok
+BEGIN
 
 # one that puts the values of two columns the other way round is another one
 statement ok
-CREATE MACRO lake.copied() AS TABLE SELECT * REPLACE (j + 1 AS i, i + 1 AS j) FROM (SELECT 1 AS i, 2 AS j)
+CREATE OR REPLACE MACRO lake.copied() AS TABLE SELECT * REPLACE (j + 1 AS i, i + 1 AS j) FROM (SELECT 1 AS i, 2 AS j)
 
 statement error
 CALL ducklake_revert('lake', 44)
 ----
 table macro function "copied" was altered, replaced or dropped since, another entry has its name
 
-# a macro without any implementation is dropped and does not come back
-statement ok
-CREATE MACRO lake.bare() AS 4711
-
-statement ok
-DELETE FROM meta.ducklake_macro_impl WHERE sql = '4711'
-
-statement ok
-DROP MACRO lake.bare
-
-statement error
-CALL ducklake_revert('lake', 49)
-----
-Cannot revert snapshot 49 of branch "main": macro "bare" had an implementation before it that DuckDB cannot call
-
 statement ok
 ROLLBACK
 
 query TTIII
-CALL ducklake_revert('lake', 34)
+CALL ducklake_revert('lake', 44)
 ----
-main	mixed	0	0	0
-
-# that implementation does not come back
-statement error
-CALL ducklake_revert('lake', 35)
-----
-Cannot revert snapshot 35 of branch "main": macro "mixed" had an implementation before it that DuckDB cannot call
+main	copied	0	0	0
 
 # a macro without any implementation is dropped and does not come back
 statement ok
@@ -384,9 +375,9 @@ statement ok
 DROP MACRO lake.bare
 
 statement error
-CALL ducklake_revert('lake', 37)
+CALL ducklake_revert('lake', 48)
 ----
-Cannot revert snapshot 37 of branch "main": macro "bare" had an implementation before it that DuckDB cannot call
+Cannot revert snapshot 48 of branch "main": macro "bare" had an implementation before it that DuckDB cannot call
 
 statement ok
 DETACH lake
