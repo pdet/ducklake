@@ -197,6 +197,7 @@ struct RESTCreateBranchRequest;
 struct RESTDropBranchRequest;
 struct RESTMergeBranchRequest;
 struct RESTRebaseBranchRequest;
+struct RESTVerifyCatalogRequest;
 
 //! A part of an HTTP request besides its JSON document, e.g. a table as an Arrow IPC stream
 struct RESTBodyPart {
@@ -357,6 +358,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDropBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTMergeBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTRebaseBranchRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTVerifyCatalogRequest &value);
 };
 
 template <>
@@ -567,6 +569,8 @@ template <>
 RESTMergeBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTRebaseBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTVerifyCatalogRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 
 template <class T>
 struct RESTObjectCodec : public RESTCodec<RESTObjectCodec<T>> {
@@ -623,6 +627,7 @@ enum class RESTCommitRequestType : uint8_t {
 	DROP_BRANCH,
 	MERGE_BRANCH,
 	REBASE_BRANCH,
+	VERIFY_CATALOG,
 };
 
 //! A request of a commit_transaction
@@ -1573,6 +1578,17 @@ struct RESTRebaseBranchRequest : public RESTCommitRequest {
 	RESTDuckLakeReference ducklake;
 };
 
+//! The `verify_catalog` request of a commit.
+struct RESTVerifyCatalogRequest : public RESTCommitRequest {
+	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::VERIFY_CATALOG;
+
+	RESTVerifyCatalogRequest() : RESTCommitRequest(TYPE) {
+	}
+
+	//! The `catalog_token` that `config` returned.
+	string catalog_token;
+};
+
 //===--------------------------------------------------------------------===//
 // Server
 //===--------------------------------------------------------------------===//
@@ -1635,6 +1651,7 @@ protected:
 	virtual void DropBranch(RESTDropBranchRequest &request) = 0;
 	virtual void MergeBranch(RESTMergeBranchRequest &request) = 0;
 	virtual void RebaseBranch(RESTRebaseBranchRequest &request) = 0;
+	virtual void VerifyCatalog(RESTVerifyCatalogRequest &request) = 0;
 };
 
 //! Handles the JSON body of a request to an endpoint, returns the JSON body of the response

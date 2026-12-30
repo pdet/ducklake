@@ -113,10 +113,10 @@ statement ok
 INSERT INTO client.t VALUES (20)
 
 statement ok
-SET VARIABLE token_value = (SELECT (response->'$.catalog_token')::VARCHAR
+SET VARIABLE verify_value = (SELECT '{"verify_catalog": {"catalog_token": ' || (response->'$.catalog_token') || '}}'
     FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=lake_dev&branch=dev', ''))
 
-set variable dev_token <variable:token_value>
+set variable verify_dev <variable:verify_value>
 
 # two group commits of the client wait while dev is reset, a third commit comes in behind the reset and releases them
 statement ok
@@ -146,7 +146,7 @@ onlyif i=2
 query II
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST',
     '/v1/lake_dev/transactions/group-commit',
-    '{"catalog_token": {dev_token}, "requests": [{"insert_files": {"table_id": 1, "files": []}}]}')
+    '{"requests": [{verify_dev}, {"insert_files": {"table_id": 1, "files": []}}]}')
 ----
 400	The branch "dev" that DuckLake "lake_dev" is attached at was reset: detach and attach it again
 
@@ -161,6 +161,21 @@ SELECT (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/**')),
     (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion)
 ----
 1	1
+
+# dev has its name, its fork and its data path again, attached and served anew it is another branch for the client
+statement ok
+DETACH lake_dev
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake_dev (METADATA_CATALOG '__ducklake_metadata_lake', BRANCH 'dev')
+
+statement ok
+SELECT * FROM ducklake_rest_serve('lake_dev', port := regexp_extract('{rest_server}', ':([0-9]+)/', 1)::UBIGINT)
+
+statement error
+INSERT INTO client.t VALUES (23)
+----
+The DuckLake REST server serves another DuckLake or branch under "lake_dev" than the one this client is attached to: detach the catalog and attach it again
 
 statement ok
 DETACH client
