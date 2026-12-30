@@ -360,8 +360,8 @@ operation TableChanges {
 
 /// Returns what a branch has that a base branch does not have.
 ///
-/// The two branches share the snapshots up to one snapshot. The answer is about the snapshots of the branch above it: up
-/// to the snapshot of the request for the branch that the catalog is attached at, and up to its newest snapshot for any
+/// The two branches share the snapshots up to one snapshot. The answer is about the snapshots of the branch above it, up
+/// to the snapshot of the request for the branch that the catalog is attached at and up to its newest snapshot for any
 /// other branch. The lists are the rows of `ducklake_snapshots_since` and `ducklake_tables_changed_since`. The request
 /// fails for branches that the functions refuse, with their error.
 @http(method: "POST", uri: "/v1/branches/comparison")

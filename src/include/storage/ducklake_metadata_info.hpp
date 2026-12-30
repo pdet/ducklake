@@ -398,7 +398,7 @@ struct DuckLakeChangedTable {
 	//! The names at the head or the last ones of a table that is gone, NULL without a version row
 	Value schema_name;
 	Value table_name;
-	//! The names at the snapshot the side begins above, NULL unless one of them is another
+	//! The names at the snapshot the side begins above, set when the schema or the name changed since
 	Value previous_schema_name;
 	Value previous_table_name;
 	bool created = false;
