@@ -1414,6 +1414,7 @@
         "test/sql/branches/branch_merge_into_reset_files.test",
         "test/sql/branches/branch_merge_into_reset_hand_rows.test",
         "test/sql/branches/branch_merge_into_reset_inlined.test",
+        "test/sql/branches/branch_merge_into_reset_keep_branch.test",
         "test/sql/branches/branch_merge_into_reset_later.test",
         "test/sql/branches/branch_merge_into_reset_nested.test",
         "test/sql/branches/branch_merge_into_reset_records.test",

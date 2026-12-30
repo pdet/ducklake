@@ -1,0 +1,116 @@
+# name: test/sql/branches/branch_merge_into_reset_keep_branch.test
+# description: a merge with keep_branch into a branch whose reset undid commits it still reads
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+foreach i 10 11
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+endloop
+
+statement ok
+DETACH dev
+
+# kid and sib read both commits of dev, its reset keeps the first one
+foreach branch,i kid,20 sib,30
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}', from_branch => 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+statement ok
+INSERT INTO {branch}.t VALUES ({i})
+
+endloop
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+query TII
+SELECT branch_name, source_snapshot, snapshot
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', keep_branch => true) ORDER BY ALL
+----
+kid	3	3
+kid	4	4
+sib	4	4
+
+# the commit that the reset undid is one of dev again, sib continues from it
+query ITTI
+SELECT branch.branch_id, nullif(branch.branch_name, ''), nullif(parent.branch_name, ''), branch.parent_branch_snapshot
+FROM ducklake_branches('dl') branch JOIN ducklake_branches('dl') parent ON parent.branch_id = branch.parent_id
+ORDER BY branch.branch_id
+----
+1	NULL	main	1
+4	dev	NULL	2
+5	sib	dev	3
+6	kid	dev	4
+
+foreach branch kid sib
+
+statement ok
+DETACH {branch}
+
+endloop
+
+foreach branch dev kid sib
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+endloop
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dev') ORDER BY snapshot_id DESC LIMIT 2
+----
+5	{branches_created=[kid, sib]}
+4	{tables_inserted_into=[1]}
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM kid.t),
+    (SELECT list(i ORDER BY i) FROM sib.t)
+----
+[1, 10, 11, 20]	[1, 10, 11, 20]	[1, 10, 11, 30]
+
+# kid goes on as a branch of dev
+statement ok
+INSERT INTO kid.t VALUES (21)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev', keep_branch => true)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 10, 11, 20, 21]
+
+include test/template/branch_write_invariants.test_template
