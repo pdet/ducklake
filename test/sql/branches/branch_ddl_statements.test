@@ -132,13 +132,14 @@ CALL ducklake_drop_branch('dl', 'dev')
 statement ok
 CALL disable_logging()
 
-# the drop lists the ids that only dev names, a macro and a schema have rows without a branch under their ids
-query T
-SELECT list(regexp_extract(query, 'SELECT DISTINCT r\.(\w+)_id FROM', 1) ORDER BY timestamp)
+# the drop lists the ids that dev names, macros and schemas, then those of them that main names too
+query IT
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'SELECT 0, table_id FROM \S+ducklake_table WHERE branch_id IN \(')),
+       list(regexp_extract(query, 'SELECT (\w+)_id FROM', 1) ORDER BY timestamp)
+           FILTER (WHERE regexp_matches(query, 'SELECT \w+_id FROM \S+ducklake_\w+ WHERE \w+_id IN \('))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE regexp_matches(query, 'SELECT DISTINCT r\.\w+ FROM \S+ducklake_\w+ r WHERE r\.branch_id IN')
 ----
-[schema, table, partition, sort, macro]
+1	[macro, schema]
 
 # its batch deletes the bodies and the parameters of the macros f and h of dev and the options of its schemas
 query TTT
