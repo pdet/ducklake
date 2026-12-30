@@ -339,6 +339,43 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 20	{branches_created=[dev], branches_dropped=[dev]}
 21	{snapshots_expired=[2]}
 
+# main reverts the snapshot that a branch reverted, a merge or a rebase of the branch that was open ends
+foreach replay,row,deleted merge,30,22 rebase,4,25
+
+statement ok
+DELETE FROM lake.t WHERE i = {row}
+
+statement ok
+CALL ducklake_create_branch('lake', '{replay}d')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {replay}d (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{replay}d', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_revert('{replay}d', {deleted})
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_{replay}_branch('lake', '{replay}d')
+
+statement ok
+CALL ducklake_revert('lake', {deleted})
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*meets a revert of main - snapshot (24 has reverted snapshot 22|27 has reverted snapshot 25) already\n
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3, 4, 20, 21, 30]
+
 # no revert that ended left a file
 statement ok
 SET VARIABLE data_files = (SELECT count(*) FROM meta.ducklake_data_file)

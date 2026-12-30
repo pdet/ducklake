@@ -264,7 +264,7 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 	return result;
 }
 
-string SnapshotChangeInformation::WithoutExpiredSnapshots(const string &changes_made, idx_t after_snapshot) {
+string SnapshotChangeInformation::MovedChanges(const string &changes_made, idx_t after_snapshot, idx_t offset) {
 	string result;
 	idx_t pos = 0;
 	while (pos < changes_made.size()) {
@@ -277,11 +277,14 @@ string SnapshotChangeInformation::WithoutExpiredSnapshots(const string &changes_
 		}
 		auto snapshot_id =
 		    entry.change_type == ChangeType::EXPIRED_SNAPSHOT ? StringUtil::ToUnsigned(entry.change_value) : idx_t(0);
+		auto reverted_id =
+		    entry.change_type == ChangeType::REVERTED_SNAPSHOT ? StringUtil::ToUnsigned(entry.change_value) : idx_t(0);
 		if (snapshot_id <= after_snapshot) {
 			if (!result.empty()) {
 				result += ",";
 			}
-			result += changes_made.substr(start, pos - start);
+			result += reverted_id > after_snapshot ? "reverted_snapshot:" + to_string(reverted_id + offset)
+			                                       : changes_made.substr(start, pos - start);
 		}
 		// the separator of the next entry
 		pos++;

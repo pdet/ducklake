@@ -3078,10 +3078,18 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 		}
 	}
 	commit.standing_reverts.insert(snapshot_id);
+	auto reverted = FindStandingRevert(commit, {snapshot_id}, commits);
+	if (!reverted.empty()) {
+		ThrowCannotCherryPick(commit, reverted);
+	}
+}
+
+string DuckLakeTransaction::FindStandingRevert(DuckLakePickedCommit &commit, const set<idx_t> &undone,
+                                               const map<idx_t, SnapshotChangeInformation> &commits) {
 	map<idx_t, idx_t> reverted_by;
 	for (auto entry = commits.rbegin(); entry != commits.rend(); ++entry) {
 		auto other_id = entry->first;
-		if (other_id > snapshot_id) {
+		if (other_id > commit.snapshot.snapshot_id) {
 			for (auto &table_id : entry->second.tables_compacted) {
 				commit.compacted_tables[table_id] = other_id;
 			}
@@ -3089,23 +3097,23 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 				commit.flushed_tables[table_id] = other_id;
 			}
 		}
-		if (other_id == snapshot_id || reverted_by.find(other_id) != reverted_by.end()) {
-			// a revert stands until a newer one that stands undoes it, the one of this call undoes its own snapshot
+		if (undone.count(other_id) > 0 || reverted_by.find(other_id) != reverted_by.end()) {
+			// a revert stands until a newer one that stands undoes it, the newest one undoes the given snapshots
 			continue;
 		}
 		for (auto &reverted_id : entry->second.reverted_snapshots) {
 			auto standing_id = reverted_by.emplace(reverted_id, other_id).first->second;
-			if (reverted_id == snapshot_id || standing_id != other_id) {
+			if (undone.count(reverted_id) > 0 || standing_id != other_id) {
 				auto reverted_by_text = standing_id == DConstants::INVALID_INDEX
 				                            ? "this transaction"
 				                            : StringUtil::Format("snapshot %d", standing_id);
-				ThrowCannotCherryPick(
-				    commit, StringUtil::Format("%s has reverted snapshot %d already", reverted_by_text, reverted_id));
+				return StringUtil::Format("%s has reverted snapshot %d already", reverted_by_text, reverted_id);
 			}
 			commit.standing_reverts.insert(other_id);
 			commit.standing_reverts.insert(reverted_id);
 		}
 	}
+	return string();
 }
 
 void DuckLakeTransaction::ReadPickedRange(DuckLakePickedCommit &commit, idx_t end_snapshot_id) {
