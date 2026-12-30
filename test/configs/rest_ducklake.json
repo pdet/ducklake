@@ -1134,7 +1134,11 @@
         "test/sql/branches/branch_cherry_pick_range_beside_rebase_sqlite.test",
         "test/sql/branches/postgres_branch_cherry_pick_range_read_committed.test",
         "test/sql/branches/branch_since_named_branch_held_listing_postgres.test",
-        "test/sql/branches/postgres_branch_merge_inlined_held_tables.test"
+        "test/sql/branches/postgres_branch_merge_inlined_held_tables.test",
+        "test/sql/branches/postgres_branch_merge_flush_held_read.test",
+        "test/sql/branches/branch_rebase_inlined_writers_read_committed_postgres.test",
+        "test/sql/branches/branch_rebase_inlined_tables_postgres.test",
+        "test/sql/rest/rest_branch_write_read_committed_postgres.test"
       ]
     },
     {
@@ -2032,7 +2036,32 @@
         "test/sql/branches/branch_merge_inlined_file_delete.test",
         "test/sql/branches/branch_merge_inlined_file_delete_rules.test",
         "test/sql/branches/branch_rebase_inlined_file_delete_flush.test",
-        "test/sql/branches/branch_merge_inlined_snapshot_tags.test"
+        "test/sql/branches/branch_merge_inlined_snapshot_tags.test",
+        "test/sql/branches/branch_merge_branch_flush_commits.test",
+        "test/sql/branches/branch_merge_branch_flush_deletion_vector.test",
+        "test/sql/branches/branch_rebase_branch_flush_deletion_vector.test",
+        "test/sql/branches/branch_merge_branch_flush_encrypted.test",
+        "test/sql/branches/branch_merge_branch_flush_ended.test",
+        "test/sql/branches/branch_merge_branch_flush_mixed.test",
+        "test/sql/branches/branch_merge_branch_flush_retried.test",
+        "test/sql/branches/branch_merge_branch_flush_rows.test",
+        "test/sql/branches/branch_merge_branch_flush_rewritten.test",
+        "test/sql/branches/branch_merge_branch_flush_rules.test",
+        "test/sql/branches/branch_merge_branch_flush_same_row.test",
+        "test/sql/branches/branch_merge_branch_flush_tables.test",
+        "test/sql/branches/branch_merge_branch_flush_twice.test",
+        "test/sql/branches/branch_merge_into_parent_flush.test",
+        "test/sql/branches/branch_rebase_inlined_writers.test",
+        "test/sql/branches/branch_rebase_inlined_by_hand.test",
+        "test/sql/branches/branch_rebase_inlined_behind.test",
+        "test/sql/branches/branch_rebase_inlined_versions.test",
+        "test/sql/branches/branch_rebase_inlined.test",
+        "test/sql/branches/branch_rebase_inlined_siblings.test",
+        "test/sql/branches/branch_rebase_inlined_open_attach.test",
+        "test/sql/branches/branch_rebase_inlined_open_read.test",
+        "test/sql/branches/branch_rebase_inlined_failed_batch.test",
+        "test/sql/branches/branch_rebase_inlined_retried.test",
+        "test/sql/branches/branch_rebase_inlined_mixed_kinds.test"
       ]
     },
     {
