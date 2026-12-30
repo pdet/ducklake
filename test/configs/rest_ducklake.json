@@ -2109,6 +2109,7 @@
         "test/sql/branches/branch_merge_beside_files.test",
         "test/sql/branches/branch_merge_beside_hand_rows.test",
         "test/sql/branches/branch_merge_beside_inlined_deletions.test",
+        "test/sql/branches/branch_merge_beside_keep_branch.test",
         "test/sql/branches/branch_merge_beside_kept.test",
         "test/sql/branches/branch_merge_beside_later_rows.test",
         "test/sql/branches/branch_merge_beside_nested.test",
