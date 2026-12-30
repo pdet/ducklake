@@ -438,6 +438,22 @@ static DuckLakeTableEntry &GetPickedTable(DuckLakeTransaction &transaction, cons
 	return table;
 }
 
+//! Fails where the entry of the table lacks an inlined data table of the transaction, its scans would miss the rows
+static void CheckInlinedDataTables(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
+                                   const DuckLakeTableEntry &table) {
+	// an entry loaded behind a flush or an ALTER of another transaction lacks the inlined data tables it dropped
+	auto missing_tables = transaction.GetMetadataManager().GetInlinedTableNames(table.GetTableId());
+	for (auto &inlined_table : table.GetInlinedDataTables()) {
+		missing_tables.erase(inlined_table.table_name);
+	}
+	if (!missing_tables.empty()) {
+		DuckLakeTransaction::ThrowCannotCherryPick(
+		    commit, StringUtil::Format("another transaction has dropped an inlined data table of table \"%s\", call it "
+		                               "again in a new transaction",
+		                               table.name.GetIdentifierName()));
+	}
+}
+
 //! A scan of the table that returns its columns when asked for them and the given virtual columns behind them
 static unique_ptr<LogicalOperator> PlanScan(Binder &binder, DuckLakeTableEntry &table, TableFunction scan_function,
                                             unique_ptr<FunctionData> bind_data, bool table_columns,
@@ -759,6 +775,10 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	vector<unique_ptr<LogicalOperator>> steps;
 	for (auto &table_id : tables) {
 		auto &table = GetPickedTable(transaction, *commit, table_id);
+		// the scans of a branch attach take their inlined data tables from the catalog and not from the entry
+		if (!copies[table_id].empty() && !transaction.GetCatalog().OnBranch()) {
+			CheckInlinedDataTables(transaction, *commit, table);
+		}
 		for (auto &copy : copies[table_id]) {
 			steps.push_back(PlanStepResult(
 			    binder, table, PlanCopyCheck(context, binder, transaction, commit, copy.second, table, can_pick_again),
