@@ -102,6 +102,7 @@ void LocalTableChanges::Clear() {
 	lock_guard<mutex> guard(lock);
 	changes.clear();
 	pending_files.clear();
+	moved_files.clear();
 }
 
 bool LocalTableChanges::HasChanges() const {
@@ -147,12 +148,20 @@ void LocalTableChanges::AddPendingFile(const string &path) {
 	pending_files.push_back(path);
 }
 
+void LocalTableChanges::AddMovedFile(const string &path) {
+	lock_guard<mutex> guard(lock);
+	moved_files.push_back(path);
+}
+
 void LocalTableChanges::GetWrittenFiles(vector<string> &result, bool include_added_files) const {
 	lock_guard<mutex> guard(lock);
 	for (auto &entry : changes) {
 		entry.second.AddWrittenFiles(result, result, include_added_files);
 	}
 	result.insert(result.end(), pending_files.begin(), pending_files.end());
+	if (include_added_files) {
+		result.insert(result.end(), moved_files.begin(), moved_files.end());
+	}
 }
 
 bool LocalTableChanges::HasTransactionLocalInserts(TableIndex table_id) const {
@@ -809,6 +818,10 @@ bool LocalTableChanges::HasDeleteFile(const std::function<bool(const DuckLakeDel
 		ForEachDeleteFile(entry.second, [&](const DuckLakeDeleteFile &file) { result = result || predicate(file); });
 	}
 	return result;
+}
+
+bool LocalTableChanges::HasDeleteFileFor(const string &data_file_path) const {
+	return HasDeleteFile([&](const DuckLakeDeleteFile &file) { return file.data_file_path == data_file_path; });
 }
 
 bool LocalTableChanges::HasDatedNewDeletes() const {
@@ -1860,6 +1873,13 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		return metadata_manager->CommittedInlinedDeletionTableExists(
 		    DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id));
 	};
+	context.registered_inlined_table_exists = [&](const Identifier &table_name) {
+		return metadata_manager->RegisteredInlinedTableExists(table_name);
+	};
+	context.merged_inlined_target = [&](DuckLakeSnapshot &snapshot, TableIndex table_id, idx_t first_snapshot,
+	                                    string &batch_query) {
+		return metadata_manager->MergedInlinedTarget(snapshot, table_id, first_snapshot, batch_query);
+	};
 	context.list_inlined_tables = [&](const vector<idx_t> &branch_ids) {
 		return metadata_manager->ListInlinedTables(branch_ids);
 	};
@@ -2808,7 +2828,7 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayBranch(const string &name, bool d
 			throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 		}
 		CheckNotReplayed(merge.branch, rebase);
-		return PlanReplay(std::move(merge), target_head, newest_snapshot_id, dry_run, changes_made);
+		return PlanReplay({}, std::move(merge), target_head, newest_snapshot_id, dry_run, changes_made);
 	}
 	vector<DuckLakeBranchInfo> branches;
 	auto &committed = LoadCommittedBranch(name, rebase ? "rebased" : "merged", branches);
@@ -2881,15 +2901,20 @@ DuckLakeBranchMerge DuckLakeTransaction::MergeCommittedBranch(const vector<DuckL
 	}
 	auto merge = GetMetadataManager().LoadBranchMerge(branches, committed);
 	merge.rebase = rebase;
+	// the rows of the kept commits are listed with the branch
+	vector<idx_t> branch_rows;
 	for (auto &rows : merge.source.Segments()) {
-		if (GetMetadataManager().BranchHoldsInlinedRows(rows)) {
-			throw NotImplementedException("Cannot %s branch \"%s\" yet, it holds inlined rows", verb, committed.name);
-		}
+		branch_rows.push_back(rows.branch_id);
 	}
-	return PlanReplay(std::move(merge), target_head, newest_snapshot_id, dry_run, changes_made);
+	DuckLakeTransactionState::ReadMergedInlinedTables(
+	    merge, GetMetadataManager().ListInlinedTables(branch_rows),
+	    [&](const Identifier &table_name) { return GetMetadataManager().RegisteredInlinedTableExists(table_name); },
+	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
+	return PlanReplay(branches, std::move(merge), target_head, newest_snapshot_id, dry_run, changes_made);
 }
 
-DuckLakeBranchMerge DuckLakeTransaction::PlanReplay(DuckLakeBranchMerge merge, const DuckLakeSnapshot &target_head,
+DuckLakeBranchMerge DuckLakeTransaction::PlanReplay(const vector<DuckLakeBranchInfo> &branches,
+                                                    DuckLakeBranchMerge merge, const DuckLakeSnapshot &target_head,
                                                     idx_t newest_snapshot_id, bool dry_run, bool changes_made) {
 	auto verb = merge.Verb();
 	auto &committed = merge.branch;
@@ -2911,6 +2936,17 @@ DuckLakeBranchMerge DuckLakeTransaction::PlanReplay(DuckLakeBranchMerge merge, c
 		DuckLakeTransactionState::PlanBranchMerge(
 		    merge, target_head, [&]() { return GetMetadataManager().ListInlinedTables({}); },
 		    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
+		bool conflicts = false;
+		for (const auto &snapshot : merge.snapshots) {
+			conflicts = conflicts || !snapshot.conflict.empty();
+		}
+		if (!conflicts) {
+			// behind the conflicts of the plan, which show a change of the columns by main as a conflict
+			DuckLakeTransactionState::CheckMergedInlinedColumns(
+			    merge, DuckLakeBranchChain::Resolve(branches, committed.branch_id), target_head,
+			    ducklake_catalog.SupportsRowVisibility(),
+			    [&](DuckLakeSnapshot snapshot, string query) { return GetMetadataManager().Query(snapshot, query); });
+		}
 	}
 	if (dry_run) {
 		return merge;
@@ -3829,6 +3865,10 @@ bool DuckLakeTransaction::HasTransactionInlinedData(TableIndex table_id) const {
 
 void DuckLakeTransaction::AddPendingFile(const string &path) {
 	state->local_changes.AddPendingFile(path);
+}
+
+void DuckLakeTransaction::AddMovedFile(const string &path) {
+	state->local_changes.AddMovedFile(path);
 }
 
 void DuckLakeTransaction::GetWrittenFiles(vector<string> &result) const {

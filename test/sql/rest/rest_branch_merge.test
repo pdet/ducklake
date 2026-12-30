@@ -379,6 +379,32 @@ FROM ducklake_snapshots('rest_lake')
 ----
 18	[2, 10]	[4, 6]
 
+# a branch with an inlined row lands through a client, a rebase refuses it
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS dev (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'dev')
+
+statement ok rest_db:rest_server_con
+INSERT INTO dev.o VALUES (7)
+
+statement error
+CALL ducklake_rebase_branch('lake', 'dev')
+----
+Cannot rebase branch "dev" yet, it holds inlined rows
+
+query I
+SELECT list(changes) FROM ducklake_merge_branch('lake', 'dev')
+----
+[{inlined_insert=[3]}]
+
+query I
+SELECT list(i ORDER BY i) FROM lake.o
+----
+[4, 6, 7]
+
 statement ok
 DETACH lake
 
