@@ -703,7 +703,8 @@ static string WithRowWriters(const string &query, bool branching) {
 
 string PostgresMetadataManager::GetBaseSnapshotQuery(DuckLakeSnapshot snapshot) const {
 	// a scan of the table by postgres_scanner would not use the primary key
-	auto remote_query = DuckLakeMetadataManager::GetBaseSnapshotQuery(snapshot);
+	auto remote_query = WithRowWriters(DuckLakeMetadataManager::GetBaseSnapshotQuery(snapshot),
+	                                   transaction.GetCatalog().SupportsBranching());
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	SubstituteSnapshotPlaceholders(snapshot, remote_query);
@@ -712,15 +713,15 @@ string PostgresMetadataManager::GetBaseSnapshotQuery(DuckLakeSnapshot snapshot) 
 
 string PostgresMetadataManager::HoldSnapshotSql(const string &condition) const {
 	// waiting for a restore that has not committed could deadlock with it
-	return GuardSnapshotSql("SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot WHERE " + condition +
-	                        " FOR SHARE SKIP LOCKED");
+	auto held = "SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot\nWHERE " + condition + " FOR SHARE SKIP LOCKED";
+	return GuardSnapshotSql(WithRowWriters(held, transaction.GetCatalog().SupportsBranching()));
 }
 
 string PostgresMetadataManager::HoldForkSql(idx_t branch_id, const string &snapshot_condition) const {
 	// an open expiry can have locked the snapshot, it keeps the ones that a branch continues from when it commits
 	// only the key of the branch matters, the commit does not depend on its name
-	return "SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot WHERE " + snapshot_condition +
-	       " FOR SHARE SKIP LOCKED;" +
+	auto held = "SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot\nWHERE " + snapshot_condition;
+	return WithRowWriters(held, true) + " FOR SHARE SKIP LOCKED;" +
 	       GuardSnapshotSql(
 	           StringUtil::Format("SELECT 1 FROM {METADATA_CATALOG}.ducklake_branch WHERE branch_id = %llu "
 	                              "FOR KEY SHARE SKIP LOCKED",

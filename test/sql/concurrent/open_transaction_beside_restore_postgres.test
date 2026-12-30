@@ -164,6 +164,33 @@ SELECT i, j FROM dl.t ORDER BY i
 1	7
 2	20
 
+# what a transaction reads behind the restore lacks rows, so nothing that it wrote from them is committed
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_current_snapshot('dl')
+
+statement ok
+CALL ducklake_flush_inlined_data('other')
+
+statement ok
+CALL postgres_execute('meta', 'CALL beside_restore_backup.put_back()')
+
+statement ok con1
+INSERT INTO dl.t SELECT * FROM (VALUES (1, 7), (2, 20)) AS v(i, j) WHERE i NOT IN (SELECT i FROM dl.t)
+
+statement error con1
+COMMIT
+----
+the catalog was restored since the transaction began
+
+query II
+SELECT i, j FROM dl.t ORDER BY i
+----
+1	7
+2	20
+
 # an open transaction finds no table of a schema that takes the place of the damaged one, the next one reads its rows
 statement ok
 DETACH dl
