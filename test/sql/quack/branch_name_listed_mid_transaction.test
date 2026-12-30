@@ -223,3 +223,45 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'reread')),
 
 statement ok con1
 ROLLBACK
+
+# another connection drops the attached branch while its tags are listed, the error names the branch and not the tag
+statement ok
+CALL ducklake_create_branch('dl', 'gone')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_gone (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0, BRANCH 'gone')
+
+set variable read 1
+
+include test/template/quack_read_gate.test_template
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN; ALTER TABLE main.ducklake_snapshot_tag RENAME TO snapshot_tag_rows;
+    CREATE VIEW main.ducklake_snapshot_tag AS SELECT * FROM main.snapshot_tag_rows WHERE ' || gated() || '; COMMIT')
+
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CALL ducklake_create_tag('at_gone', 'x', version => 'nope')
+----
+The branch "gone" that DuckLake "at_gone" is attached at was dropped
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', read_waits() || '; BEGIN; DROP VIEW main.ducklake_snapshot_tag;
+    ALTER TABLE main.snapshot_tag_rows RENAME TO ducklake_snapshot_tag; COMMIT')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'gone')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
