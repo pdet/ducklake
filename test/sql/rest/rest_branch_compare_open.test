@@ -240,6 +240,32 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/
 ----
 The branch "dev" that DuckLake "rest_lake_dev" is attached at was reset: detach and attach it again
 
+# a flush gives the inlined rows as a file too, a second read in the transaction would return them twice
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'late')
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (4)
+
+statement ok
+BEGIN
+
+query I
+SELECT i FROM ducklake_table_insertions_since('dl', 'main', 't', 'late')
+----
+4
+
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('rest_lake')
+
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 't', 'late')
+----
+The inlined rows of table "t" were flushed to files or expired while this transaction read the table: run the transaction again
+
+statement ok
+ROLLBACK
+
 # a name that stands for no branch any more tells the drop of the attached branch
 statement ok rest_db:rest_server_con
 CALL ducklake_drop_branch('rest_lake', 'dev')

@@ -394,9 +394,10 @@ RESTMetadataManager::PlanInlinedRows(const RESTInlinedRowsKey &key,
 }
 
 void RESTMetadataManager::AddInlinedRows(const DuckLakeTableEntry &table, const RESTInlinedRowsKey &key,
-                                         const RESTInlinedField &projection, unique_ptr<RESTInlinedRows> inlined_data) {
+                                         const RESTInlinedField &projection, unique_ptr<RESTInlinedRows> inlined_data,
+                                         bool since_branch) {
 	auto response = inlined_rows_cache.Add(key, projection, std::move(inlined_data));
-	if (response->rows_changed && transaction.GetCatalog().OnBranch()) {
+	if (response->rows_changed && (since_branch || transaction.GetCatalog().OnBranch())) {
 		throw TransactionException("The inlined rows of table %s were flushed to files or expired while this "
 		                           "transaction read the table: run the transaction again",
 		                           table.name);
@@ -827,7 +828,7 @@ RESTMetadataManager::GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot
 		    AppendEntries(response.insertions, page.insertions);
 		    AppendEntries(response.deletions, page.deletions);
 	    });
-	AddInlinedRows(table, inlined_key, plan.projection, std::move(response.inlined_data));
+	AddInlinedRows(table, inlined_key, plan.projection, std::move(response.inlined_data), first_needed.IsValid());
 	return response;
 }
 
