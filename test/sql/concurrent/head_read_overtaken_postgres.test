@@ -66,7 +66,7 @@ CALL postgres_execute('pg', 'ALTER TABLE head_read_overtaken.ducklake_snapshot R
 
 statement ok
 CALL postgres_execute('pg', 'CREATE VIEW head_read_overtaken.ducklake_snapshot AS
-    SELECT * FROM head_read_overtaken.snapshot_rows WHERE head_read_overtaken.hold_first_read()')
+    SELECT *, xmin FROM head_read_overtaken.snapshot_rows WHERE head_read_overtaken.hold_first_read()')
 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
