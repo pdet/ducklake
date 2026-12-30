@@ -525,6 +525,10 @@ static DuckLakeTableEntry &GetPickedTable(DuckLakeTransaction &transaction, cons
 //! Fails where the entry of the table lacks an inlined data table of the transaction, its scans would miss the rows
 static void CheckInlinedDataTables(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
                                    const DuckLakeTableEntry &table) {
+	if (transaction.GetMetadataManager().CommitsEachStatement()) {
+		// the registry lists the tables of later commits there and none that was dropped
+		return;
+	}
 	// an entry loaded behind a flush or an ALTER of another transaction lacks the inlined data tables it dropped
 	auto registered_tables =
 	    transaction.GetMetadataManager().GetRegisteredInlinedTables(table.GetTableId(), transaction.GetSnapshot());
