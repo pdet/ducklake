@@ -98,16 +98,6 @@ SELECT (SELECT list((i, v) ORDER BY i) FROM dev.t), (SELECT list((i, v) ORDER BY
 ----
 [(1, new), (3, c), (4, d)]	[(1, new), (3, c), (4, d)]
 
-# DuckDB 1.4 ended every file of a rewrite at the delete of the last of them, main holds later rows from there on
-statement ok
-INSERT INTO meta.ducklake_file_visibility SELECT * REPLACE (if(table_id = 3, 8, 9) AS snapshot_id, true AS is_delete)
-FROM meta.ducklake_file_visibility WHERE table_id > 1 AND branch_id = 0
-
-statement error
-CALL ducklake_cherry_pick('dev', 'main', 9)
-----
-Cannot cherry pick snapshot 9 of branch "main": it changed no rows
-
 statement ok
 INSERT INTO lake.t VALUES (5, 'e')
 
@@ -131,10 +121,29 @@ statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS early (METADATA_CATALOG 'meta', BRANCH 'early',
     DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', OVERRIDE_DATA_PATH TRUE)
 
+# DuckDB 1.4 ended every file of a rewrite at the delete of the last of them, main holds later rows from there on
+statement ok
+INSERT INTO meta.ducklake_file_visibility SELECT * REPLACE (if(table_id = 2, 8, 9) AS snapshot_id, true AS is_delete)
+FROM meta.ducklake_file_visibility WHERE table_id > 1 AND branch_id = 0 AND snapshot_id < 10
+
+statement error
+CALL ducklake_cherry_pick('early', 'main', 9)
+----
+Cannot cherry pick snapshot 9 of branch "main": it changed no rows
+
 statement error
 CALL ducklake_cherry_pick('early', 'main', 7)
 ----
 Cannot cherry pick snapshot 7 of branch "main": table 2 does not exist on the attached branch
+
+# DuckDB 1.4 dated a rewritten file at its delete, behind the commits of its rows
+statement ok
+UPDATE meta.ducklake_file_visibility SET snapshot_id = 8 WHERE table_id = 3 AND NOT is_delete
+
+statement error
+CALL ducklake_cherry_pick('early', 'main', 8)
+----
+Cannot cherry pick snapshot 8 of branch "main": table 3 does not exist on the attached branch
 
 # the list of 13 is whole, as the flush lies below it, so its pick does not read the file of t that spans it
 statement ok
@@ -150,10 +159,14 @@ SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE path LIKE '%.parquet
 ----
 0
 
-# the files of inlined span the snapshots 1 to 9 now, one without the column of their ids names no table
+# DuckDB 1.4 and 1.5 dated the rows of w by its own column, so its file can begin ahead of the table
 statement ok
-UPDATE meta.ducklake_file_visibility SET snapshot_id = 1 WHERE table_id = 2 AND NOT is_delete;
-UPDATE meta.ducklake_data_file SET partial_max = 9 WHERE table_id = 2
+UPDATE meta.ducklake_table SET begin_snapshot = 9 WHERE table_id = 3
+
+# by its bounds the later file of inlined is of snapshot 8 now, without the column of the snapshot ids it names no table
+statement ok
+UPDATE meta.ducklake_file_visibility SET snapshot_id = 8 WHERE table_id = 2 AND snapshot_id > 9;
+UPDATE meta.ducklake_data_file SET partial_max = 8 WHERE table_id = 2
 
 # DuckDB 1.3 listed a table of whose rows it also wrote a file
 statement ok

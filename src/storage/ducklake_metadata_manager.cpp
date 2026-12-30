@@ -6379,8 +6379,9 @@ AND ',' || regexp_replace(changes.changes_made, '"[^"]*"', '', 'g') || ',' LIKE 
 	                          table_id.index);
 }
 
-//! Whether a data file holds a row that the snapshot wrote
-static bool HoldsRowOfSnapshot(ClientContext &context, const DuckLakeFileData &file, idx_t snapshot_id) {
+//! Whether a data file holds a row whose snapshot id passes the comparison with the snapshot
+static bool HoldsRowOfSnapshot(ClientContext &context, const DuckLakeFileData &file, idx_t snapshot_id,
+                               ExpressionType comparison) {
 	ParquetFileScanner scanner(context, file, true);
 	auto snapshot_column = DuckLakeMultiFileReader::FindColumnByFieldId(
 	    scanner.GetColumns(), MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID);
@@ -6388,14 +6389,14 @@ static bool HoldsRowOfSnapshot(ClientContext &context, const DuckLakeFileData &f
 		// a file without the column does not tell the snapshots of its rows
 		return false;
 	}
-	auto snapshot = Value::BIGINT(NumericCast<int64_t>(snapshot_id));
+	auto &type = scanner.GetTypes()[snapshot_column.GetIndex()];
+	auto snapshot = Value::UBIGINT(snapshot_id).DefaultCastAs(type);
 	auto filters = make_uniq<TableFilterSet>();
-	filters->PushFilter(ProjectionIndex(0),
-	                    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, std::move(snapshot)));
+	filters->PushFilter(ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(comparison, std::move(snapshot)));
 	scanner.SetFilters(std::move(filters));
 	scanner.SetColumnIds({snapshot_column.GetIndex()});
 	DataChunk chunk;
-	chunk.Initialize(context, {LogicalType::BIGINT});
+	chunk.Initialize(context, {type});
 	return scanner.Scan(chunk);
 }
 
@@ -6409,15 +6410,17 @@ void DuckLakeMetadataManager::AddUnlistedInserts(DuckLakePickedCommit &commit) {
 	// the lists of later releases are whole, the first name that only they write shows where their commits begin
 	auto query = StringUtil::Format(R"(
 SELECT data.table_id, data.path, data.path_is_relative, data.file_size_bytes, data.encryption_key,
-       data.partial_max > data.begin_snapshot
+       data.partial_max IS NOT NULL, data.begin_snapshot = {SNAPSHOT_ID}
 FROM %s data
 WHERE data.begin_snapshot <= {SNAPSHOT_ID} AND COALESCE(data.partial_max, data.begin_snapshot) >= {SNAPSHOT_ID}
 AND (data.end_snapshot IS NULL OR data.end_snapshot > {SNAPSHOT_ID})
+AND EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_table tbl WHERE tbl.table_id = data.table_id AND %s)
 AND NOT EXISTS (
 	SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id <= {SNAPSHOT_ID}
 	AND regexp_matches(regexp_replace(changes_made, '"[^"]*"', '', 'g'), 'inline|merge_adjacent'))
 ORDER BY data.data_file_id ASC;)",
-	                                DataFileSource(WritesFileVisibilityEvents(), commit.chain, "{METADATA_CATALOG}"));
+	                                DataFileSource(WritesFileVisibilityEvents(), commit.chain, "{METADATA_CATALOG}"),
+	                                RowVisibility(commit.chain, "tbl", RowKind("table"), "{SNAPSHOT_ID}"));
 	auto result = Query(commit.snapshot, query);
 	result->ThrowIfError("Failed to list the data files of a cherry pick from DuckLake: ");
 	for (auto &row : *result) {
@@ -6430,9 +6433,12 @@ ORDER BY data.data_file_id ASC;)",
 		file.path = FromRelativePath(table_id, ReadPath(row, 1));
 		file.file_size_bytes = row.GetValue<idx_t>(3);
 		ReadEncryptionKey(row, 4, file.encryption_key);
-		// a file of several snapshots can span the commit without a row of it
-		if (OptBoolFalse(row, 5) &&
-		    !HoldsRowOfSnapshot(*transaction.GetConnection().context, file, commit.snapshot.snapshot_id)) {
+		// DuckDB 1.4 dated a rewritten file at its delete, so one that begins at the commit is asked for older rows too
+		auto comparison =
+		    row.GetValue<bool>(6) ? ExpressionType::COMPARE_LESSTHANOREQUALTO : ExpressionType::COMPARE_EQUAL;
+		// the rows of a file with partial_max tell whether it holds one of the commit, its bounds do not
+		if (row.GetValue<bool>(5) &&
+		    !HoldsRowOfSnapshot(*transaction.GetConnection().context, file, commit.snapshot.snapshot_id, comparison)) {
 			continue;
 		}
 		commit.changes_made += (commit.changes_made.empty() ? "" : ",") + insert;
