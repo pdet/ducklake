@@ -689,6 +689,18 @@ SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE 
 	return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
 }
 
+//! Reads the time of a snapshot along with the transaction that wrote its row, which is another one behind a restore
+static string WithRowWriters(const string &query, bool branching) {
+	// a view has no xmin of its own, so the name finds the NULL
+	auto snapshots = StringUtil::Format(R"(FROM (SELECT NULL AS xmin) AS no_writer, LATERAL (
+    SELECT snapshot_id, schema_version, next_catalog_id, next_file_id%s,
+        CONCAT(EXTRACT(EPOCH FROM snapshot_time::TIMESTAMPTZ), ' ', xmin) AS snapshot_time
+    FROM {METADATA_CATALOG}.ducklake_snapshot) AS ducklake_snapshot
+)",
+	                                    branching ? ", branch_id" : "");
+	return StringUtil::Replace(query, "FROM {METADATA_CATALOG}.ducklake_snapshot\n", snapshots);
+}
+
 string PostgresMetadataManager::GetBaseSnapshotQuery(DuckLakeSnapshot snapshot) const {
 	// a scan of the table by postgres_scanner would not use the primary key
 	auto remote_query = DuckLakeMetadataManager::GetBaseSnapshotQuery(snapshot);
@@ -719,6 +731,9 @@ string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain
                                                        optional_ptr<const DuckLakeReadHead> head) const {
 	// one statement of the server reads the head of the chain from one state at any isolation level
 	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery(chain, head);
+	if (head) {
+		remote_query = WithRowWriters(remote_query, transaction.GetCatalog().SupportsBranching());
+	}
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	return PostgresQuery(remote_query);
