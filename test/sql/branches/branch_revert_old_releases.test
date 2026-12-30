@@ -63,14 +63,40 @@ CALL ducklake_revert('lake', 2)
 ----
 <REGEX>:.*snapshot 2 of branch "main": the rows it changed are no longer known, since snapshot 9 compacted table "r" with DuckDB 1.4 or older\n
 
-# a branch from snapshot 5 inlines a row of f, flushes it and inlines a deletion, dated 6 to 8 as commits of main are
 statement ok
-CALL ducklake_create_branch('lake', 'dev', version => 5)
+BEGIN
+
+foreach name dev early
 
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
-    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+CALL ducklake_create_branch('lake', '{name}', version => 5)
 
+endloop
+
+statement ok
+COMMIT
+
+foreach name dev early
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS {name} (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH '{name}')
+
+endloop
+
+# DuckDB 1.4 knew no branches, so none of its flushes dropped a row that a commit of early changed
+statement ok
+DELETE FROM early.f WHERE i = 1
+
+statement ok
+CALL ducklake_flush_inlined_data('early')
+
+query TTIII
+CALL ducklake_revert('early', 6)
+----
+main	f	1	0	0
+
+# dev inlines a row of f, flushes it and inlines a deletion, dated 6 to 8 as commits of main are
 statement ok
 INSERT INTO dev.f VALUES (9, 90)
 

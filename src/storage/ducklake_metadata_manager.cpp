@@ -10087,8 +10087,8 @@ WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIK
 }
 
 bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id, bool listed) {
-	// DuckDB 1.4 lists the deletes of inlined rows by a kind of their own
-	if (!CreatedByOldRelease(transaction.GetCatalog(), !listed)) {
+	// DuckDB 1.4 knew no branches, it lists the deletes of inlined rows by a kind of their own
+	if (commit.snapshot.branch_id != 0 || !CreatedByOldRelease(transaction.GetCatalog(), !listed)) {
 		return false;
 	}
 	auto changes = "SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE " +
