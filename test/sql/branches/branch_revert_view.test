@@ -83,8 +83,8 @@ main
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 5 ORDER BY snapshot_id
 ----
-dropped_schema:3,dropped_schema:4,dropped_table:5,dropped_view:6,deleted_from_table:5
-dropped_view:2,created_table:"main"."orders"
+dropped_schema:3,dropped_schema:4,dropped_table:5,dropped_view:6,deleted_from_table:5,reverted_snapshot:4
+dropped_view:2,created_table:"main"."orders",reverted_snapshot:3
 
 statement ok
 DETACH lake

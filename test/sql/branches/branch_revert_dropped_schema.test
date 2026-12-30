@@ -42,6 +42,21 @@ CREATE MACRO lake.web.next_id(i) AS i + 1
 statement ok
 DROP SCHEMA lake.web CASCADE
 
+# the drop is not undone beside a schema made anew
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA lake.web
+
+statement error
+CALL ducklake_revert('lake', 9)
+----
+Catalog Error: Schema with name "web" already exists!
+
+statement ok
+ROLLBACK
+
 query TTIII rowsort
 CALL ducklake_revert('lake', 9)
 ----
@@ -57,7 +72,7 @@ SELECT id, lake.web.next_id(id), (SELECT comment FROM duckdb_views() WHERE datab
 ----
 1	2	of orders
 
-# snapshot 11 makes the schema anew with another view and macro, the older drop does not land beside it
+# snapshot 11 makes the schema anew with another view and macro
 statement ok
 BEGIN
 
@@ -75,11 +90,6 @@ CREATE MACRO lake.web.next_id(i) AS i + 5
 
 statement ok
 COMMIT
-
-statement error
-CALL ducklake_revert('lake', 9)
-----
-Catalog Error: Schema with name "web" already exists!
 
 query TTIII rowsort
 CALL ducklake_revert('lake', 11)
@@ -114,6 +124,10 @@ CREATE SCHEMA lake."Web"
 
 statement ok
 CREATE SCHEMA lake."Web"."v.1"
+
+# the list of its revert is set by hand to name no undone snapshot, so snapshot 4 can be asked for again
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'dropped_schema:22' WHERE snapshot_id = 19
 
 statement error
 CALL ducklake_revert('lake', 4)
