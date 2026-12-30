@@ -86,7 +86,7 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'd
 ----
 17	22	a revert of main - snapshot 19 has reverted snapshot 2 already
 18	23	a revert of main - snapshot 4 has reverted snapshot 3 already
-19	24	a revert of main - snapshot 21 has reverted snapshot 6 already
+19	24	a revert of main - snapshot 21 and snapshot 7 would both revert snapshot 6
 
 statement error
 CALL ducklake_merge_branch('lake', 'dev')

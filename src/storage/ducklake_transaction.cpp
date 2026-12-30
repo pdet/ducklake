@@ -3071,7 +3071,7 @@ void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit, optiona
 
 void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 	auto snapshot_id = commit.snapshot.snapshot_id;
-	auto commits = GetMetadataManager().ReadRevertsAndCompactions(commit.chain, GetSnapshot().snapshot_id);
+	auto commits = GetMetadataManager().ReadRevertsAndCompactions(commit, GetSnapshot().snapshot_id);
 	{
 		lock_guard<mutex> guard(snapshot_tag_lock);
 		for (auto &other : state->picked_commits) {
@@ -3097,9 +3097,6 @@ string DuckLakeTransaction::FindStandingRevert(DuckLakePickedCommit &commit, con
 			for (auto &table_id : entry->second.tables_compacted) {
 				commit.compacted_tables[table_id] = other_id;
 			}
-			for (auto &table_id : entry->second.tables_flushed_live_rows) {
-				commit.flushed_tables[table_id] = other_id;
-			}
 		}
 		if (undone.count(other_id) > 0 || reverted_by.find(other_id) != reverted_by.end()) {
 			// a revert stands until a newer one that stands undoes it, the newest one undoes the given snapshots
@@ -3108,10 +3105,13 @@ string DuckLakeTransaction::FindStandingRevert(DuckLakePickedCommit &commit, con
 		for (auto &reverted_id : entry->second.reverted_snapshots) {
 			auto standing_id = reverted_by.emplace(reverted_id, other_id).first->second;
 			if (undone.count(reverted_id) > 0 || standing_id != other_id) {
-				auto reverted_by_text = standing_id == DConstants::INVALID_INDEX
-				                            ? "this transaction"
-				                            : StringUtil::Format("snapshot %d", standing_id);
-				return StringUtil::Format("%s has reverted snapshot %d already", reverted_by_text, reverted_id);
+				auto reason = standing_id == DConstants::INVALID_INDEX ? "this transaction"
+				                                                       : StringUtil::Format("snapshot %d", standing_id);
+				// the revert of a revert can bring one back beside another
+				reason += standing_id == other_id ? StringUtil::Format(" has reverted snapshot %d already", reverted_id)
+				                                  : StringUtil::Format(" and snapshot %d would both revert snapshot %d",
+				                                                       other_id, reverted_id);
+				return reason;
 			}
 			commit.standing_reverts.insert(other_id);
 			commit.standing_reverts.insert(reverted_id);
