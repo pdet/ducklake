@@ -1,0 +1,166 @@
+# A rebase across merges of files of main whose commit loses to one more commit of main, needs dl and meta with limit 0
+
+# the data files 0 to 2 at 2 to 4, main deletes a row of the third at 5, the branch is created at 6, main merges the
+# first two files at 7 and rewrites the third at 8
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(200, 300)
+
+statement ok
+DELETE FROM dl.t WHERE i = 250
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (30, 220)
+
+statement ok
+DETACH dev
+
+# the call plans the rebase on the two written files, then main merges these two into the data file 8 at 9
+statement ok con1
+BEGIN
+
+query III con1
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev')
+----
+6	9	2
+
+query II con2
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+CREATE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+statement ok con1
+COMMIT
+
+# the attempt that lands follows both files into the one, it leaves one new file and takes none away
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	dev	0	9
+
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+1	0
+
+query IIIII
+SELECT file.data_file_id, file.delete_count, file.partial_max, event.branch_id, event.snapshot_id
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE NOT event.is_delete AND event.branch_id <> 0
+----
+8	2	NULL	2	10
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query IIII
+SELECT count(*), count(DISTINCT i), count(*) FILTER (i IN (30, 220, 250)),
+       (SELECT count(*) FROM dev.t AT (VERSION => 9))
+FROM dev.t
+----
+297	297	0	299
+
+statement ok
+DETACH dev
+
+# main adds the data file 10 at 11, a second branch is created at 12, main merges the two files at 13
+statement ok
+INSERT INTO dl.t SELECT range FROM range(300, 400)
+
+query I
+SELECT max(data_file_id) FROM meta.ducklake_data_file
+----
+10
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev2')
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev2', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev2.t WHERE i = 330
+
+statement ok
+DETACH dev2
+
+# the call plans the rebase above the merge of files, then main deletes from the file it wrote
+statement ok con1
+BEGIN
+
+query III con1
+SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_rebase_branch('dl', 'dev2')
+----
+12	14	1
+
+statement ok con2
+DELETE FROM dl.t WHERE i = 340
+
+statement ok
+CREATE TEMP TABLE files_between AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+# the next attempt plans on that head: the file the branch deleted from no longer follows
+statement error con1
+COMMIT
+----
+<REGEX>:.*rebase branch "dev2".*snapshot 12 meets snapshot 14 of main.*file with index "10".*
+
+# the refused rebase left no file behind and the branch where it was
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_between)),
+    (SELECT count(*) FROM (SELECT file FROM files_between
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+0	0
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
+----
+0	main	NULL	NULL
+2	dev	0	9
+3	dev2	0	11
+
+query II
+SELECT count(*), count(*) FILTER (i = 330) FROM dl.t
+----
+398	1

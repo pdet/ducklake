@@ -1,0 +1,96 @@
+# name: test/sql/branches/branch_merge_across_merged_files.test
+# description: a merge of a branch that deleted from data files main merged into one behind the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two data files at snapshots 2 and 3, the creation of the branch is snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the two files into one at 5 and ends them
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch still reads the two files, it deletes a row of each at 4 and two rows of the second at 5
+statement ok
+DELETE FROM dev.t WHERE i IN (30, 150)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (160, 170)
+
+statement ok
+DETACH dev
+
+# the merge of files changed no row, so nothing conflicts
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	6	NULL
+5	7	NULL
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# the deletions follow their rows into the merged file
+query IIII
+SELECT count(*), min(i), max(i), count(*) FILTER (i IN (30, 150, 160, 170)) FROM dl.t
+----
+196	0	199	0
+
+# each of them at the snapshot its commit got on main, below the merge of files main reads the two files
+query IIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 3)), (SELECT count(*) FROM dl.t AT (VERSION => 5)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t AT (VERSION => 7))
+----
+200	200	198	196
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 6, 7) ORDER BY rowid
+----
+30	6	30
+150	6	150
+160	7	160
+170	7	170
+
+# the rows that stay keep their row ids
+query II
+SELECT count(*), count(*) FILTER (rowid = i) FROM dl.t
+----
+196	196
+
+# the merged file alone is live, with one delete file
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('dl', 't')
+----
+1	1

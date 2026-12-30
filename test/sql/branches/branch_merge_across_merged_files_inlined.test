@@ -1,0 +1,138 @@
+# name: test/sql/branches/branch_merge_across_merged_files_inlined.test
+# description: the inlined deletions of a branch follow their rows through a merge of files of main and stay inlined
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data files 0 and 1 at snapshots 2 and 3, the creation of the branch is snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the two files into the data file 2 at 5 and ends them
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch deletes a row of each file inlined at 4, twenty rows by a delete file at 5 and one row inlined at 6
+statement ok
+DELETE FROM dev.t WHERE i IN (5, 150)
+
+statement ok
+DELETE FROM dev.t WHERE i >= 180
+
+statement ok
+DELETE FROM dev.t WHERE i = 7
+
+statement ok
+DETACH dev
+
+query III
+SELECT file_id, row_id, begin_snapshot FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1 ORDER BY ALL
+----
+0	5	4
+0	7	6
+1	50	4
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+# only the delete file is written anew
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+ORDER BY source_snapshot
+----
+4	6	0	NULL
+5	7	1	NULL
+6	8	0	NULL
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+ORDER BY source_snapshot
+----
+4	6	0	NULL
+5	7	1	NULL
+6	8	0	NULL
+
+# each inlined deletion names the merged file, at the snapshot its commit got, and the place of its row there
+query III
+SELECT branch_id, file_id, begin_snapshot FROM meta.ducklake_inlined_delete_1 ORDER BY ALL
+----
+0	2	6
+0	2	6
+0	2	8
+
+statement ok
+SET VARIABLE places = (SELECT list(row_id) FROM meta.ducklake_inlined_delete_1)
+
+query I
+SELECT i FROM dl.t AT (VERSION => 5) WHERE file_row_number IN (SELECT unnest(getvariable('places'))) ORDER BY i
+----
+5
+7
+150
+
+query III
+SELECT file.data_file_id, file.delete_count, event.snapshot_id
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 0 ORDER BY ALL
+----
+2	20	7
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 5)), (SELECT count(*) FROM dl.t AT (VERSION => 6)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 7)), (SELECT count(*) FROM dl.t AT (VERSION => 8))
+----
+200	198	178	177
+
+query III
+SELECT snapshot_id, count(*), min(i) FROM ducklake_table_deletions('dl', 'main', 't', 5, 9)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+6	2	5
+7	20	180
+8	1	7
+
+# a checkpoint of main flushes them as its own, each keeps its snapshot in the delete file
+statement ok
+CHECKPOINT dl
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1
+----
+0
+
+query IIII
+SELECT count(*), count(*) FILTER (i IN (5, 7, 150)), count(*) FILTER (rowid = i), max(i) FROM dl.t
+----
+177	0	177	179
+
+query II
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t AT (VERSION => 7))
+----
+198	178

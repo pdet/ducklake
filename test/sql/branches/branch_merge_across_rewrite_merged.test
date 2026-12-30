@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_across_rewrite_merged.test
-# description: a merge of files of main behind its rewrite keeps the conflict of the data files the rewrite ended
+# description: a deletion of a branch follows its row through a merge of files of main behind a rewrite or beside one
 # group: [branches]
 
 require ducklake
@@ -43,11 +43,7 @@ FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.1)
 ----
 2	2
 
-statement ok
-SET VARIABLE rewrite = (SELECT snapshot_id FROM meta.ducklake_snapshot_changes
-    WHERE branch_id = 0 AND changes_made LIKE 'rewrite_delete%')
-
-# a merge of files takes the written file of the first partition and the added file out of the catalog
+# a merge of files takes the written file of the first partition and the added file
 query II
 SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
 ----
@@ -63,16 +59,93 @@ DELETE FROM dev.t WHERE p = 0 AND i = 500
 statement ok
 DETACH dev
 
-# the merged file begins where the added file began, so one file is left that begins at the rewrite
+# the row main inserted is the one conflict that is left
+query TTT
+SELECT unit, regexp_extract(rule, 'has (.*)', 1), answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+----
+table	inserted into it	[main, both]
+
+query II
+SELECT rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+1	NULL
+
+query III
+SELECT p, count(*), count(*) FILTER (i = 500) FROM dl.t GROUP BY p ORDER BY p
+----
+0	800	0
+1	800	1
+
+# one commit of main merges the first two files of a table and rewrites the third
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+loop first 0 3
+
+statement ok
+INSERT INTO dl.u SELECT {first} * 3 + range FROM range(3)
+
+endloop
+
+statement ok
+DELETE FROM dl.u WHERE i = 6
+
+foreach branch,row merged,0 rewritten,8
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.u WHERE i = {row}
+
+statement ok
+DETACH dev
+
+endloop
+
+statement ok
+BEGIN
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'u')
+----
+2	1
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 'u', delete_threshold => 0)
+----
+1	1
+
+statement ok
+COMMIT
+
+# each deletion follows its row into the file that this commit wrote
 query I
-SELECT count(*) FROM meta.ducklake_file_visibility
-WHERE branch_id = 0 AND snapshot_id = getvariable('rewrite') AND NOT CAST(is_delete AS BOOLEAN)
+SELECT count(*) FROM (FROM ducklake_merge_conflicts('dl', 'merged')
+                      UNION ALL FROM ducklake_merge_conflicts('dl', 'rewritten'))
+----
+0
+
+statement ok
+CALL ducklake_merge_branch('dl', 'merged')
+
+query I
+SELECT i FROM dl.u ORDER BY i
 ----
 1
+2
+3
+4
+5
+7
+8
 
-# the files the rewrite wrote are not all there, so the old file of the first partition keeps its conflict
+# main has deleted from one of the files that the commit wrote now, which keeps the conflict of every file it took
 query TT
-SELECT unit, regexp_extract(rule, 'has (.*)', 1) FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY unit
+SELECT regexp_extract(rule, 'has (.*)', 1), answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'rewritten')
 ----
-data file	compacted it
-table	inserted into it
+deleted from it	[main, both]

@@ -1,0 +1,155 @@
+# name: test/sql/branches/branch_merge_across_merged_files_inlined_rows.test
+# description: the inlined updates, deletes and inserts of a branch land or are rebased beside a checkpoint of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# two data files with the row ids 0 to 99 and 100 to 199, and the inlined row 200
+statement ok
+CREATE TABLE dl.t (i INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range, 0 FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range, 0 FROM range(100, 200)
+
+statement ok
+INSERT INTO dl.t VALUES (200, 0)
+
+# the creations are the snapshots 5 and 6
+foreach name dev other
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+# dev writes inlined at 5 to 8, its last update ends inlined rows of its own
+statement ok
+UPDATE dev.t SET v = 1 WHERE i IN (5, 150)
+
+statement ok
+DELETE FROM dev.t WHERE i = 7
+
+statement ok
+INSERT INTO dev.t VALUES (300, 2)
+
+statement ok
+UPDATE dev.t SET v = 3 WHERE i IN (5, 300)
+
+statement ok
+UPDATE other.t SET v = 1 WHERE i = 9
+
+foreach name dev other
+
+statement ok
+DETACH {name}
+
+endloop
+
+# main flushes the row 200 at 7 and merges the three files at 8
+statement ok
+CHECKPOINT dl
+
+# the rebase of other takes its inlined row along and moves the deletion beside it to the merged file
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'other')
+----
+6	9	0	NULL
+
+query IIIT
+SELECT deletion.branch_id, deletion.begin_snapshot, deletion.row_id,
+    deletion.file_id = (SELECT max(data_file_id) FROM meta.ducklake_data_file)
+FROM meta.ducklake_inlined_delete_1 deletion JOIN meta.ducklake_branch USING (branch_id) WHERE branch_name = 'other'
+----
+3	9	9	true
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'other', DATA_INLINING_ROW_LIMIT 10)
+
+query IIII
+SELECT count(*), count(DISTINCT rowid), sum(v), (SELECT sum(v) FROM other.t AT (VERSION => 8)) FROM other.t
+----
+201	201	1	0
+
+query IITI
+SELECT snapshot_id, rowid, change_type, v FROM other.table_changes('t', 6, 9) ORDER BY ALL
+----
+9	9	update_postimage	1
+9	9	update_preimage	0
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+ORDER BY source_snapshot
+----
+5	10	0	NULL
+6	11	0	NULL
+7	12	0	NULL
+8	13	0	NULL
+
+query III
+SELECT rowid, i, v FROM dl.t WHERE v > 0 OR i IN (5, 7, 150, 300) ORDER BY rowid
+----
+5	5	3
+150	150	1
+201	300	3
+
+query IITI
+SELECT snapshot_id, rowid, change_type, v FROM dl.table_changes('t', 10, 13) ORDER BY ALL
+----
+10	5	update_postimage	1
+10	5	update_preimage	0
+10	150	update_postimage	1
+10	150	update_preimage	0
+11	7	delete	0
+12	201	insert	2
+13	5	update_postimage	3
+13	5	update_preimage	1
+13	201	update_postimage	3
+13	201	update_preimage	2
+
+query III
+SELECT count(*), count(DISTINCT rowid), sum(v) FROM dl.t AT (VERSION => 11)
+----
+200	200	2
+
+# both branches deleted from the merged file
+statement error
+CALL ducklake_merge_branch('dl', 'other')
+----
+attempting to merge branch "other" - but its snapshot 9 meets snapshot 10 of main
+
+query III
+SELECT count(*), count(DISTINCT rowid), sum(v) FROM other.t
+----
+201	201	1
+
+# a flush and a merge of the files keep the rows
+statement ok
+CHECKPOINT dl
+
+query III
+SELECT count(*), count(DISTINCT rowid), sum(v) FROM dl.t
+----
+201	201	7

@@ -1,0 +1,114 @@
+# name: test/sql/branches/branch_rebase_across_merged_files_inlined.test
+# description: a rebase moves the inlined deletions of a branch into the file that main merged their rows into
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data files 0 and 1 at snapshots 2 and 3, the creation of the branch is snapshot 4, main merges them at 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (5, 150)
+
+statement ok
+DELETE FROM dev.t WHERE i = 7
+
+statement ok
+DETACH dev
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev')
+ORDER BY source_snapshot
+----
+4	6	0	NULL
+5	7	0	NULL
+
+# the deletions stand on the merged file, main still holds the rows
+query II
+SELECT row_id % 100, begin_snapshot FROM meta.ducklake_inlined_delete_1 WHERE file_id = 2 AND branch_id = 2
+ORDER BY ALL
+----
+5	6
+7	7
+50	6
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1
+----
+3
+
+query I
+SELECT count(*) FROM dl.t
+----
+200
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query IIII
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 5)), (SELECT count(*) FROM dev.t AT (VERSION => 6)), count(*),
+       count(*) FILTER (i IN (5, 7, 150))
+FROM dev.t
+----
+200	198	197	0
+
+# the branch goes on with the merged file, a flush of it takes the moved deletions as well
+statement ok
+DELETE FROM dev.t WHERE i = 151
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+query II
+SELECT count(*), count(*) FILTER (i IN (5, 7, 150, 151)) FROM dev.t
+----
+196	0
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query III
+SELECT count(*), count(*) FILTER (i IN (5, 7, 150, 151)), count(*) FILTER (rowid = i) FROM dl.t
+----
+196	0	196
+
+query II
+SELECT snapshot_id, list(i ORDER BY i ASC) FROM ducklake_table_deletions('dl', 'main', 't', 6, 10)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+7	[5, 150]
+8	[7]
+9	[151]

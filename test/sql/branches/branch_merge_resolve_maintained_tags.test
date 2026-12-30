@@ -89,11 +89,11 @@ SELECT source_snapshot, snapshot, changes, conflict, rewritten_files, resolved
 FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
 3	5	{tables_inserted_into=[1]}	NULL	0	{both=[1]}
-4	6	{tables_inserted_into=[1]}	NULL	1	{both=[1]}
+4	6	{tables_inserted_into=[1]}	NULL	0	{both=[1]}
 5	7	{tags_created=[before]}	NULL	0	{}
 6	8	{inlined_delete=[1]}	NULL	0	{both=[1]}
 7	9	{rewrite_delete=[1]}	NULL	0	{both=[1]}
-8	10	{merge_adjacent=[1]}	NULL	0	{both=[1]}
+8	10	{merge_adjacent=[1]}	NULL	1	{both=[1]}
 9	11	{tags_created=[after]}	NULL	0	{}
 
 # main lists the tags at the replayed snapshots, each reads what dev read and the row of main

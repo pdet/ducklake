@@ -96,7 +96,7 @@ static unique_ptr<FunctionData> DuckLakeListFilesBind(ClientContext &context, Ta
 	bool include_local_changes = !at_clause || !catalog.OnBranch();
 	auto files =
 	    metadata_manager.GetFilesForTable(ducklake_table, snapshot, nullptr, include_local_changes, no_columns);
-	transaction.VerifyAttachedBranchRow();
+	transaction.VerifyTableRead(ducklake_table.GetTableId(), snapshot);
 	// generate the result
 	auto result = make_uniq<MetadataBindData>();
 	for (auto &file : files) {

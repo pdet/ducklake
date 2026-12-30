@@ -73,11 +73,11 @@ ORDER BY unit
 data file	1	0	6	[main, both]
 table	1	NULL	6	[main, both]
 
-# the commit finds that row in no file
+# the commit refuses a position the old file does not have
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
-<REGEX>:.*Cannot merge a deletion from a data file of table 1 that main rewrote.*none of the 1 files .*row id 5000.*
+<REGEX>:.*Cannot read the row ids of the data file .*it holds 100 rows and an inlined deletion of row 5000.*
 
 statement ok
 DELETE FROM meta.ducklake_inlined_delete_1 WHERE row_id = 5000

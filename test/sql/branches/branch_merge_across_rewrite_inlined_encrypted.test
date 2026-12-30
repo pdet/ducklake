@@ -72,7 +72,7 @@ SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_del
 2	300	6	0
 2	301	6	0
 
-# the delete file the merge wrote for the fifty rows has a key of its own
+# the delete file the merge wrote for the fifty rows is encrypted as well
 query IIIT
 SELECT file.data_file_id, file.delete_count, event.snapshot_id, file.encryption_key IS NOT NULL
 FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)

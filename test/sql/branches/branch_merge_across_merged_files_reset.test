@@ -1,0 +1,140 @@
+# name: test/sql/branches/branch_merge_across_merged_files_reset.test
+# description: the deletions and the file ends of the commits a reset kept follow a merge of files on main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# t and e have two data files each, snapshot 6 is the fork
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.e (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(5)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(5, 10)
+
+statement ok
+INSERT INTO dl.e SELECT range FROM range(5)
+
+statement ok
+INSERT INTO dl.e SELECT range FROM range(5, 10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the two files of each table
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl') ORDER BY ALL
+----
+e	2	1
+t	2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the reset keeps the deletion of snapshot 7 and the end of both files of e at 8 and undoes the insert of 9
+statement ok
+DELETE FROM dev.t WHERE i = 3 OR i = 5
+
+statement ok
+DELETE FROM dev.e
+
+statement ok
+INSERT INTO dev.t VALUES (70)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 8)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
+----
+7	10
+8	11
+9	12
+
+query TI
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(*) FROM dl.e)
+----
+[0, 1, 2, 4, 6, 7, 8, 9, 12]	0
+
+query TI
+SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 11)), (SELECT count(*) FROM dl.e AT (VERSION => 10))
+----
+[0, 1, 2, 4, 6, 7, 8, 9]	10
+
+# each deletion stands at the snapshot its commit got on main
+query TII
+SELECT 't', i, snapshot_id FROM ducklake_table_deletions('dl', 'main', 't', 9, 12)
+UNION ALL SELECT 'e', count(*), snapshot_id FROM ducklake_table_deletions('dl', 'main', 'e', 9, 12) GROUP BY snapshot_id
+ORDER BY ALL
+----
+e	10	11
+t	3	10
+t	5	10
+
+# the end of the branch stands on the merged file of e, no delete file is written for it
+query II
+SELECT snapshot_id, count(*) FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND table_id = 2 AND CAST(is_delete AS BOOLEAN) GROUP BY snapshot_id ORDER BY snapshot_id
+----
+8	2
+11	1
+
+query II
+SELECT table_id, sum(delete_count) FROM meta.ducklake_delete_file GROUP BY table_id
+----
+1	2
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id BETWEEN 8 AND 12 ORDER BY snapshot_id
+----
+8	merge_adjacent:1,merge_adjacent:2
+9	created_branch:"dev",dropped_branch:"dev"
+10	deleted_from_table:1
+11	deleted_from_table:2
+12	inserted_into_table:1
+
+# no row of the branch is left
+query I
+SELECT count(*) FROM meta.ducklake_file_visibility WHERE branch_id <> 0
+----
+0
+
+query II
+SELECT count(*), count(DISTINCT path) FROM meta.ducklake_files_scheduled_for_deletion
+----
+3	3

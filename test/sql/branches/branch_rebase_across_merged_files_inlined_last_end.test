@@ -1,0 +1,119 @@
+# name: test/sql/branches/branch_rebase_across_merged_files_inlined_last_end.test
+# description: a merged file ends with the last removal where a branch deleted all rows of its sources inlined
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# two data files of twelve rows at the snapshots 3 and 4, the sort key puts the rows of the second first
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (i DESC)
+
+foreach first,last 0,12 100,112
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range({first}, {last})
+
+endloop
+
+# two branches, one for each call, the creations are the snapshots 5 and 6, main merges the files at 7
+foreach call merge rebase
+
+statement ok
+CALL ducklake_create_branch('dl', '{call}')
+
+endloop
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+# each branch deletes all rows of a file inlined in two commits and removes the file, the one of the low rows first
+foreach call merge rebase
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {call} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{call}', DATA_INLINING_ROW_LIMIT 10)
+
+foreach first 0 100
+
+statement ok
+SET VARIABLE removed = (SELECT filename FROM {call}.t WHERE i = {first})
+
+statement ok
+DELETE FROM {call}.t WHERE i BETWEEN {first} AND {first} + 5
+
+statement ok
+DELETE FROM {call}.t WHERE i BETWEEN {first} AND {first} + 11
+
+statement ok
+CALL ducklake_remove_data_files('{call}', 't', getvariable('removed'))
+
+endloop
+
+statement ok
+DETACH {call}
+
+endloop
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'rebase') ORDER BY source_snapshot
+----
+6	8	NULL
+7	9	NULL
+8	10	NULL
+9	11	NULL
+10	12	NULL
+11	13	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'merge') ORDER BY source_snapshot
+----
+5	9	NULL
+6	10	NULL
+7	11	NULL
+8	12	NULL
+9	13	NULL
+10	14	NULL
+
+# the merged file ends for each side with the second removal, no delete file stands on it
+query II
+SELECT branch_id, snapshot_id FROM meta.ducklake_file_visibility
+WHERE CAST(is_delete AS BOOLEAN) AND snapshot_id > 7 ORDER BY ALL
+----
+0	14
+3	13
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file
+----
+0
+
+# the rows of the second file are there until their own deletions
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 11)), (SELECT count(*) FROM dl.t AT (VERSION => 12)),
+       (SELECT count(*) FROM dl.t)
+----
+12	6	0
+
+query III
+SELECT snapshot_id, count(*), min(rowid) FROM ducklake_table_deletions('dl', 'main', 't', 9, 14)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+9	6	6
+10	6	0
+12	6	18
+13	6	12

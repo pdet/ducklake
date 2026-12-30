@@ -1,0 +1,90 @@
+# name: test/sql/branches/branch_merge_across_merged_files_inlined_partitions.test
+# description: inlined deletions of one statement find each the file that main merged their partition into
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# two data files in each of two partitions at the snapshots 3 to 6, the creation of the branch is snapshot 7
+statement ok
+CREATE TABLE dl.t (p INTEGER, i INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+foreach first,p 0,0 100,1 200,0 300,1
+
+statement ok
+INSERT INTO dl.t SELECT {p}, range FROM range({first}, {first} + 100)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the files of each partition at 8
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+4	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch deletes a row of each file inlined at 7 and one more of the second partition at 8
+statement ok
+DELETE FROM dev.t WHERE i IN (10, 120, 230, 340)
+
+statement ok
+DELETE FROM dev.t WHERE i = 341
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query III
+SELECT p, count(*), count(*) FILTER (i IN (10, 120, 230, 340, 341)) FROM dl.t GROUP BY p ORDER BY p
+----
+0	198	0
+1	197	0
+
+# each one names the file of the partition of its row and the place there, main took the two files of a hundred rows in
+# any order
+query III
+SELECT d.begin_snapshot, v.partition_value, list(d.row_id % 100 ORDER BY d.row_id % 100 ASC)
+FROM meta.ducklake_inlined_delete_1 d JOIN meta.ducklake_file_partition_value v ON v.data_file_id = d.file_id
+GROUP BY ALL ORDER BY ALL
+----
+9	0	[10, 30]
+9	1	[20, 40]
+10	1	[41]
+
+query II
+SELECT snapshot_id, list(rowid ORDER BY rowid ASC) FROM ducklake_table_deletions('dl', 'main', 't', 8, 11)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+9	[10, 120, 230, 340]
+10	[341]
+
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 8)), (SELECT count(*) FROM dl.t AT (VERSION => 9)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 10))
+----
+400	396	395
