@@ -873,3 +873,66 @@ query I
 SELECT count(*) FROM lake.t10 WHERE id = 42
 ----
 2
+
+# the row of a pick is inlined, an ALTER gives the table another inlined data table for the row behind it
+statement ok
+CALL ducklake_create_branch('lake', 'again', version => 12)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS again (METADATA_CATALOG '{pick_meta}', BRANCH 'again',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO again.t1 VALUES (50, 50, 50)
+
+statement ok
+DETACH again
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG '{pick_meta}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL ducklake_cherry_pick('inlining', 'again', 13)
+
+statement ok
+ALTER TABLE inlining.t1 ALTER id SET NOT NULL
+
+statement ok
+INSERT INTO inlining.t1 VALUES (51, 51, 51)
+
+# a flush drops the first of the two behind the snapshot of a transaction, which picks the commit again
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT id FROM inlining.current_snapshot()
+
+statement ok con2
+CALL ducklake_flush_inlined_data('inlining', table_name => 't1')
+
+query I con2
+SELECT count(*) FROM inlining.t1 WHERE id = 50
+----
+1
+
+# a transaction that keeps its snapshot misses the row, one that reads what is committed now finds it
+statement error con1
+CALL ducklake_cherry_pick('inlining', 'again', 13)
+----
+<REGEX>:.*Cannot cherry pick snapshot 13 of branch "again": (another transaction has dropped an inlined data table of table "t1", call it again in a new transaction|the attached branch holds it already by snapshot .*)\n
+
+statement ok con1
+ROLLBACK
+
+statement error con1
+CALL ducklake_cherry_pick('inlining', 'again', 13)
+----
+Cannot cherry pick snapshot 13 of branch "again": the attached branch holds it already by snapshot
+
+statement ok
+DETACH inlining
+
+query I
+SELECT count(*) FROM lake.t1 WHERE id = 50
+----
+1
