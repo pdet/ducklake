@@ -1745,7 +1745,17 @@
         "test/sql/branches/branch_merge_children_inlined_rows.test",
         "test/sql/branches/branch_merge_children_keep_branch.test",
         "test/sql/branches/branch_merge_into_parent_keep_branch_expiry.test",
-        "test/sql/branches/sqlite_wal_branch_merge_into_parent_keep_branch_expiry.test"
+        "test/sql/branches/sqlite_wal_branch_merge_into_parent_keep_branch_expiry.test",
+        "test/sql/branches/branch_rebase_reset_inlined_rows_moved.test",
+        "test/sql/branches/branch_merge_into_parent_flush.test",
+        "test/sql/rest/rest_branch_add_files.test",
+        "test/sql/rest/rest_branch_write.test",
+        "test/sql/rest/rest_branch_write_deletes.test",
+        "test/sql/rest/rest_branch_write_inlined.test",
+        "test/sql/rest/rest_branch_write_queues.test",
+        "test/sql/rest/rest_branch_write_read_committed_postgres.test",
+        "test/sql/rest/rest_branch_write_refused.test",
+        "test/sql/branches/branch_rebase_rewritten_inlined_rows.test"
       ]
     },
     {
