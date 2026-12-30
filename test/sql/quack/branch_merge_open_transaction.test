@@ -1,0 +1,68 @@
+# name: test/sql/quack/branch_merge_open_transaction.test
+# description: on Quack a transaction that reads the stats behind a merge still finds the rows the branch deleted
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t FROM range(20)
+
+statement ok
+INSERT INTO dl.t FROM range(50, 70)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# each attach has a server session and stats of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS reader (METADATA_CATALOG 'meta_reader')
+
+statement ok
+DELETE FROM dev.t WHERE i >= 50
+
+statement ok reader
+BEGIN
+
+# the transaction has its snapshot from here on, it loads the stats of the table behind the merge
+statement ok reader
+FROM ducklake_current_snapshot('reader')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query II reader
+SELECT count(*), max(i) FROM reader.t WHERE i > 19
+----
+20	69
+
+query I reader
+SELECT i FROM reader.t ORDER BY i DESC LIMIT 1
+----
+69
+
+statement ok reader
+COMMIT
+
+query II reader
+SELECT count(*), max(i) FROM reader.t
+----
+20	19

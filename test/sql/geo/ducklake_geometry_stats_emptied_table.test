@@ -40,3 +40,21 @@ query I
 SELECT count(*) FROM ducklake.t1 WHERE g && 'POLYGON((2 3, 5 3, 5 5, 2 5, 2 3))'::GEOMETRY
 ----
 1
+
+# a DELETE that empties a file leaves a column unknown that no file has stats for, here a default
+statement ok
+CREATE TABLE ducklake.t2 AS SELECT i FROM range(20) r(i)
+
+statement ok
+ALTER TABLE ducklake.t2 ADD COLUMN g GEOMETRY DEFAULT 'POINT(1 2)'::GEOMETRY
+
+statement ok
+INSERT INTO ducklake.t2 VALUES (20, 'POINT(5 6)'::GEOMETRY)
+
+statement ok
+DELETE FROM ducklake.t2 WHERE i = 20
+
+query I
+SELECT count(vertex_extract(g, 'x')) FROM ducklake.t2
+----
+20

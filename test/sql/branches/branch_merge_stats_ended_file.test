@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_stats_ended_file.test
-# description: a merge that ends a file of main takes its rows from a record count main kept above its rows
+# description: a merge that ends a file of main counts the rows it leaves, also where main kept a count above its rows
 # group: [branches]
 
 require ducklake
@@ -71,16 +71,17 @@ SELECT c FROM dl.t ORDER BY c DESC LIMIT 1
 ----
 20
 
-# the three rows of the ended file leave the count and the two of the branch join it, the bounds go
+# the merge counts the rows stored behind it and leaves the bounds unknown
 query II
 SELECT record_count, (SELECT count(*) FROM dl.t) FROM meta.ducklake_table_stats
 ----
-5	4
+4	4
 
-query I
-SELECT count(*) FROM meta.ducklake_table_column_stats
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats
 ----
-0
+NULL	NULL
+NULL	NULL
 
 # main drops the file of the branch and then its own
 statement ok

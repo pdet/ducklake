@@ -76,10 +76,10 @@ SELECT record_count FROM meta.ducklake_table_stats
 ----
 0
 
-query I
-SELECT count(*) FROM meta.ducklake_table_column_stats
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats
 ----
-0
+NULL	NULL
 
 statement ok
 INSERT INTO dl.a VALUES (7)

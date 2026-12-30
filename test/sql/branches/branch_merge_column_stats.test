@@ -1,0 +1,222 @@
+# name: test/sql/branches/branch_merge_column_stats.test
+# description: a merge keeps the column stats of main, also beside a file without bounds or an ended file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a column of these types or with skipped stats has no bounds, a DOUBLE column has none in a file of NaN
+statement ok
+CREATE TABLE dl.unbounded (i INTEGER, v VARIANT, g GEOMETRY, t INTERVAL, d DOUBLE, skipped INTEGER)
+
+statement ok
+CALL dl.set_option('skip_stats_columns', ['skipped'], table_name => 'unbounded')
+
+statement ok
+INSERT INTO dl.unbounded
+SELECT range, range::VARIANT, 'POINT(1 2)'::GEOMETRY, INTERVAL '1 day', 1, range FROM range(20)
+
+foreach name ended low_count updated emptied
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} FROM range(20)
+
+statement ok
+INSERT INTO dl.{name} FROM range(50, 70)
+
+endloop
+
+statement ok
+INSERT INTO dl.low_count FROM range(100, 120)
+
+statement ok
+INSERT INTO dl.emptied VALUES (NULL)
+
+statement ok
+SET VARIABLE filled = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok
+CREATE TABLE dl.zero_count AS FROM range(20) r(i)
+
+# main counts too few rows of two tables, the kind of count branch_merge_stats_low_count.test reaches
+foreach name,rows low_count,40 zero_count,0
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = {rows}
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = '{name}')
+
+endloop
+
+# a count of zero leaves a column without bounds
+statement ok
+UPDATE meta.ducklake_table_column_stats SET min_value = NULL, max_value = NULL
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'zero_count')
+
+# the file of the first row has no stats for the added column
+statement ok
+CREATE TABLE dl.defaults (i INTEGER)
+
+statement ok
+INSERT INTO dl.defaults VALUES (1)
+
+statement ok
+ALTER TABLE dl.defaults ADD COLUMN g GEOMETRY DEFAULT 'POINT(100 100)'::GEOMETRY
+
+statement ok
+INSERT INTO dl.defaults VALUES (2, 'POINT(1 2)'::GEOMETRY)
+
+statement ok
+INSERT INTO dl.defaults VALUES (3, 'POINT(1 2)'::GEOMETRY)
+
+statement ok
+CREATE TABLE dl.places (known GEOMETRY, hidden GEOMETRY, missing GEOMETRY)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.unbounded (i) FROM range(20, 30)
+
+statement ok
+INSERT INTO dev.unbounded
+SELECT range, range::VARIANT, 'POINT(3 4)'::GEOMETRY, INTERVAL '2 days', 'nan', range FROM range(30, 40)
+
+statement ok
+DELETE FROM dev.ended WHERE i >= 50
+
+statement ok
+DELETE FROM dev.low_count WHERE i >= 50 AND i < 100
+
+statement ok
+INSERT INTO dev.zero_count FROM range(20, 40)
+
+statement ok
+DELETE FROM dev.defaults WHERE i = 2
+
+statement ok
+UPDATE dev.updated SET i = i - 30 WHERE i >= 50
+
+statement ok
+DELETE FROM dev.emptied
+
+# another writer leaves out the extents of the first of two files, and all stats of its last column
+statement ok
+INSERT INTO dev.places VALUES (NULL, 'POINT(100 100)'::GEOMETRY, 'POINT(100 100)'::GEOMETRY)
+
+statement ok
+UPDATE meta.ducklake_file_column_stats SET extra_stats = NULL
+WHERE data_file_id = (SELECT max(data_file_id) FROM meta.ducklake_data_file)
+
+statement ok
+DELETE FROM meta.ducklake_file_column_stats
+WHERE data_file_id = (SELECT max(data_file_id) FROM meta.ducklake_data_file) AND column_id = 3
+
+statement ok
+INSERT INTO dev.places VALUES ('POINT(1 2)'::GEOMETRY, 'POINT(1 2)'::GEOMETRY, 'POINT(1 2)'::GEOMETRY)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok
+INSERT INTO dl.ended FROM range(20, 40)
+
+# a count that the merge left too low would end here, with the stats of the first file
+statement ok
+DELETE FROM dl.low_count WHERE i >= 100
+
+statement ok
+INSERT INTO dl.low_count FROM range(20, 40)
+
+statement ok
+INSERT INTO dl.emptied FROM range(40)
+
+foreach name unbounded ended low_count zero_count updated emptied
+
+query II
+SELECT min(i), max(i) FROM dl.{name}
+----
+0	39
+
+endloop
+
+query I
+SELECT count(*) FROM dl.low_count WHERE i < 20
+----
+20
+
+# an ended file leaves the bounds unknown until a commit of main reads them from the files it keeps
+foreach name ended low_count updated
+
+statement ok
+INSERT INTO dl.{name} VALUES (50)
+
+statement ok
+DELETE FROM dl.{name} WHERE i = 50
+
+endloop
+
+# the merge ended no file of zero_count, its count stays too low and MIN and MAX still read its files
+foreach name unbounded ended low_count updated emptied
+
+query II
+EXPLAIN ANALYZE SELECT min(i), max(i) FROM dl.{name}
+----
+analyzed_plan	<!REGEX>:.*TABLE_SCAN.*
+
+query II
+EXPLAIN ANALYZE SELECT * FROM dl.{name} WHERE i > 39
+----
+analyzed_plan	<REGEX>:.*EMPTY_RESULT.*
+
+endloop
+
+# a file without a point leaves the extent of the points known, also where another writer left it out
+foreach table,column unbounded,g places,known
+
+query II
+EXPLAIN ANALYZE SELECT * FROM dl.{table} WHERE st_intersects_extent({column}, 'POINT(100 100)'::GEOMETRY)
+----
+analyzed_plan	<REGEX>:.*EMPTY_RESULT.*
+
+endloop
+
+foreach column hidden missing
+
+query I
+SELECT count(*) FROM dl.places WHERE st_intersects_extent({column}, 'POINT(100 100)'::GEOMETRY)
+----
+1
+
+endloop
+
+# an ended file leaves the extent of a table unknown, the file of the first row has none for its default
+query I
+SELECT vertex_extract(g, 'x') FROM dl.defaults ORDER BY i
+----
+100.0
+1.0
+
+# an older version of an emptied table still finds its NULL
+query I
+SELECT count(*) FROM range(1) WHERE 99 NOT IN (SELECT i FROM dl.emptied AT (VERSION => getvariable('filled')))
+----
+0

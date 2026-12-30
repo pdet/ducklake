@@ -2847,6 +2847,9 @@ static DuckLakeColumnStats ReadFileColumnStats(const QueryResultRow &row, const 
 	col_stats.has_contains_nan = TryReadValue(row, 8, col_stats.contains_nan);
 	if (!row.IsNull(9) && col_stats.extra_stats) {
 		col_stats.extra_stats->Deserialize(row.GetValue<string>(9));
+	} else if (col_stats.extra_stats && col_stats.AnyValid()) {
+		// a file with values and without an extent can hold any shape
+		col_stats.extra_stats = DuckLakeColumnStats::Unknown(type).extra_stats;
 	}
 	if (has_exactness) {
 		col_stats.min_is_exact = OptBoolFalse(row, 10);
@@ -2993,14 +2996,14 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 	}
 
 	// 5. Make sure every committed column (root or nested leaf) appears so its global row is refreshed (a column with
-	//    no live data becomes "unknown" -> it is scanned at query time, which is correct). UpdateGlobalTableStatsSql
+	//    no file stats becomes "unknown" -> it is scanned at query time, which is correct). UpdateGlobalTableStatsSql
 	//    only UPDATEs existing rows, so entries with no committed stats row (e.g. struct containers) are harmless
 	//    no-ops. Use the snapshot schema instead of current_stats->column_stats: the server-side stats cache is only
 	//    populated for tables with staged inserts, so a pure-rewrite commit can see an empty
 	//    current_stats.column_stats.
 	for (auto &col : columns) {
 		if (new_stats.column_stats.find(col.field_index) == new_stats.column_stats.end()) {
-			new_stats.column_stats.insert(make_pair(col.field_index, DuckLakeColumnStats(col.column_type)));
+			new_stats.column_stats.insert(make_pair(col.field_index, DuckLakeColumnStats::Unknown(col.column_type)));
 		}
 	}
 
@@ -3301,9 +3304,7 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		DuckLakeNewGlobalStats new_globals;
 		shared_ptr<DuckLakeTableStats> current_stats_pin;
 		auto current_stats = GetCurrentTableStats(table_id, dl_stats.get(), context, current_stats_pin);
-		// bounds that covered an ended file of main may describe no row any more, as after a drop of files
-		bool clear_column_stats =
-		    !ended_files[table_id].empty() || altered_tables.find(table_id) != altered_tables.end();
+		bool clear_column_stats = altered_tables.find(table_id) != altered_tables.end();
 		// stats are updated where the table holds column stats rows or main holds rows of it, and written new else
 		bool updates_stats = current_stats && !current_stats->column_stats.empty();
 		if (!updates_stats) {
@@ -3364,17 +3365,13 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 					continue;
 				}
 				files_with_stats[field_idx]++;
-				// a file without bounds for a column that may hold values leaves the bounds of the table unknown
-				bool has_bounds = !row.IsNull(6) && !row.IsNull(7);
-				bool holds_no_value =
-				    !row.IsNull(4) && !row.IsNull(5) && row.GetValue<idx_t>(4) == 0 && row.GetValue<idx_t>(5) > 0;
-				clear_column_stats = clear_column_stats || (!has_bounds && !holds_no_value);
 				new_stats.MergeStats(field_idx, ReadFileColumnStats(row, type_it->second, has_exactness));
 			}
 			for (auto &entry : new_stats.column_stats) {
-				// bounds that miss the rows of a file without stats for the column are no bounds
-				clear_column_stats =
-				    clear_column_stats || (merges_bounds && files_with_stats[entry.first] != added.size());
+				if (!ended.empty() || files_with_stats[entry.first] != added.size()) {
+					// the bounds can stem from rows that are gone, or miss the rows of a file without stats
+					entry.second = DuckLakeColumnStats::Unknown(entry.second.type);
+				}
 			}
 		}
 		if (!new_stats.record_count_unknown && ended_rows > new_stats.record_count) {
@@ -3386,6 +3383,10 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		result += WriteGlobalTableStatsSql(table_id, new_globals, clear_column_stats, context);
 		// the live files decide the size once the batch moved the events of the branch
 		refreshed_table_sizes.insert(table_id);
+		if (!ended.empty()) {
+			// a count that covers the ended rows can be too low as well, so the rows behind the merge are counted
+			refreshed_record_counts.insert(table_id);
+		}
 	}
 	merged_stats_tables = std::move(changed_tables);
 	return result;

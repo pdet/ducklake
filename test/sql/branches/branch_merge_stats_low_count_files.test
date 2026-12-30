@@ -59,19 +59,20 @@ DETACH dev
 statement ok
 CALL ducklake_merge_branch('dl', 'dev1')
 
-# the forty rows leave the count of main as a commit of main takes them, the bounds of the table go
+# the count is the records of the files main keeps, the bounds of the table are unknown
 query I
 SELECT record_count FROM meta.ducklake_table_stats ORDER BY table_id
 ----
-5
+52
 45
 45
 
-query II
-SELECT table_id, count(*) FROM meta.ducklake_table_column_stats GROUP BY table_id ORDER BY table_id
+query III
+SELECT table_id, min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY table_id
 ----
-2	1
-3	1
+1	NULL	NULL
+2	100	5011
+3	100	5011
 
 query II
 SELECT count(*), max(id) FROM dl.one
@@ -107,14 +108,16 @@ CALL ducklake_merge_branch('dl', 'dev2')
 query I
 SELECT record_count FROM meta.ducklake_table_stats ORDER BY table_id
 ----
-5
+52
 24
 45
 
-query II
-SELECT table_id, count(*) FROM meta.ducklake_table_column_stats GROUP BY table_id ORDER BY table_id
+query III
+SELECT table_id, min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY table_id
 ----
-3	1
+1	NULL	NULL
+2	NULL	NULL
+3	100	5011
 
 query II
 SELECT count(*), max(id) FROM dl.both
@@ -136,7 +139,7 @@ DELETE FROM dl.both
 query I
 SELECT record_count FROM meta.ducklake_table_stats ORDER BY table_id
 ----
-5
+52
 0
 45
 
@@ -175,7 +178,7 @@ CALL ducklake_merge_branch('dl', 'dev3')
 query I
 SELECT record_count FROM meta.ducklake_table_stats ORDER BY table_id
 ----
-5
+52
 1
 26
 
@@ -189,10 +192,12 @@ SELECT id FROM dl.moved ORDER BY id DESC LIMIT 1
 ----
 9001
 
-query I
-SELECT count(*) FROM meta.ducklake_table_column_stats
+query III
+SELECT table_id, min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY table_id
 ----
-0
+1	NULL	NULL
+2	1	1
+3	NULL	NULL
 
 # every file an event of main names has its row and stands on disk behind the merges
 include test/template/branch_merge_named_files.test_template

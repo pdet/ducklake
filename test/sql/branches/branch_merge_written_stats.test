@@ -112,7 +112,7 @@ ORDER BY table_name
 ----
 both	2	2	true	0
 emptied	NULL	3	true	1
-ended	3	5	true	0
+ended	3	5	true	1
 first	2	2	true	2
 unknown	NULL	3	true	1
 
@@ -124,6 +124,7 @@ FROM meta.ducklake_table_column_stats JOIN (SELECT DISTINCT table_id, table_name
 ORDER BY table_name, column_id
 ----
 emptied	NULL	NULL
+ended	NULL	NULL
 first	5	7
 first	five	five
 unknown	1	100
@@ -180,6 +181,7 @@ FROM meta.ducklake_table_column_stats JOIN (SELECT DISTINCT table_id, table_name
 ORDER BY table_name, column_id
 ----
 emptied	NULL	NULL
+ended	NULL	NULL
 first	5	9
 first	five	nine
 unknown	1	200

@@ -146,11 +146,11 @@ FROM got_column_stats WHERE table_id = getvariable('empty_id')
 ----
 2	0
 
-# the bounds of t covered a file the branch ended, so the merge leaves t none
-query I
-SELECT count(*) FROM got_column_stats WHERE table_id <> getvariable('empty_id')
+# the bounds of t covered a file the branch ended, so the merge leaves them unknown
+query II
+SELECT min_value, max_value FROM got_column_stats WHERE table_id <> getvariable('empty_id')
 ----
-0
+NULL	NULL
 
 query III
 SELECT min(i), max(i), count(*) FROM dl.t

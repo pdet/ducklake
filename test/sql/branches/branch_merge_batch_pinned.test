@@ -221,7 +221,7 @@ CALL disable_logging()
 statement ok
 CREATE TEMP TABLE pinned_unmoved AS SELECT * FROM (VALUES
     (1, 'b545b25855cb1cce'), (2, 'e97e88efd24bc023'), (3, '2db209ae4464754c'), (4, '3aef18f24ca34942'),
-    (5, '2949635c85ad0717'), (6, 'd5b7bfca63dda60d'), (7, '0bc85fb20bb0c297'), (8, '7e77a2726a7c71f0'),
+    (5, '2949635c85ad0717'), (6, '8d46fe3af9ab4531'), (7, '0bc85fb20bb0c297'), (8, '7e77a2726a7c71f0'),
     (9, 'e1b69e0c77a8fa4e'), (10, '603d60f06af07eba'), (11, '008bfe77d5ce3eb0'), (12, '735625f5a431dc97'),
     (13, '1efbad7d471e9fe4'), (14, '5f88d02067dbd296'), (15, 'f320728be96ea349'), (16, '74fe65b608aee0a0'),
     (17, '8dd3571321825be5'), (18, '1d7727f138959127'), (19, '38936171992e7de8'), (20, '331ecf9976b30bfa'),
@@ -239,7 +239,7 @@ CREATE TEMP TABLE pinned_unmoved AS SELECT * FROM (VALUES
     (65, '84d19d7387954497'), (66, '4292dc40856e8458'), (67, 'd0619e300ef9168a'), (68, '29339ecf09b0b383'),
     (69, '8ff4c2270ce426ec'), (70, '39a1c36d67a21322'), (71, '6952574ab6eb94cb'), (72, '28c4f6513b3c447f'),
     (73, '79a19954ec89f50a'), (74, 'd383e82ecdcf0965'), (75, 'f960fea9da8602a8'), (76, '33714971345c9cc9'),
-    (77, 'ce60fef72d24a3ce'), (78, '6631f4292605642e'), (79, '1b09d783f18ab938'),
+    (77, 'ce60fef72d24a3ce'), (78, 'c16f281be886c488'), (79, '1b09d783f18ab938'),
     (80, '75675996b6e4323b')) pinned(position, hash)
 
 query ITT

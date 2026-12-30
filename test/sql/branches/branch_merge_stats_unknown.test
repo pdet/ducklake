@@ -160,14 +160,15 @@ retyped	0.1	0.1
 statement ok
 CALL ducklake_merge_branch('dl', 'dev')
 
-# none of them is left, each for its reason
+# the bounds of two tables are unknown, the table of the wider type has no column stats
 statement ok
 CREATE TEMP TABLE after_stats AS SELECT * FROM meta.ducklake_table_column_stats
 
-query I
-SELECT count(*) FROM after_stats
+query TTT
+SELECT table_name, min_value, max_value FROM after_stats JOIN tables USING (table_id) ORDER BY table_name
 ----
-0
+no_bounds	NULL	NULL
+no_file_stats	NULL	NULL
 
 # the table without stats and the table without a row stay without a stats row, the others keep theirs
 statement ok
