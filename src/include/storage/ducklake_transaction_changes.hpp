@@ -120,6 +120,8 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t dropped_branches;
 	case_insensitive_set_t merged_branches;
 	set<idx_t> expired_snapshots;
+	//! The snapshots whose commits the reverts of the commit undid
+	set<idx_t> reverted_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
 	//! Finds the first entry not to take, the flags let inlined rows, schema changes and dropped tables pass
 	static bool FindChangeNotPicked(const string &changes_made, bool inlined_rows, bool schema_changes, string &entry,
