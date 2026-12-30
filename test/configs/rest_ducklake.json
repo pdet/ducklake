@@ -1148,7 +1148,8 @@
         "test/sql/branches/branch_cherry_pick_range_beside_maintenance_sqlite.test",
         "test/sql/branches/branch_cherry_pick_range_beside_rebase_sqlite.test",
         "test/sql/branches/postgres_branch_cherry_pick_range_read_committed.test",
-        "test/sql/branches/branch_since_named_branch_held_listing_postgres.test"
+        "test/sql/branches/branch_since_named_branch_held_listing_postgres.test",
+        "test/sql/rest/rest_branch_write_read_committed_postgres.test"
       ]
     },
     {
@@ -2281,7 +2282,9 @@
         "test/sql/branches/branch_cherry_pick_range_undated_cumulative.test",
         "test/sql/branches/branch_merge_keep_branch.test",
         "test/sql/branches/branch_merge_keep_branch_concurrent.test",
-        "test/sql/branches/branch_merge_into_parent_keep_branch.test"
+        "test/sql/branches/branch_merge_into_parent_keep_branch.test",
+        "test/sql/branches/branch_rebase_reset_inlined_rows_moved.test",
+        "test/sql/branches/branch_merge_into_parent_flush.test"
       ]
     },
     {
