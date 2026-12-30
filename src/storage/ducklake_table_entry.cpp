@@ -1050,7 +1050,7 @@ static bool RefersToColumn(const TableCatalogEntry &table, const ColumnRefExpres
                            const Identifier &column) {
 	auto names = colref.ColumnNames();
 	if (names.size() > 2) {
-		// DuckDB reads a longer name that begins with a column as a field of it
+		// an ALTER of DuckDB reads a longer name that begins with a column as a field of it
 		if (table.ColumnExists(names[names[0] == table.name ? 1 : 0])) {
 			return false;
 		}
@@ -1078,7 +1078,7 @@ static bool IsSimpleCast(ClientContext &context, const DuckLakeTransaction &tran
 		return false;
 	}
 	auto &type = cast.TargetType();
-	// a cast that DuckDB or a REST client generated names the new type, which this session can hide or not know
+	// a generated cast holds the name of the new type, this session can know another type by that name or none
 	const bool generated = !cast.HasQueryLocation() || transaction.FilesOwnedByClient();
 	if (generated && type.ToString() == TypeExpression::FromLogicalType(info.target_type)->ToString()) {
 		return true;
@@ -1228,7 +1228,8 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	auto &col = table_info.columns.GetColumnMutable(GetColumnIndex(info.column_path[0]));
 	auto &field_id = GetFieldId(col.Physical());
 	if (info.expression && !IsSimpleCast(context, transaction, *this, info)) {
-		throw NotImplementedException("Column type cannot be modified using an expression");
+		throw NotImplementedException("Column type cannot be modified using an expression - only the cast of the "
+		                              "column to its new type is allowed");
 	}
 	LogicalType key_source;
 	LogicalType key_target;

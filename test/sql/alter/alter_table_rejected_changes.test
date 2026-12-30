@@ -96,7 +96,7 @@ Column type cannot be modified using an expression
 statement ok
 ALTER TABLE ducklake.b ALTER v TYPE system.main.JSON
 
-# DuckDB reads these names as the fields of the struct column
+# an ALTER of DuckDB reads these names as the fields of the struct column
 statement ok
 CREATE TABLE ducklake.ducklake(i INTEGER, main STRUCT(ducklake STRUCT(i INTEGER)))
 
