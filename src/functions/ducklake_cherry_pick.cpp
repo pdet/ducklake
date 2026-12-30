@@ -751,7 +751,7 @@ static unique_ptr<LogicalOperator> ScanWrittenRows(ClientContext &context, Binde
 	return std::move(result);
 }
 
-//! The row ids of the rows the call inserts into the table, each with the snapshot of the commit that inserted it
+//! The row ids of the rows each commit writes into the table, with its snapshot, also when another one removes them
 static unique_ptr<LogicalOperator> ScanInsertedRows(ClientContext &context, Binder &binder,
                                                     DuckLakeTransaction &transaction,
                                                     const DuckLakePickedCommit &commit, DuckLakeTableEntry &table) {
@@ -762,16 +762,8 @@ static unique_ptr<LogicalOperator> ScanInsertedRows(ClientContext &context, Bind
 	                                      false, true, false, true);
 	auto removed = ColumnRefs(*removed_rows);
 	// a row that the same commit removed is one it updated
-	rows = JoinRowIds(context, binder, JoinType::ANTI, std::move(rows), *row[0], std::move(removed_rows), *removed[0],
+	return JoinRowIds(context, binder, JoinType::ANTI, std::move(rows), *row[0], std::move(removed_rows), *removed[0],
 	                  row[1].get(), removed[1].get());
-	if (commit.range.empty()) {
-		return rows;
-	}
-	// a later commit of the range can update the row, one that it removes is not picked
-	auto net_rows = ScanPickedChanges(context, binder, transaction, commit, table, DuckLakeScanType::SCAN_INSERTIONS,
-	                                  false, true, true);
-	auto net = ColumnRefs(*net_rows);
-	return JoinRowIds(context, binder, JoinType::SEMI, std::move(rows), *row[0], std::move(net_rows), *net[0]);
 }
 
 //! The row ids of the rows that a snapshot inserted, the attached branch holds and the call does not remove
