@@ -1,0 +1,46 @@
+# name: test/sql/rest/rest_branch_write_partition_ids.test
+# description: A file that a commit adds to a branch refers to a partitioning that the branch has
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+# the partitionings 2 and 3 of t stand ahead of the fork of dev, main sets the 4 behind it
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t(i INTEGER);
+ALTER TABLE rest_lake.t SET PARTITIONED BY (i);
+ALTER TABLE rest_lake.t SET PARTITIONED BY (bucket(2, i));
+CALL ducklake_create_branch('rest_lake', 'dev');
+ALTER TABLE rest_lake.t SET PARTITIONED BY (bucket(4, i));
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+SET VARIABLE token = (SELECT response->>'$.catalog_token'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_dev&branch=dev', ''))
+
+statement ok
+CREATE MACRO insert_file(partition_id) AS TABLE
+SELECT status, response->>'$.error.message' AS message
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit', '{"requests": [
+{"verify_catalog": {"catalog_token": "' || getvariable('token') || '"}},
+{"insert_files": {"table_id": 1, "files": [{"path": "a.parquet", "record_count": 1, "file_size_bytes": 1,
+  "partition_id": ' || partition_id || ', "partition_values": [{"partition_key_index": 0, "partition_value": "1"}]}]}}]}')
+
+query II
+FROM insert_file(4)
+----
+400	File "a.parquet" refers to a partitioning that its table does not have
+
+query II
+FROM insert_file(2)
+----
+200	NULL
+
+query I rest_db:rest_server_con
+SELECT partition_id FROM __ducklake_metadata_rest_lake.ducklake_data_file
+----
+2
+
+include test/template/rest_teardown.test_template

@@ -1433,9 +1433,16 @@ void DuckLakeRESTCommit::RemapPartition(DuckLakeTableEntry &table, DuckLakeDataF
 			return true;
 		}
 		// the entry of a table does not have its earlier partitionings, a stored reset has no columns
-		auto result = transaction.GetMetadataManager().Query(StringUtil::Format(
+		auto query = StringUtil::Format(
 		    "SELECT 1 FROM {METADATA_CATALOG}.ducklake_partition_column WHERE partition_id = %d AND table_id = %d",
-		    partition_id, table.GetTableId().index));
+		    partition_id, table.GetTableId().index);
+		if (catalog.OnBranch()) {
+			// the table of a branch does not have the partitionings that main set behind the fork
+			query +=
+			    " AND partition_id IN (SELECT partition_id FROM {METADATA_CATALOG}.ducklake_partition_info WHERE " +
+			    catalog.AttachedChain().Predicate("", "begin_snapshot") + ")";
+		}
+		auto result = transaction.GetMetadataManager().Query(query);
 		result->ThrowIfError("Failed to find the partitioning of a file: ");
 		return result->RowCount() > 0;
 	};
