@@ -153,6 +153,8 @@ struct DuckLakeMergeBranchData : public TableFunctionData {
 	bool changes_made = false;
 	//! Whether the function rebases the branch, it merges the branch otherwise
 	bool rebase = false;
+	//! Whether the name of a merged branch goes to a new branch where the merge lands
+	bool keep_branch = false;
 };
 
 //! Reads a map of answers by table id, false unless each table stands once with a word that is an answer
@@ -271,6 +273,8 @@ static unique_ptr<FunctionData> MergeBranchBind(ClientContext &context, TableFun
                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = ReplayBranchBind(context, input, return_types, names, false);
 	result->Cast<DuckLakeMergeBranchData>().into_branch = BranchFromOption(input, "into_branch");
+	result->Cast<DuckLakeMergeBranchData>().keep_branch =
+	    DuckLakeTableFunctionUtil::GetBooleanOption(input, "keep_branch", false);
 	return result;
 }
 
@@ -291,6 +295,9 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 		                                                        data.changes_made, data.answers)
 		                             : transaction.MergeBranch(context, data.name, data.into_branch, data.dry_run,
 		                                                       data.changes_made, data.answers);
+		if (data.keep_branch && !data.dry_run) {
+			transaction.KeepMergedBranch();
+		}
 		for (auto &snapshot : snapshots) {
 			vector<Value> row;
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.source_snapshot)));
@@ -475,7 +482,11 @@ static unique_ptr<FunctionData> BranchesBind(ClientContext &context, TableFuncti
 static unique_ptr<FunctionData> SharedSnapshotBind(ClientContext &context, TableFunctionBindInput &input,
                                                    vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
-	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1]);
+	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1], input);
+	if (side.chain.BranchId() != catalog.AttachedBranchId()) {
+		// the head of a branch that is not attached is read behind the listing
+		DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side, input);
+	}
 	auto result = make_uniq<MetadataBindData>();
 	names.emplace_back("branch_id");
 	return_types.emplace_back(LogicalType::BIGINT);
@@ -548,7 +559,10 @@ DuckLakeResetBranchFunction::DuckLakeResetBranchFunction()
 DuckLakeMergeBranchFunction::DuckLakeMergeBranchFunction()
     : TableFunction("ducklake_merge_branch", ReplayBranchSignature(), MergeBranchExecute, MergeBranchBind,
                     DuckLakeRunOnceState::Init) {
-	GetSignature().ExtendTypedKwargs([](TypedKwargs &options) { options.Add("into_branch", LogicalType::VARCHAR); });
+	GetSignature().ExtendTypedKwargs([](TypedKwargs &options) {
+		options.Add("into_branch", LogicalType::VARCHAR);
+		options.Add("keep_branch", LogicalType::BOOLEAN);
+	});
 }
 
 DuckLakeMergeConflictsFunction::DuckLakeMergeConflictsFunction()
@@ -573,6 +587,8 @@ DuckLakeBranchesFunction::DuckLakeBranchesFunction() : DuckLakeBaseMetadataFunct
 DuckLakeSharedSnapshotFunction::DuckLakeSharedSnapshotFunction()
     : DuckLakeBaseMetadataFunction("ducklake_shared_snapshot", SharedSnapshotBind) {
 	GetSignature().AddPositionalOnly("base_branch", LogicalType::VARCHAR);
+	GetSignature().WithTypedKwargs("options",
+	                               [&](TypedKwargs &options) { options.Add("branch", LogicalType::VARCHAR); });
 }
 
 DuckLakeCurrentBranchFunction::DuckLakeCurrentBranchFunction()
