@@ -910,7 +910,7 @@ struct DuckLakePickedCommit {
 	vector<DuckLakePickedCommit> range;
 	//! The snapshots it undoes on the attached lineage, a revert its own and a pick those that its commits undid
 	set<idx_t> undone;
-	//! The snapshot a revert undoes, the reverts that stand at its call and the snapshots they undid
+	//! The snapshots it undoes, the reverts that stand at its call and the snapshots they undid
 	set<idx_t> standing_reverts;
 	//! The tables that DuckDB 1.4 or older compacted behind a reverted commit, each with the first snapshot of these
 	map<TableIndex, idx_t> compacted_tables;

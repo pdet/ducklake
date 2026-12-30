@@ -623,7 +623,7 @@ private:
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
 	//! Fails when the expiry of this transaction removes the snapshot of a reverted commit or the snapshot before it
 	void CheckRevertedSnapshotNotExpired(const DuckLakePickedCommit &commit, const pair<idx_t, idx_t> &snapshot);
-	//! Fails for a revert that undoes a commit a second time, notes the reverts it rests on and the compacted tables
+	//! Fails where a commit is undone twice or a pick undoes one not held, notes standing reverts and old compactions
 	void CheckNotReverted(DuckLakePickedCommit &commit);
 	//! Why a revert behind the given commits cannot undo its snapshots, empty when it can, notes what it rests on
 	static string FindEarlierRevert(DuckLakePickedCommit &commit, const map<idx_t, SnapshotChangeInformation> &commits);
