@@ -69,12 +69,13 @@ SELECT table_id, record_count, next_row_id, file_size_bytes FROM meta.ducklake_t
 1	6	5	0
 2	2	2	0
 
-# the bounds of t take in the moved values of every version, u had no bounds and keeps none, as behind a commit
+# the bounds of t take in the moved values of every version, u gets those of its first rows
 query IITT
 SELECT table_id, column_id, min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY ALL
 ----
 1	1	1	4000
 1	2	a	z
+2	1	7	9
 
 # main reads the moved values as they are
 query II
@@ -117,7 +118,7 @@ SELECT j FROM dl.u WHERE j > 8
 ----
 9
 
-# the next insert of main into u finds the count of the merge and still reads every row
+# the next insert of main into u finds the count and the bounds of the merge
 statement ok
 INSERT INTO dl.u VALUES (100)
 
@@ -135,3 +136,8 @@ query II
 SELECT record_count, next_row_id FROM meta.ducklake_table_stats WHERE table_id = 2
 ----
 3	3
+
+query TT
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 2
+----
+7	100
