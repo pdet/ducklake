@@ -900,11 +900,17 @@ ALTER TABLE inlining.t1 ALTER id SET NOT NULL
 statement ok
 INSERT INTO inlining.t1 VALUES (51, 51, 51)
 
-# a flush drops the first of the two behind the snapshot of a transaction, which picks the commit again
+# a flush drops the first of the two behind the snapshot of two transactions, one of them picks the commit again
 statement ok con1
 BEGIN
 
 statement ok con1
+SELECT id FROM inlining.current_snapshot()
+
+statement ok con3
+BEGIN
+
+statement ok con3
 SELECT id FROM inlining.current_snapshot()
 
 statement ok con2
@@ -920,6 +926,15 @@ statement error con1
 CALL ducklake_cherry_pick('inlining', 'again', 13)
 ----
 <REGEX>:.*Cannot cherry pick snapshot 13 of branch "again": (another transaction has dropped an inlined data table of table "t1", call it again in a new transaction|the attached branch holds it already by snapshot .*)\n
+
+# the other one asks for the rows that need an answer, which is refused with the same words
+statement error con3
+FROM ducklake_cherry_pick_conflicts('inlining', 'again', 13)
+----
+<REGEX>:.*Cannot cherry pick snapshot 13 of branch "again": (another transaction has dropped an inlined data table of table "t1", call it again in a new transaction|the attached branch holds it already by snapshot ).*
+
+statement ok con3
+ROLLBACK
 
 statement ok con1
 ROLLBACK

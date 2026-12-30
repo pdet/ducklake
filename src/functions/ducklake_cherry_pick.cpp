@@ -2190,6 +2190,9 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	if (commit->lists_conflicts) {
 		for (auto &entry : entries) {
 			auto &inserts = copies[entry.table.GetTableId()];
+			if (!inserts.held.empty() && !transaction.GetCatalog().OnBranch()) {
+				CheckInlinedDataTables(transaction, *commit, entry.table);
+			}
 			for (auto &copy : inserts.held) {
 				if (copy->finds_rows) {
 					// no answer lets a copy land, so its check stands ahead of the lists
