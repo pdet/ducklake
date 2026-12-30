@@ -495,8 +495,8 @@ public:
 	vector<DuckLakeBranchInfo> GetBranches();
 	//! Binds a cherry pick, resolves the chain of its branch and returns the commit unread
 	shared_ptr<DuckLakePickedCommit> BindPickedCommit(const string &branch_name, idx_t snapshot_id);
-	//! Reads the bound commit and the snapshot before it over the chain of its branch, fails unless it is picked
-	void ReadPickedCommit(DuckLakePickedCommit &commit);
+	//! Reads the bound commit, with an end its range as well, over the chain of its branch, fails unless it is picked
+	void ReadPickedCommit(DuckLakePickedCommit &commit, optional_idx end_snapshot_id);
 	//! Fails with a conflict when the branch of the bound commit or a snapshot row that its read found is gone since
 	void CheckPickedSource(const DuckLakePickedCommit &commit);
 	//! Notes that the client plans a cherry pick, fails in a shared transaction or while a query with a note runs
@@ -519,6 +519,8 @@ public:
 	const vector<DuckLakeBranchInfo> &GetNewBranches() const;
 	//! The committed branches this transaction drops or resets
 	vector<DuckLakeBranchInfo> GetDroppedBranches();
+	//! Whether this transaction resets the branch of the name
+	bool ResetsBranch(const string &name);
 
 	//! The catalog of the attached metadata database
 	Catalog &GetMetadataCatalog();
@@ -632,10 +634,12 @@ private:
 	//! Queues a branch that continues from the snapshot of its parent and notes whether that parent holds a name
 	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot,
 	                    const vector<DuckLakeBranchInfo> &branches, string parent_snapshot_time = string());
-	//! Reads the head of the chain of a branch and returns the snapshot an AT clause names in it, else that head
+	//! Reads the head of the chain of a branch and returns the snapshot an AT clause names in it, else that head, with
+	//! the commit times of both
 	unique_ptr<DuckLakeSnapshot> FindBranchSnapshot(const DuckLakeBranchChain &chain, const string &branch_name,
 	                                                optional_ptr<const BoundAtClause> at_clause, const char *action,
-	                                                unique_ptr<DuckLakeSnapshot> &head, string &snapshot_time);
+	                                                unique_ptr<DuckLakeSnapshot> &head,
+	                                                map<idx_t, Value> &commit_times);
 	//! Has a commit check that the catalog still holds the snapshot that the transaction is based on
 	void SetBaseSnapshot(DuckLakeCommitContext &context, const DuckLakeSnapshot &base_snapshot);
 	//! Loads the branches and returns the committed one of the name, fails for a name none has
@@ -647,6 +651,8 @@ private:
 	//! Reads the head and the target of a listed branch over its chain and queues its reset, or refuses it
 	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
 	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
+	//! Reads the commits from the bound one to the end of its range and the snapshot before them in one statement
+	void ReadPickedRange(DuckLakePickedCommit &commit, idx_t end_snapshot_id);
 	//! Plans the merge or the rebase of a listed branch and queues it unless it is a dry run, or refuses it
 	vector<DuckLakeMergedSnapshot> MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                    const DuckLakeBranchInfo &committed,

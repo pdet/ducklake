@@ -483,11 +483,13 @@ string DuckLakeTransactionState::TaggedSnapshotIdList(const case_insensitive_map
 
 set<pair<idx_t, idx_t>>
 DuckLakeTransactionState::ExistingSnapshots(const std::function<unique_ptr<QueryResult>(string)> &executor,
-                                            const vector<pair<idx_t, idx_t>> &targets) {
+                                            const vector<pair<idx_t, idx_t>> &targets,
+                                            const vector<string> &stretches) {
 	vector<string> filters;
 	for (auto &target : targets) {
 		filters.push_back(StringUtil::Format("(branch_id = %llu AND snapshot_id = %llu)", target.first, target.second));
 	}
+	filters.insert(filters.end(), stretches.begin(), stretches.end());
 	auto result =
 	    executor(StringUtil::Format("SELECT snapshot_id, branch_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE %s",
 	                                StringUtil::Join(filters, " OR ")));
@@ -542,6 +544,19 @@ vector<pair<idx_t, idx_t>> DuckLakeTransactionState::PickedSnapshots(const DuckL
 	return snapshots;
 }
 
+void DuckLakeTransactionState::AddPickedSnapshots(const DuckLakePickedCommit &commit,
+                                                  vector<pair<idx_t, idx_t>> &targets, vector<string> &stretches) {
+	auto snapshots = PickedSnapshots(commit);
+	if (commit.range.empty()) {
+		targets.insert(targets.end(), snapshots.begin(), snapshots.end());
+		return;
+	}
+	// a range reads from the snapshot before its first commit to its last commit over the chain of its branch
+	stretches.push_back(StringUtil::Format("(snapshot_id >= %llu AND snapshot_id <= %llu AND (%s))",
+	                                       snapshots.back().second, commit.Last().snapshot.snapshot_id,
+	                                       commit.chain.Predicate("")));
+}
+
 void DuckLakeTransactionState::CheckPickedSnapshotRows(const DuckLakePickedCommit &commit,
                                                        const set<pair<idx_t, idx_t>> &existing) {
 	// a drop or a merge of its branch removes the row of a commit, behind an expired snapshot its feed is not whole
@@ -551,6 +566,9 @@ void DuckLakeTransactionState::CheckPickedSnapshotRows(const DuckLakePickedCommi
 			ThrowPickConflict(commit, i == 0 ? "removed the snapshot" : "removed the snapshot before it");
 		}
 	}
+	for (auto &later : commit.range) {
+		CheckPickedSnapshotRows(later, existing);
+	}
 }
 
 void DuckLakeTransactionState::CheckPickedSnapshotsExist(const DuckLakeCommitContext &context) const {
@@ -558,11 +576,11 @@ void DuckLakeTransactionState::CheckPickedSnapshotsExist(const DuckLakeCommitCon
 		return;
 	}
 	vector<pair<idx_t, idx_t>> targets;
+	vector<string> stretches;
 	for (auto &commit : picked_commits) {
-		auto snapshots = PickedSnapshots(commit);
-		targets.insert(targets.end(), snapshots.begin(), snapshots.end());
+		AddPickedSnapshots(commit, targets, stretches);
 	}
-	auto existing = ExistingSnapshots(context.conflict_query_executor, targets);
+	auto existing = ExistingSnapshots(context.conflict_query_executor, targets, stretches);
 	for (auto &commit : picked_commits) {
 		CheckPickedSnapshotRows(commit, existing);
 	}
@@ -1931,6 +1949,24 @@ idx_t DuckLakeTransactionState::AllocateBranchIds(const DuckLakeCommitContext &c
 	return highest_id + 1;
 }
 
+//! Whether the snapshot of a branch is still the commit of that time, true where its reader found no time
+static bool HoldsCommit(const DuckLakeCommitContext &context, idx_t branch_id, idx_t snapshot_id,
+                        const string &snapshot_time) {
+	if (snapshot_time.empty()) {
+		return true;
+	}
+	auto result = context.base_query_executor(
+	    StringUtil::Format("SELECT snapshot_time FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu "
+	                       "AND snapshot_id = %llu",
+	                       branch_id, snapshot_id));
+	result->ThrowIfError("Failed to look up the snapshot of a branch in DuckLake: ");
+	bool holds_commit = false;
+	for (auto &row : *result) {
+		holds_commit = row.GetBaseValue(0).ToString() == snapshot_time;
+	}
+	return holds_commit;
+}
+
 map<idx_t, idx_t> DuckLakeTransactionState::DroppedBranchKeys(const DuckLakeCommitContext &context,
                                                               const vector<DuckLakeBranchInfo> &branches,
                                                               const set<idx_t> &deleted_ids,
@@ -1954,7 +1990,9 @@ map<idx_t, idx_t> DuckLakeTransactionState::DroppedBranchKeys(const DuckLakeComm
 			deleted_holds_snapshot = true;
 		}
 		auto reset_head = reset_branch_heads.find(dropped.branch_id);
-		if (branch_holds_snapshot && reset_head != reset_branch_heads.end() && head.GetIndex() != reset_head->second) {
+		if (branch_holds_snapshot && reset_head != reset_branch_heads.end() &&
+		    (head.GetIndex() != reset_head->second ||
+		     !HoldsCommit(context, dropped.branch_id, reset_head->second, reset_head_times.at(dropped.branch_id)))) {
 			// a reset removes the commits its call read and no commit that landed behind them
 			auto conflict = StringUtil::Format("committed snapshot %d on it", head.GetIndex());
 			ThrowNameConflict(dropped.name, "reset branch", conflict.c_str());
@@ -5041,24 +5079,11 @@ static void CheckBaseSnapshot(const DuckLakeCommitContext &context) {
 	    context.base_snapshot_id);
 }
 
-//! Whether the snapshot of a branch is still the commit of that time and not another one with its number
-static bool HoldsCommit(const DuckLakeCommitContext &context, idx_t branch_id, idx_t snapshot_id,
-                        const string &snapshot_time) {
-	auto result = context.base_query_executor(
-	    StringUtil::Format("SELECT snapshot_time FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = %llu "
-	                       "AND snapshot_id = %llu",
-	                       branch_id, snapshot_id));
-	result->ThrowIfError("Failed to look up the snapshot of a branch in DuckLake: ");
-	bool holds_commit = false;
-	for (auto &row : *result) {
-		holds_commit = row.GetBaseValue(0).ToString() == snapshot_time;
-	}
-	return holds_commit;
-}
-
 void DuckLakeTransactionState::CheckBaseSnapshots(const DuckLakeCommitContext &context) const {
 	CheckBaseSnapshot(context);
-	for (auto &commit : picked_commits) {
+	for (auto &picked : picked_commits) {
+		// a catalog that holds the last commit of a range holds those before it
+		auto &commit = picked.Last();
 		if (!HoldsCommit(context, commit.snapshot.branch_id, commit.snapshot.snapshot_id, commit.snapshot_time)) {
 			ThrowPickConflict(commit, "removed the snapshot");
 		}
@@ -5068,8 +5093,7 @@ void DuckLakeTransactionState::CheckBaseSnapshots(const DuckLakeCommitContext &c
 void DuckLakeTransactionState::CheckBranchForkCommits(const DuckLakeCommitContext &context) const {
 	for (auto &branch : new_branches) {
 		auto parent_snapshot = branch.parent_branch_snapshot.GetIndex();
-		if (!branch.parent_snapshot_time.empty() &&
-		    !HoldsCommit(context, branch.parent_id.GetIndex(), parent_snapshot, branch.parent_snapshot_time)) {
+		if (!HoldsCommit(context, branch.parent_id.GetIndex(), parent_snapshot, branch.parent_snapshot_time)) {
 			// an expiry can have removed it since the forks were read
 			CheckBranchForksExist(context);
 			bool reset = ResetsBranch(branch.name);

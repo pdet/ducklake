@@ -1028,6 +1028,7 @@ void DuckLakeTransaction::Rollback() {
 	state->expired_snapshot_tags.clear();
 	state->new_branches.clear();
 	state->dropped_branches.clear();
+	state->reset_head_times.clear();
 	state->reset_branch_heads.clear();
 	state->merged_branches.clear();
 	state->rebased_branches.clear();
@@ -2621,6 +2622,12 @@ void DuckLakeTransaction::QueueNewBranch(const string &name, idx_t parent_id, id
 	state->new_branches.push_back(std::move(branch));
 }
 
+//! The time of a commit as text, empty where none was read
+static string CommitTimeText(const map<idx_t, Value> &commit_times, idx_t snapshot_id) {
+	auto entry = commit_times.find(snapshot_id);
+	return entry == commit_times.end() || entry->second.IsNull() ? string() : entry->second.ToString();
+}
+
 void DuckLakeTransaction::CreateBranch(const string &name, const string &from_branch,
                                        optional_ptr<const BoundAtClause> at_clause) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
@@ -2648,9 +2655,9 @@ void DuckLakeTransaction::CreateBranch(const string &name, const string &from_br
 	};
 	unique_ptr<DuckLakeSnapshot> head;
 	unique_ptr<DuckLakeSnapshot> fork;
-	string fork_time;
+	map<idx_t, Value> commit_times;
 	try {
-		fork = FindBranchSnapshot(chain, named->name, at_clause, "branch from", head, fork_time);
+		fork = FindBranchSnapshot(chain, named->name, at_clause, "branch from", head, commit_times);
 	} catch (InvalidInputException &) {
 		// a refusal rests on rows read behind the listing, a source that is gone or lost its name is told first
 		check_source_row(GetMetadataManager().LoadBranches());
@@ -2660,7 +2667,7 @@ void DuckLakeTransaction::CreateBranch(const string &name, const string &from_br
 	auto rows_now = GetMetadataManager().LoadBranches();
 	check_source_row(rows_now);
 	// the commit ends the creation once its parent lost the name it holds now
-	QueueNewBranch(name, fork->branch_id, fork->snapshot_id, rows_now, std::move(fork_time));
+	QueueNewBranch(name, fork->branch_id, fork->snapshot_id, rows_now, CommitTimeText(commit_times, fork->snapshot_id));
 }
 
 const DuckLakeBranchInfo &DuckLakeTransaction::LoadNamedBranch(const string &name,
@@ -2772,9 +2779,8 @@ void DuckLakeTransaction::ResetBranch(const string &name, const BoundAtClause &a
 unique_ptr<DuckLakeSnapshot>
 DuckLakeTransaction::FindBranchSnapshot(const DuckLakeBranchChain &chain, const string &branch_name,
                                         optional_ptr<const BoundAtClause> at_clause, const char *action,
-                                        unique_ptr<DuckLakeSnapshot> &head, string &snapshot_time) {
+                                        unique_ptr<DuckLakeSnapshot> &head, map<idx_t, Value> &commit_times) {
 	auto &metadata_manager = GetMetadataManager();
-	map<idx_t, Value> commit_times;
 	// the snapshot cache answers for the attached chain, so the chain of the branch is read past it
 	head = metadata_manager.GetHeadSnapshot(chain, commit_times);
 	unique_ptr<DuckLakeSnapshot> target;
@@ -2805,8 +2811,6 @@ DuckLakeTransaction::FindBranchSnapshot(const DuckLakeBranchChain &chain, const 
 	if (!target) {
 		ThrowNoSnapshotOfBranch(snapshot_id, branch_name);
 	}
-	auto &commit_time = commit_times[snapshot_id];
-	snapshot_time = commit_time.IsNull() ? string() : commit_time.ToString();
 	return target;
 }
 
@@ -2815,8 +2819,8 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
                                                optional_idx expected_snapshot_id) {
 	auto chain = DuckLakeBranchChain::Resolve(branches, committed.branch_id);
 	unique_ptr<DuckLakeSnapshot> head;
-	string target_time;
-	auto target = FindBranchSnapshot(chain, committed.name, &at_clause, "reset to", head, target_time);
+	map<idx_t, Value> commit_times;
+	auto target = FindBranchSnapshot(chain, committed.name, &at_clause, "reset to", head, commit_times);
 	if (target->snapshot_id == head->snapshot_id) {
 		throw InvalidInputException("Branch \"%s\" is at snapshot %d already", committed.name, target->snapshot_id);
 	}
@@ -2825,8 +2829,10 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
 		                            head->snapshot_id, expected_snapshot_id.GetIndex());
 	}
 	// the new row continues from the branch that owns the snapshot, the commit retires or drops the row of the name
-	QueueNewBranch(committed.name, target->branch_id, target->snapshot_id, branches, std::move(target_time));
+	QueueNewBranch(committed.name, target->branch_id, target->snapshot_id, branches,
+	               CommitTimeText(commit_times, target->snapshot_id));
 	state->reset_branch_heads[committed.branch_id] = head->snapshot_id;
+	state->reset_head_times[committed.branch_id] = CommitTimeText(commit_times, head->snapshot_id);
 	state->dropped_branches.push_back(committed);
 }
 
@@ -2998,30 +3004,53 @@ shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::BindPickedCommit(const str
 	return result;
 }
 
-//! The snapshot rows of a cherry pick that exist among the given ones
+//! The snapshot rows of a cherry pick that exist among the given ones and inside the given stretches
 static set<pair<idx_t, idx_t>> ReadPickedSnapshots(DuckLakeMetadataManager &metadata_manager,
-                                                   const vector<pair<idx_t, idx_t>> &snapshots) {
+                                                   const vector<pair<idx_t, idx_t>> &snapshots,
+                                                   const vector<string> &stretches = {}) {
 	return DuckLakeTransactionState::ExistingSnapshots(
 	    [&](string query) {
 		    auto result = metadata_manager.Query(query);
 		    result->ThrowIfError("Failed to read the snapshots of a cherry pick from DuckLake: ");
 		    return result;
 	    },
-	    snapshots);
+	    snapshots, stretches);
 }
 
-void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit) {
+//! Fails for a picked commit whose snapshot row is gone
+static void VerifyNotExpired(const DuckLakePickedCommit &commit) {
+	if (commit.snapshot_expired) {
+		DuckLakeTransaction::ThrowCannotCherryPick(commit, "the snapshot was expired");
+	}
+}
+
+//! Fails for a picked commit whose snapshot the attached chain holds
+static void VerifyNotHeld(const DuckLakePickedCommit &commit, const DuckLakeBranchChain &attached_chain) {
+	if (attached_chain.Contains(commit.snapshot.branch_id, commit.snapshot.snapshot_id)) {
+		DuckLakeTransaction::ThrowCannotCherryPick(commit, "the attached branch holds it already");
+	}
+}
+
+//! Fails for a picked commit behind a snapshot whose row is gone
+[[noreturn]] static void ThrowPreviousExpired(const DuckLakePickedCommit &commit) {
+	DuckLakeTransaction::ThrowCannotCherryPick(
+	    commit,
+	    StringUtil::Format("snapshot %d, the snapshot before it, was expired", commit.snapshot.snapshot_id - 1));
+}
+
+void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit, optional_idx end_snapshot_id) {
 	auto &metadata_manager = GetMetadataManager();
 	auto snapshot_id = commit.snapshot.snapshot_id;
+	if (end_snapshot_id.IsValid() && end_snapshot_id.GetIndex() != snapshot_id) {
+		// an end at the commit itself is the pick of that commit
+		ReadPickedRange(commit, end_snapshot_id.GetIndex());
+		return;
+	}
 	if (!metadata_manager.ReadPickedCommit(commit)) {
 		ThrowNoSnapshotOfBranch(snapshot_id, commit.branch_name);
 	}
-	if (commit.snapshot_expired) {
-		ThrowCannotCherryPick(commit, "the snapshot was expired");
-	}
-	if (ducklake_catalog.AttachedChain().Contains(commit.snapshot.branch_id, snapshot_id)) {
-		ThrowCannotCherryPick(commit, "the attached branch holds it already");
-	}
+	VerifyNotExpired(commit);
+	VerifyNotHeld(commit, ducklake_catalog.AttachedChain());
 	if (snapshot_id == 0) {
 		// the first snapshot of a lineage has none before it
 		commit.snapshots_found = true;
@@ -3032,8 +3061,42 @@ void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit) {
 	auto snapshots = DuckLakeTransactionState::PickedSnapshots(commit);
 	auto existing = ReadPickedSnapshots(metadata_manager, snapshots);
 	if (existing.find(snapshots.back()) == existing.end()) {
-		ThrowCannotCherryPick(commit,
-		                      StringUtil::Format("snapshot %d, the snapshot before it, was expired", snapshot_id - 1));
+		ThrowPreviousExpired(commit);
+	}
+	commit.snapshots_found = true;
+}
+
+void DuckLakeTransaction::ReadPickedRange(DuckLakePickedCommit &commit, idx_t end_snapshot_id) {
+	auto snapshot_id = commit.snapshot.snapshot_id;
+	// one statement reads the commits and the snapshot before them, the first snapshot of a lineage has none before it
+	auto commits =
+	    GetMetadataManager().ReadPickedCommits(commit, snapshot_id == 0 ? 0 : snapshot_id - 1, end_snapshot_id);
+	// the first commit answers what a pick of it answers, in that order
+	auto first = commits.find(snapshot_id);
+	if (first == commits.end()) {
+		ThrowNoSnapshotOfBranch(snapshot_id, commit.branch_name);
+	}
+	commit = std::move(first->second);
+	VerifyNotExpired(commit);
+	VerifyNotHeld(commit, ducklake_catalog.AttachedChain());
+	if (snapshot_id > 0) {
+		auto previous = commits.find(snapshot_id - 1);
+		if (previous == commits.end() || previous->second.snapshot_expired) {
+			ThrowPreviousExpired(commit);
+		}
+	}
+	// the end is told ahead of the commits before it
+	if (commits.find(end_snapshot_id) == commits.end()) {
+		ThrowNoSnapshotOfBranch(end_snapshot_id, commit.branch_name);
+	}
+	for (idx_t later_id = snapshot_id + 1; later_id <= end_snapshot_id; later_id++) {
+		// a number without a changes row lost both of its rows to an expiry of an older build
+		auto later = commits.find(later_id);
+		if (later == commits.end()) {
+			ThrowNoSnapshotOfBranch(later_id, commit.branch_name);
+		}
+		VerifyNotExpired(later->second);
+		commit.range.push_back(std::move(later->second));
 	}
 	commit.snapshots_found = true;
 }
@@ -3042,7 +3105,11 @@ void DuckLakeTransaction::CheckPickedSource(const DuckLakePickedCommit &commit) 
 	auto &metadata_manager = GetMetadataManager();
 	set<pair<idx_t, idx_t>> existing;
 	if (commit.snapshots_found) {
-		existing = ReadPickedSnapshots(metadata_manager, DuckLakeTransactionState::PickedSnapshots(commit));
+		// the rows a commit of the call reads again, the pairs of one commit or the stretch of a range
+		vector<pair<idx_t, idx_t>> snapshots;
+		vector<string> stretches;
+		DuckLakeTransactionState::AddPickedSnapshots(commit, snapshots, stretches);
+		existing = ReadPickedSnapshots(metadata_manager, snapshots, stretches);
 	}
 	// the branches are listed last and told first, a drop or a merge of the branch removes its snapshot rows too
 	DuckLakeTransactionState::CheckPickedBranchRow(metadata_manager.LoadBranches(), commit);
@@ -3104,17 +3171,21 @@ void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {
 	state->picked_commits.push_back(commit);
 	state->picks_in_flight--;
 	lock_guard<mutex> info_guard(commit_info_lock);
-	if (state->commit_info.is_commit_info_set) {
-		return;
+	// the commits of a range give their info in the order of the range, they hold a snapshot per number
+	for (auto snapshot_id = commit.snapshot.snapshot_id; snapshot_id <= commit.Last().snapshot.snapshot_id;
+	     snapshot_id++) {
+		if (state->commit_info.is_commit_info_set) {
+			return;
+		}
+		// the info counts as set by the user when the picked commit holds an author or a message
+		auto commit_info = commit.At(snapshot_id).commit_info;
+		commit_info.is_commit_info_set = !commit_info.author.IsNull() || !commit_info.commit_message.IsNull();
+		if (!commit_info.is_commit_info_set && !state->commit_info.commit_extra_info.IsNull()) {
+			// the extra info of an earlier pick stays until a picked commit holds an author or a message
+			continue;
+		}
+		state->commit_info = commit_info;
 	}
-	// the info counts as set by the user when the picked commit holds an author or a message
-	auto commit_info = commit.commit_info;
-	commit_info.is_commit_info_set = !commit_info.author.IsNull() || !commit_info.commit_message.IsNull();
-	if (!commit_info.is_commit_info_set && !state->commit_info.commit_extra_info.IsNull()) {
-		// the extra info of an earlier pick stays until a picked commit holds an author or a message
-		return;
-	}
-	state->commit_info = commit_info;
 }
 
 bool DuckLakeTransaction::HasPickedCommits() const {
@@ -3147,6 +3218,11 @@ const vector<DuckLakeBranchInfo> &DuckLakeTransaction::GetNewBranches() const {
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetDroppedBranches() {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	return state->dropped_branches;
+}
+
+bool DuckLakeTransaction::ResetsBranch(const string &name) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return state->ResetsBranch(name);
 }
 
 vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTags() {

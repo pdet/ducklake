@@ -34,6 +34,7 @@ SELECT i FROM dl.t ORDER BY i
 # the client asks once for the head
 query I rest_db:rest_server_con
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, '\.ducklake_snapshot\s')
+    AND NOT contains(query, 'WHERE snapshot_id IN (')
 ----
 1
 

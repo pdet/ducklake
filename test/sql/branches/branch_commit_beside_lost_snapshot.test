@@ -97,6 +97,12 @@ BEGIN
 statement ok con9
 DELETE FROM dev.t
 
+statement ok con10
+BEGIN
+
+statement ok con10
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
 # the snapshots that stay keep their rows, as behind a restore from a physical backup
 statement ok
 DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 3
@@ -146,6 +152,12 @@ statement error con7
 COMMIT
 ----
 Transaction conflict - attempting to create branch kid at snapshot 3 - but the catalog was restored since the transaction began
+
+# a reset removes the commits that its call read, and not one that took the number of a lost one
+statement error con10
+COMMIT
+----
+Transaction conflict - attempting to reset branch with name dev - but another transaction has committed snapshot 3 on it
 
 statement ok con1
 COMMIT
