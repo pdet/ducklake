@@ -78,8 +78,11 @@ SELECT count(*) FROM dl.t
 statement ok con2
 DELETE FROM dl.t WHERE i = 70
 
-statement ok con1
-DELETE FROM dl.t WHERE i = 80
+# also in the statement that writes the delete file
+query I con1
+WITH d AS (DELETE FROM dl.t WHERE i = 80) SELECT count(*) FILTER (WHERE i = 70) FROM dl.t
+----
+1
 
 query II con1
 SELECT count(*), count(*) FILTER (WHERE i = 70) FROM dl.t
