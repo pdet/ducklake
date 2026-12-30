@@ -82,11 +82,12 @@ ORDER BY snapshot_id
 7	inserted_into_table:1
 8	NULL
 
-# the record holds the two snapshots that moved and none for the one the branch expired
+# the record holds the three snapshots that moved, the one the branch expired among them
 query IIIII
 SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
 ORDER BY ALL
 ----
+1	5	2	4	6
 1	5	2	5	7
 1	5	2	6	8
 
