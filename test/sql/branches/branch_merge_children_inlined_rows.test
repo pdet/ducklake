@@ -89,7 +89,7 @@ SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM kid.t
 ----
 [1, 10, 20]	[0, 1, 3]
 
-# a branch below with an inlined row of its own does not move yet, so the merge of the one above is refused
+# a branch below with an inlined row of its own moves with it
 statement ok
 CALL ducklake_create_branch('dl', 'low', from_branch => 'kid')
 
@@ -100,24 +100,34 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TES
 statement ok
 INSERT INTO low.t VALUES (30)
 
-foreach dry_run true false
-
-statement error
-CALL ducklake_merge_branch('dl', 'kid', dry_run => {dry_run})
+query ITI
+SELECT source_snapshot, branch_name, snapshot FROM ducklake_merge_branch('dl', 'kid') ORDER BY ALL
 ----
-Cannot rebase branch "low" yet, it holds inlined rows
-
-endloop
-
-statement ok
-CALL ducklake_drop_branch('dl', 'low')
-
-statement ok
-CALL ducklake_merge_branch('dl', 'kid')
+9	kid	12
+10	kid	13
+10	low	13
 
 query TT
 SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM dl.t
 ----
 [1, 10, 20]	[0, 1, 3]
+
+query TII
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_name
+----
+low	0	12
+main	NULL	NULL
+
+statement ok
+DETACH low
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 10)
+
+query TT
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM low.t
+----
+[1, 10, 20, 30]	[0, 1, 3, 4]
 
 include test/template/branch_write_invariants.test_template
