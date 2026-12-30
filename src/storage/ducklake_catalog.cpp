@@ -2012,7 +2012,7 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 		// a switch of the branch keeps the metadata database, also when its secret was replaced
 		metadata_secret = switch_branch->catalog.metadata_secret;
 	} else if (OwnsMetadataDatabase()) {
-		metadata_secret = DuckLakeSecret::GetMetadataSecret(GetDatabase(), metadata_type, MetadataParameters());
+		metadata_secret = DuckLakeSecret::GetMetadataSecret(*this);
 	}
 	// no attach while the transaction holds writes of a DuckLake it first used under the name or that carries it now
 	for (auto &db : MetaTransaction::Get(context).OpenedTransactions()) {

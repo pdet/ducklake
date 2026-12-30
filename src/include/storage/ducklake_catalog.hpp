@@ -656,7 +656,7 @@ private:
 	vector<string> metadata_target;
 	//! The profile of the metadata database, nullptr if it has none
 	shared_ptr<const DuckLakeMetadataProfile> metadata_profile;
-	//! The secret that the metadata database was attached with, without its password and token
+	//! What the secret that the metadata database was attached with says about where it is
 	identifier_tree_t<string> metadata_secret;
 	//! The client of the REST server that serves the metadata, for REST catalogs
 	unique_ptr<DuckLakeRESTClient> rest_client;

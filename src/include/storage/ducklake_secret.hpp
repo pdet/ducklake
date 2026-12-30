@@ -12,6 +12,7 @@
 #include "duckdb/main/secret/secret_manager.hpp"
 
 namespace duckdb {
+class DuckLakeCatalog;
 
 class DuckLakeSecret {
 public:
@@ -20,9 +21,8 @@ public:
 public:
 	static unique_ptr<BaseSecret> CreateDuckLakeSecretFunction(ClientContext &context, CreateSecretInput &input);
 	static unique_ptr<SecretEntry> GetSecret(ClientContext &context, const string &secret_name);
-	//! The scope and options of the secret of a metadata database without its password and token, empty without one
-	static identifier_tree_t<string> GetMetadataSecret(DatabaseInstance &db, const string &metadata_type,
-	                                                   const case_insensitive_map_t<Value> &metadata_parameters);
+	//! What the secret of the metadata database says about where it is, empty without one
+	static identifier_tree_t<string> GetMetadataSecret(DuckLakeCatalog &catalog);
 
 	static bool PathIsSecret(const string &path);
 
