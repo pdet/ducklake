@@ -739,11 +739,13 @@ string DuckLakeTransactionState::TaggedSnapshotIdList(const case_insensitive_map
 
 set<pair<idx_t, idx_t>>
 DuckLakeTransactionState::ExistingSnapshots(const std::function<unique_ptr<QueryResult>(string)> &executor,
-                                            const vector<pair<idx_t, idx_t>> &targets) {
+                                            const vector<pair<idx_t, idx_t>> &targets,
+                                            const vector<string> &stretches) {
 	vector<string> filters;
 	for (auto &target : targets) {
 		filters.push_back(StringUtil::Format("(branch_id = %llu AND snapshot_id = %llu)", target.first, target.second));
 	}
+	filters.insert(filters.end(), stretches.begin(), stretches.end());
 	auto result =
 	    executor(StringUtil::Format("SELECT snapshot_id, branch_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE %s",
 	                                StringUtil::Join(filters, " OR ")));
@@ -798,6 +800,19 @@ vector<pair<idx_t, idx_t>> DuckLakeTransactionState::PickedSnapshots(const DuckL
 	return snapshots;
 }
 
+void DuckLakeTransactionState::AddPickedSnapshots(const DuckLakePickedCommit &commit,
+                                                  vector<pair<idx_t, idx_t>> &targets, vector<string> &stretches) {
+	auto snapshots = PickedSnapshots(commit);
+	if (commit.range.empty()) {
+		targets.insert(targets.end(), snapshots.begin(), snapshots.end());
+		return;
+	}
+	// a range reads from the snapshot before its first commit to its last commit over the chain of its branch
+	stretches.push_back(StringUtil::Format("(snapshot_id >= %llu AND snapshot_id <= %llu AND (%s))",
+	                                       snapshots.back().second, commit.Last().snapshot.snapshot_id,
+	                                       commit.chain.Predicate("")));
+}
+
 void DuckLakeTransactionState::CheckPickedSnapshotRows(const DuckLakePickedCommit &commit,
                                                        const set<pair<idx_t, idx_t>> &existing) {
 	// a drop or a merge of its branch removes the row of a commit, behind an expired snapshot its feed is not whole
@@ -807,6 +822,9 @@ void DuckLakeTransactionState::CheckPickedSnapshotRows(const DuckLakePickedCommi
 			ThrowPickConflict(commit, i == 0 ? "removed the snapshot" : "removed the snapshot before it");
 		}
 	}
+	for (auto &later : commit.range) {
+		CheckPickedSnapshotRows(later, existing);
+	}
 }
 
 void DuckLakeTransactionState::CheckPickedSnapshotsExist(const DuckLakeCommitContext &context) const {
@@ -814,11 +832,11 @@ void DuckLakeTransactionState::CheckPickedSnapshotsExist(const DuckLakeCommitCon
 		return;
 	}
 	vector<pair<idx_t, idx_t>> targets;
+	vector<string> stretches;
 	for (auto &commit : picked_commits) {
-		auto snapshots = PickedSnapshots(commit);
-		targets.insert(targets.end(), snapshots.begin(), snapshots.end());
+		AddPickedSnapshots(commit, targets, stretches);
 	}
-	auto existing = ExistingSnapshots(context.conflict_query_executor, targets);
+	auto existing = ExistingSnapshots(context.conflict_query_executor, targets, stretches);
 	for (auto &commit : picked_commits) {
 		CheckPickedSnapshotRows(commit, existing);
 	}
@@ -886,7 +904,7 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 		}
 	}
 	dropped_branch_keys = DroppedBranchKeys(context, branches, deleted_branches, deleted_branch_holds_snapshot);
-	if (!new_branches.empty() || !rebased_branches.empty()) {
+	if (!new_branches.empty() || !rebased_branches.empty() || keeps_merged_branch) {
 		next_branch_id = AllocateBranchIds(context, branches);
 		// the rows of a rebased branch go to a new branch, which takes an id behind the created ones
 		auto moved_to = next_branch_id + new_branches.size();
@@ -3621,7 +3639,70 @@ bool KeepsConstants(const string &word) {
 	       StringUtil::CIEquals(word, "list_value");
 }
 
-//! Whether a text reads a table at a snapshot id above the fork or at a version that cannot be judged
+//! Whether a word gives the current time, as the name of a function or on its own
+bool GivesCurrentTime(const string &word) {
+	static const case_insensitive_set_t NAMES = {"now",
+	                                             "today",
+	                                             "current_date",
+	                                             "current_timestamp",
+	                                             "get_current_timestamp",
+	                                             "transaction_timestamp",
+	                                             "localtimestamp",
+	                                             "current_localtimestamp"};
+	return NAMES.find(word) != NAMES.end();
+}
+
+//! Whether a function belongs to those that the text of an interval calls
+bool BuildsInterval(const string &function_name) {
+	static const case_insensitive_set_t NAMES = {
+	    "trunc",    "to_millennia", "to_centuries", "to_decades", "to_years",   "to_quarters",     "to_months",
+	    "to_weeks", "to_days",      "to_hours",     "to_minutes", "to_seconds", "to_milliseconds", "to_microseconds"};
+	return KeepsConstants(function_name) || NAMES.find(function_name) != NAMES.end();
+}
+
+//! Whether a string can name a point in time that has a snapshot, each of them begins with a date behind the epoch
+bool NamesTime(const string &content) {
+	idx_t position;
+	date_t date;
+	bool special;
+	return Date::TryConvertDate(content.c_str(), content.size(), position, date, special) == DateCastResult::SUCCESS &&
+	       date > date_t::epoch();
+}
+
+//! Whether the expression in the brackets that open at a word takes its time from the clock alone
+bool MovesWithTheClock(const vector<string> &words, const vector<SimplifiedTokenType> &types, idx_t bracket_idx) {
+	// the open brackets, each with whether the current time stands in it or gives it its name
+	vector<pair<idx_t, bool>> brackets;
+	for (idx_t word_idx = bracket_idx; word_idx < words.size(); word_idx++) {
+		const auto &word = words[word_idx];
+		if (types[word_idx] == SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT) {
+			if (NamesTime(StringConstantContent(word))) {
+				return false;
+			}
+		} else if (word == "(") {
+			brackets.emplace_back(word_idx, GivesCurrentTime(words[word_idx - 1]));
+		} else if (word == ")") {
+			auto bracket = brackets.back();
+			brackets.pop_back();
+			if (brackets.empty()) {
+				return bracket.second;
+			}
+			// a function that does not read the current time can give another one
+			auto name_idx = bracket.first - 1;
+			if (!bracket.second && types[name_idx] != SimplifiedTokenType::SIMPLIFIED_TOKEN_OPERATOR &&
+			    !BuildsInterval(words[name_idx])) {
+				return false;
+			}
+			brackets.back().second = brackets.back().second || bracket.second;
+		} else if (GivesCurrentTime(word)) {
+			brackets.back().second = true;
+		}
+	}
+	// a bracket that never closes belongs to a piece of a query that is put together when it runs
+	return false;
+}
+
+//! Whether a text reads a table at a snapshot id above the fork or at a version or a time that cannot be judged
 bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) {
 	// no text a user writes holds a query in a string in a string this often
 	static constexpr idx_t MAXIMUM_STRING_DEPTH = 16;
@@ -3672,7 +3753,7 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 	// the open brackets of a call that takes the ids of snapshots, and those of an expression among its arguments
 	idx_t call_depth = 0;
 	idx_t expression_depth = 0;
-	// a string right behind the bracket of such a call is the name of a table or of a catalog
+	// what stands right behind the bracket of such a call is the name of a table or of a catalog
 	idx_t name_idx = 0;
 	for (idx_t word_idx = 0; word_idx < words.size(); word_idx++) {
 		const auto &word = words[word_idx];
@@ -3680,6 +3761,9 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 		if (word == "(" && call_depth > 0) {
 			if (expression_depth == 0 && KeepsConstants(words[word_idx - 1])) {
 				call_depth++;
+			} else if (expression_depth == 0 && word_idx > name_idx + 1 && !MovesWithTheClock(words, types, word_idx)) {
+				// an id or a time that is computed
+				return true;
 			} else {
 				expression_depth++;
 			}
@@ -3691,9 +3775,13 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 		} else if (word == ")" && call_depth > 0) {
 			call_depth--;
 		} else if (call_depth > 0 && expression_depth == 0 && (!is_string || word_idx != name_idx)) {
-			// every other argument that reads as an integer counts as an id, a number as well as a string
-			auto snapshot_id = DuckLakeUtil::TryParseSnapshotId(Value(is_string ? StringConstantContent(word) : word));
+			// every other argument that reads as an integer counts as an id, a string that begins with a date as a time
+			auto argument = is_string ? StringConstantContent(word) : word;
+			auto snapshot_id = DuckLakeUtil::TryParseSnapshotId(Value(argument));
 			if (snapshot_id && !snapshot_id->IsNull() && snapshot_id->GetValue<int64_t>() > fork_snapshot) {
+				return true;
+			}
+			if (is_string && NamesTime(argument)) {
 				return true;
 			}
 		}
@@ -3714,8 +3802,13 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 			continue;
 		}
 		if (word_idx + 3 >= words.size() || !StringUtil::CIEquals(words[word_idx], "at") ||
-		    words[word_idx + 1] != "(" || !StringUtil::CIEquals(words[word_idx + 2], "version") ||
-		    words[word_idx + 3] != "=>") {
+		    words[word_idx + 1] != "(" || words[word_idx + 3] != "=>") {
+			continue;
+		}
+		if (StringUtil::CIEquals(words[word_idx + 2], "timestamp") && !MovesWithTheClock(words, types, word_idx + 1)) {
+			return true;
+		}
+		if (!StringUtil::CIEquals(words[word_idx + 2], "version")) {
 			continue;
 		}
 		// a clause that ends behind its arrow is a piece of a query that is put together when it runs
@@ -3881,6 +3974,45 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		                            "compared with main",
 		                            merge.Verb(), name, own_committed - merge.snapshots.size(), own_committed, fork);
 	}
+	vector<MergeSideSnapshot> own;
+	for (auto &snapshot : merge.snapshots) {
+		MergeSideSnapshot side;
+		side.snapshot_id = snapshot.source_snapshot;
+		side.changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
+		own.push_back(std::move(side));
+	}
+	bool wrote_texts = false;
+	for (const auto &side : own) {
+		const auto &changes = side.changes;
+		wrote_texts |= !changes.created_tables.empty() || !changes.created_scalar_macros.empty() ||
+		               !changes.created_table_macros.empty() || !changes.altered_tables.empty() ||
+		               !changes.altered_views.empty();
+	}
+	// no statement of the move changes an id or a time inside the query of a view, a macro or a default
+	auto check_texts = [&](const string &refusal, idx_t last_kept, const char *moved) {
+		if (!wrote_texts) {
+			return;
+		}
+		auto texts = read(DuckLakeMetadataManager::MergedVersionTextsQuery(source, fork),
+		                  "the views, macros and defaults of the branch");
+		for (auto &row : *texts) {
+			if (ReadsMovedVersion(row.GetValue<string>(2), last_kept)) {
+				// a rebase takes no branch that continues from commits a reset kept
+				auto reset = merge.rebase ? "" : ", or reset the branch to a snapshot before them";
+				throw NotImplementedException(
+				    refusal + StringUtil::Format("the %s \"%s\" of the branch reads a table at %s the %s cannot judge: "
+				                                 "drop or replace it and expire the snapshots of the branch that show "
+				                                 "it%s",
+				                                 row.GetValue<string>(0), row.GetValue<string>(1), moved, merge.Verb(),
+				                                 reset));
+			}
+		}
+	};
+	if (merge.snapshot_offset == 0) {
+		// without a commit of main since the fork the snapshots keep their ids and get new times
+		check_texts(StringUtil::Format("Cannot %s branch \"%s\" yet, ", merge.Verb(), name), merge.head,
+		            "a time or a version");
+	}
 	if (source.Segments().size() > 1) {
 		// a reader leaves out what lies above the cap of a row without a name and takes the nearest delete file
 		map<idx_t, idx_t> next_file_ids;
@@ -3959,37 +4091,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		throw InvalidInputException("Corrupt DuckLake - snapshot %d, which branch \"%s\" continues from, is gone", fork,
 		                            name);
 	}
-	vector<MergeSideSnapshot> own;
-	for (auto &snapshot : merge.snapshots) {
-		MergeSideSnapshot side;
-		side.snapshot_id = snapshot.source_snapshot;
-		side.changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
-		own.push_back(std::move(side));
-	}
-	bool wrote_texts = false;
-	for (const auto &side : own) {
-		const auto &changes = side.changes;
-		wrote_texts |= !changes.created_tables.empty() || !changes.created_scalar_macros.empty() ||
-		               !changes.created_table_macros.empty() || !changes.altered_tables.empty() ||
-		               !changes.altered_views.empty();
-	}
-	if (wrote_texts) {
-		// no statement of the move renumbers a snapshot id inside the query of a view, a macro or a default
-		auto texts = read(DuckLakeMetadataManager::MergedVersionTextsQuery(source, fork),
-		                  "the views, macros and defaults of the branch");
-		for (auto &row : *texts) {
-			if (ReadsMovedVersion(row.GetValue<string>(2), fork)) {
-				// a rebase takes no branch that continues from commits a reset kept
-				auto reset = merge.rebase ? "" : ", or reset the branch to a snapshot before them";
-				throw NotImplementedException(
-				    refusal + StringUtil::Format("the %s \"%s\" of the branch reads a table at a version above that "
-				                                 "snapshot or at one the %s cannot judge: drop or replace it and "
-				                                 "expire the snapshots of the branch that show it%s",
-				                                 row.GetValue<string>(0), row.GetValue<string>(1), merge.Verb(),
-				                                 reset));
-			}
-		}
-	}
+	check_texts(refusal, fork, "a version above that snapshot or at one");
 	auto inlined_tables = list_inlined_tables({});
 	// those of main or of the branch by their table, listed for the first answer that looks for newer rows in them
 	map<bool, map<TableIndex, set<Identifier>>> side_payloads;
@@ -10012,6 +10114,10 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 					inlined_tables.branch_payloads[merge.branch.branch_id].push_back(table.table_name);
 				}
 			}
+		} else if (keeps_merged_branch) {
+			auto kept = merge.branch;
+			kept.parent_branch_snapshot = commit_snapshot.snapshot_id;
+			created_branches.push_back(std::move(kept));
 		}
 	}
 	if (!branch_merges.empty() && !commit_state.took_file_id) {
