@@ -32,6 +32,8 @@
         "test/sql/branches/branch_merge_failed_listing.test",
         "test/sql/branches/branch_merge_inlined_rows_left.test",
         "test/sql/branches/branch_merge_failed_read.test",
+        "test/sql/branches/branch_merge_inlined_table_gone.test",
+        "test/sql/branches/branch_merge_inlined_table_gone_failed_listing.test",
         "test/sql/branches/branch_revert_range_failed_read.test"
       ]
     },
@@ -178,6 +180,7 @@
         "test/sql/settings/set_option_read_committed_reset_race.test",
         "test/sql/tags/postgres_tags_read_committed.test",
         "test/sql/stats/table_stats_statements_postgres.test",
+        "test/sql/stats/file_list_read_committed_postgres.test",
         "test/sql/general/postgres_nul_byte_text.test",
         "test/sql/data_inlining/postgres_new_inlined_table_keeps_cache.test",
         "test/sql/data_inlining/postgres_expire_transaction_overlaps_flush.test",
@@ -206,6 +209,7 @@
         "test/sql/branches/postgres_branch_read_committed.test",
         "test/sql/branches/postgres_branch_reset_drop_files_retry_read_committed.test",
         "test/sql/branches/postgres_branch_merge_held_call.test",
+        "test/sql/branches/postgres_branch_merge_inlined_held_tables.test",
         "test/sql/branches/postgres_branch_merge_held_listing.test",
         "test/sql/branches/postgres_branch_rebase_held_call.test",
         "test/sql/branches/postgres_branch_rebase_held_listing.test",
@@ -274,6 +278,7 @@
         "test/sql/concurrent/id_counter_concurrent_postgres.test",
         "test/sql/branches/branch_create_beside_merge_read_committed_postgres.test",
         "test/sql/branches/branch_drop_writer_read_committed_postgres.test",
+        "test/sql/branches/branch_since_named_branch_held_listing_postgres.test",
         "test/sql/branches/branch_write_read_committed_postgres.test",
         "test/sql/branches/branch_write_read_committed_retry_postgres.test",
         "test/sql/branches/branch_write_read_committed_type_swap_postgres.test",
@@ -420,6 +425,7 @@
         "test/sql/branches/branch_merge_create_from_branch_concurrent.test",
         "test/sql/branches/branch_merge_fork_above_main.test",
         "test/sql/branches/branch_merge_inlined_rows_concurrent.test",
+        "test/sql/branches/branch_merge_keep_branch_concurrent.test",
         "test/sql/branches/branch_merge_refusal_hint.test",
         "test/sql/branches/branch_merge_refusal_retry_words.test",
         "test/sql/branches/branch_merge_replay_data_files_retried.test",
@@ -446,6 +452,7 @@
         "test/sql/branches/branch_cherry_pick_alter_concurrent.test",
         "test/sql/branches/branch_revert_concurrent_inlined.test",
         "test/sql/branches/branch_write_beside_checkpoint.test",
+        "test/sql/branches/branch_since_named_branch_open.test",
         "test/sql/branches/branch_write_beside_expiry.test",
         "test/sql/branches/branch_write_beside_flush.test",
         "test/sql/branches/branch_write_beside_merge.test",
@@ -472,6 +479,7 @@
         "test/sql/branches/branch_merge_reset_concurrent_flush.test",
         "test/sql/branches/branch_snapshot_tags_conflict.test",
         "test/sql/branches/branch_snapshot_tags_reset_open.test",
+        "test/sql/branches/branch_snapshot_tags_kept_concurrent.test",
         "test/sql/branches/branch_snapshot_tags_maintenance.test",
         "test/sql/branches/branch_snapshot_tags_merge_concurrent.test",
         "test/sql/branches/branch_snapshot_tags_expiry_concurrent.test",
@@ -502,7 +510,15 @@
         "test/sql/branches/branch_ddl_child_beside_parent.test",
         "test/sql/branches/branch_ddl_main_maintenance_frame.test",
         "test/sql/retry/delete_files_commit_retry_memory_limit.test",
-        "test/sql/retry/deletion_vector_commit_retry_memory_limit.test_slow"
+        "test/sql/retry/deletion_vector_commit_retry_memory_limit.test_slow",
+        "test/sql/branches/branch_merge_inlined_open_attach.test",
+        "test/sql/branches/branch_merge_inlined_open_read.test",
+        "test/sql/branches/branch_merge_inlined_main_commits.test",
+        "test/sql/branches/branch_merge_inlined_branch_commits.test",
+        "test/sql/branches/branch_merge_inlined_retried.test",
+        "test/sql/branches/branch_merge_inlined_branch_ends.test",
+        "test/sql/branches/branch_merge_inlined_failed_table_read.test",
+        "test/sql/branches/branch_merge_inlined_branch_reset.test"
       ]
     }
   ]
