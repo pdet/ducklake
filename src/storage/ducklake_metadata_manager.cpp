@@ -2306,6 +2306,43 @@ string DuckLakeMetadataManager::MoveFileEndsSql(const DuckLakeMergedRewrite &rew
 	return result + InsertValuesSql("ducklake_file_visibility", ends);
 }
 
+string DuckLakeMetadataManager::MergedInlinedPositionsQuery(const Identifier &deletion_table,
+                                                            const DuckLakeBranchChain &rows, idx_t after_snapshot) {
+	return StringUtil::Format("SELECT file_id, row_id, begin_snapshot FROM {METADATA_CATALOG}.%s WHERE %s AND "
+	                          "begin_snapshot > %llu;",
+	                          deletion_table, ChainConjunct(rows, "", "begin_snapshot"), after_snapshot);
+}
+
+string DuckLakeMetadataManager::MoveInlinedDeletionsSql(const DuckLakeMergedRewrite &rewrite, idx_t branch_id) {
+	set<DataFileIndex> sources;
+	idx_t deletion_count = 0;
+	for (auto &entry : rewrite.sources) {
+		if (!entry.second.inlined_deletions.empty()) {
+			sources.insert(entry.first);
+			deletion_count += entry.second.inlined_deletions.size();
+		}
+	}
+	if (sources.empty()) {
+		return {};
+	}
+	vector<string> moved;
+	for (auto &entry : rewrite.inlined_deletions) {
+		for (auto &deletion : entry.second) {
+			// the row moves to the target with the rows of the branch, which dates it there
+			moved.push_back(StringUtil::Format("(%llu, %llu, %llu, %llu)", entry.first.index, deletion.first,
+			                                   deletion.second, branch_id));
+		}
+	}
+	if (moved.size() != deletion_count) {
+		throw InternalException("MoveInlinedDeletionsSql: %d of %d inlined deletions have a place in a written file",
+		                        moved.size(), deletion_count);
+	}
+	auto deletion_table = InlinedFileDeletionTableName(rewrite.table_id);
+	return StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE branch_id = %llu AND file_id IN (%s);\n",
+	                          deletion_table, branch_id, GenerateIDList(sources)) +
+	       InsertValuesSql(SQLIdentifier::ToString(deletion_table), moved);
+}
+
 string DuckLakeMetadataManager::RewrittenDataFilesQuery(idx_t branch_id, TableIndex table_id, idx_t after_snapshot) {
 	// a written file stores row ids where it has no first row id or a merge of files wrote it, of older rows alone
 	return StringUtil::Format(R"(

@@ -1,0 +1,92 @@
+# name: test/sql/branches/branch_rebase_across_merged_files_inlined_deleted.test
+# description: a deletion of main from a file it merged keeps the conflict of the inlined deletions of a branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data files 0 and 1 at snapshots 2 and 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+# two branches, one for each call, the creations are the snapshots 4 and 5
+foreach call merge rebase
+
+statement ok
+CALL ducklake_create_branch('dl', '{call}')
+
+endloop
+
+# main merges the two files at 6 and deletes a row of the second inlined from the merged file at 7
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+DELETE FROM dl.t WHERE i = 120
+
+foreach call merge rebase
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {call} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{call}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM {call}.t WHERE i = 5
+
+# main may have deleted the same row, and no answer covers an inlined deletion of the branch
+query TTT
+SELECT unit, regexp_extract(rule, 'has (.*)', 1), answers::VARCHAR FROM ducklake_merge_conflicts('dl', '{call}')
+----
+data file	deleted from it	[]
+
+statement error
+CALL ducklake_{call}_branch('dl', '{call}')
+----
+<REGEX>:.*meets snapshot 6 of main - attempting to delete from file with index "0" - but another transaction has deleted from it.*
+
+# a flush of the branch leaves its commit listed as an inlined deletion
+statement ok
+CALL ducklake_flush_inlined_data('{call}')
+
+statement ok
+DETACH {call}
+
+query TTT
+SELECT unit, regexp_extract(rule, 'has (.*)', 1), answers::VARCHAR FROM ducklake_merge_conflicts('dl', '{call}')
+----
+data file	deleted from it	[]
+
+statement error
+CALL ducklake_{call}_branch('dl', '{call}', resolve_tables => MAP {1: 'main'})
+----
+<REGEX>:.*table 1 cannot take main: snapshot (4|5) of the branch deleted inlined data from it.*
+
+endloop
+
+# main holds its own deletion alone
+query II
+SELECT count(*), count(*) FILTER (i = 5) FROM dl.t
+----
+199	1
+
+query II
+SELECT file_id, branch_id FROM meta.ducklake_inlined_delete_1
+----
+2	0

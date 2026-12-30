@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_across_rewrite_inlined.test
-# description: a rebase leaves main's inlined deletions with a rewritten file, one of the branch keeps the conflict
+# description: a rebase leaves main's inlined deletions with a rewritten file, one of the branch follows its row
 # group: [branches]
 
 require ducklake
@@ -44,22 +44,9 @@ DELETE FROM dev.t WHERE i IN (5, 50)
 statement ok
 DETACH dev
 
-# an inlined deletion of the branch on the old file, a row written by hand, is moved by no statement: the conflict stays
+# an inlined deletion of the branch on the old file, a row written by hand, follows its row as well
 statement ok
 INSERT INTO meta.ducklake_inlined_delete_1 (file_id, row_id, begin_snapshot, branch_id) VALUES (0, 60, 4, 1)
-
-query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
-----
-4	6	snapshot 5 of main - attempting to delete from file with index "0" - but another transaction has compacted it
-
-statement error
-CALL ducklake_rebase_branch('dl', 'dev')
-----
-its snapshot 4 meets snapshot 5 of main - attempting to delete from file with index "0" - but another transaction has compacted it
-
-statement ok
-DELETE FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1
 
 query IIIT
 SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'dev')
@@ -81,6 +68,12 @@ SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 0 AND file
 ----
 5
 
+# the row 60 has the position 55 in the written file
+query III
+SELECT file_id, row_id, begin_snapshot FROM meta.ducklake_inlined_delete_1 WHERE branch_id > 0
+----
+1	55	6
+
 query III
 SELECT count(*), min(i), max(i) FROM dl.t
 ----
@@ -93,9 +86,9 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 query IIII
 SELECT (SELECT count(*) FROM dev.t AT (VERSION => 5)), count(*), min(i), max(i) FROM dev.t
 ----
-95	93	6	99
+95	92	6	99
 
 query T
-SELECT list(i ORDER BY i) FROM dev.t WHERE i IN (4, 5, 6, 49, 50, 51)
+SELECT list(i ORDER BY i) FROM dev.t WHERE i IN (4, 5, 6, 49, 50, 51, 59, 60, 61)
 ----
-[6, 49, 51]
+[6, 49, 51, 59, 61]

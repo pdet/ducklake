@@ -1,0 +1,138 @@
+# name: test/sql/branches/branch_merge_across_rewrite_inlined_branch.test
+# description: the inlined deletions of a branch follow their rows into the file a rewrite of main wrote
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data file 0 at snapshot 2, main deletes five of its rows inlined at 3, the creation of the branch is snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE i < 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main writes the 95 rows it holds into the data file 1 at 5 and ends the old one
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch still reads the old file: it deletes two rows inlined at 4 and twenty into a delete file at 5
+statement ok
+DELETE FROM dev.t WHERE i IN (5, 50)
+
+statement ok
+DELETE FROM dev.t WHERE i >= 80
+
+statement ok
+DETACH dev
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY snapshot_id
+----
+4	inlined_delete:1
+5	deleted_from_table:1
+
+query III
+SELECT file_id, row_id, begin_snapshot FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1 ORDER BY row_id
+----
+0	5	4
+0	50	4
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+4	6	0	NULL
+5	7	1	NULL
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+4	6	0	NULL
+5	7	1	NULL
+
+# both kinds of deletion stand on the rows of the written file
+query IIII
+SELECT count(*), min(i), max(i), count(*) FILTER (i = 50) FROM dl.t
+----
+73	6	79	0
+
+query I
+SELECT i FROM dl.t ORDER BY i LIMIT 1
+----
+6
+
+# each at the snapshot its commit got on main
+query IIII
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 3)), (SELECT count(*) FROM dl.t AT (VERSION => 5)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t AT (VERSION => 7))
+----
+95	95	93	73
+
+query IIII
+SELECT snapshot_id, count(*), min(rowid), max(rowid) FROM ducklake_table_deletions('dl', 'main', 't', 6, 7)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+6	2	5	50
+7	20	80	99
+
+# the two inlined deletions are rows of main on the written file, the old file keeps the five main deleted before
+query III
+SELECT file_id, begin_snapshot, count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 0
+GROUP BY file_id, begin_snapshot ORDER BY file_id
+----
+0	3	5
+1	6	2
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id <> 0
+----
+0
+
+# the delete file of the branch went, the one the merge wrote holds its twenty rows on the written file
+query III
+SELECT file.data_file_id, file.delete_count, event.snapshot_id
+FROM meta.ducklake_delete_file file JOIN meta.ducklake_delete_file_visibility event USING (delete_file_id)
+WHERE event.branch_id = 0 ORDER BY file.delete_file_id
+----
+1	20	7
+
+# a flush of main folds the two rows into a delete file of the written file as it folds its own
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 0 AND file_id = 1
+----
+0
+
+query III
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.t AT (VERSION => 6)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 7))
+----
+73	93	73

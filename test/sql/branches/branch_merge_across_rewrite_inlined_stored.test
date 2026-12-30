@@ -1,0 +1,84 @@
+# name: test/sql/branches/branch_merge_across_rewrite_inlined_stored.test
+# description: the inlined deletions of a branch on a data file that stores row ids follow a second rewrite of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a data file at 2, main deletes 200 rows at 3 and writes the 800 others at 4 into a file that stores their row ids
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000)
+
+statement ok
+DELETE FROM dl.t WHERE i < 200
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0.1)
+
+statement ok
+DELETE FROM dl.t WHERE i < 400
+
+query II
+SELECT count(*), count(row_id_start) FROM meta.ducklake_data_file WHERE record_count = 800
+----
+1	0
+
+# the creation of the branch is snapshot 6, a second rewrite of main at 7 writes the 600 rows again
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0.1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch still reads the file of the first rewrite: it deletes two of its rows inlined at 6, by their positions
+statement ok
+DELETE FROM dev.t WHERE i IN (500, 999)
+
+statement ok
+DETACH dev
+
+query II
+SELECT row_id, begin_snapshot FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1 ORDER BY row_id
+----
+300	6
+799	6
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+6	8	0	NULL
+
+# the row ids at the two positions are read from the old file and found in the file of the second rewrite
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 7)), (SELECT count(*) FROM dl.t),
+       (SELECT count(*) FROM dl.t WHERE i IN (500, 999))
+----
+600	598	0
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 8, 8) ORDER BY rowid
+----
+500	8	500
+999	8	999
+
+query III
+SELECT count(*), count(DISTINCT file_id), min(begin_snapshot) FROM meta.ducklake_inlined_delete_1
+WHERE branch_id = 0
+----
+2	1	8

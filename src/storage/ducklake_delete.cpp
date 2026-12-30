@@ -371,19 +371,25 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
                                              const vector<DuckLakeMergedDeleteFile> &delete_files, idx_t fork,
                                              idx_t offset, const std::function<void(const string &)> &on_create) {
 	struct FollowedDeletion {
-		//! The snapshot of the deletion on the target
+		//! The snapshot of the deletion, on the target for one that a delete file takes
 		idx_t snapshot_id;
 		//! Whether a file of the rewrite holds the row
 		bool found;
+		//! Whether the deletion stays inlined
+		bool inlined;
+		//! The snapshot on the target at which the branch ended the file behind an inlined deletion
+		optional_idx end_snapshot;
 	};
 	// each deletion of the branch by the row id of the deleted row
 	unordered_map<idx_t, FollowedDeletion> deleted_rows;
-	auto add_deletion = [&](idx_t row_id, idx_t snapshot_id) {
-		if (!deleted_rows.emplace(row_id, FollowedDeletion {snapshot_id, false}).second) {
+	auto add_deletion = [&](idx_t row_id, idx_t snapshot_id) -> FollowedDeletion & {
+		auto added = deleted_rows.emplace(row_id, FollowedDeletion {snapshot_id, false, false, optional_idx()});
+		if (!added.second) {
 			throw InvalidInputException("Cannot %s the deletions from the data files of table %d that main rewrote or "
 			                            "merged, these files hold two rows with the row id %d",
 			                            rewrite.rebase ? "rebase" : "merge", rewrite.table_id.index, row_id);
 		}
+		return added.first->second;
 	};
 	// the snapshots on the target by data file and position, as the delete files of the branch hold them
 	map<DataFileIndex, unordered_map<idx_t, idx_t>> own_deletions;
@@ -415,12 +421,28 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 	for (const auto &entry : rewrite.sources) {
 		const auto &source = entry.second;
 		const auto &deletions = own_deletions[entry.first];
+		const auto &inlined_deletions = source.inlined_deletions;
+		if (!inlined_deletions.empty() && inlined_deletions.rbegin()->first >= source.record_count) {
+			throw InvalidInputException("Cannot read the row ids of the data file %s, it holds %d rows and an inlined "
+			                            "deletion of row %d",
+			                            source.file.path, source.record_count, inlined_deletions.rbegin()->first);
+		}
+		auto add_inlined_deletion = [&](idx_t row_id, idx_t snapshot_id) {
+			auto &deletion = add_deletion(row_id, snapshot_id);
+			deletion.inlined = true;
+			if (source.end_snapshot.IsValid()) {
+				deletion.end_snapshot = source.end_snapshot.GetIndex() + offset;
+			}
+		};
 		idx_t row_count = 0;
 		// a file a rewrite or a flush wrote stores the row ids of its rows, as a reader takes them
 		auto read_row = [&](idx_t position, idx_t row_id) {
 			row_count++;
+			auto inlined = inlined_deletions.find(position);
 			auto deletion = deletions.find(position);
-			if (deletion != deletions.end()) {
+			if (inlined != inlined_deletions.end()) {
+				add_inlined_deletion(row_id, inlined->second);
+			} else if (deletion != deletions.end()) {
 				add_deletion(row_id, deletion->second);
 			} else if (source.end_snapshot.IsValid() &&
 			           source.dead_positions.find(position) == source.dead_positions.end()) {
@@ -443,12 +465,15 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		for (const auto &deletion : deletions) {
 			add_deletion(row_id_start + deletion.first, deletion.second);
 		}
+		for (const auto &deletion : inlined_deletions) {
+			add_inlined_deletion(row_id_start + deletion.first, deletion.second);
+		}
 		if (source.end_snapshot.IsValid()) {
 			counted_vector<bool> found(source.record_count, false, BufferAllocator::Get(context));
 			EndedRowRange range {source.end_snapshot.GetIndex() + offset, 0, std::move(found)};
 			// files that claim one first row id share a range, which has to hold the rows of each
 			ended_ranges.emplace(row_id_start, std::move(range)).first->second.ended_rows +=
-			    source.record_count - source.dead_positions.size() - deletions.size();
+			    source.record_count - source.dead_positions.size() - deletions.size() - inlined_deletions.size();
 			for (const auto &position : source.dead_positions) {
 				dead_rows.insert(row_id_start + position);
 			}
@@ -458,6 +483,9 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 	for (const auto &output : rewrite.outputs) {
 		DuckLakeDeletesWithSnapshots deletions(context);
 		idx_t row_count = 0;
+		// the inlined deletions whose file the branch ended later, and the last of these ends
+		idx_t ended_inlined_rows = 0;
+		idx_t last_snapshot = 0;
 		DuckLakeInsert::ScanStoredRowIds(context, RewriteFileData(output), [&](idx_t position, idx_t row_id) {
 			row_count++;
 			idx_t snapshot_id;
@@ -487,15 +515,24 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 				                            "the row id %d",
 				                            output.path, row_id);
 			}
+			if (deleted != deleted_rows.end() && deleted->second.inlined) {
+				rewrite.inlined_deletions[output.data_file_id].emplace(position, snapshot_id);
+				if (deleted->second.end_snapshot.IsValid()) {
+					ended_inlined_rows++;
+					last_snapshot = MaxValue(last_snapshot, deleted->second.end_snapshot.GetIndex());
+				}
+				return;
+			}
 			deletions.Add(position, snapshot_id);
 		});
 		deletions.Finalize();
-		if (deletions.Count() == 0) {
+		auto ended_rows = deletions.Count() + ended_inlined_rows;
+		if (ended_rows == 0 || (deletions.Count() == 0 && ended_rows < row_count)) {
 			continue;
 		}
-		auto last_snapshot = deletions.MaxSnapshot();
-		if (deletions.Count() == row_count) {
-			// the branch deleted every row of the file: it ends, its earlier deletions stay a delete file
+		last_snapshot = MaxValue(last_snapshot, deletions.MaxSnapshot());
+		if (ended_rows == row_count) {
+			// the branch deleted every row of the file: it ends, the earlier deletions of a delete file stay in one
 			rewrite.ended_outputs.emplace(output.data_file_id, last_snapshot);
 			DuckLakeDeletesWithSnapshots earlier(context);
 			deletions.ForEach([&](const PositionWithSnapshot &deletion) {

@@ -1,0 +1,122 @@
+# name: test/sql/branches/branch_rebase_across_merged_files_inlined_twice.test
+# description: inlined deletions of a branch follow a rewrite of main and the merge of files that took its file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data files 0 and 1 at snapshots 2 and 3, main deletes five rows of the first inlined at 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+DELETE FROM dl.t WHERE i < 5
+
+# two branches, one for each call, the creations are the snapshots 5 and 6
+foreach call merge rebase
+
+statement ok
+CALL ducklake_create_branch('dl', '{call}')
+
+endloop
+
+# main writes the 95 rows of the first file into the data file 2 at 7 and merges it with the second into file 3 at 8
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+foreach call merge rebase
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {call} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{call}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM {call}.t WHERE i = 5
+
+statement ok
+DELETE FROM {call}.t WHERE i IN (50, 150)
+
+statement ok
+DETACH {call}
+
+endloop
+
+# the rebase comes first, its branch keeps the rows of main
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'rebase')
+ORDER BY source_snapshot
+----
+6	9	0	NULL
+7	10	0	NULL
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'merge')
+ORDER BY source_snapshot
+----
+5	10	0	NULL
+6	11	0	NULL
+
+# the deletions of both branches name the last file and the places of their rows there
+query III
+SELECT branch_id, file_id, count(*) FROM meta.ducklake_inlined_delete_1 WHERE file_id > 0 GROUP BY ALL ORDER BY ALL
+----
+0	3	3
+3	3	3
+
+foreach branch_id 0 3
+
+statement ok
+SET VARIABLE places = (SELECT list(row_id) FROM meta.ducklake_inlined_delete_1 WHERE file_id = 3
+    AND branch_id = {branch_id})
+
+query I
+SELECT i FROM dl.t AT (VERSION => 8) WHERE file_row_number IN (SELECT unnest(getvariable('places'))) ORDER BY i
+----
+5
+50
+150
+
+endloop
+
+query III
+SELECT count(*), count(*) FILTER (i IN (5, 50, 150)), count(*) FILTER (rowid = i) FROM dl.t
+----
+192	0	192
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_rebased (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rebase', DATA_INLINING_ROW_LIMIT 10)
+
+query III
+SELECT count(*), count(*) FILTER (i IN (5, 50, 150)), count(*) FILTER (rowid = i) FROM at_rebased.t
+----
+192	0	192
+
+query II
+SELECT snapshot_id, list(i ORDER BY i ASC) FROM ducklake_table_deletions('dl', 'main', 't', 7, 11)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+10	[5]
+11	[50, 150]

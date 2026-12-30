@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_across_merged_files_flushed.test
-# description: a deletion a branch inlined follows a merge of files of main once the branch flushed it
+# description: a deletion that a branch inlined and flushed follows a merge of files of main at its own snapshot
 # group: [branches]
 
 require ducklake
@@ -47,13 +47,7 @@ endloop
 
 foreach call rebase merge
 
-# no statement moves an inlined deletion to the file main wrote
-statement error
-CALL ducklake_{call}_branch('dl', '{call}')
-----
-another transaction has compacted it
-
-# the delete files of a flush follow their rows
+# the delete files of a flush follow their rows as the inlined deletions do
 statement ok
 CALL ducklake_flush_inlined_data('{call}')
 

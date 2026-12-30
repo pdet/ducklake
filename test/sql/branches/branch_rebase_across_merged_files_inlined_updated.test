@@ -1,0 +1,90 @@
+# name: test/sql/branches/branch_rebase_across_merged_files_inlined_updated.test
+# description: inlined deletions follow a merge of files of main by the row ids that an updated file stores
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data file 0 at snapshot 2, main updates its last twenty rows into a second data file at 3 and adds a third at 4,
+# whose row ids begin behind those that the update took
+statement ok
+CREATE TABLE dl.t (i INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range, 0 FROM range(100)
+
+statement ok
+UPDATE dl.t SET v = 1 WHERE i >= 80
+
+statement ok
+INSERT INTO dl.t SELECT range, 2 FROM range(100, 200)
+
+# two branches, one for each call, the creations are the snapshots 5 and 6
+foreach call merge rebase
+
+statement ok
+CALL ducklake_create_branch('dl', '{call}')
+
+endloop
+
+# main merges the updated file with the last one at 7, the first file with its delete file stays
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+foreach call merge rebase
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {call} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{call}', DATA_INLINING_ROW_LIMIT 10)
+
+# a row main left, two it updated and one of the last file
+statement ok
+DELETE FROM {call}.t WHERE i IN (7, 85, 99, 150)
+
+statement ok
+DETACH {call}
+
+endloop
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'rebase')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'merge')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_rebased (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rebase', DATA_INLINING_ROW_LIMIT 10)
+
+# only the deletion on the first file kept its place
+query IIII
+SELECT branch_id, file_id, count(*), count(*) FILTER (row_id = 7) FROM meta.ducklake_inlined_delete_1
+WHERE begin_snapshot > 7 GROUP BY ALL ORDER BY ALL
+----
+0	0	1	1
+0	4	3	0
+3	0	1	1
+3	4	3	0
+
+foreach place dl at_rebased
+
+query IIIII
+SELECT v, count(*), count(*) FILTER (i IN (7, 85, 99, 150)), min(rowid - i), max(rowid - i) FROM {place}.t
+GROUP BY v ORDER BY v
+----
+0	79	0	0	0
+1	18	0	0	0
+2	99	0	20	20
+
+endloop

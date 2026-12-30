@@ -1209,6 +1209,7 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 				}
 				context.follow_rewrite(followed, delete_files, fork, merge.snapshot_offset);
 				rewrite.delete_files = std::move(followed.delete_files);
+				rewrite.inlined_deletions = std::move(followed.inlined_deletions);
 				rewrite.ended_outputs = std::move(followed.ended_outputs);
 			}
 		} catch (...) {
@@ -2234,9 +2235,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	}
 	auto own_file_rows = read(DuckLakeMetadataManager::MergedFileChangesQuery(source, fork, 0),
 	                          "the data files the branch deleted from");
-	// the data files the branch ended with the snapshot of the end, and those it holds inlined deletions on
+	// the data files the branch ended with the snapshot of the end
 	map<DataFileIndex, idx_t> own_ended_files;
-	set<DataFileIndex> own_inlined_files;
 	for (auto &row : *own_file_rows) {
 		DataFileIndex file(row.GetValue<idx_t>(0));
 		side_snapshot(source.BranchId(), row.GetValue<idx_t>(1))
@@ -2336,7 +2336,6 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		for (auto &row : *own_inlined_rows) {
 			DataFileIndex file(row.GetValue<idx_t>(0));
 			side_snapshot(source.BranchId(), row.GetValue<idx_t>(1)).files.emplace(file, table_id);
-			own_inlined_files.insert(file);
 		}
 	};
 	set<TableIndex> other_inlined_tables;
@@ -2453,6 +2452,21 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		}
 		return positions;
 	};
+	// the inlined deletions of the branch on a data file by position, read once a table whatever its lists name
+	map<DataFileIndex, map<idx_t, idx_t>> own_inlined_positions;
+	set<TableIndex> own_position_tables;
+	auto read_own_inlined_positions = [&](TableIndex table_id, DataFileIndex file) {
+		if (deletion_table_exists(table_id) && own_position_tables.insert(table_id).second) {
+			auto table = DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id);
+			auto rows = read(DuckLakeMetadataManager::MergedInlinedPositionsQuery(table, source, fork),
+			                 "the inlined deletions of the branch on the data files main rewrote or merged");
+			for (auto &row : *rows) {
+				auto &positions = own_inlined_positions[DataFileIndex(row.GetValue<idx_t>(0))];
+				positions.emplace(row.GetValue<idx_t>(1), row.GetValue<idx_t>(2));
+			}
+		}
+		return own_inlined_positions[file];
+	};
 	// the rewrite of main that a data file the branch deleted from follows, none where main did more to its rows
 	map<DataFileIndex, optional_idx> followed_rewrites;
 	auto followed_rewrite = [&](DataFileIndex file, TableIndex table_id) -> optional_idx {
@@ -2462,8 +2476,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		}
 		auto &followed = followed_rewrites[file];
 		auto end = other_ends.find(file.index);
-		// no statement moves an inlined deletion of the branch to a file a rewrite wrote
-		if (end == other_ends.end() || own_inlined_files.find(file) != own_inlined_files.end()) {
+		if (end == other_ends.end()) {
 			return followed;
 		}
 		const auto &end_snapshot = *FindSideSnapshot(others, end->second);
@@ -2544,8 +2557,9 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			// a table that takes main keeps nothing the branch did to it
 			auto followed_source = source->second;
 			followed_source.end_snapshot = own_end_snapshot;
+			followed_source.inlined_deletions = read_own_inlined_positions(table_id, file);
 			followed_source.dead_positions = std::move(dead_positions);
-			merge.rewrites[place->second].sources.emplace(file, followed_source);
+			merge.rewrites[place->second].sources.emplace(file, std::move(followed_source));
 		}
 		followed = place->second;
 		return followed;
@@ -4852,6 +4866,7 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 	// an end of the branch stands on the files that hold the rows on main before it moves with the branch
 	for (const auto &rewrite : merge.rewrites) {
 		result += DuckLakeMetadataManager::MoveFileEndsSql(rewrite, merge.branch.branch_id, merge.snapshot_offset);
+		result += DuckLakeMetadataManager::MoveInlinedDeletionsSql(rewrite, merge.branch.branch_id);
 	}
 	result += DuckLakeMetadataManager::MoveBranchRowsSql(merge, inlined_tables);
 	return result;

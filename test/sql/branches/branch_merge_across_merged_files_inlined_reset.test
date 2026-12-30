@@ -1,0 +1,106 @@
+# name: test/sql/branches/branch_merge_across_merged_files_inlined_reset.test
+# description: the inlined deletions of the commits a reset kept follow a merge of files of main with the later ones
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data files 0 and 1 at snapshots 2 and 3, the creation of the branch is snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the reset keeps the deletions of 4 and 5 and undoes the one of 6
+statement ok
+DELETE FROM dev.t WHERE i IN (5, 150)
+
+statement ok
+DELETE FROM dev.t WHERE i = 7
+
+statement ok
+DELETE FROM dev.t WHERE i = 9
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 5)
+
+# main merges the two files into one behind the reset
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (8, 160)
+
+statement ok
+DETACH dev
+
+# the deletions of the kept commits stand under the branch id the branch had before its reset
+query III
+SELECT branch_id, begin_snapshot, list(row_id ORDER BY file_id ASC, row_id ASC) FROM meta.ducklake_inlined_delete_1
+GROUP BY ALL ORDER BY ALL
+----
+1	4	[5, 50]
+1	5	[7]
+1	6	[9]
+2	6	[8, 60]
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
+----
+4	7	NULL
+5	8	NULL
+6	9	NULL
+
+query III
+SELECT count(*), count(*) FILTER (i IN (5, 7, 8, 150, 160)), count(*) FILTER (i = 9) FROM dl.t
+----
+195	0	1
+
+query II
+SELECT snapshot_id, list(i ORDER BY i ASC) FROM ducklake_table_deletions('dl', 'main', 't', 6, 10)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+7	[5, 150]
+8	[7]
+9	[8, 160]
+
+# the one the reset undid went with the rows of the branch
+query III
+SELECT branch_id, file_id, list(row_id % 100 ORDER BY row_id % 100 ASC) FROM meta.ducklake_inlined_delete_1
+GROUP BY ALL ORDER BY ALL
+----
+0	2	[5, 7, 8, 50, 60]
