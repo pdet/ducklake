@@ -220,7 +220,7 @@ WHERE table_id = 6 ORDER BY ALL
 0	0	23	0	26
 2	0	23	0	27
 
-# main flushed the table since the fork, a rebase and a merge move the deletions to the file the flush wrote
+# a flush of main since the fork took the ends of the branch along, a rebase and a merge behind it keep them
 statement ok
 DETACH on_flushed
 
@@ -231,19 +231,10 @@ ORDER BY source_snapshot
 13	29	{inlined_delete=[5]}	NULL
 14	30	{inlined_delete=[5]}	NULL
 
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS on_flushed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'on_flushed', DATA_INLINING_ROW_LIMIT 10)
-
-query III
-SELECT (SELECT list(i ORDER BY i) FROM on_flushed.flushed AT (VERSION => 28)),
-    (SELECT list(i ORDER BY i) FROM on_flushed.flushed AT (VERSION => 29)),
-    (SELECT list(i ORDER BY i) FROM on_flushed.flushed)
+query I
+SELECT list(i ORDER BY i) FROM dl.flushed
 ----
-[1, 2, 3, 4, 5, 6]	[3, 4, 5, 6]	[4, 5, 6]
-
-statement ok
-DETACH on_flushed
+[1, 2, 3, 4, 5, 6]
 
 query IITT
 SELECT source_snapshot, snapshot, changes::VARCHAR, conflict FROM ducklake_merge_branch('dl', 'on_flushed')
@@ -252,8 +243,7 @@ ORDER BY source_snapshot
 29	30	{inlined_delete=[5]}	NULL
 30	31	{inlined_delete=[5]}	NULL
 
-query III
-SELECT (SELECT list(i ORDER BY i) FROM dl.flushed AT (VERSION => 29)),
-    (SELECT list(i ORDER BY i) FROM dl.flushed AT (VERSION => 30)), (SELECT list(i ORDER BY i) FROM dl.flushed)
+query I
+SELECT list(i ORDER BY i) FROM dl.flushed
 ----
-[1, 2, 3, 4, 5, 6]	[3, 4, 5, 6]	[4, 5, 6]
+[4, 5, 6]

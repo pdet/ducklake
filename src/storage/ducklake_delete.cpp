@@ -858,12 +858,6 @@ unique_ptr<LocalSinkState> DuckLakeDelete::GetLocalSinkState(ExecutionContext &c
 //===--------------------------------------------------------------------===//
 // Sink
 //===--------------------------------------------------------------------===//
-static bool IsInlinedTable(const string &file_path) {
-	idx_t schema_version;
-	optional_idx branch_id;
-	return DuckLakeMetadataManager::ParseInlinedTableName(file_path, schema_version, branch_id).IsValid();
-}
-
 SinkResultType DuckLakeDelete::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
 	auto &global_state = input.global_state.Cast<DuckLakeDeleteGlobalState>();
 	auto &local_state = input.local_state.Cast<DuckLakeDeleteLocalState>();
@@ -888,16 +882,7 @@ SinkResultType DuckLakeDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 				if (!file_name.IsValid()) {
 					throw InternalException("Filename cannot be NULL!");
 				}
-				auto file_path = file_name.GetValue().GetString();
-				auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
-				// the server of a branch takes no inlined change, a client fails the statement before it writes a file
-				if (catalog.OnBranch() && catalog.IsREST() && IsInlinedTable(file_path)) {
-					catalog.ThrowUnsupportedOnBranch(
-					    "deleting or updating inlined rows",
-					    "flush them with ducklake_flush_inlined_data on an attach of main while main has the table, or "
-					    "run the statement on a direct attach of the branch");
-				}
-				local_state.filenames.emplace(file_index, std::move(file_path));
+				local_state.filenames.emplace(file_index, file_name.GetValue().GetString());
 			}
 		}
 		local_state.file_row_numbers.push_back(file_row_numbers.GetValueUnsafe(i));

@@ -69,25 +69,7 @@ SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the
 ----
 DuckLake writes the rows of table "t" to files instead of inlining them, because the DuckLake is attached at a branch through a REST server
 
-# the inlined row is no row the client can delete, it does not learn which branch inlined it
-statement error
-DELETE FROM dev.t WHERE i = 101
-----
-A DuckLake attached at a branch does not support deleting or updating inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table, or run the statement on a direct attach of the branch
-
-# the attachment of the server deletes it
-statement ok rest_db:rest_server_con
-BEGIN
-
-query I rest_db:rest_server_con
-DELETE FROM rest_lake_dev.t WHERE i = 101
-----
-1
-
-statement ok rest_db:rest_server_con
-ROLLBACK
-
-# a commit without a client that deletes the inlined row by its row id is refused
+# a commit without a client that names the inlined row that dev deleted at 3 is a conflict
 statement ok
 SET VARIABLE verify_value = (SELECT '{"verify_catalog": {"catalog_token": ' || (response->'$.catalog_token') || '}}'
     FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_dev&branch=dev', ''))
@@ -97,11 +79,11 @@ set variable verify_dev <variable:verify_value>
 query II
 SELECT status, response->>'$.error.message'
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
-    '{"requests": [{verify_dev}, {"delete_data": {"table_id": 1, "inlined_row_ids": [21]}}]}')
+    '{"requests": [{verify_dev}, {"delete_data": {"table_id": 1, "inlined_row_ids": [20]}}]}')
 ----
-409	Failed to commit: A DuckLake attached at a branch does not support this change yet
+409	Transaction conflict - attempting to delete from table with index "1" - but another transaction has flushed or deleted its inlined rows
 
-# so is a group commit that sends the row 42 in an Arrow stream
+# a group commit that sends the row 42 in an Arrow stream is refused
 statement ok
 SET VARIABLE body = encode(E'--part\r\nContent-Type: application/json\r\nContent-Disposition: form-data; name="request"\r\n\r\n'
     || '{"requests": [{"insert_rows": {"table_id": 1}}, {verify_dev}]}'
