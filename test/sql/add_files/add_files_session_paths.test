@@ -1,0 +1,65 @@
+# name: test/sql/add_files/add_files_session_paths.test
+# description: ducklake_add_data_files finds a file through the home directory and the search path of the session
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}')
+
+statement ok
+CREATE TABLE dl.t (place VARCHAR)
+
+foreach place global_home session_home search_path
+
+statement ok
+COPY (SELECT '{place}' AS place) TO '{TEST_DIR}/{BASE_TEST_NAME}_{place}' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+endloop
+
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/{BASE_TEST_NAME}_global_home'
+
+foreach setting,place,path home_directory,session_home,~/data_0.parquet home_directory,session_home,~/*.parquet file_search_path,search_path,data_0.parquet file_search_path,search_path,*_0.parquet
+
+statement ok
+SET {setting} = '{TEST_DIR}/{BASE_TEST_NAME}_{place}'
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{path}')
+
+query I
+SELECT place = '{place}' FROM dl.t
+----
+true
+
+query I
+SELECT place = '{place}' FROM read_parquet('{path}')
+----
+true
+
+statement ok
+ROLLBACK
+
+statement ok
+RESET SESSION {setting}
+
+endloop
+
+# without a setting of the session the global one holds
+statement ok
+CALL ducklake_add_data_files('dl', 't', '~/data_0.parquet')
+
+query I
+FROM dl.t
+----
+global_home

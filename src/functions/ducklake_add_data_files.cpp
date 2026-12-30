@@ -250,6 +250,13 @@ void DuckLakeFileProcessor::ReadParquetFullMetadata(const string &glob, vector<D
 	// the stream lasts as long as the mapping, so it takes the time limit of the caller
 	auto time_limit = Settings::Get<MaxExecutionTimeSetting>(context);
 	Settings::Set<MaxExecutionTimeSetting>(*connection->context, SetScope::SESSION, Value::BIGINT(time_limit));
+	// the paths are looked up with the settings of the caller
+	for (auto setting_index : {HomeDirectorySetting::SettingIndex, FileSearchPathSetting::SettingIndex}) {
+		Value value;
+		if (context.TryGetCurrentUserSetting(setting_index, value)) {
+			Settings::Set(*connection->context, setting_index, SetScope::SESSION, std::move(value));
+		}
+	}
 	auto result = connection->Submit(StringUtil::Format(R"(
 SELECT
     list_transform(parquet_file_metadata, lambda x: struct_pack(
