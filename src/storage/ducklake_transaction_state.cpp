@@ -1790,22 +1790,24 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		auto &conflict = merge.snapshots[i].conflict;
 		idx_t conflict_snapshot = DConstants::INVALID_INDEX;
 		// a revert of the branch passes the reverts of main as a call at the head of main would
-		set<idx_t> undone;
-		for (auto &reverted_id : snapshot.changes.reverted_snapshots) {
-			undone.insert(reverted_id > fork ? reverted_id + merge.snapshot_offset : reverted_id);
-		}
-		if (!undone.empty() && commits.empty()) {
-			auto rows = read(DuckLakeMetadataManager::BranchChangesQuery(target_rows, 0, target_head.snapshot_id),
-			                 "the snapshot changes of main");
-			for (auto &other : DuckLakeMetadataManager::ReadMergedSnapshots(*rows, 0)) {
-				commits.emplace(other.snapshot, SnapshotChangeInformation::ParseChangesMade(other.changes_made));
+		auto moved =
+		    SnapshotChangeInformation::MovedChanges(merge.snapshots[i].changes_made, fork, merge.snapshot_offset);
+		auto undone = SnapshotChangeInformation::ParseChangesMade(moved).reverted_snapshots;
+		if (!undone.empty()) {
+			if (commits.empty()) {
+				auto rows = read(DuckLakeMetadataManager::BranchChangesQuery(target_rows, 0, target_head.snapshot_id),
+				                 "the snapshot changes of main");
+				for (auto &other : DuckLakeMetadataManager::ReadMergedSnapshots(*rows, 0)) {
+					commits.emplace(other.snapshot, SnapshotChangeInformation::ParseChangesMade(other.changes_made));
+				}
 			}
-		}
-		DuckLakePickedCommit revert;
-		auto reverted = undone.empty() ? string() : DuckLakeTransaction::FindStandingRevert(revert, undone, commits);
-		if (!reverted.empty()) {
-			conflict = "a revert of main - " + reverted;
-		} else if (!undone.empty()) {
+			DuckLakePickedCommit revert;
+			auto reverted = DuckLakeTransaction::FindStandingRevert(revert, undone, commits);
+			if (!reverted.empty()) {
+				conflict = "a revert of main - " + reverted;
+				// what it undid on the branch itself stays undone for the snapshots behind it
+				undone.erase(undone.begin(), undone.upper_bound(target_head.snapshot_id));
+			}
 			commits[merge.snapshots[i].snapshot].reverted_snapshots = undone;
 		}
 		auto changes = MergedSnapshotChanges(snapshot);

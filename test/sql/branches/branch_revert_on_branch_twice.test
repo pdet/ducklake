@@ -70,33 +70,61 @@ CALL ducklake_revert('dev', 9)
 ----
 Cannot revert snapshot 9 of branch "dev": snapshot 10 has reverted snapshot 9 already
 
-# main and then dev bring the rows of a, b and c back, on b and c one of them by the revert of a later snapshot
-foreach on_main,on_dev 2,2 5,3 6,8
+# main brings the rows of a, b and c back, on b and c by the revert of a later snapshot
+foreach snapshot 2 5 6
 
 statement ok
-CALL ducklake_revert('lake', {on_main})
-
-statement ok
-CALL ducklake_revert('dev', {on_dev})
+CALL ducklake_revert('lake', {snapshot})
 
 endloop
 
+# dev reverts its own delete 17, undoes that and reverts 2 in one snapshot, reverts 17 once more and then 3 and 8
+statement ok
+DELETE FROM dev.d WHERE i = 2
+
+statement ok
+CALL ducklake_revert('dev', 17)
+
+statement ok
+BEGIN
+
+foreach snapshot 2 18
+
+statement ok
+CALL ducklake_revert('dev', {snapshot})
+
+endloop
+
+statement ok
+COMMIT
+
+foreach snapshot 17 3 8
+
+statement ok
+CALL ducklake_revert('dev', {snapshot})
+
+endloop
+
+# what a refused snapshot undid on the branch itself stays undone for the snapshots behind it
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
 ----
-17	22	a revert of main - snapshot 19 has reverted snapshot 2 already
-18	23	a revert of main - snapshot 4 has reverted snapshot 3 already
-19	24	a revert of main - snapshot 21 and snapshot 7 would both revert snapshot 6
+17	22	NULL
+18	23	NULL
+19	24	a revert of main - snapshot 19 has reverted snapshot 2 already
+20	25	NULL
+21	26	a revert of main - snapshot 4 has reverted snapshot 3 already
+22	27	a revert of main - snapshot 21 and snapshot 7 would both revert snapshot 6
 
 statement error
 CALL ducklake_merge_branch('lake', 'dev')
 ----
-<REGEX>:.*merge branch "dev" - but its snapshot 17 meets a revert of main - snapshot 19 has reverted snapshot 2.*
+<REGEX>:.*merge branch "dev" - but its snapshot 19 meets a revert of main - snapshot 19 has reverted snapshot 2.*
 
 statement error
 CALL ducklake_rebase_branch('lake', 'dev')
 ----
-<REGEX>:.*rebase branch "dev" - but its snapshot 17 meets a revert of main - snapshot 19 has reverted snapshot 2.*
+<REGEX>:.*rebase branch "dev" - but its snapshot 19 meets a revert of main - snapshot 19 has reverted snapshot 2.*
 
 # side reverts 16 and then 12 once more, its own snapshots 18 and 19, and 15 and 9 in one snapshot
 foreach snapshot 16 12 18 19
