@@ -278,6 +278,8 @@ public:
 	}
 	//! Throws until the ATTACH has loaded the DuckLake, a connection that joined its transaction finds it before
 	void VerifyInitialized() const;
+	//! Records the attached metadata database for the DuckLakes that share it, and its file if this ATTACH opened it
+	void SetMetadataDatabase(DuckLakeTransaction &transaction, bool opened);
 	bool IsInitialized() const {
 		return initialized;
 	}
@@ -449,6 +451,9 @@ public:
 	//! Whether the files scheduled for deletion record their size
 	bool SchedulesFileSizes() const {
 		return SupportsBranching();
+	}
+	bool SupportsColumnMappingKey() const {
+		return duckdb::SupportsColumnMappingKey(ducklake_version);
 	}
 	//! Whether an expiry commits a snapshot whose changes list the expired snapshots
 	bool RecordsExpiredSnapshots() const {
@@ -654,7 +659,11 @@ private:
 	//! Removes the entries of this DuckLake from the object cache, as their keys belong to this instance only
 	void EvictCacheEntries();
 	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
-	void RegisterCatalog(ClientContext &context);
+	void RegisterCatalog(ClientContext &context, bool switches_branch);
+	//! Finds the metadata database that this DuckLake shares with an attached one, a switch has compared the path
+	void FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &lookups, bool switches_branch);
+	//! Takes the metadata catalog of another DuckLake, fails if it is not committed or lacks an option of this ATTACH
+	void TakeMetadataCatalog(DuckLakeCatalog &other);
 	//! The path of the ATTACH as its database is opened, a file has its absolute path
 	string ResolveMetadataPath();
 	//! The path of the ATTACH, the one of the metadata database, the schema and the type, a file has its absolute path
@@ -740,6 +749,11 @@ private:
 	QueryCallback query_callback;
 	//! Set once this DuckLake is registered
 	shared_ptr<DuckLakeAttachedCatalogs> attached_catalogs;
+	//! The attached metadata database, its file if a DuckLake opened it to write, its META_ options and transaction
+	weak_ptr<AttachedDatabase> metadata_database;
+	pair<optional_idx, optional_idx> metadata_file;
+	case_insensitive_map_t<Value> attached_parameters;
+	weak_ptr<DuckLakeTransaction> attaching_transaction;
 	//! The oid of the metadata database, guarded by the lock of the attached DuckLakes
 	optional_idx metadata_database_oid;
 	//! The path of the ATTACH as it was resolved when this DuckLake was registered

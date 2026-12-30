@@ -1,0 +1,188 @@
+# name: test/sql/attach/attach_second_alias_transaction.test
+# description: an ATTACH takes no metadata catalog from a DuckLake whose uncommitted ATTACH opened it
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS first (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+statement ok con1
+CREATE TABLE first.t AS SELECT 1 AS i
+
+statement ok con1
+DETACH first
+
+# the first ATTACH has to be committed, also for another one in its transaction
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS first
+
+statement error con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+----
+Resource In Use Error: Failed to attach database: database "first" has the same metadata database and its ATTACH is not committed - attach this one after that COMMIT
+
+# an alias that names the metadata catalog shares it at once, and the others take it from that one
+statement ok con2
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS named (METADATA_CATALOG '__ducklake_metadata_first')
+
+statement ok con2
+DETACH first
+
+statement ok con2
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+
+statement ok con2
+DETACH lake
+
+statement ok con1
+COMMIT
+
+statement ok con2
+DETACH named
+
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+
+# an OR REPLACE that failed in an open transaction does not keep others from the metadata catalog
+statement ok con2
+BEGIN
+
+statement error con2
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake (META_NONSENSE 1)
+----
+nonsense
+
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second
+
+statement ok con2
+ROLLBACK
+
+statement ok con1
+DETACH second
+
+# a second whose ATTACH failed does not keep the metadata database attached behind the DETACH of the first
+statement ok con2
+BEGIN
+
+statement error con2
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_other')
+----
+does not match existing data path
+
+statement ok con1
+DETACH lake
+
+statement error con1
+DETACH __ducklake_metadata_lake
+----
+database not found
+
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+
+statement ok con2
+ROLLBACK
+
+query I con1
+FROM lake.t
+----
+1
+
+# an OR REPLACE that fails detaches its metadata database ahead of its ROLLBACK, another alias opens the file
+statement ok con2
+BEGIN
+
+statement error con2
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake (BRANCH 'dev')
+----
+does not create or migrate a DuckLake
+
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other
+
+statement ok con2
+ROLLBACK
+
+# another DuckLake that names the metadata catalog is refused while neither has a metadata database
+statement error con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_third.db' AS third (METADATA_CATALOG '__ducklake_metadata_lake')
+----
+metadata catalog "__ducklake_metadata_lake" is already used by database "lake"
+
+# a metadata database that a transaction holds is not shared once another database has its name
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS held
+
+statement ok con2
+BEGIN
+
+statement ok con2
+FROM held.t
+
+statement ok con1
+ATTACH OR REPLACE ':memory:' AS __ducklake_metadata_held
+
+statement error con1
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second
+----
+Failed to attach DuckLake MetaData "__ducklake_metadata_second"
+
+statement ok con2
+ROLLBACK
+
+statement ok
+DETACH held
+
+statement ok
+CREATE TABLE other.t AS SELECT 2 AS i
+
+statement ok
+DETACH other
+
+statement ok
+DETACH lake
+
+# no second takes the metadata catalog of an alias that another DuckLake is about to replace
+loop round 0 10
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+
+concurrentloop alias 0 4
+
+onlyif alias=0
+statement maybe
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake
+----
+is already used by database
+
+skipif alias=0
+statement maybe
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS second_{alias}
+----
+Failed to attach
+
+skipif alias=0
+statement maybe
+SELECT CASE WHEN i = 1 THEN i ELSE error('reads the other DuckLake') END FROM second_{alias}.t
+----
+does not exist
+
+statement maybe
+DETACH second_{alias}
+----
+database not found
+
+endloop
+
+statement ok
+DETACH lake
+
+endloop
