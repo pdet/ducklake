@@ -76,7 +76,8 @@ public:
 	                               const string &hint = "create and drop branches on an attach of main");
 	//! The side of the branch the branch option names against the base branch, by default the attached branch
 	static DuckLakeBranchSide BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
-	                                              const Value &base_branch, const TableFunctionBindInput &input);
+	                                              const Value &base_branch, const TableFunctionBindInput &input,
+	                                              bool lists_side = true);
 	//! Refuses a side whose branch went while it was read, a described branch also when its base went
 	static void VerifyBranchSide(ClientContext &context, DuckLakeCatalog &catalog, const DuckLakeBranchSide &side,
 	                             const TableFunctionBindInput &input);

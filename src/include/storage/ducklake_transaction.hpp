@@ -15,6 +15,7 @@
 #include "common/ducklake_data_file.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/types/value_map.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/context.hpp"
@@ -226,6 +227,13 @@ private:
 	vector<string> moved_files;
 };
 
+//! The chain that a query found for each branch it names, and the head of each branch it describes
+struct DuckLakeBranchLookups {
+	transaction_t query = MAXIMUM_QUERY_ID;
+	case_insensitive_map_t<DuckLakeBranchChain> chains;
+	case_insensitive_map_t<idx_t> heads;
+};
+
 struct SnapshotAndStats {
 	vector<DuckLakeGlobalStatsInfo> stats;
 	DuckLakeSnapshot snapshot;
@@ -305,6 +313,11 @@ public:
 	void VerifyAttachedBranchRow(bool allow_missing = false);
 	//! The same check on branch rows the caller has listed, without them it lists the branches itself
 	void VerifyAttachedBranchRowIn(optional_ptr<const vector<DuckLakeBranchInfo>> listed, bool allow_missing = false);
+	//! Fails when an earlier lookup of the branch by the same query found another chain or head, a base has no head
+	void VerifyNamedBranch(ClientContext &context, const string &name, const DuckLakeBranchChain &chain,
+	                       optional_idx head = optional_idx());
+	//! Fails behind a read of the side once the snapshot at one of its ends was expired
+	void VerifySideEnds(const DuckLakeBranchSide &side);
 
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);
 
@@ -738,6 +751,8 @@ private:
 	unique_ptr<DuckLakeSchemaPinState> schema_pins;
 	//! The query that checked the attached branch last, a later one checks it again
 	transaction_t branch_checked_query = MAXIMUM_QUERY_ID;
+	//! The branches that the last query of each client looked up
+	reference_map_t<ClientContext, DuckLakeBranchLookups> branch_lookups;
 	//! Per-transaction mutable change state (new/dropped/renamed entries, local file changes, flushed
 	//! inlined tables) and the Commit loop. Owns the data formerly held directly on the transaction.
 	unique_ptr<DuckLakeTransactionState> state;

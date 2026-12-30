@@ -206,7 +206,7 @@ CREATE TEMP MACRO reads_table_versions(query, head, shared) AS query LIKE
     '), %t.begin_snapshot <= ' || shared || ' AND NOT EXISTS (%vis.end_snapshot <= ' || shared ||
     ')%FROM %ducklake_table t%WHERE %t.begin_snapshot <= ' || head || ';%'
 
-# the statements of the log in the order of their times, the two that name the tables of a side among them
+# the statements of the log in the order of their times, those that name the tables of a side and look up its ends too
 statement ok
 CREATE TEMP MACRO logged_table_steps() AS TABLE SELECT list(step ORDER BY timestamp) FROM (
     SELECT timestamp, CASE
@@ -214,7 +214,8 @@ CREATE TEMP MACRO logged_table_steps() AS TABLE SELECT list(step ORDER BY timest
         WHEN regexp_matches(query, 'ducklake_branch\b') THEN 'branches'
         WHEN query LIKE '%FULL JOIN%' THEN 'steps'
         WHEN reads_schema_paths(query) THEN 'schemas'
-        WHEN query LIKE '%FROM %ducklake_table t%' THEN 'tables' END AS step
+        WHEN query LIKE '%FROM %ducklake_table t%' THEN 'tables'
+        WHEN query LIKE '%FROM %ducklake_snapshot WHERE (branch_id = %' THEN 'ends' END AS step
     FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE step IS NOT NULL
 
 statement ok
@@ -239,11 +240,23 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	1
 
+foreach catalog <variable:catalog_type>
+
 # the three statements of the listing, then every schema and the version rows of the tables
+skipif catalog=quack
 query I
 FROM logged_table_steps()
 ----
 [head, branches, steps, schemas, tables]
+
+# where reads show concurrent commits the snapshots at the two ends of the side are looked up last
+onlyif catalog=quack
+query I
+FROM logged_table_steps()
+----
+[head, branches, steps, schemas, tables, ends]
+
+endloop
 
 statement ok
 BEGIN
@@ -270,11 +283,22 @@ CALL disable_logging()
 statement ok
 COMMIT
 
-# in a transaction that has read its head the call sends the four statements behind the head read
+foreach catalog <variable:catalog_type>
+
+# in a transaction that has read its head the call sends the statements behind the head read
+skipif catalog=quack
 query I
 FROM logged_table_steps()
 ----
 [branches, steps, schemas, tables]
+
+onlyif catalog=quack
+query I
+FROM logged_table_steps()
+----
+[branches, steps, schemas, tables, ends]
+
+endloop
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -766,12 +790,12 @@ SELECT steps[:4], steps[5:] FROM logged_table_steps() logged(steps)
 ----
 [head, branches, branches, steps]	[head, branches, branches, steps, schemas, tables]
 
-# where reads show concurrent commits each of the two lists the branches once more behind its last read
+# where reads show concurrent commits each of the two lists the branches once more, the second one looks up the ends
 onlyif catalog=quack
 query II
 SELECT steps[:5], steps[6:] FROM logged_table_steps() logged(steps)
 ----
-[head, branches, branches, steps, branches]	[head, branches, branches, steps, schemas, tables, branches]
+[head, branches, branches, steps, branches]	[head, branches, branches, steps, schemas, tables, branches, ends]
 
 endloop
 
@@ -1113,11 +1137,23 @@ SELECT table_id, table_name, snapshots FROM ducklake_tables_changed_since('dl', 
 statement ok
 CALL disable_logging()
 
+foreach catalog <variable:catalog_type>
+
 # for the changed tables of dev the listing stands behind the version rows of the tables
+skipif catalog=quack
 query I
 FROM logged_table_steps()
 ----
 [head, branches, head, steps, schemas, tables, branches]
+
+# where reads show concurrent commits the snapshots at the two ends of the side are looked up behind it
+onlyif catalog=quack
+query I
+FROM logged_table_steps()
+----
+[head, branches, head, steps, schemas, tables, branches, ends]
+
+endloop
 
 statement ok
 CALL truncate_duckdb_logs()

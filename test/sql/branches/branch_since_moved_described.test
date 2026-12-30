@@ -1,0 +1,87 @@
+# name: test/sql/branches/branch_since_moved_described.test
+# description: the calls of one statement describe one state of a branch that the branch option names
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+# the lake is a DuckDB file in every configuration, views with a sequence stand in the place of two of its tables
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 10 AS i
+
+# low continues from snapshot 1, high from snapshot 2
+statement ok
+CALL ducklake_create_branch('dl', 'low')
+
+statement ok
+CALL ducklake_create_branch('dl', 'high')
+
+# two branches that one statement describes against one base do not meet
+query II
+SELECT low.snapshot_id, high.snapshot_id
+FROM ducklake_shared_snapshot('dl', 'main', branch => 'low') low,
+    ducklake_shared_snapshot('dl', 'main', branch => 'high') high
+----
+1	2
+
+# each call reads the branch table twice, a view in its place gives low another row from the third read on
+statement ok
+ALTER TABLE meta.ducklake_branch RENAME TO ducklake_branch_rows
+
+statement ok
+CREATE SEQUENCE meta.listings
+
+statement ok
+CREATE VIEW meta.ducklake_branch AS SELECT * EXCLUDE (n)
+    REPLACE (CASE WHEN n > 2 AND branch_name = 'low' THEN 9 ELSE branch_id END AS branch_id)
+FROM meta.ducklake_branch_rows, (SELECT nextval('listings') AS n)
+
+statement error
+FROM ducklake_snapshots_since('dl', 'main', branch => 'low')
+CROSS JOIN ducklake_tables_changed_since('dl', 'main', branch => 'low')
+----
+Branch "low" was changed by another connection while its changes were read: call the function again
+
+# behind the refusal both calls describe the branch as it is by then
+query I
+SELECT count(*) FROM ducklake_snapshots_since('dl', 'main', branch => 'low')
+CROSS JOIN ducklake_tables_changed_since('dl', 'main', branch => 'low')
+----
+0
+
+# by hand, snapshot 3 is a commit of high that a view in the place of the snapshot table holds from the third read on
+statement ok
+ALTER TABLE meta.ducklake_snapshot RENAME TO ducklake_snapshot_rows
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_rows SELECT * REPLACE (3 AS snapshot_id, 2 AS branch_id)
+FROM meta.ducklake_snapshot_rows WHERE snapshot_id = 2
+
+statement ok
+CREATE VIEW meta.ducklake_snapshot AS FROM meta.ducklake_snapshot_rows WHERE branch_id < 2 OR currval('listings') > 2
+
+statement ok
+CREATE OR REPLACE SEQUENCE meta.listings
+
+# the snapshots that high shares with two bases do not move with its head
+query II
+SELECT main.snapshot_id, low.snapshot_id
+FROM ducklake_shared_snapshot('dl', 'main', branch => 'high') main,
+    ducklake_shared_snapshot('dl', 'low', branch => 'high') low
+----
+2	1
+
+# its steps against two bases do
+statement ok
+CREATE OR REPLACE SEQUENCE meta.listings
+
+statement error
+SELECT count(*) FROM ducklake_snapshots_since('dl', 'main', branch => 'high'),
+    ducklake_snapshots_since('dl', 'low', branch => 'high')
+----
+Branch "high" was changed by another connection while its changes were read

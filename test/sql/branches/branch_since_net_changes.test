@@ -280,3 +280,105 @@ statement error
 SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 's', 'both')
 ----
 Cannot tell the net change of row id 0
+
+# a deleted row that comes back under its row id with its values has no net change
+statement ok
+CREATE TABLE dl.b AS FROM (VALUES ('a'), (NULL)) t(v)
+
+statement ok
+CALL ducklake_create_branch('dl', 'back')
+
+statement ok
+DELETE FROM dl.b
+
+statement ok
+INSERT INTO dl.b VALUES ('a'), (NULL)
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE row_id_start = 2
+
+query I
+SELECT count(*) FROM ducklake_table_net_changes_since('dl', 'main', 'b', 'back')
+----
+0
+
+# an insertion of other values behind the deletion is another row, whatever the collation of the session
+statement ok
+CALL ducklake_create_branch('dl', 'other')
+
+statement ok
+DELETE FROM dl.b
+
+statement ok
+INSERT INTO dl.b VALUES ('A'), (NULL)
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE row_id_start = 4
+
+statement ok
+SET default_collation = 'NOCASE'
+
+statement error
+SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 'b', 'other')
+----
+Cannot tell the net change of row id 0
+
+# so is a deletion of other values behind an insertion
+statement ok
+CALL ducklake_create_branch('dl', 'lower')
+
+statement ok
+INSERT INTO dl.b VALUES ('a')
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE row_id_start = 6
+
+statement ok
+DELETE FROM dl.b WHERE v = 'A' COLLATE "binary"
+
+statement error
+SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 'b', 'lower')
+----
+Cannot tell the net change of row id 0
+
+statement ok
+RESET default_collation
+
+# two rows with one row id are deleted at once, their equal values do not make them one deletion
+statement ok
+INSERT INTO dl.b VALUES ('a')
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE row_id_start = 7
+
+statement ok
+CALL ducklake_create_branch('dl', 'twice')
+
+statement ok
+DELETE FROM dl.b WHERE v = 'a'
+
+statement error
+SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 'b', 'twice')
+----
+Cannot tell the net change of row id 0
+
+# two values of a VARIANT with one text are two values
+statement ok
+CREATE TABLE dl.q AS SELECT '1'::VARIANT AS v
+
+statement ok
+CALL ducklake_create_branch('dl', 'text')
+
+statement ok
+INSERT INTO dl.q SELECT 1::VARIANT
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE table_id = (SELECT max(table_id) FROM meta.ducklake_table)
+
+statement ok
+DELETE FROM dl.q WHERE variant_typeof(v) = 'VARCHAR'
+
+statement error
+SELECT rowid FROM ducklake_table_net_changes_since('dl', 'main', 'q', 'text')
+----
+Cannot tell the net change of row id 0

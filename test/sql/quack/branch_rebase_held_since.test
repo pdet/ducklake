@@ -90,6 +90,12 @@ SET VARIABLE arm_side = replace(getvariable('arm'), 'SET k = 1 +', 'SET k = 2 +'
 
 set variable arm_side <variable:arm_side>
 
+# the third listing of ducklake_tables_changed_since stands behind the tables
+statement ok
+SET VARIABLE arm_tables = replace(getvariable('arm'), 'SET k = 1 +', 'SET k = 3 +')
+
+set variable arm_tables <variable:arm_tables>
+
 set variable began_side <variable:began>
 
 # a branch row by hand goes into the table that the view of the gate reads

@@ -245,7 +245,8 @@ static void VerifyBranchRow(const vector<DuckLakeBranchInfo> &branches, idx_t br
 
 DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
                                                                   const Value &base_branch,
-                                                                  const TableFunctionBindInput &input) {
+                                                                  const TableFunctionBindInput &input,
+                                                                  bool lists_side) {
 	auto name = NameFromInput(base_branch, "Branch");
 	string described;
 	Value option;
@@ -274,9 +275,14 @@ DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext 
 			throw InvalidInputException("Branch \"%s\" holds no snapshot", described);
 		}
 		head = described_head->snapshot_id;
+		// the snapshot that two branches share does not move with the head
+		bool reads_head = lists_side || described_id == base_id;
+		transaction.VerifyNamedBranch(context, described, chain, reads_head ? optional_idx(head) : optional_idx());
 	}
+	auto base_chain = DuckLakeBranchChain::Resolve(branches, base_id);
+	transaction.VerifyNamedBranch(context, name, base_chain);
 	optional_idx shared;
-	if (!DuckLakeBranchChain::SharedSnapshot(chain, DuckLakeBranchChain::Resolve(branches, base_id), shared)) {
+	if (!DuckLakeBranchChain::SharedSnapshot(chain, base_chain, shared)) {
 		throw InvalidInputException("Branch \"%s\" shares no snapshot with %s", name,
 		                            attached ? "the attached branch" : "branch \"" + described + "\"");
 	}

@@ -1,0 +1,140 @@
+# name: test/sql/branches/branch_since_moved_base.test
+# description: the calls of one statement compare with one state of their base branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+# the lake is a DuckDB file in every configuration, a view with a sequence stands in the place of its branch table
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 10 AS i
+
+# moved continues from snapshot 1, again from snapshot 2, main commits the update as its snapshot 4
+statement ok
+CALL ducklake_create_branch('dl', 'moved')
+
+statement ok
+CALL ducklake_create_branch('dl', 'again')
+
+statement ok
+UPDATE dl.t SET i = 11
+
+# a view in the place of the branch table counts its reads, the second one finds both branches changed
+statement ok
+ALTER TABLE meta.ducklake_branch RENAME TO ducklake_branch_rows
+
+statement ok
+CREATE SEQUENCE meta.listings
+
+statement ok
+CREATE VIEW meta.ducklake_branch AS SELECT * EXCLUDE (n) REPLACE (
+    CASE WHEN n > 1 AND branch_name = 'moved' THEN 4 ELSE parent_branch_snapshot END AS parent_branch_snapshot,
+    CASE WHEN n > 1 AND branch_name = 'again' THEN 9 ELSE branch_id END AS branch_id)
+FROM meta.ducklake_branch_rows, (SELECT nextval('listings') AS n)
+
+# each macro is several calls, behind the refusal it compares with the branch as it is by then
+foreach macro changes net_changes
+
+statement ok
+CREATE OR REPLACE SEQUENCE meta.listings
+
+statement error
+FROM ducklake_table_{macro}_since('dl', 'main', 't', 'moved')
+----
+Branch "moved" was changed by another connection while the changes since it were read: call the function again
+
+query I
+SELECT count(*) FROM ducklake_table_{macro}_since('dl', 'main', 't', 'moved')
+----
+0
+
+endloop
+
+# a branch made again at the same snapshot is another branch
+statement ok
+CREATE OR REPLACE SEQUENCE meta.listings
+
+statement error
+FROM ducklake_table_changes_since('dl', 'main', 't', 'again')
+----
+Branch "again" was changed by another connection
+
+# a connection that joined the transaction of another one is compared by its own statements
+statement ok
+CREATE OR REPLACE SEQUENCE meta.listings
+
+statement ok
+BEGIN
+
+# this connection starts the transaction of the lake
+query I
+SELECT i FROM dl.t
+----
+11
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+statement ok con2
+JOIN TRANSACTION '{txid}'
+
+statement error con2
+FROM ducklake_table_changes_since('dl', 'main', 't', 'moved')
+----
+Branch "moved" was changed by another connection
+
+statement ok con2
+ROLLBACK
+
+statement ok
+ROLLBACK
+
+# a call inside a view belongs to the statement that reads the view, the case of the name does not matter
+statement ok
+CREATE VIEW commits AS FROM ducklake_snapshots_since('dl', 'moved')
+
+statement ok
+CREATE OR REPLACE SEQUENCE meta.listings
+
+statement error
+SELECT snapshot_id, i FROM commits
+LEFT JOIN ducklake_table_insertions_since('dl', 'main', 't', 'MOVED') USING (snapshot_id)
+----
+Branch "MOVED" was changed by another connection
+
+# two base branches of one statement do not meet
+query II
+SELECT moved.snapshot_id, again.snapshot_id
+FROM ducklake_shared_snapshot('dl', 'moved') moved, ducklake_shared_snapshot('dl', 'again') again
+----
+4	2
+
+# each execution of a prepared statement is a statement, a transaction can compare them with two states of a branch
+statement ok
+CREATE OR REPLACE SEQUENCE meta.listings MINVALUE 0
+
+statement ok
+PREPARE shared AS SELECT snapshot_id FROM ducklake_shared_snapshot('dl', 'moved')
+
+statement ok
+BEGIN
+
+query I
+EXECUTE shared
+----
+1
+
+query I
+EXECUTE shared
+----
+4
+
+statement ok
+COMMIT

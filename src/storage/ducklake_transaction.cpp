@@ -3602,6 +3602,55 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 	return *snapshot;
 }
 
+void DuckLakeTransaction::VerifyNamedBranch(ClientContext &context, const string &name,
+                                            const DuckLakeBranchChain &chain, optional_idx head) {
+	auto query = context.transaction.GetActiveQuery();
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	auto &lookups = branch_lookups[context];
+	// a client that describes a statement runs no query, its lookups are not compared
+	if (lookups.query != query || query == MAXIMUM_QUERY_ID) {
+		lookups = DuckLakeBranchLookups();
+		lookups.query = query;
+	}
+	bool same = lookups.chains.emplace(name, chain).first->second.Segments() == chain.Segments();
+	if (same && head.IsValid()) {
+		same = lookups.heads.emplace(name, head.GetIndex()).first->second == head.GetIndex();
+	}
+	if (!same) {
+		throw InvalidInputException("Branch \"%s\" was changed by another connection while %s were read: call the "
+		                            "function again",
+		                            name, head.IsValid() ? "its changes" : "the changes since it");
+	}
+}
+
+void DuckLakeTransaction::VerifySideEnds(const DuckLakeBranchSide &side) {
+	// attaches that share a metadata catalog share its isolation level
+	if (!metadata_manager->CommitsEachStatement() && !metadata_manager->MetadataCatalogIsReadCommitted()) {
+		return;
+	}
+	vector<pair<idx_t, idx_t>> ends;
+	for (auto snapshot_id : {side.last_snapshot, side.after_snapshot}) {
+		ends.emplace_back(side.chain.OwnerOf(snapshot_id), snapshot_id);
+	}
+	auto existing = DuckLakeTransactionState::ExistingSnapshots(
+	    [&](string query) {
+		    auto result = metadata_manager->Query(query);
+		    result->ThrowIfError("Failed to look up the snapshots at the ends of a branch in DuckLake: ");
+		    return result;
+	    },
+	    ends);
+	for (auto &end : ends) {
+		if (existing.find(end) == existing.end()) {
+			// a drop or a reset of the attached branch is told first
+			VerifyAttachedBranchRow();
+			lock_guard<mutex> guard(snapshot_lock);
+			throw InvalidInputException("Snapshot %llu of the DuckLake catalog has been expired by %s", end.second,
+			                            expired_snapshot_ids.count(end.second) ? "this transaction"
+			                                                                   : "another connection");
+		}
+	}
+}
+
 void DuckLakeTransaction::VerifyAttachedBranchRow(bool allow_missing) {
 	VerifyAttachedBranchRowIn(nullptr, allow_missing);
 }

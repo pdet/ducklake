@@ -658,6 +658,34 @@ FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id > 40
 42	main	late2	NULL	NULL	true	true	1	0	1	0	0	0	4
 43	main	edge	NULL	NULL	true	true	0	0	0	0	0	0	2
 
+# a table that a step dropped is dropped, also where a read does not see the end of its row
+statement ok
+CREATE TABLE ends AS FROM meta.ducklake_table_visibility WHERE table_id = 43
+
+statement ok
+DELETE FROM meta.ducklake_table_visibility WHERE table_id = 43
+
+query TTT
+SELECT table_name, created, dropped FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id = 43
+----
+edge	true	true
+
+statement ok
+INSERT INTO meta.ducklake_table_visibility FROM ends
+
+# by hand, a version row of late that begins behind its drop, the table lives again
+statement ok
+INSERT INTO meta.ducklake_table SELECT * REPLACE (88 AS begin_snapshot) FROM meta.ducklake_table
+WHERE table_id = 42 AND begin_snapshot = 86
+
+query TTT
+SELECT table_name, created, dropped FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id = 42
+----
+late2	true	false
+
+statement ok
+DELETE FROM meta.ducklake_table WHERE table_id = 42 AND begin_snapshot = 88
+
 # an expiry of the snapshot ren2 lived in, of the creation of cr2, of the four of late and of the creation of edge
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id)
@@ -665,7 +693,7 @@ FROM ducklake_expire_snapshots('dl', versions => [44, 53, 84, 85, 86, 87, 88])
 ----
 [44, 53, 84, 85, 86, 87, 88]
 
-# the steps still count, a table that lives at a kept snapshot keeps its names, late and edge live at none
+# a table that lives at a kept snapshot keeps its names, its renames and its snapshots, late and edge live at none
 query ITTTTTTIIIIIII
 SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
     altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
@@ -673,8 +701,8 @@ FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id IN (13, 25) OR ta
 ----
 13	main	ren2	main	ren	false	true	1	0	0	0	0	0	2
 25	main	cr2	NULL	NULL	true	false	0	0	0	0	0	0	1
-42	NULL	NULL	NULL	NULL	true	true	0	0	1	0	0	0	2
-43	NULL	NULL	NULL	NULL	true	true	0	0	0	0	0	0	1
+42	NULL	NULL	NULL	NULL	true	true	NULL	0	1	0	0	0	NULL
+43	NULL	NULL	NULL	NULL	true	true	NULL	0	0	0	0	0	NULL
 
 # a transaction holds a rename, a creation and a drop
 statement ok

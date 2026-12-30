@@ -295,6 +295,19 @@ INSERT INTO dl.x VALUES (1)
 statement ok
 CREATE TABLE dl.y (i INTEGER)
 
+# shared names no level and takes READ COMMITTED from dl
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shared (METADATA_CATALOG '__ducklake_metadata_dl',
+    METADATA_SCHEMA 'branch_since_rc')
+
+statement ok con3
+BEGIN
+
+query I con3
+SELECT count(*) FROM ducklake_tables_changed_since('shared', 'dev') WHERE table_id > 1
+----
+2
+
 statement ok con1
 BEGIN
 
@@ -317,16 +330,62 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl
 ----
 [14, 15, 16, 17]
 
-# the second call lists x by its insert alone, as dropped and without names, and y not at all
-query ITTTTTTIIIIIII con1
-SELECT table_id, schema_name, table_name, previous_schema_name, previous_table_name, created, dropped, renamed,
-    altered, inserted_into, deleted_from, delete_attempted, maintained, snapshots
-FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id > 1
+# the version rows of x and y are gone, the second call is refused
+statement error con1
+FROM ducklake_tables_changed_since('dl', 'dev')
 ----
-2	NULL	NULL	NULL	NULL	true	true	0	0	1	0	0	0	1
+Snapshot 16 of the DuckLake catalog has been expired by another connection
 
 statement ok con1
 ROLLBACK
+
+statement error con3
+FROM ducklake_tables_changed_since('shared', 'dev')
+----
+Snapshot 16 of the DuckLake catalog has been expired by another connection
+
+statement ok con3
+ROLLBACK
+
+statement ok
+DETACH shared
+
+# a transaction that expired its head itself is told so
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT table_name FROM ducklake_tables_changed_since('dl', 'dev') WHERE table_id > 3
+----
+z
+
+statement ok con2
+DROP TABLE dl.z
+
+query I con1
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [20])
+----
+20
+
+statement error con1
+FROM ducklake_tables_changed_since('dl', 'dev')
+----
+Snapshot 20 of the DuckLake catalog has been expired by this transaction
+
+statement ok con1
+ROLLBACK
+
+# by hand, the snapshot that main shares with newer is gone
+statement ok
+CALL postgres_execute('pg', 'DELETE FROM branch_since_rc.ducklake_snapshot WHERE snapshot_id = 6')
+
+statement error
+FROM ducklake_tables_changed_since('dl', 'newer')
+----
+Snapshot 6 of the DuckLake catalog has been expired by another connection
 
 statement ok
 DETACH dl

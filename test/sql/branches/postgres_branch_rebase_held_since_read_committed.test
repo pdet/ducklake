@@ -53,6 +53,12 @@ SET VARIABLE arm_side = 'CALL postgres_execute(''pg'', ''SELECT setval(''''publi
 
 set variable arm_side <variable:arm_side>
 
+# the third listing of ducklake_tables_changed_since stands behind the tables
+statement ok
+SET VARIABLE arm_tables = replace(getvariable('arm_side'), 'count(*)', '2 * count(*)')
+
+set variable arm_tables <variable:arm_tables>
+
 # the other thread starts once that row waits
 statement ok
 SET VARIABLE began_side = 'CALL postgres_execute(''pg'', ''DO $w$

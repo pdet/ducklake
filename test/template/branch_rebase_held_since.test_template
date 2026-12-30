@@ -1,4 +1,4 @@
-# Held since functions, needs dl, gate_wait, a listing gate, attach variables, arm_side, began_side, branch_table
+# Held since functions, needs dl, gate_wait, a gate, attach variables, arm_side, arm_tables, began_side, branch_table
 
 statement ok
 CREATE TABLE dl.o (i INTEGER)
@@ -1304,3 +1304,160 @@ statement ok
 DETACH tables_{event}_reader
 
 endloop
+
+# base moves across the update of r between two calls of one statement
+statement ok
+CREATE TABLE dl.r (i INTEGER)
+
+statement ok
+INSERT INTO dl.r VALUES (10)
+
+statement ok
+SET VARIABLE inserted = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+set variable inserted <variable:inserted>
+
+statement ok
+UPDATE dl.r SET i = 11
+
+statement ok
+CALL ducklake_create_branch('dl', 'compared')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS compared_reader (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{reader_catalog}', METADATA_SCHEMA '{reader_schema}', BRANCH 'compared')
+
+foreach event rebase reset again
+
+skipif event=reset
+statement ok
+CALL ducklake_create_branch('dl', 'base', version => {inserted})
+
+onlyif event=reset
+statement ok
+CALL ducklake_create_branch('dl', 'base')
+
+statement ok
+{arm_side}
+
+concurrentloop threadid 0 2
+
+# the listing that waits is the lookup of the first call, the next call finds base moved
+onlyif threadid=0
+statement error
+FROM ducklake_table_changes_since('compared_reader', 'main', 'r', 'base')
+----
+Branch "base" was changed by another connection while the changes since it were read: call the function again
+
+onlyif threadid=1
+statement ok
+{began_side}
+
+onlyif threadid=1
+onlyif event=rebase
+statement ok
+CALL ducklake_rebase_branch('dl', 'base')
+
+onlyif threadid=1
+onlyif event=reset
+statement ok
+CALL ducklake_reset_branch('dl', 'base', version => {inserted})
+
+onlyif threadid=1
+onlyif event=again
+statement ok
+CALL ducklake_drop_branch('dl', 'base')
+
+onlyif threadid=1
+onlyif event=again
+statement ok
+CALL ducklake_create_branch('dl', 'base')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL ducklake_drop_branch('dl', 'base')
+
+endloop
+
+# a branch that the branch option names is dropped with its head once the call has read the tables
+statement ok
+CALL ducklake_create_branch('dl', 'base')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS base (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'base', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO base.r VALUES (12)
+
+statement ok
+DETACH base
+
+statement ok
+{arm_tables}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+FROM ducklake_tables_changed_since('compared_reader', 'main', branch => 'base')
+----
+A branch with the name "base" does not exist
+
+onlyif threadid=1
+statement ok
+{began_side}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'base')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+# the branch of an attach is dropped with its head once the call has read the tables
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS compared (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'compared', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO compared.r VALUES (12)
+
+statement ok
+DETACH compared
+
+statement ok
+{arm_tables}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+FROM ducklake_tables_changed_since('compared_reader', 'main')
+----
+The branch "compared" that DuckLake "compared_reader" is attached at was dropped
+
+onlyif threadid=1
+statement ok
+{began_side}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('dl', 'compared')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+DETACH compared_reader

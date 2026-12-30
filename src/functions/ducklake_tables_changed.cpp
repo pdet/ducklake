@@ -20,6 +20,8 @@ struct SideTableChanges {
 	//! Its version rows born on the side, and whether one is older than the side
 	idx_t born = 0;
 	bool older = false;
+	//! The newest snapshot of the side that dropped it, a read beside an expiry can miss the ends of its rows
+	optional_idx dropped_at;
 	//! Its version row that lives at the head, the one at the shared snapshot and its newest one
 	optional_ptr<const DuckLakeTableVersion> head;
 	optional_ptr<const DuckLakeTableVersion> shared;
@@ -49,6 +51,10 @@ void CountSteps(SideTables &tables, const vector<DuckLakeBranchStep> &steps) {
 		auto changes = SnapshotChangeInformation::ParseChangesMade(step.changes_made);
 		auto id = step.snapshot_id;
 		CountStep(tables, id, {&changes.dropped_tables}, nullptr);
+		for (auto &table_id : changes.dropped_tables) {
+			auto &dropped_at = tables[table_id].dropped_at;
+			dropped_at = dropped_at.IsValid() ? MaxValue(dropped_at.GetIndex(), id) : id;
+		}
 		CountStep(tables, id, {&changes.altered_tables}, &SideTableChanges::altered);
 		CountStep(tables, id, {&changes.inserted_tables, &changes.tables_inserted_inlined},
 		          &SideTableChanges::inserted_into);
@@ -72,7 +78,7 @@ void AddVersions(SideTables &tables, const vector<DuckLakeTableVersion> &version
 	for (auto &version : versions) {
 		auto &table = tables[version.table_id];
 		TakeNewer(table.last, version);
-		if (version.at_head) {
+		if (version.at_head && (!table.dropped_at.IsValid() || version.begin_snapshot >= table.dropped_at.GetIndex())) {
 			TakeNewer(table.head, version);
 		}
 		if (version.at_shared) {
@@ -109,6 +115,8 @@ vector<Value> TableRow(TableIndex table_id, const SideTableChanges &table,
 	bool moved = named && table.shared &&
 	             (named->schema_id != table.shared->schema_id || named->table_name != table.shared->table_name);
 	Value no_name(LogicalType::VARCHAR);
+	// a creation and a rename are known by their version rows alone
+	Value no_count(LogicalType::BIGINT);
 	vector<Value> row;
 	row.push_back(BigintValue(table_id.index));
 	row.push_back(named ? SchemaName(schema_keys, named->schema_id) : no_name);
@@ -118,13 +126,13 @@ vector<Value> TableRow(TableIndex table_id, const SideTableChanges &table,
 	row.push_back(Value::BOOLEAN(!table.shared));
 	row.push_back(Value::BOOLEAN(!table.head));
 	// the first version row of a table the side created is its creation
-	row.push_back(BigintValue(table.born - (table.born > 0 && !table.older ? 1 : 0)));
+	row.push_back(named ? BigintValue(table.born - (table.born > 0 && !table.older ? 1 : 0)) : no_count);
 	row.push_back(BigintValue(table.altered));
 	row.push_back(BigintValue(table.inserted_into));
 	row.push_back(BigintValue(table.deleted_from));
 	row.push_back(BigintValue(table.delete_attempted));
 	row.push_back(BigintValue(table.maintained));
-	row.push_back(BigintValue(table.snapshots.size()));
+	row.push_back(named ? BigintValue(table.snapshots.size()) : no_count);
 	return row;
 }
 
@@ -162,6 +170,14 @@ unique_ptr<FunctionData> DuckLakeTablesChangedSinceBind(ClientContext &context, 
 	auto versions = metadata_manager.LoadTableVersions(side);
 	DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side, input);
 	AddVersions(tables, versions, side.after_snapshot);
+	try {
+		// an expiry of either end takes the version rows of the tables that no other snapshot holds
+		transaction.VerifySideEnds(side);
+	} catch (InvalidInputException &) {
+		// a drop or a reset of the described branch is told first
+		DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side, input);
+		throw;
+	}
 	for (auto &entry : tables) {
 		auto &table = entry.second;
 		// a table of the shared snapshot that the head no longer holds is listed without a step that names it
