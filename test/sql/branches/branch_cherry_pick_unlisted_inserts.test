@@ -68,10 +68,6 @@ SELECT (SELECT list((i, v) ORDER BY i) FROM dev.t), (SELECT list((i, v) ORDER BY
 ----
 [(1, new), (2, b), (3, c)]	[(1, new), (2, b), (3, c)]
 
-# a file that DuckDB 1.4 merged has no partial_max behind the migration to 2.0
-statement ok
-UPDATE meta.ducklake_data_file SET partial_max = NULL WHERE table_id = 2
-
 query TTIII
 CALL ducklake_cherry_pick('dev', 'main', 7)
 ----
@@ -86,6 +82,10 @@ SELECT (SELECT list(i ORDER BY i) FROM dev.inlined), (SELECT list(i ORDER BY i) 
 # snapshot 6 of dev, a file beside the rows of the picks that dev inlined
 statement ok
 INSERT INTO dev.inlined SELECT range FROM range(3, 14)
+
+# a file that DuckDB 1.4 merged has no partial_max behind the migration to 2.0
+statement ok
+UPDATE meta.ducklake_data_file SET partial_max = NULL WHERE table_id = 2
 
 # the commit has no change list
 query TTIII
