@@ -831,6 +831,7 @@
         "test/sql/general/postgres_nul_byte_text.test",
         "test/sql/issues/inlined_reader_empty_read.test",
         "test/sql/issues/issue_843_postgres_legacy_inlined_types.test",
+        "test/sql/attach/attach_metadata_catalog_other_secret_postgres.test",
         "test/sql/metadata/ducklake_settings_postgres.test",
         "test/sql/metadata/ducklake_settings_postgres_scanner_type.test",
         "test/sql/metadata/metadata_schema_scoped_attach.test",

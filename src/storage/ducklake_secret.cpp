@@ -1,4 +1,5 @@
 #include "storage/ducklake_secret.hpp"
+#include "duckdb/main/connection.hpp"
 
 namespace duckdb {
 
@@ -58,5 +59,56 @@ unique_ptr<SecretEntry> DuckLakeSecret::GetSecret(ClientContext &context, const 
 		return secret_entry;
 	}
 	return nullptr;
+}
+
+identifier_tree_t<string> DuckLakeSecret::GetMetadataSecret(DatabaseInstance &db, const string &metadata_type,
+                                                            const case_insensitive_map_t<Value> &metadata_parameters) {
+	identifier_tree_t<string> result;
+	auto type = StringUtil::Replace(StringUtil::Lower(metadata_type), "_scanner", "");
+	if (type.empty() || type == "duckdb" || type == "sqlite") {
+		// a database file is attached without a secret
+		return result;
+	}
+	auto parameter = metadata_parameters.find("secret");
+	auto secret_name = parameter == metadata_parameters.end() ? string() : parameter->second.ToString();
+	const bool unnamed = secret_name.empty();
+	if (unnamed) {
+		secret_name = "__default_" + type;
+	}
+	unique_ptr<SecretEntry> entry;
+	// the connection that attaches the metadata database sees the committed secrets alone
+	Connection connection(db);
+	auto &context = *connection.context;
+	try {
+		context.RunFunctionInTransaction([&]() {
+			auto &secrets = SecretManager::Get(context);
+			auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);
+			// a temporary secret goes ahead of a persistent one of its name
+			entry = secrets.GetSecretByName(transaction, secret_name, SecretManager::TEMPORARY_STORAGE_NAME);
+			if (!entry) {
+				entry = secrets.GetSecretByName(transaction, secret_name);
+			}
+		});
+	} catch (std::exception &) {
+		// the attach of the metadata database reports it
+	}
+	auto secret = entry ? dynamic_cast<const KeyValueSecret *>(entry->secret.get()) : nullptr;
+	if (!secret && !unnamed) {
+		// a named secret that cannot be found is not the same as none
+		result["secret"] = secret_name;
+	}
+	if (!secret || (unnamed && secret->GetType() != type)) {
+		return result;
+	}
+	for (auto &scope : secret->GetScope()) {
+		result["scope"] += Value(scope).ToSQLString() + ",";
+	}
+	for (auto &option : secret->secret_map) {
+		// another password or token leads to the same database
+		if (!option.second.IsNull() && option.first != "password" && option.first != "token") {
+			result[option.first] = option.second.ToSQLString();
+		}
+	}
+	return result;
 }
 } // namespace duckdb

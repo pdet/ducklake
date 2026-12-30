@@ -22,6 +22,7 @@
 #include "storage/ducklake_initializer.hpp"
 #include "storage/ducklake_metadata_profile.hpp"
 #include "storage/ducklake_schema_entry.hpp"
+#include "storage/ducklake_secret.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_transaction_manager.hpp"
@@ -2005,6 +2006,14 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	if (!replace && existing && existing.get() != &GetAttached()) {
 		throw BinderException("Failed to attach database: database with name %s already exists", name);
 	}
+	auto switch_branch =
+	    context.GetContext().GetRegisteredState().Get<DuckLakeSwitchBranchState>(DuckLakeSwitchBranchState::KEY);
+	if (switch_branch) {
+		// a switch of the branch keeps the metadata database, also when its secret was replaced
+		metadata_secret = switch_branch->catalog.metadata_secret;
+	} else if (OwnsMetadataDatabase()) {
+		metadata_secret = DuckLakeSecret::GetMetadataSecret(GetDatabase(), metadata_type, MetadataParameters());
+	}
 	// no attach while the transaction holds writes of a DuckLake it first used under the name or that carries it now
 	for (auto &db : MetaTransaction::Get(context).OpenedTransactions()) {
 		if (db.get().GetCatalog().GetCatalogType() != "ducklake") {
@@ -2036,6 +2045,14 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 		    (other.MetadataType() != MetadataType() || other.MetadataPath() != MetadataPath())) {
 			throw BinderException("Failed to attach database: metadata catalog %s is already used by database %s",
 			                      MetadataDatabaseName(), other_name);
+		}
+		if (OwnsMetadataDatabase() && other.OwnsMetadataDatabase() &&
+		    other.MetadataDatabaseName() == MetadataDatabaseName() && other.metadata_secret != metadata_secret) {
+			// the secret can name the server and the database
+			throw BinderException(
+			    "Failed to attach database: metadata catalog %s is already used by database %s, which "
+			    "was attached with another secret - attach this one with a METADATA_CATALOG of its own",
+			    MetadataDatabaseName(), other_name);
 		}
 	}
 	if (OwnsMetadataDatabase() && MetadataDatabaseName() == name) {
