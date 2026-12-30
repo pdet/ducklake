@@ -166,17 +166,18 @@ FROM meta.ducklake_table_column_stats WHERE table_id = 1 AND column_id IN (11, 1
 13	true	true	NULL	NULL
 14	true	NULL	-123456789012345.678	123456789012345.678
 
-# u is table 3 with a UUID, a type the fold does not take: a merge of its inlined rows clears its column statistics
+# u is table 3 with a UUID, a type the fold does not take: a merge of its inlined rows leaves the bounds of the UUID open
 statement ok
 CREATE TABLE dl.u (i INTEGER, k UUID)
 
 statement ok
 INSERT INTO dl.u VALUES (50, '00000000-0000-0000-0000-000000000050')
 
-query I
-SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 3
+query ITT
+SELECT column_id, min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 3 ORDER BY column_id
 ----
-2
+1	50	50
+2	00000000-0000-0000-0000-000000000050	00000000-0000-0000-0000-000000000050
 
 statement ok
 CALL ducklake_create_branch('dl', 'ids')
@@ -194,21 +195,23 @@ DETACH ids
 statement ok
 CALL ducklake_merge_branch('dl', 'ids')
 
-query I
-SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 3
+query ITT
+SELECT column_id, min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 3 ORDER BY column_id
 ----
-0
+1	1	100
+2	NULL	NULL
 
-# the rows are read and a later insert of main writes no statistics over a part of them
+# a later insert of main widens the bounds that are known and closes none over a part of the rows
 statement ok
-INSERT INTO dl.u VALUES (60, '00000000-0000-0000-0000-000000000060')
+INSERT INTO dl.u VALUES (160, '00000000-0000-0000-0000-000000000060')
 
 query III
 SELECT min(i), max(i), count(*) FROM dl.u
 ----
-1	100	4
+1	160	4
 
-query I
-SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 3
+query ITT
+SELECT column_id, min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 3 ORDER BY column_id
 ----
-0
+1	1	160
+2	NULL	NULL

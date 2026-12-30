@@ -3560,22 +3560,30 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 				continue;
 			}
 			// every version of a moved row is a row main gains, bounds that miss one of them are no bounds
-			bool folds_bounds = !clear_column_stats;
+			vector<DuckLakeColumnSchemaEntry> folded_columns;
+			auto unknown_columns = type_by_field;
 			for (const auto &column : root_columns) {
-				folds_bounds = folds_bounds && IsFoldableScalarType(column.column_type);
+				if (!clear_column_stats && IsFoldableScalarType(column.column_type)) {
+					folded_columns.push_back(column);
+					unknown_columns.erase(column.field_index);
+				}
 			}
 			vector<reference<const DuckLakeColumnSchemaEntry>> sources;
-			if (folds_bounds) {
-				sources.assign(root_columns.begin(), root_columns.end());
+			for (const auto &column : folded_columns) {
+				sources.push_back(column);
 			}
 			auto aggregates = context.conflict_query_executor(DuckLakeMetadataManager::MergedInlinedAggregatesQuery(
 			    inlined_table.table_name, InlinedAggregatesSelectList(sources, context), merge.branch.branch_id));
 			aggregates->ThrowIfError("Failed to read the inlined rows of a merged branch from DuckLake: ");
 			for (const auto &row : *aggregates) {
-				added_rows +=
-				    folds_bounds ? MergeInlinedAggregates(row, root_columns, sources, new_stats) : AsIdx(row, 0);
+				added_rows += MergeInlinedAggregates(row, folded_columns, sources, new_stats);
 			}
-			clear_column_stats = clear_column_stats || !folds_bounds;
+			for (auto &column : unknown_columns) {
+				if (!DuckLakeTypes::IsNested(column.second)) {
+					new_stats.column_stats.erase(column.first);
+					new_stats.column_stats.emplace(column.first, DuckLakeColumnStats::Unknown(column.second));
+				}
+			}
 			// a column without bounds by its option keeps the counts of the moved rows and gets no bounds
 			for (const auto &field_index : ReadSkippedStatsFields(table_id, context)) {
 				auto entry = new_stats.column_stats.find(field_index);

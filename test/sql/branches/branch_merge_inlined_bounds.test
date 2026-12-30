@@ -83,11 +83,12 @@ SELECT count(*) FROM dl.a WHERE d > 100
 ----
 1
 
-# no bound is folded for a BLOB, so the column statistics of b go and its count stays
-query I
-SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 2
+# no bound is folded for a BLOB, so nothing is known of that column any more and the other column of b widens
+query ITT
+SELECT column_id, min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 2 ORDER BY column_id
 ----
-0
+1	1	2
+2	NULL	NULL
 
 query I
 SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = 2

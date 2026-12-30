@@ -1,0 +1,144 @@
+# name: test/sql/branches/branch_merge_inlined_column_stats.test
+# description: a merge of inlined rows keeps the column stats of main, also beside a column it reads no bounds of
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# main holds inlined rows of one table and a file of the other
+foreach name inlined filed
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, k UUID, s STRUCT(a INTEGER, b VARCHAR), l INTEGER[], t INTERVAL, skipped INTEGER)
+
+statement ok
+CALL dl.set_option('skip_stats_columns', ['skipped'], table_name => '{name}')
+
+endloop
+
+foreach name,rows inlined,5 filed,20
+
+statement ok
+INSERT INTO dl.{name} SELECT range, '00000000-0000-0000-0000-000000000005', {'a': range, 'b': 'b'}, [range],
+    INTERVAL '1 day', range FROM range({rows})
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach name inlined filed
+
+statement ok
+INSERT INTO dev.{name} VALUES (100, '00000000-0000-0000-0000-000000000009', {'a': 100, 'b': 'z'}, [100],
+    INTERVAL '9 days', 100), (NULL, NULL, NULL, NULL, NULL, NULL)
+
+endloop
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# main writes on, its rows leave the bounds of the other columns open
+foreach name inlined filed
+
+statement ok
+INSERT INTO dl.{name} VALUES (120, '00000000-0000-0000-0000-000000000007', {'a': 7, 'b': 'c'}, [7],
+    INTERVAL '2 days', 7)
+
+query II
+EXPLAIN ANALYZE SELECT * FROM dl.{name} WHERE i > 120
+----
+analyzed_plan	<REGEX>:.*EMPTY_RESULT.*
+
+query I
+SELECT max(i) FROM dl.{name}
+----
+120
+
+query I
+SELECT count(*) FROM dl.{name} WHERE i IS NULL
+----
+1
+
+foreach filter k='00000000-0000-0000-0000-000000000009' s.a=100 s.b='z' l[1]=100 t=INTERVAL'9'DAY skipped=100
+
+query I
+SELECT i FROM dl.{name} WHERE {filter}
+----
+100
+
+endloop
+
+endloop
+
+# main registered no inlined data table for the next table, so the merge writes the first stats of its columns
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS files (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE files.fresh (i INTEGER, k UUID, s STRUCT(a INTEGER), l INTEGER[])
+
+statement ok
+CALL ducklake_create_branch('dl', 'next')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS next (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'next', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO next.fresh VALUES
+    (1, '00000000-0000-0000-0000-000000000001', {'a': 1}, [1]),
+    (9, '00000000-0000-0000-0000-000000000009', {'a': 9}, [9])
+
+statement ok
+CALL ducklake_merge_branch('dl', 'next')
+
+# each column that can have bounds gets its row, also those the merge reads no bounds of
+query TTTT
+SELECT c.column_name, s.contains_null::BOOLEAN, s.min_value, s.max_value
+FROM meta.ducklake_table t JOIN meta.ducklake_column c USING (table_id)
+JOIN meta.ducklake_table_column_stats s USING (table_id, column_id)
+WHERE t.table_name = 'fresh' ORDER BY c.column_id
+----
+i	false	1	9
+k	NULL	NULL	NULL
+a	NULL	NULL	NULL
+element	NULL	NULL	NULL
+
+# so the first rows behind a delete of all give every column its bounds
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DELETE FROM dl.fresh
+
+statement ok
+INSERT INTO files.fresh VALUES (5, '00000000-0000-0000-0000-000000000005', {'a': 5}, [5])
+
+query TTTT
+SELECT c.column_name, s.contains_null::BOOLEAN, s.min_value, s.max_value
+FROM meta.ducklake_table t JOIN meta.ducklake_column c USING (table_id)
+JOIN meta.ducklake_table_column_stats s USING (table_id, column_id)
+WHERE t.table_name = 'fresh' ORDER BY c.column_id
+----
+i	NULL	5	5
+k	NULL	00000000-0000-0000-0000-000000000005	00000000-0000-0000-0000-000000000005
+a	NULL	5	5
+element	NULL	5	5
