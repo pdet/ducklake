@@ -129,11 +129,9 @@ void DuckLakeRESTCommitQueue::Submit(DuckLakeRESTPendingCommit &commit, idx_t ho
 //===--------------------------------------------------------------------===//
 // Request
 //===--------------------------------------------------------------------===//
-DuckLakeRESTRequest::DuckLakeRESTRequest(DatabaseInstance &db, DuckLakeRESTRequestContext request_context)
+DuckLakeRESTRequest::DuckLakeRESTRequest(DatabaseInstance &db, const string &catalog_name,
+                                         DuckLakeRESTRequestContext request_context)
     : DuckLakeRESTRequestContext(std::move(request_context)), connection(db) {
-}
-
-void DuckLakeRESTRequest::Begin(const string &catalog_name) {
 	auto &context = *connection.context;
 	if (!branch_suffix.empty()) {
 		// a SQLite file takes no commit of the branch while an immediate transaction on main is open
@@ -545,10 +543,8 @@ int32_t DuckLakeRESTServer::HandleRequest(const RESTRoute &route, optional_ptr<c
 void DuckLakeRESTServer::RunRequest(const ServedCatalog &served, const DuckLakeRESTRequestContext &context,
                                     const std::function<string(DuckLakeRESTRequest &)> &endpoint, string &response,
                                     string &content_type, DuckLakeCommitOutcome &outcome) {
-	DuckLakeRESTRequest request(*served.db, context);
+	DuckLakeRESTRequest request(*served.db, served.catalog_name, context);
 	try {
-		// the file of a detached database can break if its last transaction ends while an error unwinds the stack
-		request.Begin(served.catalog_name);
 		response = endpoint(request);
 		// a request at a branch that read no head checks its branch as the head read does
 		request.VerifyAttachedBranch();

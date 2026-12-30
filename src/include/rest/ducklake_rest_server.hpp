@@ -110,10 +110,9 @@ struct DuckLakeRESTCommitGroup {
 //! The state of a single REST request, which runs in its own transaction on the served catalog
 class DuckLakeRESTRequest : public DuckLakeRESTRequestContext {
 public:
-	DuckLakeRESTRequest(DatabaseInstance &db, DuckLakeRESTRequestContext request_context);
-
 	//! Starts the transaction on the catalog or on the branch of its prefix, throws if the prefix does not serve it now
-	void Begin(const string &catalog_name);
+	DuckLakeRESTRequest(DatabaseInstance &db, const string &catalog_name, DuckLakeRESTRequestContext request_context);
+
 	DuckLakeMetadataManager &GetMetadataManager();
 	//! The snapshot of a request: the snapshot, the snapshot with the id, or the latest snapshot if both are absent
 	DuckLakeSnapshot GetSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
