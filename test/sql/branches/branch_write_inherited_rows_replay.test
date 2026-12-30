@@ -135,18 +135,13 @@ SELECT list(i ORDER BY i) FROM dl.rebased
 
 endloop
 
-# main deleted a row the branch deleted, or flushed the table since the fork
+# main deleted a row the branch deleted
 foreach function merge rebase
 
 statement error
 CALL ducklake_{function}_branch('dl', 'on_both')
 ----
 attempting to delete from table with index "4" - but another transaction has deleted from it
-
-statement error
-CALL ducklake_{function}_branch('dl', 'on_flushed')
-----
-attempting to delete from table with index "5" - but another transaction has flushed the inlined data
 
 endloop
 
@@ -224,3 +219,31 @@ WHERE table_id = 6 ORDER BY ALL
 ----
 0	0	23	0	26
 2	0	23	0	27
+
+# a flush of main since the fork took the ends of the branch along, a rebase and a merge behind it keep them
+statement ok
+DETACH on_flushed
+
+query IITT
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict FROM ducklake_rebase_branch('dl', 'on_flushed')
+ORDER BY source_snapshot
+----
+13	29	{inlined_delete=[5]}	NULL
+14	30	{inlined_delete=[5]}	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dl.flushed
+----
+[1, 2, 3, 4, 5, 6]
+
+query IITT
+SELECT source_snapshot, snapshot, changes::VARCHAR, conflict FROM ducklake_merge_branch('dl', 'on_flushed')
+ORDER BY source_snapshot
+----
+29	30	{inlined_delete=[5]}	NULL
+30	31	{inlined_delete=[5]}	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dl.flushed
+----
+[4, 5, 6]
