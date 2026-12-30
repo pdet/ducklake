@@ -138,11 +138,11 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 ORDER BY snapshot_id
 ----
 9	merged_branch:"dev"
-10	altered_table:1
-11	altered_table:1
-12	deleted_from_table:1,altered_table:1
-13	deleted_from_table:1
-14	altered_table:1
+10	altered_table:1,reverted_snapshot:8
+11	altered_table:1,reverted_snapshot:7
+12	deleted_from_table:1,altered_table:1,reverted_snapshot:6
+13	deleted_from_table:1,reverted_snapshot:5
+14	altered_table:1,reverted_snapshot:4
 
 # main at the merge reads as the branch left it, the feed of the revert of both holds the row it took
 query IT
