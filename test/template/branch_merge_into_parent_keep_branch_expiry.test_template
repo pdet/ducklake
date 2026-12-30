@@ -1,0 +1,86 @@
+# A merge that keeps a branch without a commit in its parent branch, beside an expiry of the snapshot they share
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_tag('dev', 'old', version => 2)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+SET VARIABLE parent_head = (SELECT id FROM dev.current_snapshot())
+
+statement ok merge
+BEGIN
+
+statement ok merge
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev', keep_branch => true)
+
+# the drop of the tag takes no file id, so the snapshots of the parent alone order it with the merge
+statement ok
+CALL ducklake_drop_tag('dev', 'old')
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dev', versions => [getvariable('parent_head')])
+----
+1
+
+statement ok merge
+COMMIT
+
+query TI
+SELECT branch_name, parent_branch_snapshot - getvariable('parent_head') FROM ducklake_branches('dl')
+WHERE branch_name = 'kid'
+----
+kid	2
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot head JOIN meta.ducklake_branch branch
+    ON head.branch_id = branch.parent_id AND head.snapshot_id = branch.parent_branch_snapshot
+WHERE branch.branch_name = 'kid'
+----
+1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t
+----
+[1, 10, 11]
+
+statement ok
+INSERT INTO kid.t VALUES (20)
+
+query II
+SELECT source_snapshot - snapshot, conflict FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+-1	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 10, 11, 20]
