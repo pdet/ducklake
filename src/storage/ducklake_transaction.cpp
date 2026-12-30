@@ -1150,6 +1150,13 @@ void DuckLakeTransaction::VerifyBranchWrites(optional_ptr<bool> check_failed) co
 	}
 }
 
+void DuckLakeTransaction::VerifySchemaChange() const {
+	if (ducklake_catalog.OnBranch() && (ducklake_catalog.IsREST() || FilesOwnedByClient())) {
+		ducklake_catalog.ThrowUnsupportedOnBranch("schema changes",
+		                                          "run the statement on a direct attach of the branch");
+	}
+}
+
 void DuckLakeTransaction::ThrowBranchFlushNotAlone() const {
 	ducklake_catalog.ThrowUnsupportedOnBranch(
 	    "flushing inlined data together with other reads or changes of the same transaction",
@@ -1703,11 +1710,12 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 		                       GetFlushedInlinedTables().empty() && GetFlushedInlinedFileDeletions().empty();
 		bool allowed =
 		    transaction_changes.ChangesNoBranch() && (holds_flush || flushed_nothing) && ConfigOptionLockSql().empty();
-		if (!allowed) {
-			// LCOV_EXCL_START
+		// a commit of a REST client on a branch carries files alone
+		bool client_inlines = FilesOwnedByClient() && (!transaction_changes.tables_inserted_inlined.empty() ||
+		                                               !transaction_changes.tables_deleted_inlined.empty());
+		if (!allowed || client_inlines) {
 			CleanupFiles();
 			ducklake_catalog.ThrowUnsupportedOnBranch("this change");
-			// LCOV_EXCL_STOP
 		}
 		if (holds_flush) {
 			// a transaction that flushes on a branch commits its flush alone
@@ -3951,6 +3959,7 @@ DuckLakeTransaction &DuckLakeTransaction::Get(ClientContext &context, Catalog &c
 }
 
 void DuckLakeTransaction::CreateEntry(unique_ptr<CatalogEntry> entry) {
+	VerifySchemaChange();
 	if (entry->name.empty()) {
 		// only a column can have an empty name
 		throw CatalogException("Empty %s name not supported", CatalogTypeToString(entry->type));
@@ -4090,6 +4099,7 @@ bool DuckLakeTransaction::FileIsDropped(DataFileIndex file_id) const {
 }
 
 void DuckLakeTransaction::DropEntry(ClientContext &context, CatalogEntry &entry) {
+	VerifySchemaChange();
 	catalog_version = ducklake_catalog.GetNewUncommittedCatalogVersion();
 	metadata_manager->OnDropEntry(entry);
 	switch (entry.type) {
@@ -4170,6 +4180,7 @@ bool DuckLakeTransaction::IsRenamed(CatalogEntry &entry) {
 }
 
 void DuckLakeTransaction::AlterEntry(CatalogEntry &entry, unique_ptr<CatalogEntry> new_entry) {
+	VerifySchemaChange();
 	catalog_version = ducklake_catalog.GetNewUncommittedCatalogVersion();
 	if (!new_entry) {
 		return;
