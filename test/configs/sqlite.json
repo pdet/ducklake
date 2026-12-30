@@ -32,7 +32,8 @@
         "test/sql/branches/branch_merge_failed_listing.test",
         "test/sql/branches/branch_merge_inlined_rows_left.test",
         "test/sql/branches/branch_merge_failed_read.test",
-        "test/sql/branches/branch_merge_into_parent_failed_listing.test"
+        "test/sql/branches/branch_merge_inlined_table_gone.test",
+        "test/sql/branches/branch_merge_inlined_table_gone_failed_listing.test"
       ]
     },
     {
@@ -110,7 +111,8 @@
         "test/sql/branches/branch_cherry_pick_unknown_publication.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_unknown_publication.test",
         "test/sql/remove_orphans/orphan_cleanup_head_error.test",
-        "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow"
+        "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow",
+        "test/sql/branches/branch_cherry_pick_range_statements.test"
       ]
     },
     {
@@ -309,7 +311,11 @@
         "test/sql/partitioning/postgres_identity_partition_lookup.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_read.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_call.test",
-        "test/sql/branches/postgres_branch_merge_resolve_held_listing.test"
+        "test/sql/branches/postgres_branch_merge_resolve_held_listing.test",
+        "test/sql/stats/file_list_read_committed_postgres.test",
+        "test/sql/branches/postgres_branch_merge_inlined_held_tables.test",
+        "test/sql/branches/postgres_branch_cherry_pick_range_read_committed.test",
+        "test/sql/branches/branch_since_named_branch_held_listing_postgres.test"
       ]
     },
     {
@@ -341,7 +347,18 @@
         "test/sql/retry/id_counter_conflict.test",
         "test/sql/retry/id_counter_conflict_branch_functions.test",
         "test/sql/retry/id_counter_row_ids.test",
-        "test/sql/retry/retry_conflict_read_branch_events.test"
+        "test/sql/retry/retry_conflict_read_branch_events.test",
+        "test/sql/branches/branch_cherry_pick_range_concurrent.test",
+        "test/sql/branches/branch_cherry_pick_range_beside_source.test",
+        "test/sql/branches/branch_cherry_pick_range_concurrent_net_change.test",
+        "test/sql/branches/branch_cherry_pick_range_onto_branch_beside_source.test",
+        "test/sql/branches/branch_cherry_pick_range_onto_branch_concurrent.test",
+        "test/sql/branches/branch_cherry_pick_range_onto_branch_concurrent_net_change.test",
+        "test/sql/branches/branch_cherry_pick_range_onto_branch_expiry.test",
+        "test/sql/branches/branch_cherry_pick_range_removed_file.test",
+        "test/sql/branches/branch_cherry_pick_range_beside_inlined_target.test",
+        "test/sql/branches/branch_cherry_pick_range_beside_maintenance.test",
+        "test/sql/branches/branch_cherry_pick_range_beside_rebase.test"
       ]
     },
     {
@@ -493,7 +510,19 @@
         "test/sql/branches/branch_write_inlined_attach_replace_written.test",
         "test/sql/retry/delete_files_commit_retry_memory_limit.test",
         "test/sql/retry/deletion_vector_commit_retry_memory_limit.test_slow",
-        "test/sql/branches/branch_merge_resolve_reset_concurrent.test"
+        "test/sql/branches/branch_merge_resolve_reset_concurrent.test",
+        "test/sql/branches/branch_merge_into_parent_keep_branch_expiry.test",
+        "test/sql/branches/branch_merge_keep_branch_concurrent.test",
+        "test/sql/branches/branch_since_named_branch_open.test",
+        "test/sql/branches/branch_snapshot_tags_kept_concurrent.test",
+        "test/sql/branches/branch_merge_inlined_open_attach.test",
+        "test/sql/branches/branch_merge_inlined_open_read.test",
+        "test/sql/branches/branch_merge_inlined_main_commits.test",
+        "test/sql/branches/branch_merge_inlined_branch_commits.test",
+        "test/sql/branches/branch_merge_inlined_retried.test",
+        "test/sql/branches/branch_merge_inlined_branch_ends.test",
+        "test/sql/branches/branch_merge_inlined_failed_table_read.test",
+        "test/sql/branches/branch_merge_inlined_branch_reset.test"
       ]
     }
   ]
