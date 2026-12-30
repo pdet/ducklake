@@ -554,11 +554,12 @@ static DuckLakeTableEntry &GetPickedTable(DuckLakeTransaction &transaction, cons
 static void CheckNotCompacted(const DuckLakePickedCommit &commit, const DuckLakeTableEntry &table) {
 	auto compaction = commit.compacted_tables.find(table.GetTableId());
 	if (compaction != commit.compacted_tables.end()) {
+		auto changed_by = commit.range.empty() ? "it" : "its range";
 		DuckLakeTransaction::ThrowCannotCherryPick(
 		    commit,
-		    StringUtil::Format("the rows it changed are no longer known, since snapshot %d compacted table \"%s\" with "
+		    StringUtil::Format("the rows %s changed are no longer known, since snapshot %d compacted table \"%s\" with "
 		                       "DuckDB 1.4 or older",
-		                       compaction->second, table.name.GetIdentifierName()));
+		                       changed_by, compaction->second, table.name.GetIdentifierName()));
 	}
 }
 
