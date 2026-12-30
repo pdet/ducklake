@@ -1,5 +1,5 @@
 # name: test/sql/concurrent/postgres_restore_over_catalog_looks.test
-# description: an attach looks again for what a restore over a PostgreSQL catalog left once the snapshot it looked at has another row
+# description: an attach looks again for what a restore over a PostgreSQL catalog left once the snapshot it knows is gone or in another row
 # group: [concurrent]
 
 require ducklake
@@ -97,8 +97,8 @@ endloop
 statement ok
 CALL truncate_duckdb_logs()
 
-# the row of the snapshot below the first commit tells the later ones that no restore came, at READ COMMITTED a restore
-# can come between the start of a transaction and its commit
+# one look serves every commit while the last known snapshot stands, at READ COMMITTED a restore can come between the
+# start of a transaction and its commit
 loop i 1 4
 
 statement ok
@@ -111,7 +111,7 @@ true
 
 endloop
 
-# an expiry removes that row, but not the one that dev continues from
+# an expiry removes the last known snapshot, so the next commit looks again
 statement ok
 CALL ducklake_expire_snapshots('second', older_than => now())
 
@@ -126,7 +126,7 @@ INSERT INTO first.n VALUES ({i})
 endloop
 
 query I
-SELECT looks() = CASE '{attached}' WHEN 'read_committed' THEN 2 WHEN 'dev' THEN 0 ELSE 1 END
+SELECT looks() = if('{attached}' = 'read_committed', 2, 1)
 ----
 true
 
