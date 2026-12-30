@@ -298,4 +298,29 @@ CALL ducklake_cherry_pick('lake', 'late', 27)
 ----
 <REGEX>:.*Cannot cherry pick snapshot 27 of branch "late": the attached branch holds it already by snapshot 30\n
 
+# an inlined row that main updated beside the pick is none that snapshot 34 inserted
+statement ok
+INSERT INTO late.u VALUES (60)
+
+statement ok
+UPDATE inlining.u SET i = 1 WHERE i = 1
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE inlining.u SET i = 1 WHERE i = 1
+
+statement ok
+CALL ducklake_cherry_pick('inlining', 'late', 28)
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM inlining.u WHERE i = 60
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'late', 28)
+
 include test/template/branch_write_invariants.test_template
