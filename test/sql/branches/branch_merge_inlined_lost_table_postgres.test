@@ -1,0 +1,88 @@
+# name: test/sql/branches/branch_merge_inlined_lost_table_postgres.test
+# description: a merge reads the bounds of inlined rows with the columns the table has behind a restore of the catalog
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+test-env SCHEMA lost_merged
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+foreach schema lost_merged lost_merged_backup
+
+statement ok
+CALL postgres_execute('meta', 'DROP SCHEMA IF EXISTS {schema} CASCADE')
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS writer (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'lost_merged', METADATA_CATALOG 'meta_writer')
+
+statement ok
+DETACH writer
+
+include test/template/postgres_catalog_backup.test_template
+
+# the commits with the first type are lost, the inlined data table of the branch with the second type takes the name
+foreach type bigint double
+
+statement ok
+CALL postgres_execute('meta', 'CALL lost_merged_backup.put_back()')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS writer (METADATA_SCHEMA 'lost_merged', METADATA_CATALOG 'meta_writer')
+
+statement ok
+CREATE TABLE writer.v AS SELECT 0 AS id, 1.5::{type} AS d
+
+statement ok
+CALL ducklake_create_branch('writer', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_SCHEMA 'lost_merged', METADATA_CATALOG 'meta_dev', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.v VALUES (1, 2.5)
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH writer
+
+# the scanner of dl caches the tables of the lost commits
+onlyif type=bigint
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'lost_merged', METADATA_CATALOG 'meta_dl')
+
+onlyif type=bigint
+statement ok
+FROM ducklake_metadata_table('dl', 'ducklake_table')
+
+endloop
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query II
+SELECT min_value, max_value FROM meta.lost_merged.ducklake_table_column_stats WHERE column_id = 2
+----
+1.5	2.5
+
+query II
+SELECT id, d FROM dl.v ORDER BY id
+----
+0	1.5
+1	2.5
