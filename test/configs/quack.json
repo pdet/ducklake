@@ -303,7 +303,8 @@
         "test/sql/migration/postgres_branch_inlined_tables_concurrent_migration.test",
         "test/sql/branches/postgres_branch_merge_inlined_held_tables.test",
         "test/sql/branches/postgres_branch_merge_children_inlined_held_tables.test",
-        "test/sql/branches/branch_drop_beside_expiry_postgres.test"
+        "test/sql/branches/branch_drop_beside_expiry_postgres.test",
+        "test/sql/rest/rest_branch_write_read_committed_postgres.test"
       ]
     },
     {
