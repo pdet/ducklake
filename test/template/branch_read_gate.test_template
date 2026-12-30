@@ -1,6 +1,7 @@
 # Gates the reads of a metadata table of a PostgreSQL catalog, sets arm, began, release, needs pg, {schema}, {gated}
 
 # a read of the table waits in the server while it is the first one counted behind an arming, and returns its rows
+# the look for the rows that a restore left, which a commit sends at read committed, is not counted
 statement ok
 CALL postgres_execute('pg', 'CREATE SEQUENCE {schema}.read_began')
 
@@ -11,6 +12,9 @@ statement ok
 CALL postgres_execute('pg', 'CREATE FUNCTION {schema}.hold_first_read() RETURNS BOOLEAN
 LANGUAGE plpgsql VOLATILE AS $f$
 BEGIN
+    IF strpos(current_query(), ''left_tables'') > 0 THEN
+        RETURN true;
+    END IF;
     IF nextval(''{schema}.read_began'') = 1 THEN
         FOR tick IN 1..2400 LOOP
             IF (SELECT is_called FROM {schema}.read_released) THEN
