@@ -227,11 +227,18 @@ COMMIT
 ----
 <REGEX>:.*attempting to (create branch kid at|reset branch dev to) snapshot 4 - but another transaction has expired the snapshot.*
 
-onlyif snapshot=replaced
+onlyif snapshot=replaced&&call=create
 statement error con1
 COMMIT
 ----
-<REGEX>:.*attempting to (create branch kid at|reset branch dev to) snapshot 4 - but the catalog was restored since the transaction began.*
+Transaction conflict - attempting to create branch kid at snapshot 4 - but the catalog was restored since the transaction began
+
+# a reset compares the head of its branch first, another commit has its number
+onlyif snapshot=replaced&&call=reset
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to reset branch with name dev - but another transaction has committed snapshot 5 on it
 
 statement ok
 CALL postgres_execute('pg', 'CALL restored_commit_tools.put_back(''restored_commit_branch'')')
