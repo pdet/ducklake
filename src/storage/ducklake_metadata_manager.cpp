@@ -2335,7 +2335,7 @@ string DuckLakeMetadataManager::MoveBranchRowsSql(const DuckLakeBranchMerge &mer
 		}
 	}
 	for (auto &snapshot : merge.snapshots) {
-		// the copies name no created branch and no snapshot the branch expired, the taker of the rows never held one
+		// the copies name no created branch and no snapshot the branch expired, a snapshot it reverted has its new id
 		auto changes_made = SnapshotChangeInformation::MovedChanges(snapshot.changes_made, fork, merge.snapshot_offset);
 		if (changes_made == snapshot.changes_made) {
 			continue;

@@ -625,7 +625,7 @@ private:
 	void CheckRevertedSnapshotNotExpired(const DuckLakePickedCommit &commit, const pair<idx_t, idx_t> &snapshot);
 	//! Fails for a revert that undoes a commit a second time, notes the reverts it rests on and the compacted tables
 	void CheckNotReverted(DuckLakePickedCommit &commit);
-	//! Why a new revert cannot undo the snapshots behind the given commits of a lineage, empty when it can
+	//! Why a revert behind the given commits cannot undo the snapshots, empty when it can, notes what it rests on
 	static string FindStandingRevert(DuckLakePickedCommit &commit, const set<idx_t> &undone,
 	                                 const map<idx_t, SnapshotChangeInformation> &commits);
 	//! Queues a branch that continues from the snapshot of its parent and notes whether that parent holds a name
