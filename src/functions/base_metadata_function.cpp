@@ -354,11 +354,9 @@ DuckLakeTableFunctionUtil::CompareRemoteBranches(ClientContext &context, DuckLak
 	request.include_tables = include_tables;
 	auto comparison = client.CompareBranches(request);
 	// the calls of one statement describe one state of a branch, as in GetBranchSide
-	if (comparison.branch_id != catalog.AttachedBranchId()) {
-		bool reads_head = include_snapshots || include_tables || comparison.branch_id == comparison.base_branch_id;
-		transaction.VerifyNamedBranch(context, request.branch_name, DuckLakeBranchChain::OfBranch(comparison.branch_id),
-		                              reads_head ? optional_idx(comparison.last_snapshot_id) : optional_idx());
-	}
+	bool reads_head = include_snapshots || include_tables || comparison.branch_id == comparison.base_branch_id;
+	transaction.VerifyNamedBranch(context, request.branch_name, DuckLakeBranchChain::OfBranch(comparison.branch_id),
+	                              reads_head ? optional_idx(comparison.last_snapshot_id) : optional_idx());
 	transaction.VerifyNamedBranch(context, request.base_branch_name,
 	                              DuckLakeBranchChain::OfBranch(comparison.base_branch_id));
 	return comparison;

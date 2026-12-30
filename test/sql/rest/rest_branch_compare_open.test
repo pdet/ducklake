@@ -183,27 +183,39 @@ SELECT * FROM ducklake_rest_serve('{lake}',
 
 endloop
 
-# the calls of a statement describe one state of a branch, the request between them commits to main when it is bound
+# the calls of a statement describe one state of a branch, the request between them commits when it is bound
 statement ok
 CREATE MACRO commits(requests) AS TABLE
 SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/transactions/commit', requests)
 
+foreach call snapshots_since('at_dev','dev',branch=>'main') tables_changed_since('at_dev','dev',branch=>'main') shared_snapshot('at_dev','main',branch=>'main')
+
 statement error
-SELECT count(*) FROM ducklake_snapshots_since('at_dev', 'dev', branch => 'main') a,
-    commits('{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "s1"}}]}') b,
-    ducklake_snapshots_since('at_dev', 'dev', branch => 'main') c
+SELECT count(*) FROM ducklake_{call} a,
+    commits('{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "' || uuid() || '"}}]}') b,
+    ducklake_{call} c
 ----
 Branch "main" was changed by another connection while its changes were read: call the function again
+
+endloop
 
 # the snapshot that two branches share does not move with a commit
 query III
 SELECT a.snapshot_id, status, c.snapshot_id FROM ducklake_shared_snapshot('at_dev', 'dev', branch => 'main') a,
-    commits('{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "s2"}}]}') b,
+    commits('{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "' || uuid() || '"}}]}') b,
     ducklake_shared_snapshot('at_dev', 'dev', branch => 'main') c
 ----
 1	200	1
 
 # a branch that was created again under its name is another one
+statement ok at_first_dev
+BEGIN
+
+query I at_first_dev
+SELECT snapshot_id FROM ducklake_snapshots_since('at_dev', 'main')
+----
+2
+
 statement error
 SELECT count(*) FROM ducklake_shared_snapshot('dl', 'dev') a, commits('{"requests": [
         {"drop_branch": {"branch_name": "dev", "branch_id": 1}}, {"create_branch": {"branch_name": "dev", "snapshot_id": 1}}
@@ -212,8 +224,8 @@ SELECT count(*) FROM ducklake_shared_snapshot('dl', 'dev') a, commits('{"request
 Branch "dev" was changed by another connection while the changes since it were read: call the function again
 
 # a client at the first dev is refused, the server tells the reset ahead of the snapshot that went with it
-statement error
-FROM ducklake_shared_snapshot('at_dev', 'main')
+statement error at_first_dev
+FROM ducklake_tables_changed_since('at_dev', 'main')
 ----
 The branch "dev" that DuckLake "rest_lake_dev" is attached at was reset: detach and attach it again
 

@@ -791,10 +791,9 @@ RESTCompareBranchesResponse DuckLakeRESTEndpoints::CompareBranches(DuckLakeRESTR
 	}
 	auto &context = *request.connection.context;
 	auto &catalog = *request.catalog;
-	auto base_branch = DuckLakeTableFunctionUtil::NameFromInput(Value(parameters.base_branch_name), "Branch");
 	// the attached branch ends at the snapshot of the client, the branches are those of now
 	auto side = DuckLakeTableFunctionUtil::GetBranchSide(context, catalog, request.GetSnapshot(parameters).snapshot_id,
-	                                                     base_branch, parameters.branch_name);
+	                                                     parameters.base_branch_name, parameters.branch_name);
 	auto steps = request.GetMetadataManager().LoadBranchSteps(side);
 	RESTCompareBranchesResponse result;
 	result.shared_branch_id = side.chain.OwnerOf(side.after_snapshot);
@@ -806,8 +805,10 @@ RESTCompareBranchesResponse DuckLakeRESTEndpoints::CompareBranches(DuckLakeRESTR
 	if (parameters.include_tables) {
 		result.tables = DuckLakeTablesChangedSinceFunction::GetChangedTables(context, catalog, side, steps);
 		auto &expired = result.expired_snapshots;
+		// an expiry behind the head read of the client takes the version rows that lived at that head alone
 		if (expired.count > 0 && expired.last_snapshot == side.last_snapshot) {
-			// an expiry behind the head read of the client takes the version rows that lived at that head alone
+			// a drop of the branch takes its snapshots too and is told first
+			request.VerifyAttachedBranch();
 			throw InvalidInputException("Snapshot %llu of the DuckLake catalog has been expired by another "
 			                            "connection: start a new transaction and call the function again",
 			                            side.last_snapshot);
