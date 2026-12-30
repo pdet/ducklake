@@ -1,0 +1,156 @@
+# name: test/sql/branches/branch_rebase_reset_inlined_rows_moved.test
+# description: a rebase of a reset branch moves the inlined rows that the branch wrote behind its reset
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the commits that the reset keeps and undoes write files
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10), (11)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 4)
+
+# behind the reset the branch inlines rows and deletions
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (20), (21)
+
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+statement ok
+UPDATE dev.t SET i = 22 WHERE i = 21
+
+query II
+SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i) FROM dev.t
+----
+7	[1, 2, 3, 11, 20, 22]
+
+query II
+SELECT table_name, branch_id FROM meta.ducklake_inlined_data_tables ORDER BY table_name
+----
+ducklake_inlined_data_1_1	0
+ducklake_inlined_data_1_3_2	2
+ducklake_inlined_data_2_2	0
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+statement ok
+INSERT INTO dl.o VALUES (2)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev', dry_run => true) ORDER BY source_snapshot
+----
+4	8
+5	9
+6	10
+7	11
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'dev') ORDER BY source_snapshot
+----
+4	8
+5	9
+6	10
+7	11
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+3	dev	0	7
+
+query II
+SELECT table_name, branch_id FROM meta.ducklake_inlined_data_tables ORDER BY table_name
+----
+ducklake_inlined_data_1_1	0
+ducklake_inlined_data_1_3_3	3
+ducklake_inlined_data_2_2	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT version, i FROM (
+    SELECT 7 AS version, list(i ORDER BY i) AS i FROM dev.t AT (VERSION => 7)
+    UNION ALL SELECT 8, list(i ORDER BY i) FROM dev.t AT (VERSION => 8)
+    UNION ALL SELECT 9, list(i ORDER BY i) FROM dev.t AT (VERSION => 9)
+    UNION ALL SELECT 10, list(i ORDER BY i) FROM dev.t AT (VERSION => 10)
+    UNION ALL SELECT 11, list(i ORDER BY i) FROM dev.t AT (VERSION => 11)) ORDER BY version
+----
+7	[1, 2, 3]
+8	[1, 2, 3, 10, 11]
+9	[1, 2, 3, 10, 11, 20, 21]
+10	[1, 2, 3, 11, 20, 21]
+11	[1, 2, 3, 11, 20, 22]
+
+# the branch goes on and is merged
+statement ok
+INSERT INTO dev.t VALUES (23)
+
+statement ok
+DELETE FROM dev.t WHERE i = 20
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dev.t
+----
+6	6
+
+statement ok
+DETACH dev
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
+----
+8	9
+9	10
+10	11
+11	12
+12	13
+13	14
+
+query III
+SELECT list(i ORDER BY i), count(*), count(DISTINCT rowid) FROM dl.t
+----
+[1, 2, 3, 11, 22, 23]	6	6
