@@ -1227,7 +1227,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 	auto &col = table_info.columns.GetColumnMutable(GetColumnIndex(info.column_path[0]));
 	auto &field_id = GetFieldId(col.Physical());
-	if (!IsSimpleCast(context, transaction, *this, info)) {
+	if (info.expression && !IsSimpleCast(context, transaction, *this, info)) {
 		throw NotImplementedException("Column type cannot be modified using an expression");
 	}
 	LogicalType key_source;

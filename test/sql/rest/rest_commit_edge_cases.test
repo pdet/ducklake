@@ -65,6 +65,13 @@ true
 
 endloop
 
+# the expression can be left out
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 1, "alter": {"change_column_type": {"column_path": ["i"], "column_type": {"id": "int64"}}}}}]}')
+----
+200
+
 # tables that do not exist
 query II
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
