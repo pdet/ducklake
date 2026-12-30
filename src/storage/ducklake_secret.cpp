@@ -1,5 +1,6 @@
 #include "storage/ducklake_secret.hpp"
 #include "duckdb/main/connection.hpp"
+#include "duckdb/main/database_path_and_type.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "storage/ducklake_catalog.hpp"
 
@@ -109,6 +110,25 @@ static unique_ptr<SecretEntry> FindQuackSecret(SecretManager &secrets, CatalogTr
 	return result;
 }
 
+//! The options that the path of a metadata database names
+static unordered_set<string> GetPathOptions(string path) {
+	unordered_set<string> result;
+	string type;
+	DBPathAndType::ExtractExtensionPrefix(path, type);
+	if (path.find_first_of("'\\\t\n\v\f\r") != string::npos || StringUtil::Contains(path, " =") ||
+	    StringUtil::Contains(path, "= ")) {
+		// a value can hold the text of an option
+		return result;
+	}
+	for (auto &option : StringUtil::Split(path, ' ')) {
+		auto name_end = option.find('=');
+		if (name_end != string::npos) {
+			result.insert(option.substr(0, name_end));
+		}
+	}
+	return result;
+}
+
 identifier_tree_t<string> DuckLakeSecret::GetMetadataSecret(DuckLakeCatalog &catalog) {
 	identifier_tree_t<string> result;
 	auto type = StringUtil::Replace(ExtensionHelper::ApplyExtensionAlias(catalog.MetadataType()), "_scanner", "");
@@ -156,9 +176,12 @@ identifier_tree_t<string> DuckLakeSecret::GetMetadataSecret(DuckLakeCatalog &cat
 	if (!secret || (unnamed && secret->GetType() != type)) {
 		return result;
 	}
+	// an option of the path goes ahead of the one of the secret
+	auto ignored_options = GetPathOptions(catalog.MetadataPath());
+	// another password, token or application name leads to the same database
+	ignored_options.insert({"password", "token", "application_name"});
 	for (auto &option : secret->secret_map) {
-		// another password or token leads to the same database
-		if (!option.second.IsNull() && option.first != "password" && option.first != "token") {
+		if (!option.second.IsNull() && !ignored_options.count(StringUtil::Lower(option.first.GetIdentifierName()))) {
 			result[option.first] = option.second.ToSQLString();
 		}
 	}
