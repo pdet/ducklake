@@ -133,10 +133,10 @@ SET VARIABLE head_time = (SELECT response->'$.head_snapshot_time' FROM ducklake_
 
 # a merge by hand with other requests ahead of it and behind it in its commit
 statement ok
-CREATE MACRO merge(members, prefix := 'rest_lake', ahead := '', behind := '', commit_members := '') AS TABLE
+CREATE MACRO merge(members, prefix := 'rest_lake', ahead := '', behind := '') AS TABLE
 SELECT status, regexp_extract(response->>'$.error.message', '[^\n]*$') AS message
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/' || prefix || '/transactions/commit',
-    '{' || commit_members || '"requests": [' || ahead || '{"merge_branch": ' || json_merge_patch('{"branch_id": 2,
+    '{"requests": [' || ahead || '{"merge_branch": ' || json_merge_patch('{"branch_id": 2,
     "branch_name": "next", "head_snapshot_id": 9, "head_snapshot_time": ' || getvariable('head_time') || ',
     "ducklake": {ducklake}}', members) || '}' || behind || ']}')
 
@@ -192,7 +192,7 @@ SELECT * FROM ducklake_rest_serve('rest_lake_{name}',
 endloop
 
 statement ok
-SET VARIABLE token = (SELECT '"catalog_token": ' || (response->'$.catalog_token')::VARCHAR || ', '
+SET VARIABLE verify = (SELECT '{"verify_catalog": {"catalog_token": ' || (response->'$.catalog_token') || '}}, '
     FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_next&branch=next', ''))
 
 query III
@@ -200,7 +200,7 @@ SELECT request, status, message
 FROM (SELECT 'plan at next' AS request, * FROM plan('{}', prefix := 'rest_lake_next')
     UNION ALL SELECT 'merge at next', * FROM merge('{}', prefix := 'rest_lake_next')
     UNION ALL SELECT 'merge at next with its token', *
-        FROM merge('{}', prefix := 'rest_lake_next', commit_members := getvariable('token'))
+        FROM merge('{}', prefix := 'rest_lake_next', ahead := getvariable('verify'))
     UNION ALL SELECT 'plan at 9', * FROM plan('{}', prefix := 'rest_lake_9')
     UNION ALL SELECT 'plan at 10', * FROM plan('{}', prefix := 'rest_lake_10')
     UNION ALL SELECT 'merge at 10', * FROM merge('{}', prefix := 'rest_lake_10'))
