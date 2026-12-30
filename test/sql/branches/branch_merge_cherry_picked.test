@@ -158,7 +158,7 @@ COMMIT
 statement ok
 INSERT INTO part.t VALUES (31, 'part')
 
-# its 14 is inlined and its 15 flushes it, a flush stops a merge and a rebase once main has committed
+# its 14 is inlined and its 15 flushes it, a flush stops a rebase once main has committed
 statement ok
 DETACH part
 
