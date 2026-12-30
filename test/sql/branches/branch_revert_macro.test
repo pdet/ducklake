@@ -110,7 +110,7 @@ SELECT lake.taxed(5), lake.taxed(5, 'y')
 ----
 10	5ya "b"
 
-# snapshot 9 creates a macro that a default calls since, it goes when that default is taken back and does not go twice
+# snapshot 9 creates a macro that a default calls since, it goes once that default is taken back
 statement ok
 CREATE MACRO lake.later() AS 'x'
 
@@ -125,15 +125,24 @@ Dependency Error: Cannot drop macro "later" because the default of column "v" of
 statement ok
 CALL ducklake_revert('lake', 10)
 
-query TTIII
-CALL ducklake_revert('lake', 9)
-----
-main	later	0	0	0
+statement ok
+BEGIN
+
+statement ok
+DROP MACRO lake.later
 
 statement error
 CALL ducklake_revert('lake', 9)
 ----
 <REGEX>:.*macro function "later" was altered, replaced or dropped since\n.*
+
+statement ok
+ROLLBACK
+
+query TTIII
+CALL ducklake_revert('lake', 9)
+----
+main	later	0	0	0
 
 # snapshot 14 makes the macro of snapshot 13 anew with the same definition, snapshots 15 to 20 replace it by others that
 # differ in a default, in its type, in the name or type of a parameter, in the case of a name or in the text alone
@@ -236,16 +245,11 @@ CALL ducklake_revert('lake', 33)
 ----
 macro function "mixed" was altered, replaced or dropped since, another entry has its name
 
-query TTIII
-CALL ducklake_revert('lake', 34)
-----
-main	mixed	0	0	0
+statement ok
+BEGIN
 
-# that implementation does not come back, and the macro of now is not the one that snapshot 34 left
-statement error
-CALL ducklake_revert('lake', 35)
-----
-Cannot revert snapshot 35 of branch "main": macro "mixed" had an implementation before it that DuckDB cannot call
+statement ok
+CREATE OR REPLACE MACRO lake.mixed(x) AS x
 
 statement error
 CALL ducklake_revert('lake', 34)
@@ -354,6 +358,35 @@ statement error
 CALL ducklake_revert('lake', 49)
 ----
 Cannot revert snapshot 49 of branch "main": macro "bare" had an implementation before it that DuckDB cannot call
+
+statement ok
+ROLLBACK
+
+query TTIII
+CALL ducklake_revert('lake', 34)
+----
+main	mixed	0	0	0
+
+# that implementation does not come back
+statement error
+CALL ducklake_revert('lake', 35)
+----
+Cannot revert snapshot 35 of branch "main": macro "mixed" had an implementation before it that DuckDB cannot call
+
+# a macro without any implementation is dropped and does not come back
+statement ok
+CREATE MACRO lake.bare() AS 4711
+
+statement ok
+DELETE FROM meta.ducklake_macro_impl WHERE sql = '4711'
+
+statement ok
+DROP MACRO lake.bare
+
+statement error
+CALL ducklake_revert('lake', 37)
+----
+Cannot revert snapshot 37 of branch "main": macro "bare" had an implementation before it that DuckDB cannot call
 
 statement ok
 DETACH lake

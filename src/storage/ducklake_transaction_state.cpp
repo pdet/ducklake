@@ -205,7 +205,7 @@ void ConflictCheck(const set<T> &indexes, const char *action, std::initializer_l
 	}
 }
 
-[[noreturn]] void ThrowPickConflict(const DuckLakePickedCommit &commit, const char *conflict_action) {
+[[noreturn]] void ThrowPickConflict(const DuckLakePickedCommit &commit, const string &conflict_action) {
 	throw TransactionException("Transaction conflict - attempting to %s snapshot %d of branch %s"
 	                           " - but another transaction has %s",
 	                           commit.Operation(), commit.snapshot.snapshot_id, commit.branch_name, conflict_action);
@@ -415,10 +415,13 @@ void DuckLakeTransactionState::CheckChangeConflicts(const TransactionChangeInfor
 		ConflictCheck(table_id, other_changes.inserted_tables, "delete from table", "inserted into it");
 		ConflictCheck(table_id, other_changes.tables_inserted_inlined, "delete from table", "inserted into it");
 	}
-	ConflictCheck(changes.tables_flushed_inlined, "flush inline data",
-	              {{other_changes.dropped_tables, "dropped it"},
-	               {other_changes.tables_deleted_inlined, "deleted from it"},
-	               {other_changes.tables_flushed_inlined, "flushed it"}});
+	for (auto &table_id : changes.tables_flushed_inlined) {
+		ConflictCheck(table_id, other_changes.dropped_tables, "flush inline data", "dropped it");
+		if (checks.flush_meets_inlined_writers) {
+			ConflictCheck(table_id, other_changes.tables_deleted_inlined, "flush inline data", "deleted from it");
+			ConflictCheck(table_id, other_changes.tables_flushed_inlined, "flush inline data", "flushed it");
+		}
+	}
 	for (auto &table_id : changes.tables_merge_adjacent) {
 		ConflictCheck(table_id, other_changes.dropped_tables, "compact table", "dropped it");
 		if (checks.branches_read_merged_files && !other_changes.created_branches.empty()) {
@@ -451,6 +454,14 @@ void DuckLakeTransactionState::CheckChangeConflicts(const TransactionChangeInfor
 void DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformation &changes,
                                                  const SnapshotChangeInformation &other_changes,
                                                  const DuckLakeCommitContext &context) const {
+	for (auto &commit : picked_commits) {
+		for (auto &reverted_id : other_changes.reverted_snapshots) {
+			// a revert of a revert brings back what that one had undone
+			if (commit.standing_reverts.find(reverted_id) != commit.standing_reverts.end()) {
+				ThrowPickConflict(commit, StringUtil::Format("reverted snapshot %d", reverted_id));
+			}
+		}
+	}
 	DuckLakeConflictChecks checks;
 	checks.schemas = [&]() {
 		CheckSchemaConflicts(changes, other_changes);
@@ -1355,7 +1366,70 @@ bool KeepsConstants(const string &word) {
 	       StringUtil::CIEquals(word, "list_value");
 }
 
-//! Whether a text reads a table at a snapshot id above the fork or at a version that cannot be judged
+//! Whether a word gives the current time, as the name of a function or on its own
+bool GivesCurrentTime(const string &word) {
+	static const case_insensitive_set_t NAMES = {"now",
+	                                             "today",
+	                                             "current_date",
+	                                             "current_timestamp",
+	                                             "get_current_timestamp",
+	                                             "transaction_timestamp",
+	                                             "localtimestamp",
+	                                             "current_localtimestamp"};
+	return NAMES.find(word) != NAMES.end();
+}
+
+//! Whether a function belongs to those that the text of an interval calls
+bool BuildsInterval(const string &function_name) {
+	static const case_insensitive_set_t NAMES = {
+	    "trunc",    "to_millennia", "to_centuries", "to_decades", "to_years",   "to_quarters",     "to_months",
+	    "to_weeks", "to_days",      "to_hours",     "to_minutes", "to_seconds", "to_milliseconds", "to_microseconds"};
+	return KeepsConstants(function_name) || NAMES.find(function_name) != NAMES.end();
+}
+
+//! Whether a string can name a point in time that has a snapshot, each of them begins with a date behind the epoch
+bool NamesTime(const string &content) {
+	idx_t position;
+	date_t date;
+	bool special;
+	return Date::TryConvertDate(content.c_str(), content.size(), position, date, special) == DateCastResult::SUCCESS &&
+	       date > date_t::epoch();
+}
+
+//! Whether the expression in the brackets that open at a word takes its time from the clock alone
+bool MovesWithTheClock(const vector<string> &words, const vector<SimplifiedTokenType> &types, idx_t bracket_idx) {
+	// the open brackets, each with whether the current time stands in it or gives it its name
+	vector<pair<idx_t, bool>> brackets;
+	for (idx_t word_idx = bracket_idx; word_idx < words.size(); word_idx++) {
+		const auto &word = words[word_idx];
+		if (types[word_idx] == SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT) {
+			if (NamesTime(StringConstantContent(word))) {
+				return false;
+			}
+		} else if (word == "(") {
+			brackets.emplace_back(word_idx, GivesCurrentTime(words[word_idx - 1]));
+		} else if (word == ")") {
+			auto bracket = brackets.back();
+			brackets.pop_back();
+			if (brackets.empty()) {
+				return bracket.second;
+			}
+			// a function that does not read the current time can give another one
+			auto name_idx = bracket.first - 1;
+			if (!bracket.second && types[name_idx] != SimplifiedTokenType::SIMPLIFIED_TOKEN_OPERATOR &&
+			    !BuildsInterval(words[name_idx])) {
+				return false;
+			}
+			brackets.back().second = brackets.back().second || bracket.second;
+		} else if (GivesCurrentTime(word)) {
+			brackets.back().second = true;
+		}
+	}
+	// a bracket that never closes belongs to a piece of a query that is put together when it runs
+	return false;
+}
+
+//! Whether a text reads a table at a snapshot id above the fork or at a version or a time that cannot be judged
 bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) {
 	// no text a user writes holds a query in a string in a string this often
 	static constexpr idx_t MAXIMUM_STRING_DEPTH = 16;
@@ -1406,7 +1480,7 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 	// the open brackets of a call that takes the ids of snapshots, and those of an expression among its arguments
 	idx_t call_depth = 0;
 	idx_t expression_depth = 0;
-	// a string right behind the bracket of such a call is the name of a table or of a catalog
+	// what stands right behind the bracket of such a call is the name of a table or of a catalog
 	idx_t name_idx = 0;
 	for (idx_t word_idx = 0; word_idx < words.size(); word_idx++) {
 		const auto &word = words[word_idx];
@@ -1414,6 +1488,9 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 		if (word == "(" && call_depth > 0) {
 			if (expression_depth == 0 && KeepsConstants(words[word_idx - 1])) {
 				call_depth++;
+			} else if (expression_depth == 0 && word_idx > name_idx + 1 && !MovesWithTheClock(words, types, word_idx)) {
+				// an id or a time that is computed
+				return true;
 			} else {
 				expression_depth++;
 			}
@@ -1425,9 +1502,13 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 		} else if (word == ")" && call_depth > 0) {
 			call_depth--;
 		} else if (call_depth > 0 && expression_depth == 0 && (!is_string || word_idx != name_idx)) {
-			// every other argument that reads as an integer counts as an id, a number as well as a string
-			auto snapshot_id = DuckLakeUtil::TryParseSnapshotId(Value(is_string ? StringConstantContent(word) : word));
+			// every other argument that reads as an integer counts as an id, a string that begins with a date as a time
+			auto argument = is_string ? StringConstantContent(word) : word;
+			auto snapshot_id = DuckLakeUtil::TryParseSnapshotId(Value(argument));
 			if (snapshot_id && !snapshot_id->IsNull() && snapshot_id->GetValue<int64_t>() > fork_snapshot) {
+				return true;
+			}
+			if (is_string && NamesTime(argument)) {
 				return true;
 			}
 		}
@@ -1448,8 +1529,13 @@ bool ReadsMovedVersion(const string &catalog_text, idx_t fork, idx_t depth = 0) 
 			continue;
 		}
 		if (word_idx + 3 >= words.size() || !StringUtil::CIEquals(words[word_idx], "at") ||
-		    words[word_idx + 1] != "(" || !StringUtil::CIEquals(words[word_idx + 2], "version") ||
-		    words[word_idx + 3] != "=>") {
+		    words[word_idx + 1] != "(" || words[word_idx + 3] != "=>") {
+			continue;
+		}
+		if (StringUtil::CIEquals(words[word_idx + 2], "timestamp") && !MovesWithTheClock(words, types, word_idx + 1)) {
+			return true;
+		}
+		if (!StringUtil::CIEquals(words[word_idx + 2], "version")) {
 			continue;
 		}
 		// a clause that ends behind its arrow is a piece of a query that is put together when it runs
@@ -1531,6 +1617,45 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		                            "compared with main",
 		                            merge.Verb(), name, own_committed - merge.snapshots.size(), own_committed, fork);
 	}
+	vector<MergeSideSnapshot> own;
+	for (auto &snapshot : merge.snapshots) {
+		MergeSideSnapshot side;
+		side.snapshot_id = snapshot.source_snapshot;
+		side.changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
+		own.push_back(std::move(side));
+	}
+	bool wrote_texts = false;
+	for (const auto &side : own) {
+		const auto &changes = side.changes;
+		wrote_texts |= !changes.created_tables.empty() || !changes.created_scalar_macros.empty() ||
+		               !changes.created_table_macros.empty() || !changes.altered_tables.empty() ||
+		               !changes.altered_views.empty();
+	}
+	// no statement of the move changes an id or a time inside the query of a view, a macro or a default
+	auto check_texts = [&](const string &refusal, idx_t last_kept, const char *moved) {
+		if (!wrote_texts) {
+			return;
+		}
+		auto texts = read(DuckLakeMetadataManager::MergedVersionTextsQuery(source, fork),
+		                  "the views, macros and defaults of the branch");
+		for (auto &row : *texts) {
+			if (ReadsMovedVersion(row.GetValue<string>(2), last_kept)) {
+				// a rebase takes no branch that continues from commits a reset kept
+				auto reset = merge.rebase ? "" : ", or reset the branch to a snapshot before them";
+				throw NotImplementedException(
+				    refusal + StringUtil::Format("the %s \"%s\" of the branch reads a table at %s the %s cannot judge: "
+				                                 "drop or replace it and expire the snapshots of the branch that show "
+				                                 "it%s",
+				                                 row.GetValue<string>(0), row.GetValue<string>(1), moved, merge.Verb(),
+				                                 reset));
+			}
+		}
+	};
+	if (merge.snapshot_offset == 0) {
+		// without a commit of main since the fork the snapshots keep their ids and get new times
+		check_texts(StringUtil::Format("Cannot %s branch \"%s\" yet, ", merge.Verb(), name), merge.head,
+		            "a time or a version");
+	}
 	if (source.Segments().size() > 1) {
 		// a reader leaves out what lies above the cap of a row without a name and takes the nearest delete file
 		map<idx_t, idx_t> next_file_ids;
@@ -1588,7 +1713,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	bool fork_found = false;
 	auto fork_record = read(DuckLakeMetadataManager::SnapshotRecordQuery(target, fork), "the snapshot of the fork");
 	for (auto &row : *fork_record) {
-		merge.schema_version_offset = target_head.schema_version - row.GetValue<idx_t>(0);
+		merge.fork_schema_version = row.GetValue<idx_t>(0);
+		merge.schema_version_offset = target_head.schema_version - merge.fork_schema_version;
 		fork_next_file_id = row.GetValue<idx_t>(1);
 		fork_found = true;
 	}
@@ -1596,37 +1722,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		throw InvalidInputException("Corrupt DuckLake - snapshot %d, which branch \"%s\" continues from, is gone", fork,
 		                            name);
 	}
-	vector<MergeSideSnapshot> own;
-	for (auto &snapshot : merge.snapshots) {
-		MergeSideSnapshot side;
-		side.snapshot_id = snapshot.source_snapshot;
-		side.changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
-		own.push_back(std::move(side));
-	}
-	bool wrote_texts = false;
-	for (const auto &side : own) {
-		const auto &changes = side.changes;
-		wrote_texts |= !changes.created_tables.empty() || !changes.created_scalar_macros.empty() ||
-		               !changes.created_table_macros.empty() || !changes.altered_tables.empty() ||
-		               !changes.altered_views.empty();
-	}
-	if (wrote_texts) {
-		// no statement of the move renumbers a snapshot id inside the query of a view, a macro or a default
-		auto texts = read(DuckLakeMetadataManager::MergedVersionTextsQuery(source, fork),
-		                  "the views, macros and defaults of the branch");
-		for (auto &row : *texts) {
-			if (ReadsMovedVersion(row.GetValue<string>(2), fork)) {
-				// a rebase takes no branch that continues from commits a reset kept
-				auto reset = merge.rebase ? "" : ", or reset the branch to a snapshot before them";
-				throw NotImplementedException(
-				    refusal + StringUtil::Format("the %s \"%s\" of the branch reads a table at a version above that "
-				                                 "snapshot or at one the %s cannot judge: drop or replace it and "
-				                                 "expire the snapshots of the branch that show it%s",
-				                                 row.GetValue<string>(0), row.GetValue<string>(1), merge.Verb(),
-				                                 reset));
-			}
-		}
-	}
+	check_texts(refusal, fork, "a version above that snapshot or at one");
 	auto inlined_tables = list_inlined_tables();
 	set<string> deletion_tables;
 	for (auto &table : inlined_tables.deletion_tables) {
@@ -1918,6 +2014,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			checks.tables_deleted_inlined_rows = snapshot.tables_deleted_inlined_rows;
 			// a flush of main rehomes the ends a branch made on rows of main and moves nothing else of a branch
 			checks.flush_meets_every_inlined_delete = false;
+			// a merge replays the flush of versions its branch bore alone, a rebase keeps the conflict
+			checks.flush_meets_inlined_writers = merge.rebase;
 			// a branch merges files it added itself, which lie above every branch main created since the fork
 			checks.branches_read_merged_files = false;
 			try {
@@ -1968,14 +2066,13 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	}
 	for (auto &snapshot : own) {
 		auto &changes = snapshot.changes;
-		// a rewrite begins a file without snapshot ids, a flush writes files that hold its snapshots
+		// a rebase refuses a flush and a rewrite of its branch, both refuse a compaction of an older version
 		string obstacle;
-		if (!changes.tables_flushed_inlined.empty()) {
+		if (merge.rebase && !changes.tables_flushed_inlined.empty()) {
 			obstacle = "flushed inlined data";
 		} else if (!changes.tables_compacted.empty()) {
 			obstacle = "lists a compaction of an older version";
 		} else if (merge.rebase && !changes.tables_rewrite_delete.empty()) {
-			// a rebase moves no file of a rewrite yet
 			obstacle = "rewrote data files";
 		}
 		if (!obstacle.empty()) {
@@ -2010,12 +2107,9 @@ void DuckLakeTransactionState::ReadMergedInlinedTables(DuckLakeBranchMerge &merg
 	merge.inlined_tables.clear();
 	for (auto &rows : merge.source.Segments()) {
 		if (HoldsInlinedRows(inlined_tables.payloads, rows, executor)) {
-			if (merge.rebase) {
-				throw NotImplementedException("Cannot rebase branch \"%s\" yet, it holds inlined rows", name);
-			}
-			throw NotImplementedException("Cannot merge branch \"%s\" yet, an inlined data table of main holds rows "
-			                              "of the branch",
-			                              name);
+			throw NotImplementedException("Cannot %s branch \"%s\" yet, an inlined data table of main holds rows of "
+			                              "the branch",
+			                              merge.Verb(), name);
 		}
 		if (rows.branch_id != source &&
 		    HoldsInlinedRows(inlined_tables.BranchPayloads(rows.branch_id), rows, executor)) {
@@ -2049,10 +2143,6 @@ void DuckLakeTransactionState::ReadMergedInlinedTables(DuckLakeBranchMerge &merg
 				                            merge.Verb(), name, table_name.GetIdentifierName());
 			}
 			table.holds_rows = row.GetValue<bool>(0);
-		}
-		if (merge.rebase && table.holds_rows) {
-			// a rebase moves no inlined row
-			throw NotImplementedException("Cannot rebase branch \"%s\" yet, it holds inlined rows", name);
 		}
 		merge.inlined_tables.push_back(std::move(table));
 	}
@@ -2383,6 +2473,11 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	}
 	for (auto &snapshot_id : changes.expired_snapshots) {
 		changes_made.push_back("expired_snapshot:" + to_string(snapshot_id));
+	}
+	for (auto &commit : picked_commits) {
+		for (auto id = commit.snapshot.snapshot_id; commit.revert && id <= commit.Last().snapshot.snapshot_id; id++) {
+			changes_made.push_back("reverted_snapshot:" + to_string(id));
+		}
 	}
 	SnapshotChangeInfo change_info;
 	change_info.changes_made = StringUtil::Join(changes_made, ",");
@@ -3798,12 +3893,14 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 	result += MergedDataFilesSql(merge, context, commit_state);
 	// the delete files and the stats name the branch, so they come before its other rows move
 	result += MergedDeleteFilesSql(merge, context, commit_state);
-	if (!merge.rebase) {
-		// the files of a rebased branch stay files of a branch, which the stats of main do not count
+	if (merge.rebase) {
+		// the stats of main count no file and no inlined row of a rebased branch
+		result += context.move_inlined_tables(merge);
+	} else {
 		result += MergedStatsSql(merge, stats, context, inlined_tables, commit_state);
+		result += MergedInlinedRowsSql(merge, context, commit_state);
 		ReadMergedTableOptions(merge, context);
 	}
-	result += MergedInlinedRowsSql(merge, context, commit_state);
 	result += DuckLakeMetadataManager::MoveBranchRowsSql(merge, inlined_tables);
 	return result;
 }
@@ -4827,8 +4924,10 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		try {
 			ReadMergedInlinedTables(merge, inlined_tables, context.registered_inlined_table_exists,
 			                        context.conflict_query_executor);
-			CheckMergedInlinedColumns(merge, merged_chains.at(merge.branch.branch_id), commit_state.commit_snapshot,
-			                          context.SupportsRowVisibility(), context.query_metadata_with_snapshot);
+			if (!merge.rebase) {
+				CheckMergedInlinedColumns(merge, merged_chains.at(merge.branch.branch_id), commit_state.commit_snapshot,
+				                          context.SupportsRowVisibility(), context.query_metadata_with_snapshot);
+			}
 		} catch (const std::exception &ex) {
 			ErrorData error(ex);
 			// a refusal of the tables and a severe error are final, another error keeps the retry rules of a commit
@@ -4847,6 +4946,8 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			auto rebased = merge.branch;
 			rebased.parent_branch_snapshot = merge.branch.parent_branch_snapshot.GetIndex() + merge.snapshot_offset;
 			created_branches.push_back(std::move(rebased));
+			// its inlined data tables move with it, the end of the old branch drops none of them
+			inlined_tables.branch_payloads.erase(merge.branch.branch_id);
 		} else if (keeps_merged_branch) {
 			auto kept = merge.branch;
 			kept.parent_branch_snapshot = commit_snapshot.snapshot_id;

@@ -519,6 +519,8 @@ struct DuckLakeBranchMerge {
 	//! How far the target has moved since the fork, its snapshots and schema versions the branch lands above
 	idx_t snapshot_offset = 0;
 	idx_t schema_version_offset = 0;
+	//! The schema version of the snapshot the branch continues from, the versions the branch raised lie above it
+	idx_t fork_schema_version = 0;
 	//! The snapshots the merge replays, oldest first
 	vector<DuckLakeMergedSnapshot> snapshots;
 	//! The delete files of the branch, read where the snapshots of the branch move
@@ -913,6 +915,10 @@ struct DuckLakePickedCommit {
 	DuckLakeSnapshotCommit commit_info;
 	//! The commits behind it that its call takes with it as one range, oldest first, none for a call of one commit
 	vector<DuckLakePickedCommit> range;
+	//! The snapshots a revert undoes, the reverts that stand at its call and the snapshots they undid
+	set<idx_t> standing_reverts;
+	//! The tables that DuckDB 1.4 or older compacted behind a reverted commit, each with the first snapshot of these
+	map<TableIndex, idx_t> compacted_tables;
 
 	//! The last commit of the call
 	const DuckLakePickedCommit &Last() const {
