@@ -80,5 +80,48 @@ SELECT i, snapshot_id FROM lake.t
 10	3
 11	3
 
+# another client gives a table its first inlined data table behind the snapshot of a transaction that picks again
+# far continues from snapshot 5 of main and inserts a row in its snapshot 6
+statement ok
+CREATE TABLE lake.f (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'far')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS far (METADATA_CATALOG 'meta_branches', BRANCH 'far', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO far.f VALUES (20)
+
+statement ok
+DETACH far
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'far', 6)
+
+statement ok
+DELETE FROM lake.f
+
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT id FROM lake.current_snapshot()
+
+statement ok con2
+INSERT INTO other.f VALUES (30)
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'far', 6)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM lake.f
+----
+[20, 30]
+
 statement ok
 DETACH lake
