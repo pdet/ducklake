@@ -371,6 +371,41 @@ COMMIT
 
 endloop
 
+# snapshot 28 lets 25 stand again, of a pick of the revert of the branch and a revert of 25 the later one ends
+statement ok
+CALL ducklake_revert('lake', 27)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'rebased', 26)
+
+statement ok
+CALL ducklake_revert('lake', 25)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 26 of branch rebased - but another transaction has reverted snapshot 25\n
+
+statement ok
+CALL ducklake_revert('lake', 29)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', 25)
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'rebased', 26)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to revert snapshot 25 of branch main - but another transaction has reverted snapshot 25\n
+
 query I
 SELECT list(i ORDER BY i) FROM lake.t
 ----

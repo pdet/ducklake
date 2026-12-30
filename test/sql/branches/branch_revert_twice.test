@@ -330,7 +330,7 @@ CALL ducklake_revert('lake', 19)
 ----
 main	th	0	1	0
 
-# a branch from ahead of a revert picks it as a commit that changed rows and not as a revert
+# a branch from ahead of a revert picks it with its record, both hold the two snapshots that it undid
 statement ok
 CALL ducklake_create_branch('lake', 'dev', version => 10)
 
@@ -345,7 +345,7 @@ main	tt	1	0	1
 query IT
 SELECT snapshot_id, map_keys(changes) FROM ducklake_snapshots('dev') WHERE snapshot_id > 10
 ----
-11	[tables_inserted_into, tables_deleted_from]
+11	[tables_inserted_into, tables_deleted_from, snapshots_reverted]
 
 statement ok
 DETACH dev

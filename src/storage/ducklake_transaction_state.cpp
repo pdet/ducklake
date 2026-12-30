@@ -1792,8 +1792,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		// a revert of the branch passes the reverts of main as a call at the head of main would
 		auto moved =
 		    SnapshotChangeInformation::MovedChanges(merge.snapshots[i].changes_made, fork, merge.snapshot_offset);
-		auto undone = SnapshotChangeInformation::ParseChangesMade(moved).reverted_snapshots;
-		if (!undone.empty()) {
+		DuckLakePickedCommit revert;
+		revert.undone = SnapshotChangeInformation::ParseChangesMade(moved).reverted_snapshots;
+		if (!revert.undone.empty()) {
 			if (commits.empty()) {
 				auto rows = read(DuckLakeMetadataManager::BranchChangesQuery(target_rows, 0, target_head.snapshot_id),
 				                 "the snapshot changes of main");
@@ -1801,14 +1802,13 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 					commits.emplace(other.snapshot, SnapshotChangeInformation::ParseChangesMade(other.changes_made));
 				}
 			}
-			DuckLakePickedCommit revert;
-			auto reverted = DuckLakeTransaction::FindStandingRevert(revert, undone, commits);
+			auto reverted = DuckLakeTransaction::FindEarlierRevert(revert, commits);
 			if (!reverted.empty()) {
 				conflict = "a revert of main - " + reverted;
 				// what it undid on the branch itself stays undone for the snapshots behind it
-				undone.erase(undone.begin(), undone.upper_bound(target_head.snapshot_id));
+				revert.undone.erase(revert.undone.begin(), revert.undone.upper_bound(target_head.snapshot_id));
 			}
-			commits[merge.snapshots[i].snapshot].reverted_snapshots = undone;
+			commits[merge.snapshots[i].snapshot].reverted_snapshots = revert.undone;
 		}
 		auto changes = MergedSnapshotChanges(snapshot);
 		for (const MergeSideSnapshot &other : distinct_others) {
@@ -2287,8 +2287,8 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 		changes_made.push_back("expired_snapshot:" + to_string(snapshot_id));
 	}
 	for (auto &commit : picked_commits) {
-		if (commit.revert) {
-			changes_made.push_back("reverted_snapshot:" + to_string(commit.snapshot.snapshot_id));
+		for (auto &snapshot_id : commit.undone) {
+			changes_made.push_back("reverted_snapshot:" + to_string(snapshot_id));
 		}
 	}
 	SnapshotChangeInfo change_info;

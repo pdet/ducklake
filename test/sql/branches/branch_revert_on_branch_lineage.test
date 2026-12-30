@@ -156,7 +156,7 @@ CALL ducklake_revert('dev', 4)
 ----
 main	t	0	0	1
 
-# a pick of a revert deletes the row as the revert did and lists no reverted snapshot
+# a pick of a revert deletes the row as the revert did and lists the snapshot of main that it undid
 query TTIII
 CALL ducklake_cherry_pick('dev', 'kid', 9)
 ----
@@ -167,7 +167,7 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dev') WHERE snapshot_id > 4
 ----
 5	{tables_deleted_from=[1], snapshots_reverted=[3]}
 6	{tables_deleted_from=[1], snapshots_reverted=[4]}
-7	{tables_deleted_from=[1]}
+7	{tables_deleted_from=[1], snapshots_reverted=[2]}
 
 # side continues from snapshot 9 of main and undoes a commit of its own, main goes on in another table
 statement ok

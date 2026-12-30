@@ -1934,6 +1934,7 @@
         "test/sql/branches/branch_revert_on_branch_lost_snapshot.test",
         "test/sql/branches/branch_revert_on_branch_maintained.test",
         "test/sql/branches/branch_revert_on_branch_older_files.test",
+        "test/sql/branches/branch_revert_on_branch_pick.test",
         "test/sql/branches/branch_revert_on_branch_twice.test",
         "test/sql/branches/branch_revert_open_transaction.test",
         "test/sql/branches/branch_revert_oracle.test",
