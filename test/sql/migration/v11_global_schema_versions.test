@@ -1,0 +1,58 @@
+# name: test/sql/migration/v11_global_schema_versions.test
+# description: the step to 2.0 splits schema versions of the whole catalog that older clients left at version 1.1
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN w INTEGER DEFAULT 7
+
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+# the versions stand for the whole catalog, no table has one of its own
+statement ok
+UPDATE meta.ducklake_schema_versions SET table_id = NULL
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '2.0-dev1', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT table_id, string_agg(begin_snapshot || ':' || schema_version, ' ' ORDER BY schema_version)
+FROM meta.ducklake_schema_versions GROUP BY table_id ORDER BY table_id
+----
+1	1:1 2:2 3:3
+2	3:3
+
+statement ok
+INSERT INTO dl.t VALUES (1, 50)
+
+query II
+FROM dl.t
+----
+1	50
+
+statement ok
+CHECKPOINT dl
+
+query II
+FROM dl.t
+----
+1	50

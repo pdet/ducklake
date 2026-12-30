@@ -1118,33 +1118,32 @@ DROP TABLE IF EXISTS __ducklake_partial_max_migration;
 UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '0.4' WHERE key = 'version';
 	)";
 	ExecuteMigration(migrate_query, allow_failures, "0.3", "0.4");
+	MigrateGlobalSchemaVersions();
+	MigrateInlinedDataTypes();
+}
 
-	auto migrate_schema_versions = Execute(R"(
+void DuckLakeMetadataManager::MigrateGlobalSchemaVersions() {
+	string query = R"(
 INSERT INTO {METADATA_CATALOG}.ducklake_schema_versions (table_id, begin_snapshot, schema_version)
 SELECT t.table_id, sv.begin_snapshot, sv.schema_version
 FROM {METADATA_CATALOG}.ducklake_schema_versions sv
 JOIN {METADATA_CATALOG}.ducklake_table t
   ON sv.begin_snapshot BETWEEN t.begin_snapshot
                            AND COALESCE(t.end_snapshot, sv.begin_snapshot)
-WHERE sv.table_id IS NULL;
-)");
-	if (!allow_failures) {
-		migrate_schema_versions->ThrowIfError("Failed to migrate schema_versions to per-table tracking: ");
-	}
-	auto delete_global_entries = Execute(R"(
+WHERE sv.table_id IS NULL AND NOT EXISTS (
+	SELECT 1 FROM {METADATA_CATALOG}.ducklake_schema_versions own
+	WHERE own.table_id = t.table_id AND own.schema_version = sv.schema_version
+);
 DELETE FROM {METADATA_CATALOG}.ducklake_schema_versions WHERE table_id IS NULL;
-)");
-	if (!allow_failures) {
-		delete_global_entries->ThrowIfError("Failed to clean up global schema_versions entries: ");
-	}
-	MigrateInlinedDataTypes();
+)";
+	// DuckDB can still know the columns of a PostgreSQL table from an attempt that was rolled back
+	auto result = Execute(DuckLakeSnapshot(), query);
+	result->ThrowIfError("Failed to migrate schema_versions to per-table tracking: ");
 }
 
 void DuckLakeMetadataManager::MigrateV04() {
-	auto result = Execute(R"(
-UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '1.0' WHERE key = 'version';
-	)");
-	result->ThrowIfError("Failed to migrate DuckLake from v0.4 to v1.0: ");
+	ExecuteMigration("UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '1.0' WHERE key = 'version';", false,
+	                 "0.4", "1.0");
 }
 
 const vector<DuckLakeAddedColumn> &DuckLakeMetadataManager::V1_1AddedColumns() {
@@ -1331,6 +1330,10 @@ AND ((%s AND (%s OR %s)) OR ((%s OR %s) AND %s));)",
 void DuckLakeMetadataManager::MigrateV10(bool from_dev1) {
 	// rename first so a conflict aborts before the version is updated, dev catalogs may already be renamed
 	MigrateInlinedColumnNames(from_dev1);
+	if (!from_dev1) {
+		// an older client can have stopped ahead of this, a dev catalog can lack the columns it reads
+		MigrateGlobalSchemaVersions();
+	}
 	MigrateInlinedSchemaVersions();
 	MigrateRenamedFieldDefaults();
 	MigrateRetypedBounds();
@@ -2465,6 +2468,10 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	auto layout = probe_layout();
 	VerifyV2_0RowCompanions(layout.rows);
 	VerifyV2_0RefusingSteps(layout, from_version);
+	if (!from_dev1 && HasMetadataColumn("ducklake_table", "end_snapshot")) {
+		// an older client can have stopped ahead of this and another one have migrated to 1.1
+		MigrateGlobalSchemaVersions();
+	}
 	auto rename_query = V2_0SnapshotRenameSql(layout.additions) + V2_0ColumnMappingRenameSql(layout.mapping) +
 	                    V2_0FileRenameSql(layout.ranges);
 	if (!rename_query.empty()) {
@@ -2472,7 +2479,7 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 		CommitMigration();
 		transaction.ReleaseMetadataTransaction();
 		// a catalog that commits each statement runs the second batch in a migration transaction of its own
-		BeginMigration();
+		BeginMigration(from_version);
 		layout = probe_layout();
 		// a writer of the previous layout may have inlined rows or written a mapping before the renames fenced it
 		VerifyV2_0RefusingSteps(layout, from_version);

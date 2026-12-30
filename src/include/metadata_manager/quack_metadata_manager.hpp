@@ -51,7 +51,7 @@ public:
 		return true;
 	}
 	unordered_set<string> ListMetadataTables(const string &prefix) override;
-	void BeginMigration() override;
+	void BeginMigration(const string &from_version) override;
 	void CommitMigration() override;
 	void RollbackMigration() override;
 	void ExecuteMigration(string migrate_query, bool allow_failures, const string &from_version,
@@ -69,9 +69,11 @@ protected:
 private:
 	//! Whether a migration collects the statements of a batch
 	bool migration_transaction = false;
+	//! The version the catalog has to have when the batch runs
+	string migration_version;
 	//! The statements of the batch, which one request sends in a server transaction
 	string migration_batch;
-	//! The error text of the step the batch belongs to
+	//! The error text of the last step of the batch
 	string migration_error;
 };
 

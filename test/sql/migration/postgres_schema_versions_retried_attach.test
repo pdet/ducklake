@@ -1,0 +1,109 @@
+# name: test/sql/migration/postgres_schema_versions_retried_attach.test
+# description: a migration to 2.0 splits the schema versions of the whole catalog behind rolled back attempts on Postgres
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+SET ducklake_max_retry_count = 2
+
+statement ok
+SET ducklake_retry_wait_ms = 10
+
+foreach version 1.0 1.1
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS versions_retried_attach CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/versions_retried_attach_{version}',
+    METADATA_SCHEMA 'versions_retried_attach', DUCKLAKE_VERSION '{version}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN w INTEGER DEFAULT 7
+
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+statement ok
+DETACH dl
+
+# the versions stand for the whole catalog, no table has one of its own
+statement ok
+CALL postgres_execute('pg', 'UPDATE versions_retried_attach.ducklake_schema_versions SET table_id = NULL')
+
+# the last batch fails, so every attempt of the attach changes the columns of the tables and is rolled back
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE versions_retried_attach.ducklake_metadata
+    ADD CONSTRAINT reject_version CHECK (value <> ''2.0-dev1'') NOT VALID')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'versions_retried_attach', AUTOMATIC_MIGRATION TRUE)
+----
+reject_version
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE versions_retried_attach.ducklake_metadata DROP CONSTRAINT reject_version')
+
+# the next attach of the process fails once in the same batch, a sequence keeps that across the rollback
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE versions_retried_attach.last_batches;
+CREATE FUNCTION versions_retried_attach.fail_first_batch() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.value = ''2.0-dev1'' THEN
+        IF nextval(''versions_retried_attach.last_batches'') = 1 THEN
+            RAISE EXCEPTION ''stop in the last batch'';
+        END IF;
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER fail_first_batch BEFORE UPDATE ON versions_retried_attach.ducklake_metadata
+    FOR EACH ROW EXECUTE FUNCTION versions_retried_attach.fail_first_batch()', prepare = false)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'versions_retried_attach', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT * FROM postgres_query('pg', 'SELECT last_value FROM versions_retried_attach.last_batches')
+----
+2
+
+query II
+SELECT * FROM postgres_query('pg', 'SELECT table_id,
+        string_agg(begin_snapshot || '':'' || schema_version, '' '' ORDER BY schema_version)
+    FROM versions_retried_attach.ducklake_schema_versions GROUP BY table_id ORDER BY table_id')
+----
+1	1:1 2:2 3:3
+2	3:3
+
+statement ok
+INSERT INTO dl.t VALUES (1, 50)
+
+query II
+FROM dl.t
+----
+1	50
+
+statement ok
+DETACH dl
+
+endloop
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA versions_retried_attach CASCADE')

@@ -234,6 +234,7 @@ void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &t
 }
 
 void DuckLakeInitializer::RestartMetadataTransaction(DuckLakeTransaction &transaction) {
+	transaction.GetMetadataManager().RollbackMigration();
 	transaction.Rollback();
 	AttachMetadata(transaction);
 }
@@ -466,6 +467,8 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 			// every check passed, migrate the catalog to the target version
 			migrating = catalog_version < target_version || !missing_step.empty();
 			if (migrating) {
+				// one metadata transaction per batch, also where each statement commits on its own
+				metadata_manager.BeginMigration(tag.value);
 				transaction.MarkCatalogMigrated();
 			}
 			if (catalog_version == DuckLakeVersion::V0_1) {
@@ -492,13 +495,14 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 				metadata_manager.MigrateV04();
 				catalog_version = DuckLakeVersion::V1_0;
 			}
+			// the steps below 1.0 are one batch, the step to 1.1 probes what they committed
+			metadata_manager.CommitMigration();
 			if (catalog_version >= target_version && missing_step.empty()) {
 				migrating = false;
 				resolved_version = catalog_version;
 				continue;
 			}
-			// one metadata transaction per batch, also where each statement commits on its own
-			metadata_manager.BeginMigration();
+			metadata_manager.BeginMigration(DuckLakeVersionToString(catalog_version));
 			try {
 				if (catalog_version == DuckLakeVersion::V1_0 || catalog_version == DuckLakeVersion::V1_1_DEV_1) {
 					metadata_manager.MigrateV10(catalog_version == DuckLakeVersion::V1_1_DEV_1);
@@ -507,7 +511,7 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 				if (catalog_version == DuckLakeVersion::V1_1 && catalog_version < target_version) {
 					// on a catalog that commits each statement the step to 1.1 commits before the step to 2.0 probes
 					metadata_manager.CommitMigration();
-					metadata_manager.BeginMigration();
+					metadata_manager.BeginMigration(DuckLakeVersionToString(catalog_version));
 					metadata_manager.MigrateV11(false);
 					catalog_version = DuckLakeVersion::V2_0_DEV1;
 				}

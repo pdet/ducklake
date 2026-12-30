@@ -1075,7 +1075,7 @@ public:
 	virtual bool ResetConfigOption(const DuckLakeConfigOption &option);
 	idx_t ConfigOptionRowCount(const DuckLakeConfigOption &option, optional_ptr<const string> value = nullptr);
 	//! Runs a migration batch in one metadata transaction on a catalog where each statement commits on its own
-	virtual void BeginMigration() {
+	virtual void BeginMigration(const string &from_version) {
 	}
 	virtual void CommitMigration() {
 	}
@@ -1454,6 +1454,8 @@ public:
 	virtual void RenameInlinedColumns(const map<Identifier, vector<pair<Identifier, Identifier>>> &renames);
 	//! Renames by copying the tables, for a database that parses its whole schema for every renamed column
 	void RenameInlinedColumnsByCopy(const map<Identifier, vector<pair<Identifier, Identifier>>> &renames);
+	//! Splits the schema versions of the whole catalog by table
+	void MigrateGlobalSchemaVersions();
 	//! Adds the schema version rows of inlined tables that older versions registered without one
 	void MigrateInlinedSchemaVersions();
 	//! Restores the defaults that older versions dropped when they renamed a struct field
