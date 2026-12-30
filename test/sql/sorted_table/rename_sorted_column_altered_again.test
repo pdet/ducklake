@@ -13,9 +13,9 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/rename_sorted_column_altered_again', DATA_INLINING_ROW_LIMIT 0)
 
-# the rename is followed by another change of the same column
+# the rename is followed by another change of the same column, which the sort key names twice
 statement ok
-CREATE TABLE ducklake.t(a INTEGER) SORTED BY (a)
+CREATE TABLE ducklake.t(a INTEGER) SORTED BY (a * a)
 
 statement ok
 BEGIN

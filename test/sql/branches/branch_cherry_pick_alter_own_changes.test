@@ -488,9 +488,10 @@ the attached branch does not hold column "e" of table "own_u" as it was before t
 
 endloop
 
-# another writer has names of its own for what a list and a map hold
+# another writer has names of its own for what a list and a map hold, the key of a map is called value there
 statement ok
-UPDATE meta.ducklake_column SET column_name = column_name || 's' WHERE column_name IN ('element', 'key', 'value')
+UPDATE meta.ducklake_column SET column_name = CASE column_name WHEN 'key' THEN 'value' WHEN 'value' THEN 'key'
+    ELSE 'item' END WHERE column_name IN ('element', 'key', 'value')
 
 statement ok
 DETACH dev
