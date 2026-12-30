@@ -234,6 +234,8 @@ static idx_t BranchIdFromName(DuckLakeTransaction &transaction, const vector<Duc
 		return transaction.GetCatalog().AttachedBranchId();
 	}
 	if (!branch) {
+		// a drop of the attached branch is told first
+		transaction.GetCatalog().VerifyAttachedBranch(branches);
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 	}
 	return branch->branch_id;

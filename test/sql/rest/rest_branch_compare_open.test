@@ -240,4 +240,13 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/
 ----
 The branch "dev" that DuckLake "rest_lake_dev" is attached at was reset: detach and attach it again
 
+# a name that stands for no branch any more tells the drop of the attached branch
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'dev')
+
+statement error at_first_dev
+FROM ducklake_snapshots_since('at_dev', 'dev')
+----
+The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
+
 include test/template/rest_teardown.test_template
