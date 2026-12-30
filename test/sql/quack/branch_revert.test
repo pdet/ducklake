@@ -323,5 +323,36 @@ SELECT count(*) FROM lake.e
 ----
 0
 
+# another client gives a new table its first inlined row behind the snapshot of a transaction that reverts its creation
+statement ok
+CREATE TABLE lake.g (i INTEGER)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.g
+----
+0
+
+statement ok con2
+INSERT INTO inlining.g VALUES (1)
+
+statement ok con1
+CALL ducklake_revert('lake', 20)
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "5" - but another transaction has inserted into it
+
+query I
+SELECT i FROM lake.g
+----
+1
+
 statement ok
 DETACH lake
