@@ -127,6 +127,8 @@ struct SnapshotChangeInformation {
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
 	//! Finds the first entry a pick or a revert does not take, a revert takes the inlined kinds with inlined_rows
 	static bool FindChangeNotPicked(const string &changes_made, bool inlined_rows, string &entry);
+	//! The entries of a change list that changed a table of these ids, a created or renamed table is listed by its name
+	static string OfTables(const string &changes_made, const set<TableIndex> &tables);
 	//! The change list without created branches and without the expired snapshots above the given one
 	static string WithoutExpiredSnapshots(const string &changes_made, idx_t after_snapshot);
 };

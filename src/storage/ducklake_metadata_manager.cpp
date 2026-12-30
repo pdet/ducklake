@@ -10038,6 +10038,7 @@ ORDER BY c.snapshot_id ASC;)",
 		DuckLakePickedCommit read;
 		read.branch_name = commit.branch_name;
 		read.chain = commit.chain;
+		read.tables = commit.tables;
 		read.snapshot.snapshot_id = row.GetValue<idx_t>(0);
 		read.snapshot.branch_id = row.GetValue<idx_t>(1);
 		if (read.snapshot.snapshot_id > 0) {

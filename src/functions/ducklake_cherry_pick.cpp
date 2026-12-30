@@ -811,12 +811,16 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 }
 
 //! Adds the tables a commit inserted into and deleted from, fails for a change of another kind and in a range for none
-static SnapshotChangeInformation AddPickedTables(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
+static SnapshotChangeInformation AddPickedTables(DuckLakeTransaction &transaction, DuckLakePickedCommit &commit,
                                                  bool range, set<TableIndex> &inserted_tables,
                                                  set<TableIndex> &deleted_tables) {
 	if (range && commit.changes_made.empty()) {
 		// DuckDB 1.3 listed no change for rows it inlined, a merge lists none for the creation of a branch it copies
 		DuckLakeTransaction::ThrowCannotCherryPick(commit, "its change list is empty");
+	}
+	if (commit.tables) {
+		commit.changes_made = SnapshotChangeInformation::OfTables(commit.changes_made, *commit.tables);
+		commit.commit_info = commit.changes_made.empty() ? DuckLakeSnapshotCommit() : commit.commit_info;
 	}
 	string other_change;
 	// a revert reads the inlined rows of its commit, the scans of a pick list no inlined data table
@@ -853,8 +857,10 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	// the tables of a range are those of its commits, in the order of their ids
 	set<TableIndex> inserted_tables;
 	set<TableIndex> deleted_tables;
+	bool created = StringUtil::Contains(commit->changes_made, "created_table:"); // a renamed table is listed as created
 	auto changes = AddPickedTables(transaction, *commit, !commit->range.empty(), inserted_tables, deleted_tables);
 	for (auto &later : commit->range) {
+		created |= StringUtil::Contains(later.changes_made, "created_table:");
 		AddPickedTables(transaction, later, true, inserted_tables, deleted_tables);
 	}
 	// a revert removes the rows the commit inserted and writes the rows it deleted
@@ -862,6 +868,23 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	auto &removed_tables = commit->revert ? inserted_tables : deleted_tables;
 	auto tables = inserted_tables;
 	tables.insert(deleted_tables.begin(), deleted_tables.end());
+	DuckLakeBranchSide side(commit->chain, 0, commit->snapshot.snapshot_id - 1, commit->Last().snapshot.snapshot_id);
+	auto versions = created ? transaction.GetMetadataManager().LoadTableVersions(side) : vector<DuckLakeTableVersion>();
+	for (auto &from : versions) {
+		for (auto &to : versions) {
+			if (from.at_shared && to.at_head && from.table_id == to.table_id && from.table_name != to.table_name &&
+			    commit->tables->count(from.table_id) > 0) {
+				auto call = commit->range.empty() ? "it" : "its range to snapshot " + to_string(side.last_snapshot);
+				DuckLakeTransaction::ThrowCannotCherryPick(*commit, call + " renamed table \"" + from.table_name +
+				                                                        "\", which a cherry pick does not take yet");
+			}
+		}
+	}
+	for (auto &id : commit->tables.value_or(tables)) {
+		if (tables.count(id) == 0) {
+			DuckLakeTransaction::ThrowCannotCherryPick(*commit, "no change is listed for table " + to_string(id.index));
+		}
+	}
 	if (tables.empty()) {
 		ThrowChangedNoRows(*commit);
 	}
@@ -902,6 +925,15 @@ static unique_ptr<LogicalOperator> BindPick(ClientContext &context, TableFunctio
 		throw BinderException("The end_snapshot option must not be less than snapshot_id.");
 	}
 	auto commit = transaction.BindPickedCommit(branch_name, snapshot_id, revert);
+	if (Value tables; DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "tables", "list", tables)) {
+		commit->tables.emplace();
+		for (auto &table_id : ListValue::GetChildren(tables)) {
+			if (table_id.IsNull() || BigIntValue::Get(table_id) < 0) {
+				throw BinderException("The tables option must only contain table ids.");
+			}
+			commit->tables->insert(TableIndex(table_id.GetValue<idx_t>()));
+		}
+	}
 	unique_ptr<LogicalOperator> child;
 	try {
 		child = PlanPickedCommit(context, *input.binder, transaction, commit, end_snapshot_id);
@@ -959,8 +991,9 @@ DuckLakeCherryPickFunction::DuckLakeCherryPickFunction()
                         .AddPositionalOnly("snapshot_id", LogicalType::BIGINT),
                     nullptr, nullptr, nullptr) {
 	bind_operator = CherryPickBind;
-	GetSignature().WithTypedKwargs("options",
-	                               [&](TypedKwargs &options) { options.Add("end_snapshot", LogicalType::BIGINT); });
+	GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
+		options.Add("end_snapshot", LogicalType::BIGINT).Add("tables", LogicalType::LIST(LogicalType::BIGINT));
+	});
 }
 
 DuckLakeRevertFunction::DuckLakeRevertFunction()

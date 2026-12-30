@@ -908,6 +908,8 @@ struct DuckLakePickedCommit {
 	DuckLakeSnapshotCommit commit_info;
 	//! The commits behind it that its call picks with it as one range, oldest first, none for a call of one commit
 	vector<DuckLakePickedCommit> range;
+	//! The tables that the call names, the change list and the info leave out all others, unset for the whole commit
+	optional<set<TableIndex>> tables;
 	//! The snapshot a revert undoes, the reverts that stand at its call and the snapshots they undid
 	set<idx_t> standing_reverts;
 	//! The tables that DuckDB 1.4 or older compacted behind a reverted commit, each with the first snapshot of these
