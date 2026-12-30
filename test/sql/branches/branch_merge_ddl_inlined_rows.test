@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_ddl_inlined_rows.test
-# description: a merge moves inlined rows of a table that the branch altered behind them and refuses rows under columns main lacks
+# description: a merge moves inlined rows of a table that the branch created or altered, ahead of the rows or behind them
 # group: [branches]
 
 require ducklake
@@ -168,34 +168,20 @@ DETACH changed
 
 foreach dry_run true false
 
-statement error
+statement ok
 CALL ducklake_merge_branch('dl', 'made', dry_run => {dry_run})
-----
-Cannot merge branch "made" yet, its inlined rows of table 8 do not have the columns main reads the table with
 
-statement error
+statement ok
 CALL ducklake_merge_branch('dl', 'changed', dry_run => {dry_run})
-----
-Cannot merge branch "changed" yet, its inlined rows of table 3 do not have the columns main reads the table with
 
 endloop
 
-# without the rows and the snapshots that read them the branch merges
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS changed (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'changed', DATA_INLINING_ROW_LIMIT 10)
+loop i 0 2
 
-statement ok
-DELETE FROM changed.other_name WHERE a = 4
-
-statement ok
-CALL ducklake_expire_snapshots('changed', older_than => now())
-
-statement ok
-DETACH changed
-
-statement ok
-CALL ducklake_merge_branch('dl', 'changed')
+query I
+FROM dl.n
+----
+1
 
 query III
 SELECT a, b, c FROM dl.other_name ORDER BY ALL
@@ -203,5 +189,18 @@ SELECT a, b, c FROM dl.other_name ORDER BY ALL
 1	10	NULL
 2	20	NULL
 3	30	NULL
+4	40	400
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
 
 include test/template/branch_write_invariants.test_template
