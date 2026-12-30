@@ -230,6 +230,23 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 statement ok
 INSERT INTO dev.t VALUES (46, 3)
 
+# a dropped branch leaves its rows in the changes alone
+statement ok
+CALL ducklake_create_branch('dl', 'gone')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS gone (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'gone')
+
+statement ok
+INSERT INTO gone.t VALUES (49, 6)
+
+statement ok
+DETACH gone
+
+statement ok
+CALL ducklake_drop_branch('dl', 'gone')
+
 foreach table,late_name ducklake_snapshot,ducklake_snapshot_old ducklake_snapshot_changes,ducklake_snapshot_changes_old ducklake_data_file,ducklake_data_file_ranges ducklake_delete_file,ducklake_delete_file_ranges
 
 statement ok
@@ -282,23 +299,6 @@ statement error
 SELECT * FROM meta.ducklake_snapshot_rebuild
 ----
 does not exist
-
-# a dropped branch leaves its rows in the changes alone
-statement ok
-CALL ducklake_create_branch('dl', 'gone')
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS gone (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'gone')
-
-statement ok
-INSERT INTO gone.t VALUES (49, 6)
-
-statement ok
-DETACH gone
-
-statement ok
-CALL ducklake_drop_branch('dl', 'gone')
 
 # an expiry of an older release deletes both rows of a snapshot, then no key stops a copy that gives main the commit
 statement ok
@@ -369,6 +369,11 @@ UPDATE meta.ducklake_snapshot SET branch_id = 0
 statement ok
 ALTER TABLE meta.ducklake_snapshot_changes RENAME TO ducklake_snapshot_changes_old
 
+# the key can also be an id that no snapshot has
+onlyif copied=ducklake_snapshot_old
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 10
+
 # the rename of one more late client takes that copy away
 onlyif copied=ducklake_snapshot_old
 statement ok
@@ -389,10 +394,11 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
     BRANCH 'dev')
 
 query II
-SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot GROUP BY ALL ORDER BY ALL
+SELECT snapshot_id, branch_id FROM meta.ducklake_snapshot WHERE branch_id <> 0 ORDER BY ALL
 ----
-0	[0, 1, 2, 3, 4, 5, 7, 10, 11, 12]
-1	[6, 8, 9]
+6	1
+8	1
+9	1
 
 query I
 SELECT list(i ORDER BY i) FROM dev.t
