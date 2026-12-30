@@ -21,6 +21,7 @@ class DuckLakeTableEntry;
 struct DuckLakeBranchSide;
 struct DuckLakeBranchStep;
 struct DuckLakeChangedTable;
+struct RESTCompareBranchesResponse;
 struct DuckLakeSnapshotInfo;
 
 class DuckLakeTableFunctionUtil {
@@ -87,6 +88,14 @@ public:
 	                                        const string &name, const string &described, bool lists_side = true);
 	//! Refuses a side whose branch went while it was read, a described branch also when its base went
 	static void VerifyBranchSide(ClientContext &context, DuckLakeCatalog &catalog, const DuckLakeBranchSide &side);
+	//! The catalog of a function that compares branches, a REST client or a catalog of GetBranchCatalog
+	static DuckLakeCatalog &GetComparedCatalog(ClientContext &context, TableFunctionBindInput &input);
+	//! The answer of the server of a REST client for the branches that BranchSideFromInput takes
+	static RESTCompareBranchesResponse CompareRemoteBranches(ClientContext &context, DuckLakeCatalog &catalog,
+	                                                         const Value &base_branch,
+	                                                         const TableFunctionBindInput &input,
+	                                                         bool include_snapshots = false,
+	                                                         bool include_tables = false);
 };
 
 struct MetadataBindData : public TableFunctionData {

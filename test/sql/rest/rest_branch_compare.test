@@ -1,0 +1,139 @@
+# name: test/sql/rest/rest_branch_compare.test
+# description: The functions that compare branches answer on a REST client as on a direct attach of the same branch
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (i INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1), (2)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.gone (i INTEGER)
+
+# dev continues from snapshot 3
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake_dev.t VALUES (10)
+
+statement ok rest_db:rest_server_con
+BEGIN
+
+statement ok rest_db:rest_server_con
+CALL ducklake_set_commit_message('rest_lake_dev', 'ann', 'less rows', extra_info => '{}')
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake_dev.t WHERE i = 1
+
+statement ok rest_db:rest_server_con
+COMMIT
+
+statement ok rest_db:rest_server_con
+DROP TABLE rest_lake.gone
+
+statement ok rest_db:rest_server_con
+ALTER TABLE rest_lake.t RENAME TO moved
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS at_dev (BRANCH 'dev')
+
+# a client of main describes both sides
+query II
+FROM ducklake_shared_snapshot('dl', 'main', branch => 'dev')
+----
+0	3
+
+query IIIIII
+SELECT snapshot_id, branch_id, changes, author, commit_message, commit_extra_info
+FROM ducklake_snapshots_since('dl', 'main', branch => 'dev')
+----
+4	1	{tables_inserted_into=[1]}	NULL	NULL	NULL
+5	1	{tables_deleted_from=[1]}	ann	less rows	{}
+
+query IIIIIIIIIIIIII
+FROM ducklake_tables_changed_since('dl', 'dev')
+----
+1	main	moved	main	t	false	false	1	0	0	0	0	0	1
+2	main	gone	NULL	NULL	false	true	0	0	0	0	0	0	1
+
+# a client of dev reads the rows that dev changed
+query IIII
+FROM ducklake_table_changes_since('at_dev', 'main', 't', 'main') ORDER BY ALL
+----
+4	2	insert	10
+5	0	delete	1
+
+query III
+SELECT rowid, change_type, i FROM ducklake_table_net_changes_since('at_dev', 'main', 't', 'main') ORDER BY ALL
+----
+0	delete	1
+2	insert	10
+
+# snapshot 4 of dev expires
+query I rest_db:rest_server_con
+SELECT snapshot_id FROM ducklake_expire_snapshots('rest_lake_dev', versions => [4])
+----
+4
+
+query III
+SELECT snapshot_id, snapshot_time IS NULL, schema_version FROM ducklake_snapshots_since('at_dev', 'main')
+----
+4	true	NULL
+5	false	2
+6	false	2
+
+statement error
+FROM ducklake_table_insertions_since('at_dev', 'main', 't', 'main')
+----
+Cannot read the row changes since snapshot 3: snapshot 4 was expired and the rows it changed are not all kept
+
+# every pair of names answers as on the direct attach of the server
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:rest:{rest_server}' AS remote_rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:rest:{rest_server_dev}' AS remote_rest_lake_dev (BRANCH 'dev')
+
+foreach function shared_snapshot snapshots_since tables_changed_since
+
+foreach lake rest_lake rest_lake_dev
+
+foreach names 'main' 'dev' 'main',branch=>'main' 'dev',branch=>'main' 'main',branch=>'dev' 'dev',branch=>'dev'
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM (
+    (FROM ducklake_{function}('{lake}', {names}) EXCEPT ALL FROM ducklake_{function}('remote_{lake}', {names}))
+    UNION ALL
+    (FROM ducklake_{function}('remote_{lake}', {names}) EXCEPT ALL FROM ducklake_{function}('{lake}', {names})))
+----
+0
+
+endloop
+
+endloop
+
+endloop
+
+statement error
+FROM ducklake_shared_snapshot('dl', NULL)
+----
+Branch name cannot be NULL or empty
+
+statement error
+FROM ducklake_tables_changed_since('dl', 'main', branch => 'nope')
+----
+A branch with the name "nope" does not exist
+
+include test/template/rest_teardown.test_template

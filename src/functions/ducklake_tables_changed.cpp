@@ -1,4 +1,5 @@
 #include "functions/ducklake_table_functions.hpp"
+#include "rest/ducklake_rest_api.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
@@ -159,9 +160,17 @@ vector<Value> TableRow(const DuckLakeChangedTable &table) {
 
 unique_ptr<FunctionData> DuckLakeTablesChangedSinceBind(ClientContext &context, TableFunctionBindInput &input,
                                                         vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
-	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1], input);
-	auto steps = DuckLakeTransaction::Get(context, catalog).GetMetadataManager().LoadBranchSteps(side);
+	auto &catalog = DuckLakeTableFunctionUtil::GetComparedCatalog(context, input);
+	auto &metadata_manager = DuckLakeTransaction::Get(context, catalog).GetMetadataManager();
+	vector<DuckLakeChangedTable> tables;
+	if (metadata_manager.IsRemote()) {
+		tables = DuckLakeTableFunctionUtil::CompareRemoteBranches(context, catalog, input.inputs[1], input, false, true)
+		             .tables;
+	} else {
+		auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1], input);
+		auto steps = metadata_manager.LoadBranchSteps(side);
+		tables = DuckLakeTablesChangedSinceFunction::GetChangedTables(context, catalog, side, steps);
+	}
 	auto result = make_uniq<MetadataBindData>();
 	names.emplace_back("table_id");
 	return_types.emplace_back(LogicalType::BIGINT);
@@ -178,7 +187,7 @@ unique_ptr<FunctionData> DuckLakeTablesChangedSinceBind(ClientContext &context, 
 		names.emplace_back(name);
 		return_types.emplace_back(LogicalType::BIGINT);
 	}
-	for (auto &table : DuckLakeTablesChangedSinceFunction::GetChangedTables(context, catalog, side, steps)) {
+	for (auto &table : tables) {
 		result->rows.push_back(TableRow(table));
 	}
 	return std::move(result);

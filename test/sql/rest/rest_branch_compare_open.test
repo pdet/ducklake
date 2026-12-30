@@ -1,0 +1,220 @@
+# name: test/sql/rest/rest_branch_compare_open.test
+# description: The functions that compare branches answer for the transaction of a REST client and follow the branches of the server
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (i INTEGER)
+
+# dev continues from snapshot 1
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+# the side ends at the snapshot the transaction reads and leaves out its own rows
+statement ok
+BEGIN
+
+query I
+SELECT i FROM dl.t
+----
+1
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (3)
+
+query I
+SELECT snapshot_id FROM ducklake_snapshots_since('dl', 'dev')
+----
+2
+3
+
+query II
+SELECT inserted_into, snapshots FROM ducklake_tables_changed_since('dl', 'dev')
+----
+1	1
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_insertions_since('dl', 'main', 't', 'dev')
+----
+3	1
+
+# the server does not know the branch that the transaction creates
+statement ok
+CALL ducklake_create_branch('dl', 'fresh')
+
+statement error
+FROM ducklake_shared_snapshot('dl', 'main', branch => 'fresh')
+----
+Branch "fresh" is created by this transaction and can be compared after its commit
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement error
+FROM ducklake_shared_snapshot('dl', 'dev')
+----
+A branch with the name "dev" does not exist
+
+statement ok
+ROLLBACK
+
+query II
+FROM ducklake_shared_snapshot('dl', 'dev')
+----
+0	1
+
+# an expiry of the head of the transaction takes the version rows that no other snapshot has
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.short (i INTEGER)
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dl.short
+----
+0
+
+statement ok rest_db:rest_server_con
+DROP TABLE rest_lake.short
+
+query I rest_db:rest_server_con
+SELECT snapshot_id FROM ducklake_expire_snapshots('rest_lake', versions => [5])
+----
+5
+
+statement error
+FROM ducklake_tables_changed_since('dl', 'dev')
+----
+Snapshot 5 of the DuckLake catalog has been expired by another connection
+
+statement ok
+ROLLBACK
+
+# a client at a snapshot describes the branch up to its newest snapshot, as a direct attach does
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS pinned (SNAPSHOT_VERSION 1)
+
+query II
+SELECT min(snapshot_id), max(snapshot_id) FROM ducklake_snapshots_since('pinned', 'dev')
+----
+2	7
+
+# the server refuses a lake before 2.0
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_old.db' AS old_lake (DUCKLAKE_VERSION '1.1')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE old_uri = (SELECT listen_uri FROM ducklake_rest_serve('old_lake',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable old_server <variable:rest_server_con:old_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{old_server}' AS old_client
+
+statement error
+FROM ducklake_shared_snapshot('old_client', 'main')
+----
+DuckLake 1.1 does not support branches
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS at_dev (BRANCH 'dev')
+
+# dev has its own snapshot 2
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+# a prefix that serves another branch by now is refused, for a client of main too
+statement ok
+BEGIN
+
+query I
+SELECT snapshot_id FROM ducklake_snapshots_since('at_dev', 'main')
+----
+2
+
+foreach lake,prefix rest_lake,rest_lake_dev rest_lake_dev,rest_lake
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('{lake}', prefix := '{prefix}',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+endloop
+
+statement error
+FROM ducklake_shared_snapshot('at_dev', 'main')
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to
+
+statement ok
+ROLLBACK
+
+statement error
+FROM ducklake_shared_snapshot('dl', 'dev')
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake" than the one this client is attached to
+
+foreach lake rest_lake rest_lake_dev
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('{lake}',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+endloop
+
+# the calls of a statement describe one state of a branch, the request between them commits to main when it is bound
+statement ok
+CREATE MACRO commits(requests) AS TABLE
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/transactions/commit', requests)
+
+statement error
+SELECT count(*) FROM ducklake_snapshots_since('at_dev', 'dev', branch => 'main') a,
+    commits('{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "s1"}}]}') b,
+    ducklake_snapshots_since('at_dev', 'dev', branch => 'main') c
+----
+Branch "main" was changed by another connection while its changes were read: call the function again
+
+# the snapshot that two branches share does not move with a commit
+query III
+SELECT a.snapshot_id, status, c.snapshot_id FROM ducklake_shared_snapshot('at_dev', 'dev', branch => 'main') a,
+    commits('{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "s2"}}]}') b,
+    ducklake_shared_snapshot('at_dev', 'dev', branch => 'main') c
+----
+1	200	1
+
+# a branch that was created again under its name is another one
+statement error
+SELECT count(*) FROM ducklake_shared_snapshot('dl', 'dev') a, commits('{"requests": [
+        {"drop_branch": {"branch_name": "dev", "branch_id": 1}}, {"create_branch": {"branch_name": "dev", "snapshot_id": 1}}
+    ]}') b, ducklake_shared_snapshot('dl', 'dev') c
+----
+Branch "dev" was changed by another connection while the changes since it were read: call the function again
+
+# a client at the first dev is refused
+statement error
+FROM ducklake_shared_snapshot('at_dev', 'main')
+----
+The branch "dev" that DuckLake "rest_lake_dev" is attached at was reset: detach and attach it again
+
+include test/template/rest_teardown.test_template

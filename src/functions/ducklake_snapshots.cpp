@@ -1,4 +1,5 @@
 #include "functions/ducklake_table_functions.hpp"
+#include "rest/ducklake_rest_api.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "common/ducklake_util.hpp"
@@ -190,40 +191,19 @@ struct DuckLakeSnapshotsState : public GlobalTableFunctionState {
 	DataChunk scan_chunk;
 };
 
-//! The snapshots of a remote metadata manager, in the column order of ReadSnapshots
+//! The snapshots of a remote metadata manager, each row in the column order of ReadSnapshots
 static unique_ptr<ColumnDataCollection> RemoteSnapshotsToCollection(ClientContext &context,
-                                                                    const vector<DuckLakeSnapshotInfo> &snapshots,
-                                                                    idx_t newest_snapshot_id) {
+                                                                    const vector<vector<Value>> &rows) {
 	vector<LogicalType> types {LogicalType::BIGINT,  LogicalType::TIMESTAMP_TZ, LogicalType::BIGINT,
 	                           LogicalType::VARCHAR, LogicalType::VARCHAR,      LogicalType::VARCHAR,
 	                           LogicalType::VARCHAR, LogicalType::BIGINT};
 	auto collection = make_uniq<ColumnDataCollection>(context, types);
-	ColumnDataAppendState append_state;
-	collection->InitializeAppend(append_state);
-	vector<reference<const DuckLakeSnapshotInfo>> visible;
-	for (auto &snapshot : snapshots) {
-		if (snapshot.id <= newest_snapshot_id) {
-			visible.push_back(snapshot);
-		}
-	}
 	DataChunk chunk;
 	chunk.Initialize(context, types);
-	for (idx_t start = 0; start < visible.size(); start += STANDARD_VECTOR_SIZE) {
-		auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, visible.size() - start);
+	for (idx_t offset = 0; offset < rows.size();) {
 		chunk.Reset();
-		for (idx_t row = 0; row < count; row++) {
-			auto &snapshot = visible[start + row].get();
-			chunk.data[0].Append(Value::BIGINT(NumericCast<int64_t>(snapshot.id)));
-			chunk.data[1].Append(Value::TIMESTAMPTZ(snapshot.time));
-			chunk.data[2].Append(Value::BIGINT(NumericCast<int64_t>(snapshot.schema_version)));
-			chunk.data[3].Append(Value(snapshot.change_info.changes_made));
-			chunk.data[4].Append(snapshot.author.DefaultCastAs(LogicalType::VARCHAR));
-			chunk.data[5].Append(snapshot.commit_message.DefaultCastAs(LogicalType::VARCHAR));
-			chunk.data[6].Append(snapshot.commit_extra_info.DefaultCastAs(LogicalType::VARCHAR));
-			chunk.data[7].Append(Value::BIGINT(NumericCast<int64_t>(snapshot.next_file_id)));
-		}
-		chunk.CheckCardinality(count);
-		collection->Append(append_state, chunk);
+		DuckLakeBaseMetadataFunction::ScanRows(rows, offset, chunk);
+		collection->Append(chunk);
 	}
 	return collection;
 }
@@ -237,8 +217,17 @@ static unique_ptr<FunctionData> DuckLakeSnapshotsBind(ClientContext &context, Ta
 	auto result = make_uniq<DuckLakeSnapshotsBindData>();
 	auto newest_snapshot_id = transaction.GetNewestVisibleSnapshotId();
 	if (metadata_manager.IsRemote()) {
-		result->snapshots =
-		    RemoteSnapshotsToCollection(context, metadata_manager.GetAllSnapshots(), newest_snapshot_id);
+		vector<vector<Value>> rows;
+		for (auto &snapshot : metadata_manager.GetAllSnapshots()) {
+			if (snapshot.id <= newest_snapshot_id) {
+				rows.push_back({Value::BIGINT(NumericCast<int64_t>(snapshot.id)), Value::TIMESTAMPTZ(snapshot.time),
+				                Value::BIGINT(NumericCast<int64_t>(snapshot.schema_version)),
+				                snapshot.change_info.changes_made, snapshot.author, snapshot.commit_message,
+				                snapshot.commit_extra_info,
+				                Value::BIGINT(NumericCast<int64_t>(snapshot.next_file_id))});
+			}
+		}
+		result->snapshots = RemoteSnapshotsToCollection(context, rows);
 	} else {
 		auto query_result = metadata_manager.ReadSnapshots(
 		    StringUtil::Format("snapshot_id <= %llu%s", newest_snapshot_id, metadata_manager.BranchLineageFilter()));
@@ -252,12 +241,28 @@ static unique_ptr<FunctionData> DuckLakeSnapshotsBind(ClientContext &context, Ta
 static unique_ptr<FunctionData> DuckLakeSnapshotsSinceBind(ClientContext &context, TableFunctionBindInput &input,
                                                            vector<LogicalType> &return_types,
                                                            vector<Identifier> &names) {
-	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
-	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1], input);
-	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	auto &catalog = DuckLakeTableFunctionUtil::GetComparedCatalog(context, input);
+	auto &metadata_manager = DuckLakeTransaction::Get(context, catalog).GetMetadataManager();
 	auto result = make_uniq<DuckLakeSnapshotsBindData>();
-	result->snapshots = transaction.GetMetadataManager().QueryBranchSteps(side)->TakeCollection();
-	DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side);
+	if (metadata_manager.IsRemote()) {
+		auto comparison =
+		    DuckLakeTableFunctionUtil::CompareRemoteBranches(context, catalog, input.inputs[1], input, true);
+		vector<vector<Value>> rows;
+		for (auto &step : comparison.snapshots) {
+			rows.push_back({Value::BIGINT(NumericCast<int64_t>(step.snapshot_id)),
+			                step.has_snapshot_time ? Value::TIMESTAMPTZ(step.snapshot_time) : Value(),
+			                step.schema_version.IsValid()
+			                    ? Value::BIGINT(NumericCast<int64_t>(step.schema_version.GetIndex()))
+			                    : Value(),
+			                step.changes_made, step.author, step.commit_message, step.commit_extra_info,
+			                Value::BIGINT(NumericCast<int64_t>(step.branch_id))});
+		}
+		result->snapshots = RemoteSnapshotsToCollection(context, rows);
+	} else {
+		auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1], input);
+		result->snapshots = metadata_manager.QueryBranchSteps(side)->TakeCollection();
+		DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side);
+	}
 	DuckLakeSnapshotsFunction::GetSnapshotTypes(return_types, names);
 	// the branch that committed the step, a side can cross the branches of its chain
 	names.emplace_back("branch_id");

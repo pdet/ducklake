@@ -15,6 +15,7 @@
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
+#include "rest/ducklake_rest_client.hpp"
 
 namespace duckdb {
 
@@ -208,6 +209,15 @@ DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &cont
 	return catalog;
 }
 
+DuckLakeCatalog &DuckLakeTableFunctionUtil::GetComparedCatalog(ClientContext &context, TableFunctionBindInput &input) {
+	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
+	if (DuckLakeTransaction::Get(context, catalog).GetMetadataManager().IsRemote()) {
+		// the server checks the version of the DuckLake
+		return catalog;
+	}
+	return GetBranchCatalog(context, input);
+}
+
 //! The id of the committed branch a name stands for, main in any case is branch 0
 static idx_t BranchIdFromName(DuckLakeTransaction &transaction, const vector<DuckLakeBranchInfo> &branches,
                               const string &name) {
@@ -319,6 +329,39 @@ void DuckLakeTableFunctionUtil::VerifyBranchSide(ClientContext &context, DuckLak
 		return;
 	}
 	VerifyBranchRow(branches, side.base_id, side.base_name);
+}
+
+RESTCompareBranchesResponse
+DuckLakeTableFunctionUtil::CompareRemoteBranches(ClientContext &context, DuckLakeCatalog &catalog,
+                                                 const Value &base_branch, const TableFunctionBindInput &input,
+                                                 bool include_snapshots, bool include_tables) {
+	RESTCompareBranchesRequest request;
+	request.base_branch_name = NameFromInput(base_branch, "Branch");
+	request.branch_name = DescribedBranchFromInput(input);
+	auto &client = catalog.GetRESTClient();
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	request.snapshot = transaction.GetLatestSnapshot();
+	request.catalog_token = client.CatalogToken();
+	if (!transaction.GetNewBranches().empty() || !transaction.GetDroppedBranches().empty()) {
+		// the server does not know the branches that this transaction creates or drops
+		auto branches = transaction.GetBranches();
+		BranchIdFromName(transaction, branches, request.base_branch_name);
+		if (!request.branch_name.empty()) {
+			BranchIdFromName(transaction, branches, request.branch_name);
+		}
+	}
+	request.include_snapshots = include_snapshots;
+	request.include_tables = include_tables;
+	auto comparison = client.CompareBranches(request);
+	// the calls of one statement describe one state of a branch, as in GetBranchSide
+	if (comparison.branch_id != catalog.AttachedBranchId()) {
+		bool reads_head = include_snapshots || include_tables || comparison.branch_id == comparison.base_branch_id;
+		transaction.VerifyNamedBranch(context, request.branch_name, DuckLakeBranchChain::OfBranch(comparison.branch_id),
+		                              reads_head ? optional_idx(comparison.last_snapshot_id) : optional_idx());
+	}
+	transaction.VerifyNamedBranch(context, request.base_branch_name,
+	                              DuckLakeBranchChain::OfBranch(comparison.base_branch_id));
+	return comparison;
 }
 
 DuckLakeCatalog &DuckLakeBaseMetadataFunction::GetCatalog(ClientContext &context, TableFunctionBindInput &input) {

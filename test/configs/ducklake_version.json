@@ -915,6 +915,8 @@
         "test/sql/rest/rest_branch_attach_replace.test",
         "test/sql/rest/rest_branch_attached_branch.test",
         "test/sql/rest/rest_branch_commit_requests.test",
+        "test/sql/rest/rest_branch_compare.test",
+        "test/sql/rest/rest_branch_compare_open.test",
         "test/sql/rest/rest_branch_compare_wire.test",
         "test/sql/rest/rest_branch_create_beside_expiry.test",
         "test/sql/rest/rest_branch_create_drop.test",

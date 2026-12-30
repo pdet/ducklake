@@ -1,4 +1,5 @@
 #include "functions/ducklake_table_functions.hpp"
+#include "rest/ducklake_rest_api.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
@@ -266,11 +267,21 @@ static unique_ptr<FunctionData> BranchesBind(ClientContext &context, TableFuncti
 
 static unique_ptr<FunctionData> SharedSnapshotBind(ClientContext &context, TableFunctionBindInput &input,
                                                    vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
-	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1], input, false);
-	if (side.chain.BranchId() != catalog.AttachedBranchId()) {
-		// the head of a branch that is not attached is read behind the listing
-		DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side);
+	auto &catalog = DuckLakeTableFunctionUtil::GetComparedCatalog(context, input);
+	idx_t branch_id;
+	idx_t snapshot_id;
+	if (DuckLakeTransaction::Get(context, catalog).GetMetadataManager().IsRemote()) {
+		auto comparison = DuckLakeTableFunctionUtil::CompareRemoteBranches(context, catalog, input.inputs[1], input);
+		branch_id = comparison.shared_branch_id;
+		snapshot_id = comparison.shared_snapshot_id;
+	} else {
+		auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1], input, false);
+		if (side.chain.BranchId() != catalog.AttachedBranchId()) {
+			// the head of a branch that is not attached is read behind the listing
+			DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side);
+		}
+		branch_id = side.chain.OwnerOf(side.after_snapshot);
+		snapshot_id = side.after_snapshot;
 	}
 	auto result = make_uniq<MetadataBindData>();
 	names.emplace_back("branch_id");
@@ -278,9 +289,9 @@ static unique_ptr<FunctionData> SharedSnapshotBind(ClientContext &context, Table
 	names.emplace_back("snapshot_id");
 	return_types.emplace_back(LogicalType::BIGINT);
 	vector<Value> row;
-	row.push_back(Value::BIGINT(NumericCast<int64_t>(side.chain.OwnerOf(side.after_snapshot))));
+	row.push_back(Value::BIGINT(NumericCast<int64_t>(branch_id)));
 	// the snapshot lists as the branch rows name it, a row written by hand can name one below zero
-	row.push_back(Value::BIGINT(static_cast<int64_t>(side.after_snapshot)));
+	row.push_back(Value::BIGINT(static_cast<int64_t>(snapshot_id)));
 	result->rows.push_back(std::move(row));
 	return std::move(result);
 }

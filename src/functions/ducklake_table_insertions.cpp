@@ -1,4 +1,5 @@
 #include "functions/ducklake_table_functions.hpp"
+#include "rest/ducklake_rest_api.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
@@ -83,13 +84,26 @@ static unique_ptr<FunctionData> DuckLakeTableDeletionsBind(ClientContext &contex
 static unique_ptr<FunctionData> DuckLakeTableChangesSinceBind(ClientContext &context, TableFunctionBindInput &input,
                                                               vector<LogicalType> &return_types,
                                                               vector<Identifier> &names, DuckLakeScanType scan_type) {
-	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
+	auto &catalog = DuckLakeTableFunctionUtil::GetComparedCatalog(context, input);
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	auto &metadata_manager = transaction.GetMetadataManager();
 	auto table_name = DuckLakeTableFunctionUtil::GetTableName(input.inputs[2]);
-	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[3], input);
-	auto steps = transaction.GetMetadataManager().LoadBranchSteps(side);
-	transaction.VerifyAttachedBranchRow();
-	auto expired = DuckLakeMetadataManager::ExpiredBranchSteps(side, steps);
+	idx_t after_snapshot;
+	idx_t last_snapshot;
+	DuckLakeExpiredBranchSteps expired;
+	if (metadata_manager.IsRemote()) {
+		auto comparison = DuckLakeTableFunctionUtil::CompareRemoteBranches(context, catalog, input.inputs[3], input);
+		after_snapshot = comparison.shared_snapshot_id;
+		last_snapshot = comparison.last_snapshot_id;
+		expired = comparison.expired_snapshots;
+	} else {
+		auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[3], input);
+		auto steps = metadata_manager.LoadBranchSteps(side);
+		transaction.VerifyAttachedBranchRow();
+		after_snapshot = side.after_snapshot;
+		last_snapshot = side.last_snapshot;
+		expired = DuckLakeMetadataManager::ExpiredBranchSteps(side, steps);
+	}
 	if (expired.count > 0) {
 		// the feed over a range with expired snapshots can miss changes without an error
 		auto gone = expired.count == 1
@@ -98,16 +112,16 @@ static unique_ptr<FunctionData> DuckLakeTableChangesSinceBind(ClientContext &con
 		                : StringUtil::Format("%llu snapshots from %llu to %llu were expired and the rows they "
 		                                     "changed are not all kept",
 		                                     expired.count, expired.first_snapshot, expired.last_snapshot);
-		throw InvalidInputException("Cannot read the row changes since snapshot %llu: %s", side.after_snapshot, gone);
+		throw InvalidInputException("Cannot read the row changes since snapshot %llu: %s", after_snapshot, gone);
 	}
-	BoundAtClause end_clause("version", Value::BIGINT(NumericCast<int64_t>(side.last_snapshot)));
+	BoundAtClause end_clause("version", Value::BIGINT(NumericCast<int64_t>(last_snapshot)));
 	auto end_snapshot = transaction.GetSnapshot(end_clause, SnapshotBound::UPPER_BOUND);
 	unique_ptr<FunctionData> bind_data;
 	auto &function_info =
 	    BindChangesScan(context, input, return_types, names, catalog, table_name, end_snapshot, scan_type, bind_data);
 	// the changes start above the shared snapshot, a base that continues from above the head shares all of it
 	auto start_snapshot = end_snapshot;
-	start_snapshot.snapshot_id = MinValue(side.after_snapshot, side.last_snapshot) + 1;
+	start_snapshot.snapshot_id = MinValue(after_snapshot, last_snapshot) + 1;
 	function_info.start_snapshot = make_uniq<DuckLakeSnapshot>(start_snapshot);
 	return bind_data;
 }
