@@ -70,6 +70,12 @@ CALL ducklake_cherry_pick('tgt', 'main', 3, end_snapshot => 4)
 ----
 <REGEX>:Invalid Input Error: Cannot cherry pick snapshot 3 of branch "main": its change list is empty\n
 
+# nobody knows which tables 3 changed, a call for u alone does not pass over it
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 3, end_snapshot => 4, tables => [2])
+----
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 3 of branch "main": for the named tables, its change list is empty\n
+
 # 6 is the last commit of a range inside t
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 5, end_snapshot => 6)

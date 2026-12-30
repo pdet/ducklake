@@ -1,0 +1,273 @@
+# name: test/sql/branches/branch_cherry_pick_tables.test
+# description: a cherry pick that names tables brings what its commit did to their rows and nothing else
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables 1 to 3 and the view 4
+foreach name orders items notes
+
+statement ok
+CREATE TABLE lake.{name} AS SELECT i AS id, i * 10 AS amount FROM range(1, 4) r(i)
+
+endloop
+
+statement ok
+CREATE VIEW lake.shown AS SELECT 1 AS id
+
+# dev is branch 1 and continues from snapshot 4 of main, one attach of it inlines
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+foreach attach,limit dev,0 inlining,2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {attach} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT {limit})
+
+endloop
+
+# snapshot 5 of dev fills items and finds no row of orders to delete
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'ann', 'more items')
+
+statement ok
+INSERT INTO dev.items VALUES (4, 40)
+
+statement ok
+DELETE FROM dev.orders WHERE id = 9
+
+statement ok
+COMMIT
+
+# 6 changes rows of orders and of items
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'bob', 'corrected orders')
+
+statement ok
+INSERT INTO dev.orders VALUES (4, 40)
+
+statement ok
+UPDATE dev.orders SET amount = 21 WHERE id = 2
+
+statement ok
+DELETE FROM dev.orders WHERE id = 3
+
+statement ok
+UPDATE dev.items SET amount = 21 WHERE id = 2
+
+statement ok
+COMMIT
+
+# 7 writes a file of orders and inlines a row of notes
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO inlining.orders SELECT i, i * 10 FROM range(5, 8) r(i)
+
+statement ok
+INSERT INTO inlining.notes VALUES (5, 50)
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 ORDER BY 1
+----
+5	inserted_into_table:2,delete_attempted_on_table:1
+6	inserted_into_table:1,inserted_into_table:2,deleted_from_table:1,deleted_from_table:2
+7	inserted_into_table:1,inlined_insert:3
+
+foreach tables [1,NULL] [-1]
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6, tables => {tables})
+----
+The tables option must only contain table ids.
+
+endloop
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6, tables => NULL)
+----
+The tables option must be a non-null list.
+
+# an empty list names no table, it is not the whole commit
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6, tables => [])
+----
+Cannot cherry pick snapshot 6 of branch "dev": for the named tables, it changed no rows
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 6, tables => [2, 2])
+----
+main	items	0	1	0
+
+# inlined rows hold back their own table alone
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 7, tables => [1, 3])
+----
+Cannot cherry pick snapshot 7 of branch "dev": for the named tables, it holds the change inlined_insert:3, only inserts
+
+# a range asks each of its commits for the named tables, its message is that of the first commit that changed them
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 7, tables => [1])
+----
+main	orders	4	1	1
+
+query ITTT
+SELECT snapshot_id, changes_made, author, commit_message FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id > 5 ORDER BY 1
+----
+6	inserted_into_table:2,deleted_from_table:2	bob	corrected orders
+7	inserted_into_table:1,deleted_from_table:1	bob	corrected orders
+
+query III
+SELECT (SELECT list((id, amount) ORDER BY id) FROM lake.orders),
+    (SELECT list((id, amount) ORDER BY id) FROM lake.items), (SELECT list((id, amount) ORDER BY id) FROM lake.notes)
+----
+[(1, 10), (2, 21), (4, 40), (5, 50), (6, 60), (7, 70)]	[(1, 10), (2, 21), (3, 30)]	[(1, 10), (2, 20), (3, 30)]
+
+# 8 of main fills items, creates the table 5 and expires snapshot 2
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.items VALUES (5, 50)
+
+statement ok
+CREATE TABLE lake.fresh (id INTEGER)
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [2])
+
+statement ok
+COMMIT
+
+# 9 fills orders
+statement ok
+INSERT INTO lake.orders VALUES (8, 80)
+
+# 10 fills orders and notes, renames notes by the case of a letter and adds a column to items
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.orders VALUES (9, 90)
+
+statement ok
+INSERT INTO lake.notes VALUES (9, 90)
+
+statement ok
+ALTER TABLE lake.notes RENAME TO "Notes"
+
+statement ok
+ALTER TABLE lake.items ADD COLUMN k INTEGER
+
+statement ok
+COMMIT
+
+# 11 puts the table 6 in the place of items, 12 fills notes and gives it its name back
+statement ok
+CREATE OR REPLACE TABLE lake.items AS SELECT 1 AS id
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake."Notes" VALUES (10, 100)
+
+statement ok
+ALTER TABLE lake."Notes" RENAME TO notes
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 7 ORDER BY 1
+----
+8	created_table:"main"."fresh",inserted_into_table:2,expired_snapshot:2
+9	inserted_into_table:1
+10	created_table:"main"."Notes",inserted_into_table:1,inserted_into_table:3,altered_table:2
+11	dropped_table:2,created_table:"main"."items",inserted_into_table:6
+12	created_table:"main"."notes",inserted_into_table:3
+
+# a table without a change, a view, a created table without a row and an id of nothing
+foreach table 1 4 5 77
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 8, tables => [2, {table}])
+----
+Cannot cherry pick snapshot 8 of branch "main": for the named tables, no change is listed for table
+
+endloop
+
+# what the commit did beside the rows of items holds nothing back, the number of an expired snapshot is not a table
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 8, tables => [2])
+----
+main	items	1	0	0
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 10, tables => [1, 2])
+----
+Cannot cherry pick snapshot 10 of branch "main": for the named tables, it holds the change altered_table:2, only inserts
+
+# a rename is listed by the new name of the table
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 10, tables => [1, 3])
+----
+Cannot cherry pick snapshot 10 of branch "main": for the named tables, it renamed table "notes", which a cherry pick
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 9, end_snapshot => 10, tables => [1, 3])
+----
+Cannot cherry pick snapshot 9 of branch "main": for the named tables, its range to snapshot 10 renamed table "notes"
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 10, tables => [1])
+----
+main	orders	1	0	0
+
+# behind the range notes has the name it had ahead of it
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 10, end_snapshot => 12, tables => [3])
+----
+main	notes	2	0	0
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 11, tables => [2])
+----
+Cannot cherry pick snapshot 11 of branch "main": for the named tables, it holds the change dropped_table:2, only inserts
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 11, tables => [6])
+----
+Cannot cherry pick snapshot 11 of branch "main": for the named tables, table 6 does not exist on the attached branch
+
+query III
+SELECT (SELECT list(id ORDER BY id) FROM dev.orders), (SELECT list(id ORDER BY id) FROM dev.items),
+    (SELECT list(id ORDER BY id) FROM dev.notes)
+----
+[1, 2, 4, 5, 6, 7, 9]	[1, 2, 3, 4, 5]	[1, 2, 3, 5, 9, 10]
+
+include test/template/branch_named_files.test_template
+
+include test/template/branch_write_invariants.test_template

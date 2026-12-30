@@ -906,6 +906,8 @@ struct DuckLakePickedCommit {
 	DuckLakeSnapshotCommit commit_info;
 	//! The commits behind it that its call picks with it as one range, oldest first, none for a pick of one commit
 	vector<DuckLakePickedCommit> range;
+	//! The tables that the call names, the change list and the info leave out all others, unset for the whole commit
+	optional<set<TableIndex>> tables;
 
 	//! The last commit of the call
 	const DuckLakePickedCommit &Last() const {

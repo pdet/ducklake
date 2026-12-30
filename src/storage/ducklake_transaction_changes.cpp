@@ -249,6 +249,19 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 	return result;
 }
 
+string SnapshotChangeInformation::OfTables(const string &changes_made, const set<TableIndex> &tables) {
+	vector<string> result;
+	for (idx_t start = 0, pos = 0; pos < changes_made.size(); start = ++pos) {
+		auto entry = ParseChangeEntry(changes_made, pos);
+		bool by_id = entry.change_value[0] != '"' && entry.change_type != ChangeType::EXPIRED_SNAPSHOT;
+		if (by_id && entry.change_type != ChangeType::DELETE_ATTEMPTED_ON_TABLE &&
+		    tables.count(TableIndex(StringUtil::ToUnsigned(entry.change_value))) > 0) {
+			result.push_back(changes_made.substr(start, pos - start));
+		}
+	}
+	return StringUtil::Join(result, ",");
+}
+
 string SnapshotChangeInformation::WithoutExpiredSnapshots(const string &changes_made, idx_t after_snapshot) {
 	string result;
 	idx_t pos = 0;

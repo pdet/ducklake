@@ -2912,7 +2912,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 
 void DuckLakeTransaction::ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason) {
 	throw InvalidInputException("Cannot cherry pick snapshot %d of branch \"%s\": %s", commit.snapshot.snapshot_id,
-	                            commit.branch_name, reason);
+	                            commit.branch_name, (commit.tables ? "for the named tables, " : "") + reason);
 }
 
 //! Whether its client still runs the query, MAXIMUM_QUERY_ID stands for none, as a client that describes runs none
