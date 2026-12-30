@@ -986,6 +986,7 @@
         "test/sql/branches/branch_rebase_children_concurrent.test",
         "test/sql/branches/branch_rebase_children_ended_files.test",
         "test/sql/branches/branch_rebase_children_hand_rows.test",
+        "test/sql/branches/branch_rebase_children_inlined_rows.test",
         "test/sql/branches/branch_rebase_children_maintained.test",
         "test/sql/branches/branch_rebase_children_nested.test",
         "test/sql/branches/branch_rebase_children_refusals.test",
