@@ -29,10 +29,18 @@ static DuckLakeCatalog &GetBranchChangeCatalog(ClientContext &context, TableFunc
 			// the creation in its commit carries a snapshot id and no branch to continue from
 			throw NotImplementedException("DuckLake REST catalogs do not support the from_branch option");
 		}
-		// the server checks the version of the DuckLake
+		// a commit of a client changes branches on main alone, the server checks the version of the DuckLake
+		DuckLakeTableFunctionUtil::RefuseBranchAttach(catalog);
 		return catalog;
 	}
 	return DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
+}
+
+void DuckLakeTableFunctionUtil::RefuseBranchAttach(const DuckLakeCatalog &catalog, const string &action,
+                                                   const string &hint) {
+	if (catalog.OnBranch()) {
+		catalog.ThrowUnsupportedOnBranch(action, hint);
+	}
 }
 
 DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
