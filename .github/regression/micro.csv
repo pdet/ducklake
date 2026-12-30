@@ -22,6 +22,7 @@ benchmark/micro/read/scan_updated_inlined_rows.benchmark
 benchmark/micro/read/warm_small_queries.benchmark
 benchmark/micro/read/queries_after_attach_cycles.benchmark
 benchmark/micro/read/file_pruning_many_files.benchmark
+benchmark/micro/read/filtered_offset_many_files.benchmark
 benchmark/micro/read/big_lake_cold_listing.benchmark
 benchmark/micro/read/big_lake_cold_inlined_reads.benchmark
 benchmark/micro/read/big_lake_filtered_reads.benchmark
