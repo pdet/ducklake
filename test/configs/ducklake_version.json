@@ -1345,6 +1345,7 @@
         "test/sql/branches/branch_merge_past_parent_children.test",
         "test/sql/branches/branch_merge_past_parent_conflict.test",
         "test/sql/branches/branch_merge_past_parent_files.test",
+        "test/sql/branches/branch_merge_past_parent_keep_branch.test",
         "test/sql/branches/branch_merge_past_parent_main.test",
         "test/sql/branches/branch_merge_past_parent_maintained.test",
         "test/sql/branches/branch_merge_past_parent_reset.test",
