@@ -1,0 +1,178 @@
+# name: test/sql/branches/branch_rebase_children_inlined_rows.test
+# description: a rebase moves the inlined rows and the inlined deletions of the branches that continue from the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT i::INTEGER AS i FROM range(12) r(i)
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+# dev continues from snapshot 2 of main, inserts at its 3 and deletes a row of the file of main at its 4
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (100), (101)
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 1
+
+# kid continues from snapshot 4 of dev, inserts, deletes a row of the file and updates a row of its own
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'kid')
+
+statement ok
+INSERT INTO at_kid.t VALUES (200), (201)
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 2
+
+statement ok
+UPDATE at_kid.t SET i = 202 WHERE i = 201
+
+# low continues from snapshot 7 of kid
+statement ok
+CALL ducklake_create_branch('dl', 'low', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'low')
+
+statement ok
+INSERT INTO at_low.t VALUES (300)
+
+statement ok
+CREATE TEMP TABLE want (branch VARCHAR, version BIGINT, rows VARCHAR)
+
+foreach branch,version dev,3 dev,4 kid,5 kid,6 kid,7 low,8
+
+statement ok
+INSERT INTO want SELECT '{branch}', {version}, list({'r': rowid, 'i': i} ORDER BY rowid)::VARCHAR
+FROM at_{branch}.t AT (VERSION => {version})
+
+endloop
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+foreach dry_run true false
+
+query TIITT
+SELECT branch_name, source_snapshot, snapshot, changes, conflict
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => {dry_run})
+----
+dev	3	7	{inlined_insert=[1]}	NULL
+dev	4	8	{inlined_delete=[1]}	NULL
+dev	5	9	{branches_created=[kid]}	NULL
+kid	5	9	{inlined_insert=[1]}	NULL
+kid	6	10	{inlined_delete=[1]}	NULL
+kid	7	11	{inlined_insert=[1], inlined_delete=[1]}	NULL
+kid	8	12	{branches_created=[low]}	NULL
+low	8	12	{inlined_insert=[1]}	NULL
+
+endloop
+
+query ITII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+0	main	NULL	NULL
+4	dev	0	6
+5	kid	4	8
+6	low	5	11
+
+# the inlined data table of each branch goes to its new id
+query IIT
+SELECT branch_id, table_id, table_name FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+0	1	ducklake_inlined_data_1_1
+0	2	ducklake_inlined_data_2_2
+4	1	ducklake_inlined_data_1_3_4
+5	1	ducklake_inlined_data_1_4_5
+6	1	ducklake_inlined_data_1_5_6
+
+foreach branch dev kid low
+
+statement ok
+DETACH at_{branch}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH '{branch}')
+
+endloop
+
+# each branch reads at each of its snapshots what it read there before
+foreach branch,version dev,3 dev,4 kid,5 kid,6 kid,7 low,8
+
+query T
+SELECT rows = (
+    SELECT list({'r': rowid, 'i': i} ORDER BY rowid)::VARCHAR FROM at_{branch}.t AT (VERSION => {version} + 4)
+)
+FROM want WHERE branch = '{branch}' AND version = {version}
+----
+true
+
+endloop
+
+# the rows belong to their branches, each flushes its own ones and a snapshot from before the flush still reads them
+foreach branch,rows_of_branch low,2 kid,4 dev,3
+
+statement ok
+INSERT INTO at_{branch}.t VALUES (400)
+
+query T
+SELECT rows_flushed = {rows_of_branch} FROM ducklake_flush_inlined_data('at_{branch}')
+----
+true
+
+endloop
+
+query T
+SELECT list(i ORDER BY i) FROM at_dev.t WHERE i NOT BETWEEN 3 AND 11
+----
+[0, 2, 100, 101, 400]
+
+query T
+SELECT list(i ORDER BY i) FROM at_kid.t WHERE i NOT BETWEEN 3 AND 11
+----
+[0, 100, 101, 200, 202, 400]
+
+query T
+SELECT list(i ORDER BY i) FROM at_low.t WHERE i NOT BETWEEN 3 AND 11
+----
+[0, 100, 101, 200, 202, 300, 400]
+
+foreach branch,version dev,3 dev,4 kid,5 kid,6 kid,7 low,8
+
+query T
+SELECT rows = (
+    SELECT list({'r': rowid, 'i': i} ORDER BY rowid)::VARCHAR FROM at_{branch}.t AT (VERSION => {version} + 4)
+)
+FROM want WHERE branch = '{branch}' AND version = {version}
+----
+true
+
+endloop
+
+include test/template/branch_write_invariants.test_template
