@@ -95,6 +95,9 @@ struct DuckLakeBranchSide {
 	idx_t base_id;
 	idx_t after_snapshot;
 	idx_t last_snapshot;
+	//! The names the two branches were asked for by, that of the chain is empty for the attached branch
+	string base_name;
+	string described_name;
 
 	//! Selects the rows of the side by branch_id and snapshot_id
 	string Predicate() const;

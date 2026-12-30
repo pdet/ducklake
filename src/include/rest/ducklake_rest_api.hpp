@@ -165,6 +165,8 @@ struct RESTSetSortedBy;
 struct RESTSnapshotData;
 struct RESTSnapshotIncludes;
 struct RESTSnapshotReference;
+struct RESTCompareBranchesRequest;
+struct RESTCompareBranchesResponse;
 struct RESTConfigRequest;
 struct RESTConfigResponse;
 struct RESTGetLatestSnapshotRequest;
@@ -254,8 +256,10 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTAggregate &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTAggregateResult &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeBranchInfo &value);
+	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeBranchStep &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeCatalogInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTChangeColumnType &value);
+	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeChangedTable &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTColumnDefinition &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTColumnIdentifier &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeColumnInfo &value);
@@ -273,6 +277,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeEarlierDeleteFile &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTErrorInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTErrorResponse &value);
+	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeExpiredBranchSteps &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeFileColumnStats &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeFileData &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeFileListEntry &value);
@@ -320,6 +325,8 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeTag &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeViewColumnTag &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeViewInfo &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTCompareBranchesRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTCompareBranchesResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTConfigRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTConfigResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTGetLatestSnapshotRequest &value);
@@ -361,9 +368,13 @@ RESTAggregateResult DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeBranchInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
+DuckLakeBranchStep DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
 DuckLakeCatalogInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTChangeColumnType DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+DuckLakeChangedTable DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTColumnDefinition DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -398,6 +409,8 @@ template <>
 RESTErrorInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTErrorResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+DuckLakeExpiredBranchSteps DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeFileColumnStats DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -493,6 +506,10 @@ DuckLakeViewColumnTag DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeViewInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
+RESTCompareBranchesRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTCompareBranchesResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
 RESTConfigRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTConfigResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
@@ -569,6 +586,9 @@ struct RESTCommitRequestCodec : public RESTCodec<RESTCommitRequestCodec> {
 	static void Read(RESTJsonIn in, unique_ptr<RESTCommitRequest> &result);
 };
 
+inline bool RESTIsNull(const DuckLakeExpiredBranchSteps &value) {
+	return value.count == 0;
+}
 inline bool RESTIsNull(const DuckLakeFileData &value) {
 	return value.path.empty();
 }
@@ -1119,6 +1139,36 @@ struct RESTSnapshotIncludes {
 	string catalog_token;
 };
 
+struct RESTCompareBranchesRequest : public RESTSnapshotReference {
+	//! The name of the base branch.
+	string base_branch_name;
+	//! The name of the branch that is described, absent for the branch that the catalog is attached at.
+	string branch_name;
+	//! Return the snapshots.
+	bool include_snapshots = false;
+	//! Return the tables that the snapshots changed.
+	bool include_tables = false;
+};
+
+struct RESTCompareBranchesResponse {
+	//! The id of the branch that committed the last shared snapshot, `0` for `main`.
+	idx_t shared_branch_id = 0;
+	//! The id of the last snapshot that both branches have.
+	idx_t shared_snapshot_id = 0;
+	//! The id of the base branch.
+	idx_t base_branch_id = 0;
+	//! The id of the branch that is described.
+	idx_t branch_id = 0;
+	//! The id of the last snapshot of that branch that the answer is about.
+	idx_t last_snapshot_id = 0;
+	//! The snapshots above the shared one that were expired, absent if there are none.
+	DuckLakeExpiredBranchSteps expired_snapshots;
+	//! The snapshots above the shared one, ordered by their ids.
+	vector<DuckLakeBranchStep> snapshots;
+	//! The tables that those snapshots changed, ordered by their ids.
+	vector<DuckLakeChangedTable> tables;
+};
+
 struct RESTConfigRequest {
 	//! The name that the catalog is served under. The catalog of the server if it serves exactly one.
 	string catalog_name;
@@ -1505,6 +1555,9 @@ struct RESTVerifyCatalogRequest : public RESTCommitRequest {
 //===--------------------------------------------------------------------===//
 //! The handlers of the endpoints of the server, see ducklake_rest_endpoints.cpp
 struct DuckLakeRESTEndpoints {
+	//! Returns what a branch has that a base branch does not have.
+	static RESTCompareBranchesResponse CompareBranches(DuckLakeRESTRequest &request,
+	                                                   const RESTCompareBranchesRequest &parameters);
 	//! Returns how a client connects to a catalog of the server. This is the first request of a client.
 	static RESTConfigResponse Config(DuckLakeRESTRequest &request, const RESTConfigRequest &parameters);
 	//! Returns the latest snapshot together with (optionally) the catalog and the table statistics of that snapshot.
@@ -1619,6 +1672,8 @@ public:
 	virtual ~DuckLakeRESTClientAPI() {
 	}
 
+	//! Returns what a branch has that a base branch does not have.
+	RESTCompareBranchesResponse CompareBranches(const RESTCompareBranchesRequest &request);
 	//! Returns how a client connects to a catalog of the server. This is the first request of a client.
 	RESTConfigResponse Config(const RESTConfigRequest &request);
 	//! Returns the latest snapshot together with (optionally) the catalog and the table statistics of that snapshot.

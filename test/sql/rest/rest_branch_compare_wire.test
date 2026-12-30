@@ -1,0 +1,73 @@
+# name: test/sql/rest/rest_branch_compare_wire.test
+# description: The answers in JSON to the request that compares two branches and the queries of the server for it
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (i INTEGER)
+
+# dev continues from snapshot 1
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1)
+
+statement ok rest_db:rest_server_con
+ALTER TABLE rest_lake.t RENAME TO moved
+
+query I rest_db:rest_server_con
+SELECT snapshot_id FROM ducklake_expire_snapshots('rest_lake', versions => [3])
+----
+3
+
+statement ok rest_db:rest_server_con
+CREATE MACRO answer(body) AS TABLE
+SELECT status, regexp_replace(response::VARCHAR, '("snapshot_time":)"[^"]*"', '\1"TIME"', 'g') AS response
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/branches/comparison', body)
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the head, the branches and the snapshots of the side
+query II rest_db:rest_server_con
+FROM answer('{"base_branch_name": "dev"}')
+----
+200	{"shared_branch_id":0,"shared_snapshot_id":1,"base_branch_id":1,"branch_id":0,"last_snapshot_id":5,"expired_snapshots":{"snapshot_count":1,"first_snapshot_id":3,"last_snapshot_id":3},"snapshots":[],"tables":[]}
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+3
+
+query II rest_db:rest_server_con
+FROM answer('{"base_branch_name": "dev", "include_snapshots": true}')
+----
+200	{"shared_branch_id":0,"shared_snapshot_id":1,"base_branch_id":1,"branch_id":0,"last_snapshot_id":5,"expired_snapshots":{"snapshot_count":1,"first_snapshot_id":3,"last_snapshot_id":3},"snapshots":[{"snapshot_id":2,"branch_id":0,"snapshot_time":"TIME","schema_version":1,"changes_made":"created_branch:\"dev\""},{"snapshot_id":3,"branch_id":0,"changes_made":"inserted_into_table:1"},{"snapshot_id":4,"branch_id":0,"snapshot_time":"TIME","schema_version":2,"changes_made":"created_table:\"main\".\"moved\""},{"snapshot_id":5,"branch_id":0,"snapshot_time":"TIME","schema_version":2,"changes_made":"expired_snapshot:3"}],"tables":[]}
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# the changed tables read the schemas and the versions of the tables too
+query II rest_db:rest_server_con
+FROM answer('{"base_branch_name": "dev", "branch_name": "main", "include_tables": true}')
+----
+200	{"shared_branch_id":0,"shared_snapshot_id":1,"base_branch_id":1,"branch_id":0,"last_snapshot_id":5,"expired_snapshots":{"snapshot_count":1,"first_snapshot_id":3,"last_snapshot_id":3},"snapshots":[],"tables":[{"table_id":1,"schema_name":"main","table_name":"moved","previous_schema_name":"main","previous_table_name":"t","created":false,"dropped":false,"renamed":1,"altered":0,"inserted_into":1,"deleted_from":0,"delete_attempted":0,"maintained":0,"snapshots":2}]}
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+5
+
+query II rest_db:rest_server_con
+FROM answer('{"branch_name": "dev"}')
+----
+400	{"error":{"type":"Invalid Input","message":"DuckLake REST: missing required field \"base_branch_name\"","code":400}}
+
+include test/template/rest_teardown.test_template

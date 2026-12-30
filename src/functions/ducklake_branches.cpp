@@ -270,7 +270,7 @@ static unique_ptr<FunctionData> SharedSnapshotBind(ClientContext &context, Table
 	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1], input, false);
 	if (side.chain.BranchId() != catalog.AttachedBranchId()) {
 		// the head of a branch that is not attached is read behind the listing
-		DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side, input);
+		DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side);
 	}
 	auto result = make_uniq<MetadataBindData>();
 	names.emplace_back("branch_id");

@@ -1555,14 +1555,26 @@ ORDER BY snapshot_id ASC;)",
 	                          side.Predicate());
 }
 
-vector<DuckLakeBranchStep> DuckLakeMetadataManager::ReadBranchSteps(QueryResult &result) {
+vector<DuckLakeBranchStep> DuckLakeMetadataManager::LoadBranchSteps(const DuckLakeBranchSide &side) {
+	auto result = QueryBranchSteps(side);
+	auto &context = *transaction.GetConnection().context;
 	vector<DuckLakeBranchStep> steps;
-	for (auto &row : result) {
+	for (auto &row : *result) {
 		DuckLakeBranchStep step;
 		step.snapshot_id = row.GetValue<idx_t>(0);
+		step.branch_id = row.GetValue<idx_t>(7);
 		step.has_snapshot = row.GetValue<bool>(8);
+		auto snapshot_time = row.GetBaseValue(1);
+		step.has_snapshot_time = !snapshot_time.IsNull();
+		if (step.has_snapshot_time) {
+			step.snapshot_time = snapshot_time.CastAs(context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
+		}
+		step.schema_version = OptIdx(row, 2);
 		TryReadValue(row, 3, step.changes_made);
-		steps.push_back(step);
+		step.author = row.GetBaseValue(4);
+		step.commit_message = row.GetBaseValue(5);
+		step.commit_extra_info = row.GetBaseValue(6);
+		steps.push_back(std::move(step));
 	}
 	return steps;
 }

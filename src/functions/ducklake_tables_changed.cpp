@@ -107,32 +107,53 @@ Value SchemaName(const map<SchemaIndex, string> &schema_keys, SchemaIndex schema
 	return Value(QualifiedName::Parse(entry->second).ToString());
 }
 
-vector<Value> TableRow(TableIndex table_id, const SideTableChanges &table,
-                       const map<SchemaIndex, string> &schema_keys) {
+DuckLakeChangedTable ChangedTable(TableIndex table_id, const SideTableChanges &table,
+                                  const map<SchemaIndex, string> &schema_keys) {
 	// a table the head no longer holds is named by its newest version row
 	auto named = table.head ? table.head : table.last;
 	// the previous names are set where the schema or the name is another at the shared snapshot
 	bool moved = named && table.shared &&
 	             (named->schema_id != table.shared->schema_id || named->table_name != table.shared->table_name);
-	Value no_name(LogicalType::VARCHAR);
+	DuckLakeChangedTable result;
+	result.table_id = table_id;
 	// a creation and a rename are known by their version rows alone
-	Value no_count(LogicalType::BIGINT);
+	if (named) {
+		result.schema_name = SchemaName(schema_keys, named->schema_id);
+		result.table_name = Value(named->table_name);
+		// the first version row of a table the side created is its creation
+		result.renamed = table.born - (table.born > 0 && !table.older ? 1 : 0);
+		result.snapshots = table.snapshots.size();
+	}
+	if (moved) {
+		result.previous_schema_name = SchemaName(schema_keys, table.shared->schema_id);
+		result.previous_table_name = Value(table.shared->table_name);
+	}
+	result.created = !table.shared;
+	result.dropped = !table.head;
+	result.altered = table.altered;
+	result.inserted_into = table.inserted_into;
+	result.deleted_from = table.deleted_from;
+	result.delete_attempted = table.delete_attempted;
+	result.maintained = table.maintained;
+	return result;
+}
+
+vector<Value> TableRow(const DuckLakeChangedTable &table) {
 	vector<Value> row;
-	row.push_back(BigintValue(table_id.index));
-	row.push_back(named ? SchemaName(schema_keys, named->schema_id) : no_name);
-	row.push_back(named ? Value(named->table_name) : no_name);
-	row.push_back(moved ? SchemaName(schema_keys, table.shared->schema_id) : no_name);
-	row.push_back(moved ? Value(table.shared->table_name) : no_name);
-	row.push_back(Value::BOOLEAN(!table.shared));
-	row.push_back(Value::BOOLEAN(!table.head));
-	// the first version row of a table the side created is its creation
-	row.push_back(named ? BigintValue(table.born - (table.born > 0 && !table.older ? 1 : 0)) : no_count);
+	row.push_back(BigintValue(table.table_id.index));
+	row.push_back(table.schema_name);
+	row.push_back(table.table_name);
+	row.push_back(table.previous_schema_name);
+	row.push_back(table.previous_table_name);
+	row.push_back(Value::BOOLEAN(table.created));
+	row.push_back(Value::BOOLEAN(table.dropped));
+	row.push_back(table.renamed.IsValid() ? BigintValue(table.renamed.GetIndex()) : Value());
 	row.push_back(BigintValue(table.altered));
 	row.push_back(BigintValue(table.inserted_into));
 	row.push_back(BigintValue(table.deleted_from));
 	row.push_back(BigintValue(table.delete_attempted));
 	row.push_back(BigintValue(table.maintained));
-	row.push_back(named ? BigintValue(table.snapshots.size()) : no_count);
+	row.push_back(table.snapshots.IsValid() ? BigintValue(table.snapshots.GetIndex()) : Value());
 	return row;
 }
 
@@ -140,9 +161,7 @@ unique_ptr<FunctionData> DuckLakeTablesChangedSinceBind(ClientContext &context, 
                                                         vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
 	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1], input);
-	auto &transaction = DuckLakeTransaction::Get(context, catalog);
-	auto &metadata_manager = transaction.GetMetadataManager();
-	auto steps = DuckLakeMetadataManager::ReadBranchSteps(*metadata_manager.QueryBranchSteps(side));
+	auto steps = DuckLakeTransaction::Get(context, catalog).GetMetadataManager().LoadBranchSteps(side);
 	auto result = make_uniq<MetadataBindData>();
 	names.emplace_back("table_id");
 	return_types.emplace_back(LogicalType::BIGINT);
@@ -159,23 +178,38 @@ unique_ptr<FunctionData> DuckLakeTablesChangedSinceBind(ClientContext &context, 
 		names.emplace_back(name);
 		return_types.emplace_back(LogicalType::BIGINT);
 	}
+	for (auto &table : DuckLakeTablesChangedSinceFunction::GetChangedTables(context, catalog, side, steps)) {
+		result->rows.push_back(TableRow(table));
+	}
+	return std::move(result);
+}
+
+} // namespace
+
+vector<DuckLakeChangedTable>
+DuckLakeTablesChangedSinceFunction::GetChangedTables(ClientContext &context, DuckLakeCatalog &catalog,
+                                                     const DuckLakeBranchSide &side,
+                                                     const vector<DuckLakeBranchStep> &steps) {
+	vector<DuckLakeChangedTable> result;
 	if (steps.empty()) {
-		DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side, input);
-		return std::move(result);
+		DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side);
+		return result;
 	}
 	SideTables tables;
 	CountSteps(tables, steps);
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	auto &metadata_manager = transaction.GetMetadataManager();
 	// the schemas are read ahead of the tables, an expiry between the two then leaves no table without its schema
 	auto schema_keys = metadata_manager.LoadSchemaKeys();
 	auto versions = metadata_manager.LoadTableVersions(side);
-	DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side, input);
+	DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side);
 	AddVersions(tables, versions, side.after_snapshot);
 	try {
 		// an expiry of either end takes the version rows of the tables that no other snapshot holds
 		transaction.VerifySideEnds(side);
 	} catch (InvalidInputException &) {
 		// a drop or a reset of the described branch is told first
-		DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side, input);
+		DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side);
 		throw;
 	}
 	for (auto &entry : tables) {
@@ -184,12 +218,10 @@ unique_ptr<FunctionData> DuckLakeTablesChangedSinceBind(ClientContext &context, 
 		if (table.snapshots.empty() && (!table.shared || table.head)) {
 			continue;
 		}
-		result->rows.push_back(TableRow(entry.first, table, schema_keys));
+		result.push_back(ChangedTable(entry.first, table, schema_keys));
 	}
-	return std::move(result);
+	return result;
 }
-
-} // namespace
 
 DuckLakeTablesChangedSinceFunction::DuckLakeTablesChangedSinceFunction()
     : DuckLakeBaseMetadataFunction("ducklake_tables_changed_since", DuckLakeTablesChangedSinceBind) {

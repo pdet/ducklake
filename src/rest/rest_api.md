@@ -316,6 +316,42 @@ Members that are not `@required` and have no default are optional: they can be `
 
 These endpoints read the catalog. Each request runs in a transaction of its own on the server.
 
+### `compare_branches`
+
+Returns what a branch has that a base branch does not have.
+
+The two branches share the snapshots up to one snapshot. The answer is about the snapshots of the branch above it: up
+to the snapshot of the request for the branch that the catalog is attached at, and up to its newest snapshot for any
+other branch. The lists are the rows of `ducklake_snapshots_since` and `ducklake_tables_changed_since`. The request
+fails for branches that the functions refuse, with their error.
+
+`POST /v1/branches/comparison`
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `snapshot` | [`Snapshot`](#snapshot) (optional) | The snapshot, as returned by `snapshots/latest` and `snapshots/at`. |
+| `snapshot_id` | `uint64` (optional) | The id of the snapshot. |
+| `catalog_token` | `string` (optional) | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. A commit to a branch names it in a `verify_catalog` request. |
+| `base_branch_name` | `string` | The name of the base branch. |
+| `branch_name` | `string` (optional) | The name of the branch that is described, absent for the branch that the catalog is attached at. |
+| `include_snapshots` | `bool` (default `false`) | Return the snapshots. |
+| `include_tables` | `bool` (default `false`) | Return the tables that the snapshots changed. |
+
+Response:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `shared_branch_id` | `uint64` | The id of the branch that committed the last shared snapshot, `0` for `main`. |
+| `shared_snapshot_id` | `uint64` | The id of the last snapshot that both branches have. |
+| `base_branch_id` | `uint64` | The id of the base branch. |
+| `branch_id` | `uint64` | The id of the branch that is described. |
+| `last_snapshot_id` | `uint64` | The id of the last snapshot of that branch that the answer is about. |
+| `expired_snapshots` | [`ExpiredSnapshots`](#expiredsnapshots) (optional) | The snapshots above the shared one that were expired, absent if there are none. |
+| `snapshots` | list of [`BranchSnapshot`](#branchsnapshot) (default `[]`) | The snapshots above the shared one, ordered by their ids. |
+| `tables` | list of [`ChangedTable`](#changedtable) (default `[]`) | The tables that those snapshots changed, ordered by their ids. |
+
 ### `config`
 
 Returns how a client connects to a catalog of the server. This is the first request of a client.
@@ -943,6 +979,21 @@ A branch of the DuckLake.
 | `parent_id` | `uint64` (optional) | The id of the branch that the branch continues from, absent for `main`. |
 | `parent_branch_snapshot` | `uint64` (optional) | The snapshot of that branch that the branch continues from, absent for `main`. It is a snapshot id of the lineage of that branch. |
 
+### `BranchSnapshot`
+
+A snapshot of a branch, with its commit information. An expired snapshot has what `ducklake_snapshot_changes` kept.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `snapshot_id` | `uint64` | The id of the snapshot. |
+| `branch_id` | `uint64` | The id of the branch that committed the snapshot, `0` for `main`. |
+| `snapshot_time` | `timestamp` (optional) | When the snapshot was committed, absent for an expired snapshot. |
+| `schema_version` | `uint64` (optional) | The schema version of the snapshot, absent for an expired snapshot. |
+| `changes_made` | `string` (default `""`) | The changes of the snapshot, as in `ducklake_snapshot_changes`. |
+| `author` | `text` (optional) | The author of the commit. |
+| `commit_message` | `text` (optional) | The commit message. |
+| `commit_extra_info` | `text` (optional) | Extra information of the commit. |
+
 ### `CatalogEntryType`
 
 The type of a catalog entry.
@@ -972,6 +1023,27 @@ The catalog at a snapshot.
 | `column_path` | list of `string` | The path of the column. |
 | `column_type` | `logical_type` | The new type. |
 | `expression` | `string` (optional) | The `USING` expression that converts the old values. |
+
+### `ChangedTable`
+
+A table that snapshots of a branch changed. Each number counts the snapshots that changed it in one way.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `table_id` | `uint64` | The id of the table. |
+| `schema_name` | `text` (optional) | The schema of the table, as a quoted path. |
+| `table_name` | `text` (optional) | The name of the table, the last one it had if it was dropped. |
+| `previous_schema_name` | `text` (optional) | The schema at the last shared snapshot, absent unless the schema or the name is another by now. |
+| `previous_table_name` | `text` (optional) | The name at the last shared snapshot, absent unless the schema or the name is another by now. |
+| `created` | `bool` | Whether the last shared snapshot does not have the table. |
+| `dropped` | `bool` | Whether the last snapshot of the branch does not have the table. |
+| `renamed` | `uint64` (optional) | The snapshots that gave the table another name or schema, absent if the versions of the table are gone. |
+| `altered` | `uint64` | The snapshots that altered the table. |
+| `inserted_into` | `uint64` | The snapshots that inserted into the table. |
+| `deleted_from` | `uint64` | The snapshots that deleted from the table. |
+| `delete_attempted` | `uint64` | The snapshots that evaluated a delete against the table and did not delete any rows. |
+| `maintained` | `uint64` | The snapshots that flushed, merged or rewrote the files of the table. |
+| `snapshots` | `uint64` (optional) | The snapshots that changed the table in any way, absent if the versions of the table are gone. |
 
 ### `ColumnDefinition`
 
@@ -1229,6 +1301,16 @@ The body of a response with a status code other than 200: `409` for transaction 
 | Field | Type | Description |
 |-------|------|-------------|
 | `error` | [`ErrorInfo`](#errorinfo) | The error. |
+
+### `ExpiredSnapshots`
+
+Expired snapshots of a branch.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `snapshot_count` | `uint64` | The number of expired snapshots. |
+| `first_snapshot_id` | `uint64` | The id of the oldest one. |
+| `last_snapshot_id` | `uint64` | The id of the newest one. |
 
 ### `FileColumnStats`
 

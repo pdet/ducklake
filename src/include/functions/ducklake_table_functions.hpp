@@ -19,6 +19,8 @@ class BoundAtClause;
 class DuckLakeCatalog;
 class DuckLakeTableEntry;
 struct DuckLakeBranchSide;
+struct DuckLakeBranchStep;
+struct DuckLakeChangedTable;
 struct DuckLakeSnapshotInfo;
 
 class DuckLakeTableFunctionUtil {
@@ -78,9 +80,13 @@ public:
 	static DuckLakeBranchSide BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
 	                                              const Value &base_branch, const TableFunctionBindInput &input,
 	                                              bool lists_side = true);
+	//! The branch that the branch option names, empty without the option
+	static string DescribedBranchFromInput(const TableFunctionBindInput &input);
+	//! The side of the described branch against the base branch, an empty name is the attached branch up to the head
+	static DuckLakeBranchSide GetBranchSide(ClientContext &context, DuckLakeCatalog &catalog, idx_t head,
+	                                        const string &name, const string &described, bool lists_side = true);
 	//! Refuses a side whose branch went while it was read, a described branch also when its base went
-	static void VerifyBranchSide(ClientContext &context, DuckLakeCatalog &catalog, const DuckLakeBranchSide &side,
-	                             const TableFunctionBindInput &input);
+	static void VerifyBranchSide(ClientContext &context, DuckLakeCatalog &catalog, const DuckLakeBranchSide &side);
 };
 
 struct MetadataBindData : public TableFunctionData {
@@ -148,6 +154,11 @@ public:
 class DuckLakeTablesChangedSinceFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeTablesChangedSinceFunction();
+
+	//! The tables that the steps of a side changed in the order of their ids, verifies the side behind its reads
+	static vector<DuckLakeChangedTable> GetChangedTables(ClientContext &context, DuckLakeCatalog &catalog,
+	                                                     const DuckLakeBranchSide &side,
+	                                                     const vector<DuckLakeBranchStep> &steps);
 };
 
 class DuckLakeTableInfoFunction : public DuckLakeBaseMetadataFunction {

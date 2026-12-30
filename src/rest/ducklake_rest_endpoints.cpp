@@ -751,6 +751,45 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 	return result;
 }
 
+RESTCompareBranchesResponse DuckLakeRESTEndpoints::CompareBranches(DuckLakeRESTRequest &request,
+                                                                   const RESTCompareBranchesRequest &parameters) {
+	// a client of main has no token, the prefix can serve a branch by now
+	request.VerifyCatalogToken(parameters.catalog_token);
+	if (!request.transaction->SupportsBranches()) {
+		ThrowUnsupportedByVersion(request.catalog->GetDuckLakeVersion(), "branches");
+	}
+	auto &context = *request.connection.context;
+	auto &catalog = *request.catalog;
+	auto base_branch = DuckLakeTableFunctionUtil::NameFromInput(Value(parameters.base_branch_name), "Branch");
+	// the attached branch ends at the snapshot of the client, the branches are those of now
+	auto side = DuckLakeTableFunctionUtil::GetBranchSide(context, catalog, request.GetSnapshot(parameters).snapshot_id,
+	                                                     base_branch, parameters.branch_name);
+	auto steps = request.GetMetadataManager().LoadBranchSteps(side);
+	RESTCompareBranchesResponse result;
+	result.shared_branch_id = side.chain.OwnerOf(side.after_snapshot);
+	result.shared_snapshot_id = side.after_snapshot;
+	result.base_branch_id = side.base_id;
+	result.branch_id = side.chain.BranchId();
+	result.last_snapshot_id = side.last_snapshot;
+	result.expired_snapshots = DuckLakeMetadataManager::ExpiredBranchSteps(side, steps);
+	if (parameters.include_tables) {
+		result.tables = DuckLakeTablesChangedSinceFunction::GetChangedTables(context, catalog, side, steps);
+		auto &expired = result.expired_snapshots;
+		if (expired.count > 0 && expired.last_snapshot == side.last_snapshot) {
+			// an expiry behind the head read of the client takes the version rows that lived at that head alone
+			throw InvalidInputException("Snapshot %llu of the DuckLake catalog has been expired by another "
+			                            "connection: start a new transaction and call the function again",
+			                            side.last_snapshot);
+		}
+	} else {
+		DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side);
+	}
+	if (parameters.include_snapshots) {
+		result.snapshots = std::move(steps);
+	}
+	return result;
+}
+
 RESTCompactResponse DuckLakeRESTEndpoints::Compact(DuckLakeRESTRequest &request, const RESTCompactRequest &parameters) {
 	if (request.catalog->OnBranch()) {
 		throw NotImplementedException("Maintaining a branch through a DuckLake REST server is not supported yet");

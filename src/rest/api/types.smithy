@@ -969,6 +969,111 @@ structure SnapshotInfo {
     commit_extra_info: Text
 }
 
+/// A snapshot of a branch, with its commit information. An expired snapshot has what `ducklake_snapshot_changes` kept.
+@cppClass("DuckLakeBranchStep")
+structure BranchSnapshot {
+    /// The id of the snapshot.
+    @required
+    snapshot_id: UInt64
+
+    /// The id of the branch that committed the snapshot, `0` for `main`.
+    @required
+    branch_id: UInt64
+
+    /// When the snapshot was committed, absent for an expired snapshot.
+    @hasMember("has_snapshot_time")
+    snapshot_time: Timestamp
+
+    /// The schema version of the snapshot, absent for an expired snapshot.
+    schema_version: UInt64
+
+    /// The changes of the snapshot, as in `ducklake_snapshot_changes`.
+    changes_made: String = ""
+
+    /// The author of the commit.
+    author: Text
+
+    /// The commit message.
+    commit_message: Text
+
+    /// Extra information of the commit.
+    commit_extra_info: Text
+}
+
+/// Expired snapshots of a branch.
+@cppClass("DuckLakeExpiredBranchSteps")
+@nullIf("value.count == 0")
+structure ExpiredSnapshots {
+    /// The number of expired snapshots.
+    @required
+    @cppMember("count")
+    snapshot_count: UInt64
+
+    /// The id of the oldest one.
+    @required
+    @cppMember("first_snapshot")
+    first_snapshot_id: UInt64
+
+    /// The id of the newest one.
+    @required
+    @cppMember("last_snapshot")
+    last_snapshot_id: UInt64
+}
+
+/// A table that snapshots of a branch changed. Each number counts the snapshots that changed it in one way.
+@cppClass("DuckLakeChangedTable")
+structure ChangedTable {
+    /// The id of the table.
+    @required
+    table_id: UInt64
+
+    /// The schema of the table, as a quoted path.
+    schema_name: Text
+
+    /// The name of the table, the last one it had if it was dropped.
+    table_name: Text
+
+    /// The schema at the last shared snapshot, absent unless the schema or the name is another by now.
+    previous_schema_name: Text
+
+    /// The name at the last shared snapshot, absent unless the schema or the name is another by now.
+    previous_table_name: Text
+
+    /// Whether the last shared snapshot does not have the table.
+    @required
+    created: Boolean
+
+    /// Whether the last snapshot of the branch does not have the table.
+    @required
+    dropped: Boolean
+
+    /// The snapshots that gave the table another name or schema, absent if the versions of the table are gone.
+    renamed: UInt64
+
+    /// The snapshots that altered the table.
+    @required
+    altered: UInt64
+
+    /// The snapshots that inserted into the table.
+    @required
+    inserted_into: UInt64
+
+    /// The snapshots that deleted from the table.
+    @required
+    deleted_from: UInt64
+
+    /// The snapshots that evaluated a delete against the table and did not delete any rows.
+    @required
+    delete_attempted: UInt64
+
+    /// The snapshots that flushed, merged or rewrote the files of the table.
+    @required
+    maintained: UInt64
+
+    /// The snapshots that changed the table in any way, absent if the versions of the table are gone.
+    snapshots: UInt64
+}
+
 /// A branch of the DuckLake.
 @cppClass("DuckLakeBranchInfo")
 structure BranchInfo {
@@ -1096,6 +1201,14 @@ structure InlinedFileDeletionsEntry {
 
 list BranchInfoList {
     member: BranchInfo
+}
+
+list BranchSnapshotList {
+    member: BranchSnapshot
+}
+
+list ChangedTableList {
+    member: ChangedTable
 }
 
 list ColumnIdentifierList {

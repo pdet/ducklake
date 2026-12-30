@@ -359,10 +359,18 @@ struct DuckLakeSnapshotInfo {
 //! A snapshot of a side that has a snapshot row, a changes row or both
 struct DuckLakeBranchStep {
 	idx_t snapshot_id;
+	idx_t branch_id;
 	//! Whether the snapshot row exists, an expiry deletes it and keeps the changes row
-	bool has_snapshot;
+	bool has_snapshot = false;
+	//! The columns of the snapshot row, unset without it
+	bool has_snapshot_time = false;
+	timestamp_tz_t snapshot_time;
+	optional_idx schema_version;
 	//! The change list of the snapshot, empty without a changes row
 	string changes_made;
+	Value author;
+	Value commit_message;
+	Value commit_extra_info;
 };
 
 //! The snapshot ids of a side that have no snapshot row
@@ -382,6 +390,26 @@ struct DuckLakeTableVersion {
 	//! Whether the row lives at the head of the side, and at the snapshot the side begins above
 	bool at_head;
 	bool at_shared;
+};
+
+//! A table that a side changed, each number counts snapshots of the side
+struct DuckLakeChangedTable {
+	TableIndex table_id;
+	//! The names at the head or the last ones of a table that is gone, NULL without a version row
+	Value schema_name;
+	Value table_name;
+	//! The names at the snapshot the side begins above, NULL unless one of them is another
+	Value previous_schema_name;
+	Value previous_table_name;
+	bool created = false;
+	bool dropped = false;
+	optional_idx renamed;
+	idx_t altered = 0;
+	idx_t inserted_into = 0;
+	idx_t deleted_from = 0;
+	idx_t delete_attempted = 0;
+	idx_t maintained = 0;
+	optional_idx snapshots;
 };
 
 //! The row of the id counter table, the next catalog id and file id of every branch

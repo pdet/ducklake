@@ -1130,7 +1130,7 @@ public:
 	virtual vector<DuckLakeBranchInfo> LoadBranches();
 	//! The statement that reads the steps of a side, oldest first
 	static string BranchStepsQuery(const DuckLakeBranchSide &side);
-	static vector<DuckLakeBranchStep> ReadBranchSteps(QueryResult &result);
+	vector<DuckLakeBranchStep> LoadBranchSteps(const DuckLakeBranchSide &side);
 	//! The statement that reads the version rows of the tables of a side, each with whether it lives at its ends
 	static string TableVersionsQuery(const DuckLakeBranchSide &side);
 	static vector<DuckLakeTableVersion> ReadTableVersions(QueryResult &result);

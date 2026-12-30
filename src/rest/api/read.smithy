@@ -354,6 +354,62 @@ operation TableChanges {
     }
 }
 
+/// Returns what a branch has that a base branch does not have.
+///
+/// The two branches share the snapshots up to one snapshot. The answer is about the snapshots of the branch above it: up
+/// to the snapshot of the request for the branch that the catalog is attached at, and up to its newest snapshot for any
+/// other branch. The lists are the rows of `ducklake_snapshots_since` and `ducklake_tables_changed_since`. The request
+/// fails for branches that the functions refuse, with their error.
+@http(method: "POST", uri: "/v1/branches/comparison")
+@readonly
+operation CompareBranches {
+    input := with [SnapshotReference] {
+        /// The name of the base branch.
+        @required
+        base_branch_name: String
+
+        /// The name of the branch that is described, absent for the branch that the catalog is attached at.
+        branch_name: String
+
+        /// Return the snapshots.
+        include_snapshots: Boolean = false
+
+        /// Return the tables that the snapshots changed.
+        include_tables: Boolean = false
+    }
+
+    output := {
+        /// The id of the branch that committed the last shared snapshot, `0` for `main`.
+        @required
+        shared_branch_id: UInt64
+
+        /// The id of the last snapshot that both branches have.
+        @required
+        shared_snapshot_id: UInt64
+
+        /// The id of the base branch.
+        @required
+        base_branch_id: UInt64
+
+        /// The id of the branch that is described.
+        @required
+        branch_id: UInt64
+
+        /// The id of the last snapshot of that branch that the answer is about.
+        @required
+        last_snapshot_id: UInt64
+
+        /// The snapshots above the shared one that were expired, absent if there are none.
+        expired_snapshots: ExpiredSnapshots
+
+        /// The snapshots above the shared one, ordered by their ids.
+        snapshots: BranchSnapshotList = []
+
+        /// The tables that those snapshots changed, ordered by their ids.
+        tables: ChangedTableList = []
+    }
+}
+
 /// The unit of an `AT` clause.
 enum AtUnit {
     /// A snapshot id.

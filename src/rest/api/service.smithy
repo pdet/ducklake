@@ -77,6 +77,7 @@ service DuckLake {
         ListBranches
         Compact
         TableChanges
+        CompareBranches
         CommitTransaction
         GroupCommitTransaction
     ]
