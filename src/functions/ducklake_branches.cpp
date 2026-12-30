@@ -221,6 +221,9 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 		if (data.keep_branch && !data.dry_run) {
 			transaction.KeepMergedBranch();
 		}
+		if (!data.dry_run) {
+			transaction.CountWrite(context);
+		}
 		for (auto &snapshot : snapshots) {
 			vector<Value> row;
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.source_snapshot)));
@@ -229,9 +232,6 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 			row.push_back(snapshot.conflict.empty() ? Value(LogicalType::VARCHAR) : Value(snapshot.conflict));
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(snapshot.rewritten_files)));
 			state.rows.push_back(std::move(row));
-		}
-		if (!data.dry_run) {
-			transaction.CountWrite(context);
 		}
 	}
 	DuckLakeBaseMetadataFunction::ScanRows(state.rows, state.offset, output);
