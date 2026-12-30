@@ -28,9 +28,14 @@ TEST_CASE("test/api/test_rest_commit_gateway.cpp", "[ducklake]") {
 	    {504, R"({"error": {"type": "Connection", "code": 504, "message": "status"}})", "status 504: status"},
 	    {200, R"({"message": "timed out"})", "could not read the response"}};
 	atomic<idx_t> commits {0};
+	atomic<bool> answers_reads {false};
 	string server_url;
 	duckdb_httplib::Server gateway;
 	auto relay = [&](const duckdb_httplib::Request &request, duckdb_httplib::Response &response) {
+		if (answers_reads && !StringUtil::Contains(request.path, "/snapshots/")) {
+			response.set_content("{}", "application/json");
+			return;
+		}
 		duckdb_httplib::Client server(server_url);
 		auto result = request.method == "GET"
 		                  ? server.Get(request.target)
@@ -84,4 +89,14 @@ TEST_CASE("test/api/test_rest_commit_gateway.cpp", "[ducklake]") {
 	REQUIRE_THAT(rejected->GetError(), Catch::Matchers::Contains("Commit Information for the snapshot is required"));
 	result = con.Query("SELECT count(*) FROM glob('" + path + "/**/*.parquet')");
 	REQUIRE(CHECK_COLUMN(result, 0, {4}));
+
+	// An answer of the gateway to a read is no empty result
+	answers_reads = true;
+	for (string query :
+	     {"FROM dl.t", "FROM dl.snapshots()", "FROM ducklake_branches('dl')",
+	      "FROM ducklake_table_insertions('dl', 'main', 't', 0, 1)", "CALL ducklake_merge_adjacent_files('dl')"}) {
+		result = con.Query(query);
+		REQUIRE(result->HasError());
+		REQUIRE_THAT(result->GetError(), Catch::Matchers::Contains("missing required field"));
+	}
 }

@@ -426,7 +426,7 @@ Response:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `branches` | list of [`BranchInfo`](#branchinfo) (default `[]`) | The branches, ordered by their ids. |
+| `branches` | list of [`BranchInfo`](#branchinfo) | The branches, ordered by their ids. |
 
 ### `list_snapshots`
 
@@ -450,7 +450,7 @@ Response:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `snapshots` | list of [`SnapshotInfo`](#snapshotinfo) (default `[]`) | The snapshots, ordered by their ids. |
+| `snapshots` | list of [`SnapshotInfo`](#snapshotinfo) | The snapshots, ordered by their ids. |
 | `next_page_token` | `string` (optional) | The token of the next page, absent on the last page. |
 
 ### `select`
@@ -505,7 +505,7 @@ Response:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `files` | list of [`FileListEntry`](#filelistentry) (default `[]`) | The files of the scan. |
+| `files` | list of [`FileListEntry`](#filelistentry) | The files of the scan. |
 | `extended_files` | list of [`FileListExtendedEntry`](#filelistextendedentry) (optional) | The files of the scan, for `extended` scans. |
 | `inlined_data` | Arrow table (optional) | Sent as the Arrow IPC stream of the part `inlined_data`, see [Arrow](#arrow). The inlined rows of the table, absent if it has no inlined data. |
 | `published_inlined_data` | [`PublishedInlinedData`](#publishedinlineddata) (optional) | Where to read the inline rows of this scan when publication was requested. Absent on subsequent pages. |
@@ -550,7 +550,7 @@ Response:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `insertions` | list of [`FileListEntry`](#filelistentry) (default `[]`) | For `insertions`: the files with inserted rows. |
+| `insertions` | list of [`FileListEntry`](#filelistentry) | For `insertions`: the files with inserted rows. |
 | `deletions` | list of [`DeleteScanEntry`](#deletescanentry) (default `[]`) | For `deletions`: the files with deleted rows. |
 | `inlined_data` | Arrow table (optional) | Sent as the Arrow IPC stream of the part `inlined_data`, see [Arrow](#arrow). The inlined rows that changed, absent if the table has no inlined data. |
 | `page_tokens` | list of `string` (default `[]`) | The tokens of the other pages of the files, see `scan`. |
@@ -590,7 +590,7 @@ Response:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `results` | list of [`CompactionResult`](#compactionresult) (default `[]`) | The compactions that were performed, per table. |
+| `results` | list of [`CompactionResult`](#compactionresult) | The compactions that were performed, per table. |
 
 ## Committing Transactions
 

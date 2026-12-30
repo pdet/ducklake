@@ -208,7 +208,8 @@ operation Select {
 
     output := {
         /// The files of the scan.
-        files: FileListEntryList = []
+        @required
+        files: FileListEntryList
 
         /// The files of the scan, for `extended` scans.
         extended_files: FileListExtendedEntryList
@@ -273,7 +274,8 @@ operation ListSnapshots {
 
     output := {
         /// The snapshots, ordered by their ids.
-        snapshots: SnapshotInfoList = []
+        @required
+        snapshots: SnapshotInfoList
 
         /// The token of the next page, absent on the last page.
         next_page_token: String
@@ -290,7 +292,8 @@ operation ListSnapshots {
 operation ListBranches {
     output := {
         /// The branches, ordered by their ids.
-        branches: BranchInfoList = []
+        @required
+        branches: BranchInfoList
     }
 }
 
@@ -336,7 +339,8 @@ operation TableChanges {
 
     output := {
         /// For `insertions`: the files with inserted rows.
-        insertions: FileListEntryList = []
+        @required
+        insertions: FileListEntryList
 
         /// For `deletions`: the files with deleted rows.
         deletions: DeleteScanEntryList = []

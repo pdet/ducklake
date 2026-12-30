@@ -1932,7 +1932,7 @@ template <>
 RESTListBranchesResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTExpectObject(in, "ListBranchesResponse");
 	RESTListBranchesResponse result;
-	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeBranchInfo>>>(in, "branches", result.branches);
+	RESTReadValue<RESTListCodec<RESTObjectCodec<DuckLakeBranchInfo>>>(in.Get("branches"), result.branches);
 	return result;
 }
 
@@ -1973,7 +1973,7 @@ template <>
 RESTListSnapshotsResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTExpectObject(in, "ListSnapshotsResponse");
 	RESTListSnapshotsResponse result;
-	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeSnapshotInfo>>>(in, "snapshots", result.snapshots);
+	RESTReadValue<RESTListCodec<RESTObjectCodec<DuckLakeSnapshotInfo>>>(in.Get("snapshots"), result.snapshots);
 	RESTReadOptional<RESTStringCodec>(in, "next_page_token", result.next_page_token);
 	return result;
 }
@@ -2038,7 +2038,7 @@ template <>
 RESTSelectResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTExpectObject(in, "SelectResponse");
 	RESTSelectResponse result;
-	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeFileListEntry>>>(in, "files", result.files);
+	RESTReadValue<RESTListCodec<RESTObjectCodec<DuckLakeFileListEntry>>>(in.Get("files"), result.files);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeFileListExtendedEntry>>>(in, "extended_files",
 	                                                                                result.extended_files);
 	RESTReadOptional<RESTObjectCodec<RESTPublishedInlinedData>>(in, "published_inlined_data",
@@ -2106,7 +2106,7 @@ template <>
 RESTTableChangesResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTExpectObject(in, "TableChangesResponse");
 	RESTTableChangesResponse result;
-	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeFileListEntry>>>(in, "insertions", result.insertions);
+	RESTReadValue<RESTListCodec<RESTObjectCodec<DuckLakeFileListEntry>>>(in.Get("insertions"), result.insertions);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeDeleteScanEntry>>>(in, "deletions", result.deletions);
 	RESTReadOptional<RESTListCodec<RESTStringCodec>>(in, "page_tokens", result.page_tokens);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeColumnMappingInfo>>>(in, "column_mappings",
@@ -2161,7 +2161,7 @@ template <>
 RESTCompactResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTExpectObject(in, "CompactResponse");
 	RESTCompactResponse result;
-	RESTReadOptional<RESTListCodec<RESTObjectCodec<RESTCompactionResult>>>(in, "results", result.results);
+	RESTReadValue<RESTListCodec<RESTObjectCodec<RESTCompactionResult>>>(in.Get("results"), result.results);
 	return result;
 }
 

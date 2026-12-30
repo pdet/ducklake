@@ -49,7 +49,8 @@ operation Compact {
 
     output := {
         /// The compactions that were performed, per table.
-        results: CompactionResultList = []
+        @required
+        results: CompactionResultList
     }
 }
 
