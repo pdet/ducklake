@@ -212,3 +212,75 @@ DETACH dev
 
 statement ok
 DETACH lake
+
+# main holds a changed row inlined, an ALTER gives the table another inlined data table for the rows behind it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL ducklake_create_branch('lake', 'late', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM late.t WHERE id = 2
+
+statement ok
+INSERT INTO late.u VALUES (7)
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE lake.t SET a = a + 100 WHERE id = 2
+
+statement ok
+ALTER TABLE lake.t ALTER id SET NOT NULL
+
+statement ok
+INSERT INTO lake.t (id, a) VALUES (5, 5)
+
+# a flush drops the first of the two behind the snapshot of a transaction, which would miss the changed row
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT id FROM lake.current_snapshot()
+
+statement ok con2
+CALL ducklake_flush_inlined_data('lake', table_name => 't')
+
+query I con2
+SELECT count(*) FROM lake.t
+----
+5
+
+statement error con1
+CALL ducklake_cherry_pick('lake', 'late', 3, resolve_tables => MAP {1: 'prefer_commit'})
+----
+another transaction has dropped an inlined data table of table "t", call it again in a new transaction
+
+statement ok con1
+ROLLBACK
+
+# called again the pick deletes the row
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'late', 3, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	0	0	1
+main	u	1	0	0
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT list(id ORDER BY id) FROM lake.u)
+----
+[0, 3, 4, 5]	[1, 5, 7]
+
+statement ok
+DETACH late
+
+statement ok
+DETACH lake
