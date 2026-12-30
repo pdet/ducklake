@@ -1218,7 +1218,7 @@ static unique_ptr<LogicalOperator> FilterRowIds(ClientContext &context, Binder &
 	return JoinRowIds(context, binder, join_type, std::move(rows), *row[0], std::move(other_rows), *other[0]);
 }
 
-//! The row ids of the rows a call inserts, for a revert of those it brings back, each with the snapshot of its commit
+//! The row ids of the rows each commit of a pick inserts or a revert brings back, each with the snapshot of its commit
 static unique_ptr<LogicalOperator> ScanInsertedRows(ClientContext &context, Binder &binder,
                                                     DuckLakeTransaction &transaction,
                                                     const DuckLakePickedCommit &commit, DuckLakeTableEntry &table) {
@@ -1229,15 +1229,8 @@ static unique_ptr<LogicalOperator> ScanInsertedRows(ClientContext &context, Bind
 	    ScanPickedChanges(context, binder, transaction, commit, table, RemovedScan(commit), false, true, false, true);
 	auto removed = ColumnRefs(*removed_rows);
 	// a row that the same commit removed and wrote is one it updated
-	rows = JoinRowIds(context, binder, JoinType::ANTI, std::move(rows), *row[0], std::move(removed_rows), *removed[0],
+	return JoinRowIds(context, binder, JoinType::ANTI, std::move(rows), *row[0], std::move(removed_rows), *removed[0],
 	                  row[1].get(), removed[1].get());
-	if (commit.range.empty()) {
-		return rows;
-	}
-	// a later commit of the range can update the row, one that it removes is not picked
-	return FilterRowIds(context, binder, JoinType::SEMI, std::move(rows),
-	                    ScanPickedChanges(context, binder, transaction, commit, table,
-	                                      DuckLakeScanType::SCAN_INSERTIONS, false, true, true));
 }
 
 //! The row ids of the rows that a snapshot inserted
