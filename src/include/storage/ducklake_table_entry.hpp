@@ -121,8 +121,13 @@ public:
 	idx_t InlinedTablesSnapshotId() const {
 		return inlined_tables_snapshot_id;
 	}
-	void SetInlinedTablesSnapshotId(idx_t snapshot_id) {
+	//! When the list was read, on the clock of the catalog. A transaction that began behind it reads no older state
+	idx_t InlinedTablesReadTime() const {
+		return inlined_tables_read_time;
+	}
+	void SetInlinedTablesState(idx_t snapshot_id, idx_t read_time) {
 		inlined_tables_snapshot_id = snapshot_id;
+		inlined_tables_read_time = read_time;
 	}
 	//! Returns the root field id of a column
 	const DuckLakeFieldId &GetFieldId(PhysicalIndex column_index) const;
@@ -277,6 +282,7 @@ private:
 	optional_idx next_column_id;
 	vector<DuckLakeInlinedTableInfo> inlined_data_tables;
 	idx_t inlined_tables_snapshot_id = 0;
+	idx_t inlined_tables_read_time = 0;
 	LocalChange local_change;
 	unique_ptr<DuckLakePartition> partition_data;
 	bool starts_partition_spec = false;

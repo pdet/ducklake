@@ -312,6 +312,8 @@ public:
 	                             optional_ptr<ClientContext> context = nullptr);
 	//! The newest snapshot that the transaction sees, also when the catalog is opened at a fixed snapshot
 	idx_t GetNewestVisibleSnapshotId();
+	//! Whether the transaction reads an older state than the one that listed the inlined data tables of the entry
+	bool PredatesInlinedTables(const DuckLakeTableEntry &table);
 	//! Whether the transaction has read its latest snapshot
 	bool HasLatestSnapshot();
 	//! Fails behind a read once the row of the attached branch is gone, allow_missing passes a dropped branch

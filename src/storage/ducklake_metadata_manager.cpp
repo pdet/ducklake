@@ -3964,6 +3964,13 @@ ORDER BY column_order ASC)",
 
 string DuckLakeMetadataManager::GetInlinedTableNamesSql(TableIndex table_id, bool row_visibility,
                                                         const DuckLakeBranchChain &chain) {
+	return StringUtil::Format("SELECT DISTINCT table_name FROM {METADATA_CATALOG}.ducklake_inlined_data_tables "
+	                          "WHERE table_id = %d%s",
+	                          table_id.index, BirthChainFilter(row_visibility, chain, ""));
+}
+
+string DuckLakeMetadataManager::GetRegisteredInlinedTablesSql(TableIndex table_id, bool row_visibility,
+                                                              const DuckLakeBranchChain &chain) {
 	// each table with its schema version and the branch that registered it, a branch reads those of its chain
 	string columns = row_visibility ? ", schema_version, branch_id" : ", schema_version";
 	string order = row_visibility ? "\nORDER BY schema_version ASC, branch_id ASC" : "\nORDER BY schema_version ASC";
@@ -4053,8 +4060,7 @@ void DuckLakeMetadataManager::VerifyInlinedTableName(const Identifier &inlined_t
 
 vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetInlinedDataTables(const DuckLakeTableEntry &table,
                                                                                DuckLakeSnapshot snapshot) {
-	if (transaction.GetCatalog().OnBranch() ||
-	    transaction.GetNewestVisibleSnapshotId() < table.InlinedTablesSnapshotId()) {
+	if (transaction.GetCatalog().OnBranch() || transaction.PredatesInlinedTables(table)) {
 		// a flush of main drops tables of the list, which a branch or a transaction from before the flush still reads
 		return GetRegisteredInlinedTables(table.GetTableId());
 	}
@@ -4087,7 +4093,8 @@ vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetInlinedDataTables(c
 
 vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetRegisteredInlinedTables(TableIndex table_id) {
 	auto &catalog = transaction.GetCatalog();
-	auto result = Query(GetInlinedTableNamesSql(table_id, catalog.SupportsRowVisibility(), catalog.AttachedChain()));
+	auto result =
+	    Query(GetRegisteredInlinedTablesSql(table_id, catalog.SupportsRowVisibility(), catalog.AttachedChain()));
 	result->ThrowIfError("Failed to get inlined data tables from DuckLake: ");
 	vector<DuckLakeInlinedTableInfo> inlined_tables;
 	for (auto &row : *result) {

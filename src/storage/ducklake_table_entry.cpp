@@ -165,6 +165,7 @@ DuckLakeTableEntry::DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableIn
                          parent.inlined_data_tables, local_change) {
 	oid = parent.oid;
 	inlined_tables_snapshot_id = parent.inlined_tables_snapshot_id;
+	inlined_tables_read_time = parent.inlined_tables_read_time;
 	if (parent.partition_data) {
 		partition_data = make_uniq<DuckLakePartition>(*parent.partition_data);
 	}

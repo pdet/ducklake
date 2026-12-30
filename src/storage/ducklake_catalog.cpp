@@ -1017,7 +1017,7 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 		auto table_entry = make_uniq<DuckLakeTableEntry>(
 		    *this, schema_entry, *create_table_info, table.id, std::move(table.uuid), std::move(table.path),
 		    std::move(field_data), next_column_id, std::move(table.inlined_data_tables), LocalChangeType::NONE);
-		table_entry->SetInlinedTablesSnapshotId(transaction.GetNewestVisibleSnapshotId());
+		table_entry->SetInlinedTablesState(transaction.GetNewestVisibleSnapshotId(), EndStateRead());
 		AssignStableOid(*table_entry, table.id.index);
 		schema_set->AddEntry(schema_entry, table.id, std::move(table_entry));
 	}

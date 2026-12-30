@@ -1,0 +1,40 @@
+# name: test/sql/rest/rest_scan_head_reads.test
+# description: A REST client names the snapshot of its scan, the server does not read the head of the lake for it
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(3)
+
+# the server loads the table at the new head
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+0
+1
+2
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+0
+1
+2
+
+# the client asks once for the head
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, '\.ducklake_snapshot\s')
+----
+1
+
+include test/template/rest_teardown.test_template
