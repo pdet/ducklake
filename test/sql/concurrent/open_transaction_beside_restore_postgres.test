@@ -191,6 +191,42 @@ SELECT i, j FROM dl.t ORDER BY i
 1	7
 2	20
 
+# at READ COMMITTED a transaction deletes a row of the file that a flush wrote, the restore takes the flush back
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'beside_restore', DATA_INLINING_ROW_LIMIT 10,
+    META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_current_snapshot('dl')
+
+statement ok
+CALL ducklake_flush_inlined_data('other')
+
+query I con1
+DELETE FROM dl.t WHERE i = 2
+----
+1
+
+statement ok
+CALL postgres_execute('meta', 'CALL beside_restore_backup.put_back()')
+
+statement error con1
+COMMIT
+----
+the catalog was restored since the transaction began
+
+query II
+SELECT i, j FROM dl.t ORDER BY i
+----
+1	7
+2	20
+
 # an open transaction finds no table of a schema that takes the place of the damaged one, the next one reads its rows
 statement ok
 DETACH dl
