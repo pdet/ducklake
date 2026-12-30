@@ -37,8 +37,13 @@ CALL copied.set_option('expire_older_than', '0 seconds')
 statement ok
 CALL copied.set_option('delete_older_than', '0 seconds')
 
+# a merged file can stay until the snapshot of the merge has expired as well
+loop i 0 3
+
 statement ok
 CHECKPOINT copied
+
+endloop
 
 # the files that the copy merged are those of the original
 query I
