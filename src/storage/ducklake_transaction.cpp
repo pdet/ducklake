@@ -3087,7 +3087,15 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 	if (commit.undone.empty()) {
 		return;
 	}
-	auto commits = GetMetadataManager().ReadRevertsAndCompactions(commit, GetSnapshot().snapshot_id);
+	auto &chain = ducklake_catalog.AttachedChain();
+	auto commits = GetMetadataManager().ReadRevertsAndCompactions(commit, chain, GetSnapshot().snapshot_id);
+	if (commit.revert && commit.snapshot.branch_id == 0 && chain.OnBranch()) {
+		// DuckDB 1.4 compacted files in place, a branch from an older snapshot shares them with main
+		for (auto &other : GetMetadataManager().ReadRevertsAndCompactions(commit, DuckLakeBranchChain::Main(),
+		                                                                  NumericLimits<int64_t>::Maximum())) {
+			commits[other.first].tables_compacted = other.second.tables_compacted;
+		}
+	}
 	{
 		lock_guard<mutex> guard(snapshot_tag_lock);
 		for (auto &other : state->picked_commits) {

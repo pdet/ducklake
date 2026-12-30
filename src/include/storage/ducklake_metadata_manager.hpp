@@ -956,6 +956,7 @@ public:
 	                                                   idx_t last_snapshot_id);
 	//! The changes of a chain up to a snapshot that name a revert or a compaction of DuckDB 1.4 or older
 	map<idx_t, SnapshotChangeInformation> ReadRevertsAndCompactions(const DuckLakePickedCommit &commit,
+	                                                                const DuckLakeBranchChain &chain,
 	                                                                idx_t last_snapshot_id);
 	//! Whether DuckDB 1.4 or older can have flushed inlined rows of a table that a commit changed, listed or not
 	bool CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id, bool listed);

@@ -101,9 +101,9 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS {name} (DATA_PATH '{TEST_DIR
 
 endloop
 
-# DuckDB 1.4 knew no branches, so none of its flushes dropped a row that a commit of early changed
+# DuckDB 1.4 knew no branches, so none of its flushes and compactions is behind a commit of early
 statement ok
-DELETE FROM early.f WHERE i = 1
+DELETE FROM early.r WHERE i = 1
 
 statement ok
 CALL ducklake_flush_inlined_data('early')
@@ -111,7 +111,13 @@ CALL ducklake_flush_inlined_data('early')
 query TTIII
 CALL ducklake_revert('early', 6)
 ----
-main	f	1	0	0
+main	r	1	0	0
+
+# but the compaction of main changed the files that early shares
+statement error
+CALL ducklake_revert('early', 2)
+----
+<REGEX>:.*snapshot 2 of branch "early": the rows it changed are no longer known, since snapshot 9 compacted table "r" with DuckDB 1.4 or older\n
 
 # dev inlines a row of f, flushes it and inlines a deletion, dated 6 to 8 as commits of main are
 statement ok
@@ -262,6 +268,12 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_expired.db' AS ops (OVERRIDE_DATA_P
 
 statement ok
 INSERT INTO ops.k VALUES (6, 60)
+
+# the snapshot 10 that main lost can have compacted a file that ops shares
+statement error
+CALL ducklake_revert('ops', 4)
+----
+the changes of snapshot 10 are gone with its expiry, it can have compacted a table
 
 statement ok
 DETACH ops
