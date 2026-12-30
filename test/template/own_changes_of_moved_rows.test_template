@@ -36,6 +36,9 @@ statement ok
 INSERT INTO dl.files_{rows} SELECT range + 20 FROM range(20)
 
 statement ok con1
+SET VARIABLE committed = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok con1
 BEGIN
 
 statement ok con1
@@ -43,6 +46,12 @@ DELETE FROM dl.files_{rows} WHERE i < {rows}
 
 statement ok con2
 CALL ducklake_merge_adjacent_files('dl', 'files_{rows}')
+
+# a read of an older version does not see the delete
+query I con1
+SELECT count(*) FROM dl.files_{rows} AT (VERSION => getvariable('committed'))
+----
+40
 
 statement error con1
 SELECT count(*) FROM dl.files_{rows}

@@ -41,3 +41,24 @@ SELECT p, count(*) FROM dl.kept GROUP BY p ORDER BY p
 
 statement ok con1
 COMMIT
+
+# the filter leaves out the file that the flush wrote
+statement ok
+INSERT INTO dl.kept VALUES (3, 0)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.kept WHERE p = 3
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dl', table_name => 'kept')
+
+query I con1
+SELECT count(*) FROM dl.kept WHERE p = 0
+----
+19
+
+statement ok con1
+ROLLBACK
