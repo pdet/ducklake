@@ -398,6 +398,12 @@ statement ok
 
 endloop
 
+# the list of the insertions need not scan the delete files, so the scans of the data files wait too
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE {schema}.ducklake_data_file RENAME TO ducklake_data_file_rows;
+CREATE VIEW {schema}.ducklake_data_file AS
+    SELECT * FROM {schema}.ducklake_data_file_rows WHERE (SELECT {schema}.hold_scan())', prepare=FALSE)
+
 # the first or the last snapshot of a feed expires while the server reads again behind a flush
 statement ok
 SET VARIABLE base = (SELECT max(snapshot_id) FROM ducklake_snapshots('other'))
