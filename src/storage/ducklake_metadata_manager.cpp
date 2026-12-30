@@ -3738,7 +3738,7 @@ vector<DuckLakeMacroImplementation> DuckLakeMetadataManager::LoadMacroImplementa
 
 idx_t DuckLakeMetadataManager::GetBeginSnapshotForTable(TableIndex table_id) {
 	string query = R"(
-SELECT begin_snapshot
+SELECT MIN(begin_snapshot)
 FROM {METADATA_CATALOG}.ducklake_table
 WHERE table_id = {TABLE_ID})";
 	auto &catalog = transaction.GetCatalog();
@@ -3806,18 +3806,20 @@ LIMIT 1)",
 }
 
 DuckLakeSnapshot DuckLakeMetadataManager::GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version) {
-	// without a version row the table is read as created, under the schema version of its creation: the schema
-	// is cached per version, and a snapshot with another version would cache this one under that version
-	auto begin_snapshot = GetBeginSnapshotForTable(table_id);
-	auto result = Query(StringUtil::Format(
-	    "SELECT schema_version FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id = %d", begin_snapshot));
-	result->ThrowIfError("Failed to get the schema version of the creation of a table from DuckLake: ");
+	auto result = Query(StringUtil::Format(R"(
+SELECT MAX(snapshot_id)
+FROM {METADATA_CATALOG}.ducklake_snapshot
+WHERE schema_version = %d%s)",
+	                                       schema_version, BranchLineageFilter()));
+	result->ThrowIfError("Failed to get the snapshot of a schema version from DuckLake: ");
 	for (auto &row : *result) {
-		return DuckLakeSnapshot(begin_snapshot, row.GetValue<idx_t>(0), 0, 0);
+		if (!row.IsNull(0)) {
+			return DuckLakeSnapshot(row.GetValue<idx_t>(0), schema_version, 0, 0);
+		}
 	}
-	// the creation snapshot was expired (a catalog without version rows, migrated from before they existed): its
-	// version is unknown, so the table is read as created under the version that was asked for
-	return DuckLakeSnapshot(begin_snapshot, schema_version, 0, 0);
+	// without a snapshot of that version the schema of the creation is cached under a version that no snapshot has
+	auto begin_snapshot = GetBeginSnapshotForTable(table_id);
+	return DuckLakeSnapshot(begin_snapshot, DuckLakeConstants::TRANSACTION_LOCAL_ID_START + begin_snapshot, 0, 0);
 }
 
 string DuckLakeMetadataManager::VersionSnapshotSql(const DuckLakeBranchChain &chain, TableIndex table_id,
@@ -7816,7 +7818,8 @@ Identifier DuckLakeMetadataManager::InlinedTableForNewRows(DuckLakeSnapshot &com
 			registered_version = schema_versions.last_change;
 		} else if (schema_changes) {
 			// a version of its own would raise the version of this commit above its other inlined tables
-			registered_version = schema_versions.creation;
+			registered_version = schema_versions.creation.IsValid() ? schema_versions.creation
+			                                                        : optional_idx(commit_snapshot.schema_version);
 		}
 		if (raises_schema_version && !new_inlined_table && (!registered_version.IsValid() || !new_schema_version)) {
 			commit_snapshot.schema_version++;

@@ -1,0 +1,119 @@
+# name: test/sql/data_inlining/data_inlining_alter_beside_table_without_version_row.test
+# description: a commit that changes columns and writes the first inlined row of a table without a version row has one schema version
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.added(a INTEGER, b INTEGER)
+
+statement ok
+CREATE TABLE dl.exchanged(a INTEGER, b INTEGER)
+
+statement ok
+CREATE TABLE dl.widened(a INTEGER)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+# another writer can leave out the version rows of its tables
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE table_id = 4
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.added ADD COLUMN c INTEGER
+
+statement ok
+INSERT INTO dl.added VALUES (1, 10, 100)
+
+statement ok
+ALTER TABLE dl.exchanged RENAME COLUMN a TO c
+
+statement ok
+ALTER TABLE dl.exchanged RENAME COLUMN b TO a
+
+statement ok
+ALTER TABLE dl.exchanged RENAME COLUMN c TO b
+
+statement ok
+INSERT INTO dl.exchanged(a, b) VALUES (100, 1)
+
+statement ok
+ALTER TABLE dl.widened ALTER COLUMN a TYPE BIGINT
+
+statement ok
+INSERT INTO dl.widened VALUES (5000000000)
+
+statement ok
+INSERT INTO dl.t VALUES (7)
+
+statement ok
+COMMIT
+
+query II
+SELECT snapshot_id, schema_version FROM meta.ducklake_snapshot WHERE snapshot_id >= 4 ORDER BY ALL
+----
+4	4
+5	5
+
+query II
+SELECT table_id, schema_version FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+1	5
+2	5
+3	5
+4	5
+
+loop i 0 2
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+query III
+SELECT a, b, c FROM dl.added
+----
+1	10	100
+
+query II
+SELECT a, b FROM dl.exchanged
+----
+100	1
+
+query I
+SELECT a FROM dl.widened
+----
+5000000000
+
+query I
+SELECT i FROM dl.t
+----
+7
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+endloop
