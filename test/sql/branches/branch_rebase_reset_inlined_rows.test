@@ -48,7 +48,7 @@ DETACH dev
 statement ok
 CALL ducklake_reset_branch('dl', 'dev', version => 4)
 
-# no branch attach writes inlined rows yet, by hand the kept commit holds one under the row the reset ended
+# by hand the inlined data table of main holds a row under the row the reset ended
 statement ok
 INSERT INTO meta.ducklake_inlined_data_1_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
 VALUES (100, 4, 100, 1)
@@ -63,12 +63,12 @@ INSERT INTO dl.o VALUES (1)
 statement error
 SELECT * FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
 ----
-Cannot rebase branch "dev" yet, it holds inlined rows
+<REGEX>:.*Cannot rebase branch "dev" yet, (it holds inlined rows|an inlined data table of main holds rows of the branch).*
 
 statement error
 CALL ducklake_rebase_branch('dl', 'dev')
 ----
-Cannot rebase branch "dev" yet, it holds inlined rows
+<REGEX>:.*Cannot rebase branch "dev" yet, (it holds inlined rows|an inlined data table of main holds rows of the branch).*
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
@@ -101,3 +101,35 @@ SELECT (SELECT id FROM dev.current_snapshot()), list(i ORDER BY i), list(rowid O
 
 statement ok
 DETACH dev
+
+# a kept commit whose rows stand in an inlined data table of the branch
+statement ok
+CALL ducklake_create_branch('dl', 'held')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS held (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'held', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO held.t VALUES (20)
+
+statement ok
+SET VARIABLE kept = (SELECT id FROM held.current_snapshot())
+
+statement ok
+INSERT INTO held.t VALUES (21)
+
+statement ok
+DETACH held
+
+statement ok
+CALL ducklake_reset_branch('dl', 'held', version => getvariable('kept'))
+
+foreach dry_run true false
+
+statement error
+CALL ducklake_rebase_branch('dl', 'held', dry_run => {dry_run})
+----
+Cannot rebase branch "held" yet, the commits its reset kept hold inlined rows
+
+endloop
