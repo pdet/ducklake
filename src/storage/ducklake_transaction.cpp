@@ -1028,6 +1028,7 @@ void DuckLakeTransaction::Rollback() {
 	state->expired_snapshot_tags.clear();
 	state->new_branches.clear();
 	state->dropped_branches.clear();
+	state->reset_head_times.clear();
 	state->reset_branch_heads.clear();
 	state->merged_branches.clear();
 	state->rebased_branches.clear();
@@ -2621,6 +2622,12 @@ void DuckLakeTransaction::QueueNewBranch(const string &name, idx_t parent_id, id
 	state->new_branches.push_back(std::move(branch));
 }
 
+//! The time of a commit as text, empty where none was read
+static string CommitTimeText(const map<idx_t, Value> &commit_times, idx_t snapshot_id) {
+	auto entry = commit_times.find(snapshot_id);
+	return entry == commit_times.end() || entry->second.IsNull() ? string() : entry->second.ToString();
+}
+
 void DuckLakeTransaction::CreateBranch(const string &name, const string &from_branch,
                                        optional_ptr<const BoundAtClause> at_clause) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
@@ -2648,9 +2655,9 @@ void DuckLakeTransaction::CreateBranch(const string &name, const string &from_br
 	};
 	unique_ptr<DuckLakeSnapshot> head;
 	unique_ptr<DuckLakeSnapshot> fork;
-	string fork_time;
+	map<idx_t, Value> commit_times;
 	try {
-		fork = FindBranchSnapshot(chain, named->name, at_clause, "branch from", head, fork_time);
+		fork = FindBranchSnapshot(chain, named->name, at_clause, "branch from", head, commit_times);
 	} catch (InvalidInputException &) {
 		// a refusal rests on rows read behind the listing, a source that is gone or lost its name is told first
 		check_source_row(GetMetadataManager().LoadBranches());
@@ -2660,7 +2667,7 @@ void DuckLakeTransaction::CreateBranch(const string &name, const string &from_br
 	auto rows_now = GetMetadataManager().LoadBranches();
 	check_source_row(rows_now);
 	// the commit ends the creation once its parent lost the name it holds now
-	QueueNewBranch(name, fork->branch_id, fork->snapshot_id, rows_now, std::move(fork_time));
+	QueueNewBranch(name, fork->branch_id, fork->snapshot_id, rows_now, CommitTimeText(commit_times, fork->snapshot_id));
 }
 
 const DuckLakeBranchInfo &DuckLakeTransaction::LoadNamedBranch(const string &name,
@@ -2772,9 +2779,8 @@ void DuckLakeTransaction::ResetBranch(const string &name, const BoundAtClause &a
 unique_ptr<DuckLakeSnapshot>
 DuckLakeTransaction::FindBranchSnapshot(const DuckLakeBranchChain &chain, const string &branch_name,
                                         optional_ptr<const BoundAtClause> at_clause, const char *action,
-                                        unique_ptr<DuckLakeSnapshot> &head, string &snapshot_time) {
+                                        unique_ptr<DuckLakeSnapshot> &head, map<idx_t, Value> &commit_times) {
 	auto &metadata_manager = GetMetadataManager();
-	map<idx_t, Value> commit_times;
 	// the snapshot cache answers for the attached chain, so the chain of the branch is read past it
 	head = metadata_manager.GetHeadSnapshot(chain, commit_times);
 	unique_ptr<DuckLakeSnapshot> target;
@@ -2805,8 +2811,6 @@ DuckLakeTransaction::FindBranchSnapshot(const DuckLakeBranchChain &chain, const 
 	if (!target) {
 		ThrowNoSnapshotOfBranch(snapshot_id, branch_name);
 	}
-	auto &commit_time = commit_times[snapshot_id];
-	snapshot_time = commit_time.IsNull() ? string() : commit_time.ToString();
 	return target;
 }
 
@@ -2815,8 +2819,8 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
                                                optional_idx expected_snapshot_id) {
 	auto chain = DuckLakeBranchChain::Resolve(branches, committed.branch_id);
 	unique_ptr<DuckLakeSnapshot> head;
-	string target_time;
-	auto target = FindBranchSnapshot(chain, committed.name, &at_clause, "reset to", head, target_time);
+	map<idx_t, Value> commit_times;
+	auto target = FindBranchSnapshot(chain, committed.name, &at_clause, "reset to", head, commit_times);
 	if (target->snapshot_id == head->snapshot_id) {
 		throw InvalidInputException("Branch \"%s\" is at snapshot %d already", committed.name, target->snapshot_id);
 	}
@@ -2825,8 +2829,10 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
 		                            head->snapshot_id, expected_snapshot_id.GetIndex());
 	}
 	// the new row continues from the branch that owns the snapshot, the commit retires or drops the row of the name
-	QueueNewBranch(committed.name, target->branch_id, target->snapshot_id, branches, std::move(target_time));
+	QueueNewBranch(committed.name, target->branch_id, target->snapshot_id, branches,
+	               CommitTimeText(commit_times, target->snapshot_id));
 	state->reset_branch_heads[committed.branch_id] = head->snapshot_id;
+	state->reset_head_times[committed.branch_id] = CommitTimeText(commit_times, head->snapshot_id);
 	state->dropped_branches.push_back(committed);
 }
 

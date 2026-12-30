@@ -608,6 +608,8 @@ public:
 	vector<DuckLakeBranchInfo> new_branches;
 	//! The committed branches this transaction drops or resets
 	vector<DuckLakeBranchInfo> dropped_branches;
+	//! The commit time of the head a reset read, by the id of the branch, as a restore can give its number away
+	map<idx_t, string> reset_head_times;
 	//! The head a reset read for the branch it resets, by the id of the branch
 	map<idx_t, idx_t> reset_branch_heads;
 	//! The committed branches this transaction merges into main

@@ -630,10 +630,12 @@ private:
 	//! Queues a branch that continues from the snapshot of its parent and notes whether that parent holds a name
 	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot,
 	                    const vector<DuckLakeBranchInfo> &branches, string parent_snapshot_time = string());
-	//! Reads the head of the chain of a branch and returns the snapshot an AT clause names in it, else that head
+	//! Reads the head of the chain of a branch and returns the snapshot an AT clause names in it, else that head, with
+	//! the commit times of both
 	unique_ptr<DuckLakeSnapshot> FindBranchSnapshot(const DuckLakeBranchChain &chain, const string &branch_name,
 	                                                optional_ptr<const BoundAtClause> at_clause, const char *action,
-	                                                unique_ptr<DuckLakeSnapshot> &head, string &snapshot_time);
+	                                                unique_ptr<DuckLakeSnapshot> &head,
+	                                                map<idx_t, Value> &commit_times);
 	//! Has a commit check that the catalog still holds the snapshot that the transaction is based on
 	void SetBaseSnapshot(DuckLakeCommitContext &context, const DuckLakeSnapshot &base_snapshot);
 	//! Loads the branches and returns the committed one of the name, fails for a name none has
