@@ -250,6 +250,9 @@ statement ok rest_db:rest_server_con
 CALL ducklake_create_branch('rest_lake', 'late')
 
 statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok rest_db:rest_server_con
 INSERT INTO rest_lake.t VALUES (4)
 
 statement ok
