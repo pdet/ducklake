@@ -3013,6 +3013,10 @@ void DuckLakeTransaction::ReadPickedRange(DuckLakePickedCommit &commit, idx_t en
 		commit.range.push_back(std::move(later->second));
 	}
 	commit.snapshots_found = true;
+	GetMetadataManager().AddUnlistedInserts(commit);
+	for (auto &later : commit.range) {
+		GetMetadataManager().AddUnlistedInserts(later);
+	}
 }
 
 void DuckLakeTransaction::CheckPickedSource(const DuckLakePickedCommit &commit) {

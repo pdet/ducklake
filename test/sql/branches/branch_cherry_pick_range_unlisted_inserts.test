@@ -1,0 +1,64 @@
+# name: test/sql/branches/branch_cherry_pick_range_unlisted_inserts.test
+# description: a range of picks takes the rows that DuckDB 1.3 inlined, which the change lists of its commits leave out
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DATA_PATH {TEST_DIR}
+
+# written by DuckDB 1.3.2, the commits 5, 8 and 9 list no change, 6 and 7 the rows they delete from t alone
+unzip data/old_ducklake/unlisted_inlined_inserts.db.gz {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 5)
+
+statement ok
+CALL ducklake_create_branch('lake', 'early', version => 4)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', OVERRIDE_DATA_PATH TRUE)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS early (METADATA_CATALOG 'meta', BRANCH 'early',
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', OVERRIDE_DATA_PATH TRUE)
+
+# the first commit inserts into t and the last one into inlined, w is in no commit of the range
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 6, end_snapshot => 7)
+----
+main	t	1	0	2
+main	inlined	2	0	0
+
+query II
+SELECT (SELECT list((i, v) ORDER BY i) FROM dev.t), (SELECT list((i, v) ORDER BY i) FROM lake.t AT (VERSION => 7))
+----
+[(1, new), (3, c)]	[(1, new), (3, c)]
+
+query TTIII
+CALL ducklake_cherry_pick('early', 'main', 5, end_snapshot => 9)
+----
+main	t	2	0	2
+main	inlined	2	0	0
+main	w	3	0	0
+
+query II
+SELECT (SELECT list((i, v) ORDER BY i) FROM early.t), (SELECT list((i, v) ORDER BY i) FROM lake.t)
+----
+[(1, new), (3, c), (4, d)]	[(1, new), (3, c), (4, d)]
