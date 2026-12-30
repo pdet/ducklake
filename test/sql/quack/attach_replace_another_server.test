@@ -15,10 +15,21 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 CREATE SECRET server (TYPE quack, SCOPE '{DUCKLAKE_CONNECTION}', TOKEN 'ducklake-test-token')
 
-# the second address of the test server stands for another server
+# the test server listens on the first address of localhost alone
+foreach address 127.0.0.1 [::1]
+
+statement maybe
+SET VARIABLE other_address = (SELECT '{address}' FROM quack_query(
+    replace('{DUCKLAKE_CONNECTION}', 'localhost', '{address}'), 'SELECT 1', token := 'ducklake-test-token'))
+----
+<REGEX>:.*
+
+endloop
+
+# the address of the test server stands for another server
 statement ok
-CREATE SECRET other_server (TYPE quack, SCOPE replace('{DUCKLAKE_CONNECTION}', 'localhost', '127.0.0.1'),
-    TOKEN 'ducklake-test-token')
+CREATE SECRET other_server (TYPE quack,
+    SCOPE replace('{DUCKLAKE_CONNECTION}', 'localhost', getvariable('other_address')), TOKEN 'ducklake-test-token')
 
 # a path without a server takes the one of the secret
 statement ok
