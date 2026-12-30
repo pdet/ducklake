@@ -100,12 +100,18 @@ struct DuckLakeTableNetRowCountCacheEntry : public ObjectCacheEntry {
 //! What the reads of an inlined table found, keyed by <generation, inlined table name>
 struct DuckLakeInlinedReadsCacheEntry : public ObjectCacheEntry {
 	DuckLakeInlinedReadsCacheEntry() = default;
-	DuckLakeInlinedReadsCacheEntry(idx_t measured_snapshot_p, vector<DuckLakeInlinedGap> gaps_p)
-	    : measured_snapshot(measured_snapshot_p), gaps(std::move(gaps_p)) {
+	DuckLakeInlinedReadsCacheEntry(idx_t measured_snapshot_p, idx_t measured_state_p, idx_t measure_end_p,
+	                               vector<DuckLakeInlinedGap> gaps_p)
+	    : measured_snapshot(measured_snapshot_p), measured_state(measured_state_p), measure_end(measure_end_p),
+	      gaps(std::move(gaps_p)) {
 	}
 
 	//! The snapshot the table was measured at, unset when it was only read
 	optional_idx measured_snapshot;
+	//! The end of the measured state, which only the transaction that measured has
+	idx_t measured_state = 0;
+	//! The end of the measure, a state that begins behind it is at least as new
+	idx_t measure_end = 0;
 	vector<DuckLakeInlinedGap> gaps;
 
 	static string ObjectType() {
@@ -609,7 +615,7 @@ public:
 	//! The begin snapshots that a read of the inlined table can leave out, `measure` tells the read to find them anew
 	vector<DuckLakeInlinedGap> GetInlinedGaps(DuckLakeTransaction &transaction, const string &inlined_table_name,
 	                                          idx_t snapshot_id, optional_ptr<bool> measure = nullptr);
-	void SetInlinedGaps(const DuckLakeTransaction &transaction, const string &inlined_table_name, idx_t snapshot_id,
+	void SetInlinedGaps(DuckLakeTransaction &transaction, const string &inlined_table_name, idx_t snapshot_id,
 	                    vector<DuckLakeInlinedGap> gaps);
 	//! Cache the result of an inlined deletion table existence check
 	void CacheInlinedDeletionTableResult(const DuckLakeTransaction &transaction, TableIndex table_id,

@@ -1,5 +1,5 @@
 # name: test/template/inlined_read_ended_versions_older_reader.test_template
-# description: A transaction that began before the last read of the attach finds the versions that this one left out
+# description: A transaction that began before the last read of the attach finds the rows that this one did not find
 
 statement ok
 CREATE TABLE dl.t AS SELECT range AS i, 0 AS n FROM range(100)
@@ -54,3 +54,128 @@ query II
 SELECT count(i), sum(n) FROM other.t
 ----
 100	31080
+
+# a flush beside an insert moves the rows from before it out of the inlined table
+statement ok
+INSERT INTO dl.u SELECT range FROM range(10)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dl', table_name => 'u')
+
+statement ok
+INSERT INTO dl.u SELECT range + 100 FROM range(100)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT id FROM ducklake_current_snapshot('other')
+----
+19
+
+statement ok con2
+COMMIT
+
+loop update 0 11
+
+statement ok
+UPDATE dl.u SET i = i + 1000 WHERE i >= 100
+
+endloop
+
+# the second read finds the inserted rows alone in the inlined table
+loop read 0 2
+
+query II
+SELECT count(i), sum(i) FROM other.u AT (VERSION => 19)
+----
+110	14995
+
+endloop
+
+query II con1
+SELECT count(i), sum(i) FROM other.u
+----
+110	14995
+
+query I con1
+DELETE FROM other.u WHERE i = 0
+----
+1
+
+statement error con1
+COMMIT
+----
+conflict
+
+statement ok
+CREATE TABLE dl.v AS SELECT range AS i FROM range(10)
+
+# on Postgres and SQLite the list of files leaves con3 without a state of the catalog, its next statement takes one
+statement ok con3
+BEGIN
+
+statement ok con3
+FROM ducklake_delete_orphaned_files('other', cleanup_all => true, dry_run => true)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dl', table_name => 'v')
+
+statement ok
+INSERT INTO dl.v SELECT range + 100 FROM range(100)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_current_snapshot('other')
+
+statement ok con2
+COMMIT
+
+loop update 0 11
+
+statement ok
+UPDATE dl.v SET i = i + 1000 WHERE i >= 100
+
+endloop
+
+query I
+SELECT id FROM ducklake_current_snapshot('other')
+----
+45
+
+statement ok con3
+SET VARIABLE seen = (SELECT least(33, id) FROM ducklake_current_snapshot('other'))
+
+query I con3
+SELECT getvariable('seen') = 33 OR catalog_type = 'duckdb' FROM ducklake_settings('other')
+----
+true
+
+loop read 0 2
+
+query I con3
+SELECT (count(i), sum(i)) = CASE getvariable('seen') WHEN 33 THEN (110, 14995) ELSE (10, 45) END
+FROM other.v AT (VERSION => getvariable('seen'))
+----
+true
+
+endloop
+
+statement ok con3
+COMMIT
+
+query II con1
+SELECT count(i), sum(i) FROM other.v
+----
+110	14995
+
+statement ok con1
+COMMIT

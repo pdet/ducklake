@@ -163,10 +163,15 @@ BEGIN
 statement ok
 DELETE FROM dl.t
 
+# the second read uses what the first one measured
+loop read 0 2
+
 query I
 SELECT count(i) FROM dl.t
 ----
 0
+
+endloop
 
 statement ok
 ROLLBACK
@@ -174,7 +179,7 @@ ROLLBACK
 query II
 SELECT measured, narrowed FROM inlined_reads()
 ----
-1	0
+1	1
 
 query II
 SELECT count(i), sum(n) FROM dl.t
@@ -184,4 +189,4 @@ SELECT count(i), sum(n) FROM dl.t
 query II
 SELECT measured, narrowed FROM inlined_reads()
 ----
-1	1
+1	2

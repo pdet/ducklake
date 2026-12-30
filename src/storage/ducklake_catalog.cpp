@@ -1780,9 +1780,13 @@ vector<DuckLakeInlinedGap> DuckLakeCatalog::GetInlinedGaps(DuckLakeTransaction &
 		return {};
 	}
 	auto &measured_snapshot = reads->measured_snapshot;
-	if (measured_snapshot.IsValid() && snapshot_id < measured_snapshot.GetIndex()) {
-		// rows that ended up to the measure can be live here
-		return {};
+	if (measured_snapshot.IsValid()) {
+		auto state = transaction.StateReadTime();
+		bool older_state = state.begin < reads->measure_end && state.end != reads->measured_state;
+		if (older_state || snapshot_id < measured_snapshot.GetIndex()) {
+			// rows that ended or were flushed up to the measure can be live here
+			return {};
+		}
 	}
 	if (measure) {
 		*measure = !measured_snapshot.IsValid() || snapshot_id - measured_snapshot.GetIndex() >= MEASURE_DISTANCE;
@@ -1790,10 +1794,13 @@ vector<DuckLakeInlinedGap> DuckLakeCatalog::GetInlinedGaps(DuckLakeTransaction &
 	return reads->gaps;
 }
 
-void DuckLakeCatalog::SetInlinedGaps(const DuckLakeTransaction &transaction, const string &inlined_table_name,
+void DuckLakeCatalog::SetInlinedGaps(DuckLakeTransaction &transaction, const string &inlined_table_name,
                                      idx_t snapshot_id, vector<DuckLakeInlinedGap> gaps) {
-	PutCacheEntry(InlinedReadsCacheKey(transaction.CatalogGeneration(), inlined_table_name),
-	              make_shared_ptr<DuckLakeInlinedReadsCacheEntry>(snapshot_id, std::move(gaps)));
+	// the first statement of a transaction can end before its state is taken
+	auto measure_end = EndStateRead();
+	auto reads = make_shared_ptr<DuckLakeInlinedReadsCacheEntry>(snapshot_id, transaction.StateReadTime().end,
+	                                                             measure_end, std::move(gaps));
+	PutCacheEntry(InlinedReadsCacheKey(transaction.CatalogGeneration(), inlined_table_name), std::move(reads));
 }
 
 void DuckLakeCatalog::CacheInlinedDeletionTableResult(const DuckLakeTransaction &transaction, TableIndex table_id,
