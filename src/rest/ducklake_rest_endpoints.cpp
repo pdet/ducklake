@@ -892,7 +892,7 @@ private:
 	void RegisterPartition(DuckLakeTableEntry &table, optional_idx client_partition_id);
 	//! Maps an id of a file to the id that the transaction has for it, returns false if the table has no such id
 	bool RemapId(map<idx_t, idx_t> &ids, idx_t &id, const std::function<bool()> &is_stored);
-	//! Files written for a partitioning that the transaction set refer to the partitioning of the client
+	//! Maps the partitioning that a file names to the one of its table
 	void RemapPartition(DuckLakeTableEntry &table, DuckLakeDataFile &file);
 
 	DuckLakeSchemaEntry &GetSchema(const vector<string> &schema_path);
@@ -1401,7 +1401,7 @@ void DuckLakeRESTCommit::RemapPartition(DuckLakeTableEntry &table, DuckLakeDataF
 		return result->RowCount() > 0;
 	};
 	if (!RemapId(partition_ids[table.GetTableId()], partition_id, is_stored)) {
-		throw InvalidInputException("File \"%s\" refers to a partitioning that was not set in this transaction",
+		throw InvalidInputException("File \"%s\" refers to a partitioning that its table does not have",
 		                            file.file_name);
 	}
 	file.partition_id = partition_id;
@@ -1439,8 +1439,7 @@ void DuckLakeRESTCommit::RemapNameMap(DuckLakeTableEntry &table, DuckLakeDataFil
 		return !mappings.empty() && mappings[0].table_id == table.GetTableId();
 	};
 	if (!RemapId(name_map_ids[table.GetTableId()], file.mapping_id.index, is_stored)) {
-		throw InvalidInputException("Name map %llu does not refer to a name map created in this transaction",
-		                            file.mapping_id.index);
+		throw InvalidInputException("Name map %llu does not refer to a name map of the table", file.mapping_id.index);
 	}
 }
 

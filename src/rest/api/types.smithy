@@ -754,15 +754,15 @@ structure DataFile {
     /// The number of row groups.
     row_group_count: UInt64
 
-    /// The partitioning the file was written for. Partitionings set in the transaction are referred to by the
-    /// `partition_id` of their request, the other ones of the table by their id. Any other id is rejected.
+    /// The partitioning of the table that the file was written for. The ones set in the transaction are referred to by
+    /// the `partition_id` of their request, the other ones by their id. Any other id is rejected.
     partition_id: UInt64
 
     /// The key the file is encrypted with, if any.
     encryption_key: Base64Binary = ""
 
-    /// The name map of the file. Name maps created in the transaction are referred to by the `mapping_id` of their
-    /// request, the other ones of the table by their id. Any other id is rejected.
+    /// The name map of the table for the file. The ones created in the transaction are referred to by the
+    /// `mapping_id` of their request, the other ones by their id. Any other id is rejected.
     mapping_id: UInt64
 
     /// The statistics of the columns of the file.
@@ -1012,7 +1012,7 @@ structure ColumnIdentifier {
     field_id: UInt64
 
     /// The fields of a struct that the client reads, as column identifiers. The other fields are `NULL` in the
-    /// response. The whole column if empty.
+    /// response. The whole column if empty. Identifiers of the same field are joined.
     children: ColumnIdentifierList = []
 }
 

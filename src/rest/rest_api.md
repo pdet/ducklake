@@ -950,7 +950,7 @@ A column that a request reads, as the field id of a top-level column, or of a fi
 | Field | Type | Description |
 |-------|------|-------------|
 | `field_id` | `uint64` | The field id of the column or field. |
-| `children` | list of [`ColumnIdentifier`](#columnidentifier) (default `[]`) | The fields of a struct that the client reads, as column identifiers. The other fields are `NULL` in the response. The whole column if empty. |
+| `children` | list of [`ColumnIdentifier`](#columnidentifier) (default `[]`) | The fields of a struct that the client reads, as column identifiers. The other fields are `NULL` in the response. The whole column if empty. Identifiers of the same field are joined. |
 
 ### `ColumnInfo`
 
@@ -1069,9 +1069,9 @@ read it.
 | `file_size_bytes` | `uint64` | The size of the file. |
 | `footer_size` | `uint64` (optional) | The size of the footer. |
 | `row_group_count` | `uint64` (optional) | The number of row groups. |
-| `partition_id` | `uint64` (optional) | The partitioning the file was written for. Partitionings set in the transaction are referred to by the `partition_id` of their request, the other ones of the table by their id. Any other id is rejected. |
+| `partition_id` | `uint64` (optional) | The partitioning of the table that the file was written for. The ones set in the transaction are referred to by the `partition_id` of their request, the other ones by their id. Any other id is rejected. |
 | `encryption_key` | `base64` (default `""`) | The key the file is encrypted with, if any. |
-| `mapping_id` | `uint64` (optional) | The name map of the file. Name maps created in the transaction are referred to by the `mapping_id` of their request, the other ones of the table by their id. Any other id is rejected. |
+| `mapping_id` | `uint64` (optional) | The name map of the table for the file. The ones created in the transaction are referred to by the `mapping_id` of their request, the other ones by their id. Any other id is rejected. |
 | `column_stats` | list of [`ColumnStats`](#columnstats) (default `[]`) | Each entry has an additional field `column_id`. The statistics of the columns of the file. |
 | `partition_values` | list of [`FilePartitionValue`](#filepartitionvalue) (default `[]`) | The values of the partition keys. |
 | `delete_files` | list of [`DeleteFile`](#deletefile) (default `[]`) | Delete files for the rows of the file. |

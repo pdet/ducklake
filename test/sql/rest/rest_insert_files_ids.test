@@ -92,7 +92,7 @@ ALTER TABLE rest_lake.b RESET PARTITIONED BY
 foreach id 5 9 99
 
 query II
-SELECT status, message LIKE 'File % refers to a partitioning that was not set in this transaction'
+SELECT status, message LIKE 'File % refers to a partitioning that its table does not have'
 FROM commit_request('{rest_server}', '{"requests": [
 {"alter": {"entry_id": 4, "partition_id": {id}, "alter": {"set_partitioned_by": {"partitioned_by": ["i"]}}}},
 {"alter": {"entry_id": 4, "partition_id": {id}, "alter": {"set_partitioned_by": {"partitioned_by": []}}}},
@@ -102,12 +102,30 @@ FROM commit_request('{rest_server}', '{"requests": [
 400	true
 
 query II
-SELECT status, message = 'Name map {id} does not refer to a name map created in this transaction'
+SELECT status, message = 'Name map {id} does not refer to a name map of the table'
 FROM commit_request('{rest_server}', '{"requests": [{"insert_files": {"table_id": 4, "files": [{$file, "mapping_id": {id}}]}}]}')
 ----
 400	true
 
 endloop
+
+# the ids that a commit gives to t are none of b
+query II
+SELECT status, message LIKE 'File % refers to a partitioning that its table does not have'
+FROM commit_request('{rest_server}', '{"requests": [
+{"alter": {"entry_id": 1, "partition_id": 77, "alter": {"set_partitioned_by": {"partitioned_by": ["i"]}}}},
+{"insert_files": {"table_id": 4, "files": [
+  {$file, "partition_id": 77, "partition_values": [{"partition_key_index": 0, "partition_value": "1"}]}]}}]}')
+----
+400	true
+
+query II
+FROM commit_request('{rest_server}', '{"requests": [
+{"insert_files": {"table_id": 1, "files": [], "name_maps": [{"mapping_id": 77, "columns": [
+  {"column_id": 0, "source_name": "i", "target_field_id": 1}]}]}},
+{"insert_files": {"table_id": 4, "files": [{$file, "mapping_id": 77}]}}]}')
+----
+400	Name map 77 does not refer to a name map of the table
 
 # a server that relays the commit leaves the ids to the server that has the metadata
 statement ok relay_db:relay_con
@@ -126,13 +144,13 @@ FROM commit_request('{relay_server}', '{"requests": [{"insert_files": {"table_id
 query II
 FROM commit_request('{relay_server}', '{"requests": [{"insert_files": {"table_id": 4, "files": [{$file, "mapping_id": 5}]}}]}')
 ----
-409	Failed to commit: Name map 5 does not refer to a name map created in this transaction
+409	Failed to commit: Name map 5 does not refer to a name map of the table
 
 query II
 FROM commit_request('{relay_server}', '{"requests": [
 {"insert_files": {"table_id": 4, "files": [{$file, "mapping_id": 9223372036854775808}]}}]}')
 ----
-400	Name map 9223372036854775808 does not refer to a name map created in this transaction
+400	Name map 9223372036854775808 does not refer to a name map of the table
 
 statement ok relay_db:relay_con
 SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
