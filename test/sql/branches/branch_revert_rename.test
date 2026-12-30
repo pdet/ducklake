@@ -226,10 +226,10 @@ CALL ducklake_revert('lake', 19)
 foreach change created_view:"main"."v" created_scalar_macro:"main"."m"
 
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."q",{change}' WHERE snapshot_id = 12
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."q",{change}' WHERE snapshot_id = 17
 
 statement error
-CALL ducklake_revert('lake', 12)
+CALL ducklake_revert('lake', 17)
 ----
 <REGEX>:.*it holds the change created_(view:"main"."v"|scalar_macro:"main"."m"), only inserts.*
 
