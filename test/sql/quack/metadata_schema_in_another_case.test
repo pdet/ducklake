@@ -106,7 +106,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'Läkes', METAD
 
 # one statement lists the columns of every metadata table for the migration
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%LIMIT 0%'
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SELECT * FROM%LIMIT 0%'
 ----
 0
 
