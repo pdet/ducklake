@@ -1168,7 +1168,19 @@ void DuckLakeMetadataManager::LockForMigration() {
 	fences_commits = true;
 }
 
-static string V1_1MigrationQuery(bool has_additions) {
+//! The text for a commit to or a migration of a catalog that is no longer at version 1.0, as SQL
+static string MigratedCatalogText(const string &version) {
+	return "'The catalog was migrated by another connection from version 1.0 to ' || " + version +
+	       " || ', reattach to pick up the new version'";
+}
+
+//! The value of the version behind a migration step, an error when another client moved the catalog on meanwhile
+static string NextVersionSql(const string &from_version, const string &to_version) {
+	return "CASE WHEN value = '" + from_version + "' THEN '" + to_version + "' ELSE error(" +
+	       MigratedCatalogText("value") + ") END";
+}
+
+static string V1_1MigrationQuery(bool has_additions, const string &version) {
 	string query;
 	if (!has_additions) {
 		for (auto &added : V1_1_ADDED_COLUMNS) {
@@ -1180,7 +1192,7 @@ static string V1_1MigrationQuery(bool has_additions) {
 );
 )";
 	}
-	query += "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '1.1' WHERE key = 'version';\n";
+	query += "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = " + version + " WHERE key = 'version';\n";
 	return query;
 }
 
@@ -1347,7 +1359,8 @@ void DuckLakeMetadataManager::MigrateV10(bool from_dev1) {
 	if (!from_dev1 && CommitsEachStatement()) {
 		// others can commit at 1.0 until the version changes, the steps for a dev catalog convert what they wrote
 		auto fence = HoldNewestSnapshotSql() +
-		             "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '1.1-dev1' WHERE key = 'version';";
+		             "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = " + NextVersionSql("1.0", "1.1-dev1") +
+		             " WHERE key = 'version';";
 		// one transaction on the server, so no commit gets in between
 		auto result = Execute(DuckLakeSnapshot(), fence);
 		result->ThrowIfError("Failed to migrate DuckLake from v1.0 to v1.1-dev1: ");
@@ -1356,7 +1369,9 @@ void DuckLakeMetadataManager::MigrateV10(bool from_dev1) {
 	}
 	// DDL locks the metadata tables exclusively on Postgres, skip it when a dev catalog has every addition
 	auto has_additions = from_dev1 && HasV1_1Additions();
-	ExecuteMigration(V1_1MigrationQuery(has_additions), from_dev1, from_dev1 ? "1.1-dev1" : "1.0", "1.1");
+	// one transaction holds the whole migration unless each statement commits on its own
+	auto version = CommitsEachStatement() ? NextVersionSql("1.1-dev1", "1.1") : "'1.1'";
+	ExecuteMigration(V1_1MigrationQuery(has_additions, version), from_dev1, from_dev1 ? "1.1-dev1" : "1.0", "1.1");
 }
 
 string DuckLakeMetadataManager::GetSnapshotTagTableStatement() {
@@ -9526,12 +9541,6 @@ bool DuckLakeMetadataManager::SharedWithV1_0() const {
 	// DuckLake 1.0 attaches no newer catalog and cannot open the DuckDB file of another process
 	auto &catalog = transaction.GetCatalog();
 	return !catalog.SupportsV1_1Metadata() && !IsDuckDBMetadataType(catalog.MetadataType());
-}
-
-//! The text for a commit to a catalog that is no longer at version 1.0, as SQL
-static string MigratedCatalogText(const string &version) {
-	return "'The catalog was migrated by another connection from version 1.0 to ' || " + version +
-	       " || ', reattach to pick up the new version'";
 }
 
 void DuckLakeMetadataManager::GuardCommitBatch(string &begin_batch, string &verify_newest_snapshot, string &) const {

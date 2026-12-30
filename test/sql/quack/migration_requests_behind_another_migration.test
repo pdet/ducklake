@@ -1,0 +1,90 @@
+# name: test/sql/quack/migration_requests_behind_another_migration.test
+# description: the requests of a migration from 1.0 over Quack leave a catalog alone that another client migrated further
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE old.t AS SELECT 42 AS i
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS first (METADATA_CATALOG 'meta_first', DUCKLAKE_VERSION '1.1',
+    AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CALL disable_logging()
+
+# the two requests that change the version, they arrive again behind the migration of another client
+statement ok
+SET VARIABLE requests = (
+    SELECT list(replace(regexp_extract(query, '\(''\w+'', ''(.*)''\)', 1, 's'), '''''', '''') ORDER BY timestamp)
+    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%UPDATE %ducklake_metadata SET value = %')
+
+query I
+SELECT len(getvariable('requests'))
+----
+2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS second (METADATA_CATALOG 'meta_second', AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS server
+
+statement ok
+SET VARIABLE layout = (SELECT list(name ORDER BY name) FROM quack_query_by_name('server',
+    'SELECT table_name || ''.'' || column_name AS name FROM duckdb_columns()'))
+
+statement error
+CALL quack_query_by_name('server', getvariable('requests')[1])
+----
+The catalog was migrated by another connection from version 1.0 to 2.0-dev1
+
+statement maybe
+CALL quack_query_by_name('server', 'ROLLBACK')
+----
+no transaction is active
+
+statement error
+CALL quack_query_by_name('server', getvariable('requests')[2])
+----
+The catalog was migrated by another connection from version 1.0 to 2.0-dev1
+
+statement maybe
+CALL quack_query_by_name('server', 'ROLLBACK')
+----
+no transaction is active
+
+query I
+SELECT list(name ORDER BY name) = getvariable('layout') FROM quack_query_by_name('server',
+    'SELECT table_name || ''.'' || column_name AS name FROM duckdb_columns()')
+----
+true
+
+query I
+SELECT value FROM meta_second.ducklake_metadata WHERE key = 'version'
+----
+2.0-dev1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS third (METADATA_CATALOG 'meta_third')
+
+query I
+SELECT i FROM third.t
+----
+42
