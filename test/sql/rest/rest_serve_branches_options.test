@@ -232,7 +232,7 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (METADATA_CATALOG 'meta
 statement error
 FROM dev.t
 ----
-No branch of the DuckLake that is served under "lake" has the prefix "lake~1~
+The server serves no catalog under the prefix "lake~1~
 
 statement error
 ATTACH 'ducklake:rest:{lake_uri}' AS refused (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)

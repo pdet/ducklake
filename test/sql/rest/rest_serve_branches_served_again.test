@@ -192,7 +192,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
 statement error
 FROM dev.t
 ----
-No branch of the DuckLake that is served under "lake" has the prefix "lake~1~
+The server serves no catalog under the prefix "lake~1~
 
 statement ok
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
@@ -228,7 +228,7 @@ query II
 SELECT status, regexp_replace(response->>'$.error.message', '[0-9a-f]{32}', 'N')
 FROM ducklake_rest_request('{lake_uri}', 'GET', '/v1/lake~1~relay~1~d41d8cd98f00b204e9800998ecf8427e/metadata', '')
 ----
-400	No branch of the DuckLake that is served under "lake~1~relay" has the prefix "lake~1~relay~1~N": detach the catalog and attach it again under "lake~1~relay" with the name of the branch
+404	The server serves no catalog under the prefix "lake~1~relay~1~N"
 
 statement ok
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)

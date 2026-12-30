@@ -155,7 +155,10 @@ DuckLakeRESTRequest::DuckLakeRESTRequest(DatabaseInstance &db, const string &cat
 		branches = nullptr;
 	}
 	if (!branch_suffix.empty()) {
-		attached_branch = branches ? branches->Attach(*catalog, branch_id, branch_suffix) : nullptr;
+		if (!branches) {
+			throw CatalogException("The server serves no catalog under the prefix \"%s\"", prefix);
+		}
+		attached_branch = branches->Attach(*catalog, branch_id, branch_suffix);
 		if (!attached_branch) {
 			auto main_prefix = prefix.substr(0, prefix.size() - branch_suffix.size());
 			throw InvalidInputException("No branch of the DuckLake that is served under \"%s\" has the prefix \"%s\": "
