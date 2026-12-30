@@ -80,8 +80,8 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 		result->columns.push_back(std::move(column));
 		types.push_back(std::move(type));
 	}
-	// the first read that returns rows gives the lowest id, the ids of later reads are not below it
-	bool reads_next_file_id = !next_file_id.IsValid();
+	// at READ COMMITTED the file counter is read ahead of the rows
+	bool reads_next_file_id = metadata_manager.CommitsEachStatement();
 	auto &catalog = transaction->GetCatalog();
 	if (reads_next_file_id) {
 		if (catalog.OnBranch()) {
@@ -105,7 +105,10 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 			// an id counter table without a row or without a file counter answers a branch NULL
 			DuckLakeMetadataManager::ThrowCorruptIdCounter();
 		}
-		next_file_id = file_counter.GetValue<idx_t>();
+		auto file_id = file_counter.GetValue<idx_t>();
+		if (!next_file_id.IsValid() || file_id < next_file_id.GetIndex()) {
+			next_file_id = file_id;
+		}
 	}
 	return result;
 }
