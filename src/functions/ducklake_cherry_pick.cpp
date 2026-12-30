@@ -2193,8 +2193,10 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	}
 	if (commit->lists_conflicts) {
 		for (auto &entry : entries) {
-			auto &inserts = copies[entry.table.GetTableId()];
-			if (!inserts.held.empty() && !transaction.GetCatalog().OnBranch()) {
+			auto table_id = entry.table.GetTableId();
+			auto &inserts = copies[table_id];
+			bool scans_entry = !inserts.held.empty() || removed_tables.count(table_id) > 0;
+			if (scans_entry && !transaction.GetCatalog().OnBranch()) {
 				CheckInlinedDataTables(transaction, *commit, entry.table);
 			}
 			for (auto &copy : inserts.held) {

@@ -251,6 +251,12 @@ BEGIN
 statement ok con1
 SELECT id FROM lake.current_snapshot()
 
+statement ok con3
+BEGIN
+
+statement ok con3
+SELECT id FROM lake.current_snapshot()
+
 statement ok con2
 CALL ducklake_flush_inlined_data('lake', table_name => 't')
 
@@ -258,6 +264,15 @@ query I con2
 SELECT count(*) FROM lake.t
 ----
 5
+
+# the list of the rows that need an answer does not call the row missing
+statement maybe con3
+SELECT if(attached_row = 'differs', 1, error(attached_row)) FROM ducklake_cherry_pick_conflicts('lake', 'late', 3)
+----
+another transaction has dropped an inlined data table of table "t", call it again in a new transaction
+
+statement ok con3
+ROLLBACK
 
 statement maybe con1
 CALL ducklake_cherry_pick('lake', 'late', 3, resolve_tables => MAP {1: 'prefer_commit'})
