@@ -348,9 +348,50 @@ CALL postgres_execute('pg', 'SELECT nextval(''{schema}.releases'')')
 
 endloop
 
+# next is dropped between the files and the inlined rows of a scan that asks for aggregates at its snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_last (METADATA_SCHEMA '{schema}', METADATA_CATALOG 'last_meta',
+    META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'next')
+
+statement ok
+FROM ducklake_rest_serve('dl_last', port := regexp_extract('{rest_uri}', ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok
+SET VARIABLE last_snapshot = (SELECT response->'$.snapshot'
+    FROM ducklake_rest_request('{rest_uri}', 'GET', '/v1/dl_last/snapshots/latest', ''))
+
+set variable last_snapshot <variable:last_snapshot>
+
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+INSERT INTO answers SELECT 'aggregates', COALESCE(response->>'$.error.message',
+    json_array_length(response->'$.files')::VARCHAR)
+FROM ducklake_rest_request('{rest_uri}', 'POST', '/v1/dl_last/tables/1/scan',
+    '{"snapshot": {last_snapshot}, "aggregates": [{"function": "count_star"}]}')
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL ducklake_drop_branch('other', 'next')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
 query TT
 SELECT request, answer FROM answers ORDER BY request
 ----
+aggregates	The branch "next" that DuckLake "dl_last" is attached at was dropped
 altered	[1, 1]
 branched	[1, 2, 3, 4]
 deleted	[1, 2, 3, 4]
@@ -361,9 +402,6 @@ shared	[1, 2, 3, 4]
 trimmed	[1, 2, 3, 4]
 
 # another attach drops a table and expires its snapshots, which deletes by the ctid of the rows
-statement ok
-CALL ducklake_drop_branch('other', 'next')
-
 statement ok
 CALL postgres_execute('pg', 'CREATE OR REPLACE VIEW {schema}.{gated} AS
     SELECT *, ctid FROM {schema}.{gated}_rows WHERE {schema}.hold_first_read()')
@@ -584,7 +622,7 @@ endloop
 statement ok
 SELECT * FROM ducklake_rest_stop(regexp_extract('{rest_uri}', '^(.*://[^/]+)', 1))
 
-foreach catalog dl dl_dev dl_next writer other
+foreach catalog dl dl_dev dl_next dl_last writer other
 
 statement ok
 DETACH {catalog}
