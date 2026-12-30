@@ -1153,6 +1153,13 @@ void DuckLakeTransaction::VerifyBranchWrites(optional_ptr<bool> check_failed) co
 	}
 }
 
+void DuckLakeTransaction::VerifySchemaChange() const {
+	if (ducklake_catalog.OnBranch() && (ducklake_catalog.IsREST() || FilesOwnedByClient())) {
+		ducklake_catalog.ThrowUnsupportedOnBranch("schema changes",
+		                                          "run the statement on a direct attach of the branch");
+	}
+}
+
 void DuckLakeTransaction::ThrowBranchFlushNotAlone() const {
 	ducklake_catalog.ThrowUnsupportedOnBranch(
 	    "flushing inlined data together with other reads or changes of the same transaction",
@@ -1706,11 +1713,12 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 		                       GetFlushedInlinedTables().empty() && GetFlushedInlinedFileDeletions().empty();
 		bool allowed =
 		    transaction_changes.ChangesNoBranch() && (holds_flush || flushed_nothing) && ConfigOptionLockSql().empty();
-		if (!allowed) {
-			// LCOV_EXCL_START
+		// a commit of a REST client on a branch carries files alone
+		bool client_inlines = FilesOwnedByClient() && (!transaction_changes.tables_inserted_inlined.empty() ||
+		                                               !transaction_changes.tables_deleted_inlined.empty());
+		if (!allowed || client_inlines) {
 			CleanupFiles();
 			ducklake_catalog.ThrowUnsupportedOnBranch("this change");
-			// LCOV_EXCL_STOP
 		}
 		if (holds_flush) {
 			// a transaction that flushes on a branch commits its flush alone
@@ -1880,6 +1888,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	                                    string &batch_query) {
 		return metadata_manager->MergedInlinedTarget(snapshot, table_id, first_snapshot, batch_query);
 	};
+	context.move_inlined_tables = [&](const DuckLakeBranchMerge &merge) {
+		return metadata_manager->MoveInlinedTablesSql(merge, context.bounded_lock_wait_sql);
+	};
 	context.list_inlined_tables = [&](const vector<idx_t> &branch_ids) {
 		return metadata_manager->ListInlinedTables(branch_ids);
 	};
@@ -1993,7 +2004,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		return !branch_check_failed && (option_lock_failed || metadata_manager->IsRetryableCommitError(message));
 	};
 	context.is_lock_timeout = [&](const ErrorData &error) {
-		// a reader holds an inlined table for as long as it stays open, so a commit that drops one is not tried again
+		// a reader holds an inlined table while it stays open, so a commit that drops or renames one is not tried again
 		return !branch_check_failed && !drops_inlined_tables && metadata_manager->IsLockTimeout(error);
 	};
 	context.is_catalog_rejection = [&](const string &message) {
@@ -2911,7 +2922,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 	for (const auto &snapshot : snapshots) {
 		conflicts = conflicts || !snapshot.conflict.empty();
 	}
-	if (!conflicts) {
+	if (!conflicts && !rebase) {
 		// behind the conflicts of the plan, which show a change of the columns by main as a conflict
 		DuckLakeTransactionState::CheckMergedInlinedColumns(
 		    merge, DuckLakeBranchChain::Resolve(branches, committed.branch_id), target_head,
@@ -3076,6 +3087,51 @@ void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit, optiona
 		ThrowPreviousExpired(commit);
 	}
 	commit.snapshots_found = true;
+	if (commit.revert) {
+		CheckNotReverted(commit);
+	}
+}
+
+void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
+	auto snapshot_id = commit.snapshot.snapshot_id;
+	auto commits = GetMetadataManager().ReadRevertsAndCompactions(commit, GetSnapshot().snapshot_id);
+	{
+		lock_guard<mutex> guard(snapshot_tag_lock);
+		for (auto &other : state->picked_commits) {
+			if (other.revert) {
+				// the reverts of this transaction are the newest
+				commits[DConstants::INVALID_INDEX].reverted_snapshots.insert(other.snapshot.snapshot_id);
+			}
+		}
+	}
+	commit.standing_reverts.insert(snapshot_id);
+	map<idx_t, idx_t> reverted_by;
+	for (auto entry = commits.rbegin(); entry != commits.rend(); ++entry) {
+		auto other_id = entry->first;
+		if (other_id > snapshot_id) {
+			for (auto &table_id : entry->second.tables_compacted) {
+				commit.compacted_tables[table_id] = other_id;
+			}
+		}
+		if (other_id == snapshot_id || reverted_by.find(other_id) != reverted_by.end()) {
+			// a revert stands until a newer one that stands undoes it, the one of this call undoes its own snapshot
+			continue;
+		}
+		for (auto &reverted_id : entry->second.reverted_snapshots) {
+			auto standing_id = reverted_by.emplace(reverted_id, other_id).first->second;
+			if (reverted_id == snapshot_id || standing_id != other_id) {
+				auto reason = standing_id == DConstants::INVALID_INDEX ? "this transaction"
+				                                                       : StringUtil::Format("snapshot %d", standing_id);
+				// the revert of a revert can bring one back beside another
+				reason += standing_id == other_id ? StringUtil::Format(" has reverted snapshot %d already", reverted_id)
+				                                  : StringUtil::Format(" and snapshot %d would both revert snapshot %d",
+				                                                       other_id, reverted_id);
+				ThrowCannotCherryPick(commit, reason);
+			}
+			commit.standing_reverts.insert(other_id);
+			commit.standing_reverts.insert(reverted_id);
+		}
+	}
 }
 
 void DuckLakeTransaction::ReadPickedRange(DuckLakePickedCommit &commit, idx_t end_snapshot_id) {
@@ -4036,6 +4092,7 @@ DuckLakeTransaction &DuckLakeTransaction::Get(ClientContext &context, Catalog &c
 }
 
 void DuckLakeTransaction::CreateEntry(unique_ptr<CatalogEntry> entry) {
+	VerifySchemaChange();
 	if (entry->name.empty()) {
 		// only a column can have an empty name
 		throw CatalogException("Empty %s name not supported", CatalogTypeToString(entry->type));
@@ -4175,6 +4232,7 @@ bool DuckLakeTransaction::FileIsDropped(DataFileIndex file_id) const {
 }
 
 void DuckLakeTransaction::DropEntry(ClientContext &context, CatalogEntry &entry) {
+	VerifySchemaChange();
 	catalog_version = ducklake_catalog.GetNewUncommittedCatalogVersion();
 	metadata_manager->OnDropEntry(entry);
 	switch (entry.type) {
@@ -4255,6 +4313,7 @@ bool DuckLakeTransaction::IsRenamed(CatalogEntry &entry) {
 }
 
 void DuckLakeTransaction::AlterEntry(CatalogEntry &entry, unique_ptr<CatalogEntry> new_entry) {
+	VerifySchemaChange();
 	catalog_version = ducklake_catalog.GetNewUncommittedCatalogVersion();
 	if (!new_entry) {
 		return;
