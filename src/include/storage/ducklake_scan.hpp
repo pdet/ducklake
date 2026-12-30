@@ -69,6 +69,8 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	bool include_local_changes = true;
 	//! The chain a scan of insertions or deletions reads, the attached chain when unset, not written by the serializer
 	unique_ptr<DuckLakeBranchChain> chain;
+	//! The first snapshot a feed of a branch side needs, with all up to the read snapshot, unset when it needs none
+	optional_idx first_needed;
 
 	shared_ptr<DuckLakeTransaction> GetTransaction();
 	bool CanUseGlobalStats();

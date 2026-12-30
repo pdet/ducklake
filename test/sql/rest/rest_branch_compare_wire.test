@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_compare_wire.test
-# description: The answers in JSON to the request that compares two branches and the queries of the server for it
+# description: The answers in JSON to the request that compares two branches, the queries of the server for it and the snapshots that the changes since a branch need
 # group: [rest]
 
 require json
@@ -69,5 +69,117 @@ query II rest_db:rest_server_con
 FROM answer('{"branch_name": "dev"}')
 ----
 400	{"error":{"type":"Invalid Input","message":"DuckLake REST: missing required field \"base_branch_name\"","code":400}}
+
+# a request for changes that needs the expired snapshot fails, one that needs the snapshots above it is answered
+statement ok rest_db:rest_server_con
+CREATE MACRO changes(body) AS TABLE
+SELECT status, response->>'$.error.message' AS message, response->>'$.page_tokens[0]' AS page
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/tables/1/changes', body)
+
+query II rest_db:rest_server_con
+SELECT status, message FROM changes('{"changes": "insertions", "start_snapshot_id": 2, "first_needed_snapshot_id": 3}')
+----
+400	Snapshot 3 of the DuckLake catalog has been expired by another connection
+
+query II rest_db:rest_server_con
+SELECT status, message FROM changes('{"changes": "insertions", "start_snapshot_id": 2, "first_needed_snapshot_id": 4}')
+----
+200	NULL
+
+# a page of an answer needs the snapshots of its request, the server lists one file a page from here on
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', files_per_page := 1,
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.moved VALUES (2)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.moved VALUES (3)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE page = (SELECT page
+    FROM changes('{"changes": "insertions", "start_snapshot_id": 6, "first_needed_snapshot_id": 6}'))
+
+query II rest_db:rest_server_con
+SELECT status, message
+FROM changes('{"first_needed_snapshot_id": 6, "page_token": "' || getvariable('page') || '"}')
+----
+400	A request with a page_token cannot have other members: they are the ones of the request that returned it
+
+query I rest_db:rest_server_con
+SELECT snapshot_id FROM ducklake_expire_snapshots('rest_lake', versions => [6])
+----
+6
+
+query II rest_db:rest_server_con
+SELECT status, message FROM changes('{"page_token": "' || getvariable('page') || '"}')
+----
+400	Snapshot 6 of the DuckLake catalog has been expired by another connection
+
+# late continues from snapshot 8, each scan of a CTE names it in its request, no snapshots and a range name none
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'late')
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.moved VALUES (4)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query I
+WITH feed AS NOT MATERIALIZED (FROM ducklake_table_insertions_since('dl', 'main', 'moved', 'late'))
+SELECT a.i FROM feed a JOIN feed b USING (i)
+----
+4
+
+query I
+SELECT count(*) FROM ducklake_table_insertions_since('dl', 'main', 'moved', 'main')
+----
+0
+
+query I
+SELECT i FROM ducklake_table_insertions('dl', 'main', 'moved', 9, 10)
+----
+4
+
+query II rest_db:rest_server_con
+SELECT count(*), bool_and(query LIKE '%snapshot_id >= 8 AND snapshot_id <= 10%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%WHERE snapshot_id >= %'
+----
+2	true
+
+# snapshot 9 expires while the server reads the files of the changes, a view in the place of each table plays that
+statement ok rest_db:rest_server_con
+USE __ducklake_metadata_rest_lake
+
+foreach table ducklake_data_file ducklake_snapshot
+
+statement ok rest_db:rest_server_con
+ALTER TABLE {table} RENAME TO {table}_rows
+
+endloop
+
+statement ok rest_db:rest_server_con
+CREATE SEQUENCE file_reads
+
+query I rest_db:rest_server_con
+SELECT nextval('file_reads')
+----
+1
+
+statement ok rest_db:rest_server_con
+CREATE VIEW ducklake_data_file AS FROM ducklake_data_file_rows WHERE nextval('file_reads') > 0
+
+statement ok rest_db:rest_server_con
+CREATE VIEW ducklake_snapshot AS FROM ducklake_snapshot_rows WHERE snapshot_id <> 9 OR currval('file_reads') = 1
+
+statement error
+FROM ducklake_table_insertions_since('dl', 'main', 'moved', 'late')
+----
+Snapshot 9 of the DuckLake catalog has been expired by another connection
 
 include test/template/rest_teardown.test_template

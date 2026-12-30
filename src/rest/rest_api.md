@@ -577,6 +577,7 @@ Request:
 | `catalog_token` | `string` (optional) | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. A commit to a branch names it in a `verify_catalog` request. |
 | `start_snapshot` | [`Snapshot`](#snapshot) (optional) | The first snapshot of the range. |
 | `start_snapshot_id` | `uint64` (optional) | The id of the first snapshot of the range. |
+| `first_needed_snapshot_id` | `uint64` (optional) | The first snapshot that the changes need. The request and those for its pages fail if a snapshot from it up to the last one of the range was expired. |
 | `page_token` | `string` (optional) | A page token of an earlier response: returns that page of files. The request has no other members then. |
 | `changes` | [`TableChangeType`](#tablechangetype) (optional) | The changes to return. Required, unless the request has a `page_token`. |
 | `known_column_mappings` | list of `uint64` (default `[]`) | The ids of the column mappings that the client has: the response only has the other column mappings that its files refer to. |

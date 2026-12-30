@@ -6035,7 +6035,7 @@ vector<DuckLakeFileListEntry>
 DuckLakeMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
                                             DuckLakeSnapshot end_snapshot,
                                             optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
-                                            optional_ptr<const DuckLakeBranchChain> read_chain) {
+                                            optional_ptr<const DuckLakeBranchChain> read_chain, optional_idx) {
 	auto table_id = table.GetTableId();
 	auto &chain = ReadChain(read_chain);
 	bool on_branch = chain.OnBranch();
@@ -6143,7 +6143,7 @@ vector<DuckLakeDeleteScanEntry>
 DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
                                            DuckLakeSnapshot end_snapshot, bool include_local_changes,
                                            optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
-                                           optional_ptr<const DuckLakeBranchChain> read_chain) {
+                                           optional_ptr<const DuckLakeBranchChain> read_chain, optional_idx) {
 	auto table_id = table.GetTableId();
 	auto &catalog = transaction.GetCatalog();
 	auto &chain = ReadChain(read_chain);

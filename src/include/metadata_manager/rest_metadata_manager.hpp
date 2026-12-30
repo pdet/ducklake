@@ -94,12 +94,14 @@ public:
 	vector<DuckLakeFileListEntry>
 	GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
 	                   optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
-	                   optional_ptr<const DuckLakeBranchChain> read_chain = nullptr) override;
+	                   optional_ptr<const DuckLakeBranchChain> read_chain = nullptr,
+	                   optional_idx first_needed = optional_idx()) override;
 	vector<DuckLakeDeleteScanEntry>
 	GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
 	                  bool include_local_changes = true,
 	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
-	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr) override;
+	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr,
+	                  optional_idx first_needed = optional_idx()) override;
 	void RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &cleaned_up_files) override;
 	optional_idx GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) override;
 	idx_t GetNextColumnId(TableIndex table_id) override;
@@ -151,6 +153,7 @@ private:
 	void AddInserts(const TransactionChangeInformation &changes, vector<unique_ptr<RESTCommitRequest>> &requests);
 	RESTTableChangesResponse GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
 	                                         DuckLakeSnapshot snapshot, const string &changes,
+	                                         optional_idx first_needed,
 	                                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection);
 	vector<RESTDroppedFile> GetDroppedFiles(TableIndex table_id);
 

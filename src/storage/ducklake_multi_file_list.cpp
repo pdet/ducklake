@@ -845,11 +845,11 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	if (read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS) {
 		files = metadata_manager.GetTableInsertions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
-		                                            GetProjection(), read_info.chain.get());
+		                                            GetProjection(), read_info.chain.get(), read_info.first_needed);
 	} else {
-		delete_scans =
-		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
-		                                       read_info.include_local_changes, GetProjection(), read_info.chain.get());
+		delete_scans = metadata_manager.GetTableDeletions(
+		    read_info.table, *read_info.start_snapshot, read_info.snapshot, read_info.include_local_changes,
+		    GetProjection(), read_info.chain.get(), read_info.first_needed);
 		for (auto &file : delete_scans) {
 			DuckLakeFileListEntry file_entry;
 			file_entry.file = file.file;

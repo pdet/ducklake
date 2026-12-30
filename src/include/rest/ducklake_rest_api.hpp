@@ -1274,6 +1274,8 @@ struct RESTTableChangesRequest : public RESTSnapshotReference {
 	DuckLakeSnapshot start_snapshot;
 	//! The id of the first snapshot of the range.
 	optional_idx start_snapshot_id;
+	//! The first snapshot that the changes need.
+	optional_idx first_needed_snapshot_id;
 	//! A page token of an earlier response: returns that page of files. The request has no other members then.
 	string page_token;
 	//! The changes to return. Required, unless the request has a `page_token`.

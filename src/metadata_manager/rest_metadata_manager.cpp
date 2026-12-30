@@ -800,12 +800,13 @@ vector<DuckLakeColumnMappingInfo> RESTMetadataManager::GetColumnMappings(optiona
 
 RESTTableChangesResponse
 RESTMetadataManager::GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
-                                     DuckLakeSnapshot snapshot, const string &changes,
+                                     DuckLakeSnapshot snapshot, const string &changes, optional_idx first_needed,
                                      optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
 	RESTTableChangesRequest request;
 	request.table_id = table.GetTableId().index;
 	request.start_snapshot = start_snapshot;
 	SetSnapshot(request, snapshot);
+	request.first_needed_snapshot_id = first_needed;
 	request.changes = changes;
 	auto kind = changes == "insertions" ? RESTInlinedRowsKind::INSERTIONS : RESTInlinedRowsKind::DELETIONS;
 	RESTInlinedRowsKey inlined_key {kind, start_snapshot.snapshot_id, snapshot.snapshot_id, table.GetTableId().index};
@@ -834,20 +835,21 @@ vector<DuckLakeFileListEntry>
 RESTMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
                                         DuckLakeSnapshot snapshot,
                                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
-                                        optional_ptr<const DuckLakeBranchChain> read_chain) {
+                                        optional_ptr<const DuckLakeBranchChain> read_chain, optional_idx first_needed) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));
 	D_ASSERT(!read_chain);
-	return std::move(GetTableChanges(table, start_snapshot, snapshot, "insertions", projection).insertions);
+	return std::move(
+	    GetTableChanges(table, start_snapshot, snapshot, "insertions", first_needed, projection).insertions);
 }
 
 vector<DuckLakeDeleteScanEntry>
 RESTMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
                                        DuckLakeSnapshot snapshot, bool include_local_changes,
                                        optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
-                                       optional_ptr<const DuckLakeBranchChain> read_chain) {
+                                       optional_ptr<const DuckLakeBranchChain> read_chain, optional_idx first_needed) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));
 	D_ASSERT(!read_chain);
-	return std::move(GetTableChanges(table, start_snapshot, snapshot, "deletions", projection).deletions);
+	return std::move(GetTableChanges(table, start_snapshot, snapshot, "deletions", first_needed, projection).deletions);
 }
 
 // LCOV_EXCL_START

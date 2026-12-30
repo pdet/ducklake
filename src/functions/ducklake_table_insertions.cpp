@@ -123,6 +123,10 @@ static unique_ptr<FunctionData> DuckLakeTableChangesSinceBind(ClientContext &con
 	auto start_snapshot = end_snapshot;
 	start_snapshot.snapshot_id = MinValue(after_snapshot, last_snapshot) + 1;
 	function_info.start_snapshot = make_uniq<DuckLakeSnapshot>(start_snapshot);
+	if (metadata_manager.IsRemote() && after_snapshot < last_snapshot) {
+		// the server reads the changes in a transaction of its own once the scan opens
+		function_info.first_needed = after_snapshot;
+	}
 	return bind_data;
 }
 

@@ -600,15 +600,16 @@ public:
 	                 const FilterPushdownInfo *filter_info = nullptr, bool include_local_changes = true,
 	                 optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
 	//! The change readers read the chain they are given, the attached chain when they are given none
+	//! The server of a REST client fails once a snapshot from the first needed one on is gone
 	virtual vector<DuckLakeFileListEntry>
 	GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
 	                   optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
-	                   optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
-	virtual vector<DuckLakeDeleteScanEntry>
-	GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
-	                  bool include_local_changes = true,
-	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
-	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
+	                   optional_ptr<const DuckLakeBranchChain> read_chain = nullptr,
+	                   optional_idx first_needed = optional_idx());
+	virtual vector<DuckLakeDeleteScanEntry> GetTableDeletions(
+	    DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
+	    bool include_local_changes = true, optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
+	    optional_ptr<const DuckLakeBranchChain> read_chain = nullptr, optional_idx first_needed = optional_idx());
 	//! The earlier delete files of the view dating the rows the chosen files of the entries copied
 	void ReadEarlierDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
 	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &copied_entries,

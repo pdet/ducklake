@@ -317,6 +317,10 @@ operation TableChanges {
         /// The id of the first snapshot of the range.
         start_snapshot_id: UInt64
 
+        /// The first snapshot that the changes need.
+        /// The request and those for its pages fail if a snapshot from it up to the last one of the range was expired.
+        first_needed_snapshot_id: UInt64
+
         /// A page token of an earlier response: returns that page of files. The request has no other members then.
         page_token: String
 

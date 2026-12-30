@@ -100,7 +100,8 @@ static void GetKeyPage(DuckLakeRESTRequest &request, vector<T> &entries, const K
 template <class T>
 static void SplitIntoPages(DuckLakeRESTRequest &request, TableIndex table_id, vector<T> &entries,
                            vector<T> DuckLakeRESTPlan::*member, const set<idx_t> &known_mappings,
-                           vector<string> &page_tokens) {
+                           vector<string> &page_tokens, optional_idx first_needed = optional_idx(),
+                           idx_t last_snapshot = 0) {
 	auto page_size = request.server->FilesPerPage();
 	if (entries.size() <= page_size) {
 		return;
@@ -111,6 +112,8 @@ static void SplitIntoPages(DuckLakeRESTRequest &request, TableIndex table_id, ve
 	plan->table_id = table_id.index;
 	plan->page_size = page_size;
 	plan->known_mappings = known_mappings;
+	plan->first_needed = first_needed;
+	plan->last_snapshot = last_snapshot;
 	auto &remainder = plan.get()->*member;
 	for (idx_t i = page_size; i < entries.size(); i++) {
 		remainder.push_back(std::move(entries[i]));
@@ -703,12 +706,36 @@ RESTListSnapshotsResponse DuckLakeRESTEndpoints::ListSnapshots(DuckLakeRESTReque
 	return result;
 }
 
+//! Fails once a snapshot from the first needed one up to the last one was expired, the ids of a chain are contiguous
+static void VerifyNeededSnapshots(DuckLakeRESTRequest &request, optional_idx first_needed, idx_t last_snapshot) {
+	if (!first_needed.IsValid()) {
+		return;
+	}
+	auto &metadata_manager = request.GetMetadataManager();
+	auto result = metadata_manager.ReadSnapshots(StringUtil::Format("snapshot_id >= %llu AND snapshot_id <= %llu%s",
+	                                                                first_needed.GetIndex(), last_snapshot,
+	                                                                metadata_manager.BranchLineageFilter()));
+	set<idx_t> snapshots;
+	for (auto &row : *result) {
+		snapshots.insert(row.GetValue<idx_t>(0));
+	}
+	for (auto snapshot_id = first_needed.GetIndex(); snapshot_id <= last_snapshot; snapshot_id++) {
+		if (snapshots.find(snapshot_id) == snapshots.end()) {
+			// a drop of the branch takes its snapshots too and is told first
+			request.VerifyAttachedBranch();
+			throw InvalidInputException("Snapshot %llu of the DuckLake catalog has been expired by another connection",
+			                            snapshot_id);
+		}
+	}
+}
+
 RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest &request,
                                                              const RESTTableChangesRequest &parameters) {
 	if (!parameters.page_token.empty()) {
 		RequireOnlyPageToken(RESTIsNull(parameters.snapshot) && !parameters.snapshot_id.IsValid() &&
 		                     parameters.catalog_token.empty() && RESTIsNull(parameters.start_snapshot) &&
-		                     !parameters.start_snapshot_id.IsValid() && parameters.changes.empty() &&
+		                     !parameters.start_snapshot_id.IsValid() &&
+		                     !parameters.first_needed_snapshot_id.IsValid() && parameters.changes.empty() &&
 		                     parameters.known_column_mappings.empty() && !parameters.columns.has_value);
 		idx_t page_index = 0;
 		auto plan = GetPlanOfPage(request, parameters.table_id, parameters.page_token, page_index);
@@ -716,6 +743,7 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 		GetPage(plan->insertions, plan->page_size, page_index, page.insertions);
 		GetPage(plan->deletions, plan->page_size, page_index, page.deletions);
 		page.column_mappings = GetColumnMappings(request, page.insertions, page.deletions, plan->known_mappings);
+		VerifyNeededSnapshots(request, plan->first_needed, plan->last_snapshot);
 		return page;
 	}
 	if (parameters.changes.empty()) {
@@ -730,11 +758,13 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 	if (deletions) {
 		result.deletions = metadata_manager.GetTableDeletions(table, start_snapshot, snapshot);
 		SplitIntoPages(request, table.GetTableId(), result.deletions, &DuckLakeRESTPlan::deletions,
-		               parameters.known_column_mappings, result.page_tokens);
+		               parameters.known_column_mappings, result.page_tokens, parameters.first_needed_snapshot_id,
+		               snapshot.snapshot_id);
 	} else {
 		result.insertions = metadata_manager.GetTableInsertions(table, start_snapshot, snapshot);
 		SplitIntoPages(request, table.GetTableId(), result.insertions, &DuckLakeRESTPlan::insertions,
-		               parameters.known_column_mappings, result.page_tokens);
+		               parameters.known_column_mappings, result.page_tokens, parameters.first_needed_snapshot_id,
+		               snapshot.snapshot_id);
 	}
 	result.column_mappings =
 	    GetColumnMappings(request, result.insertions, result.deletions, parameters.known_column_mappings);
@@ -748,6 +778,7 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 		    return metadata_manager.ReadInlinedDataInsertions(start_snapshot, snapshot, inlined_table_name, columns);
 	    },
 	    parameters.columns, deletions || !request.catalog->OnBranch());
+	VerifyNeededSnapshots(request, parameters.first_needed_snapshot_id, snapshot.snapshot_id);
 	return result;
 }
 
