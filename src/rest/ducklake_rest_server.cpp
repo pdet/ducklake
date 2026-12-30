@@ -165,7 +165,11 @@ void DuckLakeRESTRequest::Begin(const string &catalog_name) {
 			                            "branch",
 			                            main_prefix, prefix, main_prefix);
 		}
+		// a commit at the branch needs a message whenever one at main does
+		DuckLakeConfigOption option;
+		option.option = {"require_commit_message", catalog->IsCommitInfoRequired() ? "true" : "false"};
 		catalog = &attached_branch->GetCatalog().Cast<DuckLakeCatalog>();
+		catalog->SetConfigOption(option);
 	}
 	transaction = &DuckLakeTransaction::Get(context, *catalog);
 	catalog->VerifySharedMetadata(*transaction);

@@ -187,6 +187,18 @@ INSERT INTO late.t VALUES (20)
 statement ok
 ATTACH 'ducklake:rest:{lake_uri}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
+# an option that is set or taken back at main holds for a branch that the server has attached
+statement ok
+CALL lake.set_option('require_commit_message', true)
+
+statement error
+INSERT INTO dev.t VALUES (10)
+----
+Commit Information for the snapshot is required
+
+statement ok
+CALL lake.set_option('require_commit_message', false)
+
 statement ok
 INSERT INTO dev.t VALUES (10)
 
