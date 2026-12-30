@@ -1,0 +1,259 @@
+# name: test/sql/branches/branch_merge_children_keep_branch.test
+# description: a merge with keep_branch of a branch that others continue from, into main and into its parent branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'sib', from_branch => 'dev')
+
+foreach branch kid sib
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+INSERT INTO kid.t VALUES (20)
+
+statement ok
+INSERT INTO sib.t VALUES (30)
+
+statement ok
+INSERT INTO sib.t VALUES (31)
+
+# the branches that move and the kept one are new rows, the moved ones continue from main and none from the kept one
+query IIT
+SELECT source_snapshot, snapshot, branch_name FROM ducklake_merge_branch('dl', 'dev', keep_branch => true)
+ORDER BY branch_name, snapshot
+----
+2	5	dev
+3	6	dev
+4	7	dev
+3	6	kid
+4	7	sib
+5	8	sib
+
+query TII
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_name
+----
+dev	0	8
+kid	0	5
+main	NULL	NULL
+sib	0	6
+
+query I
+SELECT changes FROM ducklake_snapshots('dl') ORDER BY snapshot_id DESC LIMIT 1
+----
+{branches_created=[dev, kid, sib], branches_dropped=[kid, sib], branches_merged=[dev]}
+
+foreach branch dev kid sib
+
+statement ok
+DETACH {branch}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+foreach source dl dev
+
+query I
+SELECT list(i ORDER BY i) FROM {source}.t
+----
+[1, 10]
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM kid.t
+----
+[1, 10, 20]
+
+query I
+SELECT list(i ORDER BY i) FROM sib.t
+----
+[1, 10, 30, 31]
+
+# nothing continues from the kept branch, each of the three goes on alone
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'kid')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', keep_branch => true)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'sib')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 10, 11, 20, 30, 31]
+
+query I
+SELECT list(branch_name ORDER BY branch_name) FROM ducklake_branches('dl')
+----
+[dev, main]
+
+# a merge into a parent branch, which takes a snapshot of its own for the kept branch
+statement ok
+DETACH kid
+
+statement ok
+DETACH sib
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (12)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO kid.t VALUES (21)
+
+statement ok
+CALL ducklake_create_branch('dl', 'leaf', from_branch => 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS leaf (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'leaf', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO leaf.t VALUES (40)
+
+statement ok
+INSERT INTO dev.t VALUES (13)
+
+query IIT
+SELECT source_snapshot, snapshot, branch_name FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', keep_branch => true)
+ORDER BY branch_name, snapshot
+----
+14	16	kid
+15	17	kid
+15	17	leaf
+
+query TTI
+SELECT branch.branch_name, parent.branch_name, branch.parent_branch_snapshot
+FROM ducklake_branches('dl') branch JOIN ducklake_branches('dl') parent ON parent.branch_id = branch.parent_id
+ORDER BY branch.branch_name
+----
+dev	main	12
+kid	dev	17
+leaf	dev	16
+
+# one snapshot behind the merged ones names the kept branch and the one that moved, it has their file ids
+statement ok
+SET VARIABLE dev_id = (SELECT branch_id FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+query III
+SELECT snapshot_id, changes_made LIKE '%created_branch:"kid"%', changes_made LIKE '%created_branch:"leaf"%'
+FROM meta.ducklake_snapshot_changes WHERE branch_id = getvariable('dev_id') ORDER BY snapshot_id DESC LIMIT 2
+----
+18	true	true
+17	NULL	NULL
+
+query II
+SELECT count(*), count(DISTINCT next_file_id) FROM meta.ducklake_snapshot
+WHERE branch_id = getvariable('dev_id') AND snapshot_id BETWEEN 16 AND 18
+----
+3	1
+
+foreach branch kid leaf
+
+statement ok
+DETACH {branch}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+foreach source dev kid
+
+query I
+SELECT list(i ORDER BY i) FROM {source}.t
+----
+[1, 10, 11, 12, 13, 20, 21]
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM leaf.t
+----
+[1, 10, 11, 12, 13, 20, 21, 40]
+
+# a branch that keeps that snapshot over a reset holds no file of a later commit
+statement ok
+SET VARIABLE kept = (SELECT id FROM dev.current_snapshot())
+
+statement ok
+INSERT INTO dev.t VALUES (14)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'leaf', into_branch => 'dev')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => getvariable('kept'))
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 10, 11, 12, 13, 20, 21, 30, 31]
+
+query I
+SELECT list(branch_name ORDER BY branch_name) FROM ducklake_branches('dl')
+----
+[main]
+
+include test/template/branch_write_invariants.test_template
