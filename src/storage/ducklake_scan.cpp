@@ -313,7 +313,7 @@ TableFunction DuckLakeFunctions::GetDuckLakeScanFunction(DatabaseInstance &insta
 }
 
 void DuckLakeFunctions::RestrictLateMaterialization(BaseTableFunction &function, DuckLakeTransaction &transaction) {
-	// late materialization joins two listings of the table, a flush between them moves rows the branch reads
+	// late materialization scans the table twice, a branch keeps to one scan where every statement commits
 	if (transaction.GetCatalog().OnBranch() && transaction.GetMetadataManager().CommitsEachStatement()) {
 		function.late_materialization = false;
 	}
