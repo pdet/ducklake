@@ -819,6 +819,15 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 			inlined_data_tables =
 			    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
 		}
+		if (attempt > 0 && !transaction.GetCatalog().OnBranch()) {
+			// the catalog entry can still name the table that the flush dropped
+			auto registered_tables = metadata_manager.GetInlinedTableNames(read_info.table_id);
+			inlined_data_tables.erase(std::remove_if(inlined_data_tables.begin(), inlined_data_tables.end(),
+			                                         [&](const DuckLakeInlinedTableInfo &table) {
+				                                         return registered_tables.count(table.table_name) == 0;
+			                                         }),
+			                          inlined_data_tables.end());
+		}
 		for (auto &table : inlined_data_tables) {
 			auto columns = DuckLakeMultiFileReader::GetInlinedTableColumns(read_info, table);
 			if (scan_field_ids) {

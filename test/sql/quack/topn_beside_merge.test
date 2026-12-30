@@ -108,3 +108,88 @@ statement ok
 SELECT write_log('the older rows are flushed')
 
 endloop
+
+# the read that waits is the first one behind the arming
+set variable read 1
+
+include test/template/quack_read_gate.test_template
+
+statement ok
+CREATE TABLE lake.r (i INTEGER) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO lake.r VALUES (1)
+
+statement ok
+SET VARIABLE inlined = (SELECT max_by(table_name, table_id) FROM meta.ducklake_inlined_data_tables)
+
+set variable inlined <variable:inlined>
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS mover (METADATA_CATALOG 'mover_meta')
+
+concurrentloop threadid 0 2
+
+# the transaction keeps the snapshot of its first read
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+FROM lake.r
+
+onlyif threadid=0
+statement ok
+SELECT write_log('r is read')
+
+onlyif threadid=0
+query I
+SELECT wait_for('the inlined rows of r are gated')
+----
+true
+
+# the read of the inlined rows waits until the flush has moved them and dropped their table
+onlyif threadid=0
+query I
+SELECT i FROM lake.r
+----
+1
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+onlyif threadid=1
+query I
+SELECT wait_for('r is read')
+----
+true
+
+onlyif threadid=1
+statement ok
+ALTER TABLE mover.r ADD COLUMN j INTEGER
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN; ALTER TABLE main.{inlined} RENAME TO {inlined}_rows;
+    CREATE VIEW main.{inlined} AS SELECT * FROM main.{inlined}_rows WHERE ' || gated() || '; COMMIT; ' || arm_read(1))
+
+onlyif threadid=1
+statement ok
+SELECT write_log('the inlined rows of r are gated')
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', read_waits() || '; BEGIN; DROP VIEW main.{inlined};
+    ALTER TABLE main.{inlined}_rows RENAME TO {inlined}; COMMIT')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('mover', table_name => 'r')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
