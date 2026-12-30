@@ -1,0 +1,94 @@
+# name: test/sql/branches/branch_cherry_pick_range_beside_lost_snapshot.test
+# description: a pick of a range does not commit on a catalog that lost the last commit of the range
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the snapshots 2 and 3 of dev, which the catalog keeps
+loop i 2 4
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+endloop
+
+statement ok
+ATTACH ':memory:' AS backup
+
+foreach table ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats
+
+statement ok
+CREATE TABLE backup.{table} AS FROM meta.{table}
+
+endloop
+
+# the catalog loses the snapshot 4 of dev
+statement ok
+INSERT INTO dev.t VALUES (4)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'dev', 2, end_snapshot => 4)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_cherry_pick('lake', 'dev', 2, end_snapshot => 3)
+
+# the snapshots that stay keep their rows, as behind a restore from a physical backup
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 4
+
+foreach table ducklake_snapshot_changes ducklake_id_counter ducklake_table_stats ducklake_table_column_stats ducklake_data_file ducklake_file_visibility ducklake_file_column_stats
+
+statement ok
+DELETE FROM meta.{table}
+
+statement ok
+INSERT INTO meta.{table} FROM backup.{table}
+
+endloop
+
+# another commit of dev takes the number 4
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO other.t VALUES (40)
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to cherry pick snapshot 4 of branch dev - but another transaction has removed the snapshot
+
+statement ok con2
+COMMIT
+
+query I
+FROM lake.t ORDER BY i
+----
+1
+2
+3
