@@ -27,10 +27,8 @@ struct DuckLakeReadTime {
 struct DuckLakeSchemaVersionFloor {
 	//! The lowest version when a commit raises the schema version
 	idx_t schema_version = 0;
-	//! The snapshot that the commit read, not set where the version of its row is not known
-	optional_idx snapshot_id;
-	//! A restore writes the row anew and gives it another version
-	string row_version;
+	//! The generation of the catalog that it holds for, not set where a restore can pass without a new one
+	optional_idx generation;
 };
 
 struct DuckLakeSnapshot {

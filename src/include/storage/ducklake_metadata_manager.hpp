@@ -343,7 +343,7 @@ public:
 	bool IsCatalogRejection(const string &message) const;
 	//! Removes the rows that its backup does not hold from the inlined tables that a restore of the catalog left
 	//! Looks into every table of deletions unless two commits wrote the given snapshot and the one before it
-	//! Returns the first schema version above those in the names of these tables with the row of the snapshot
+	//! Returns the first schema version above those in the names of these tables
 	virtual DuckLakeSchemaVersionFloor RemoveLostInlinedRows(optional_idx snapshot_id = optional_idx()) {
 		return DuckLakeSchemaVersionFloor();
 	}
@@ -594,8 +594,7 @@ public:
 	//! the commit time of each row to commit_times.
 	static unique_ptr<DuckLakeSnapshot> ParseSnapshot(QueryResult &result,
 	                                                  optional_ptr<string> catalog_version = nullptr,
-	                                                  optional_ptr<map<idx_t, Value>> commit_times = nullptr,
-	                                                  optional_ptr<string> row_version = nullptr);
+	                                                  optional_ptr<map<idx_t, Value>> commit_times = nullptr);
 	static vector<DuckLakeGlobalStatsInfo> ParseGlobalTableStats(QueryResult &result);
 	//! Take the table sizes that stats rows lack from the live data files of the source
 	static void FillMissingTableSizes(vector<DuckLakeGlobalStatsInfo> &stats,
@@ -955,7 +954,7 @@ public:
 	idx_t HeadGeneration() const {
 		return head_generation;
 	}
-	//! The schema version floor of the attach if the last head read found its snapshot with the same row
+	//! The schema version floor of the attach if it holds for the catalog of the last head read
 	const DuckLakeSchemaVersionFloor &SchemaVersionFloor() const {
 		return schema_version_floor;
 	}
@@ -1496,10 +1495,6 @@ protected:
 	//! The query for the newest snapshot a chain reads, for a head with the commit times of the snapshots from first_id
 	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain,
 	                                      optional_ptr<const DuckLakeReadHead> head = nullptr) const;
-	//! A column of that query with the version of the row of a snapshot, where RemoveLostInlinedRows gives one
-	virtual string RowVersionColumn(const DuckLakeBranchChain &chain, optional_idx snapshot_id) const {
-		return string();
-	}
 	//! Looks for the head among the snapshots from first_id on, then among all of them, no snapshot where there is none
 	unique_ptr<DuckLakeSnapshot> TryGetSnapshot(optional_idx first_id);
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0

@@ -1901,7 +1901,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.remove_lost_inlined_rows = [&]() {
 		auto &known_floor = metadata_manager->SchemaVersionFloor();
 		// a restore of the catalog can come between two attempts
-		schema_version_floor = known_floor.snapshot_id.IsValid() && !retries_commit
+		schema_version_floor = known_floor.generation.IsValid() && !retries_commit
 		                           ? known_floor
 		                           : metadata_manager->RemoveLostInlinedRows(transaction_snapshot.snapshot_id);
 		return schema_version_floor.schema_version;

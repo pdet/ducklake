@@ -661,13 +661,12 @@ ORDER BY relname ASC)",
 	auto tables = DuckLakeMetadataManager::Query(PostgresQuery(remote_query));
 	tables->ThrowIfError("Failed to list the inlined tables that a restore of the DuckLake catalog left: ");
 	// at READ COMMITTED a restore can come between the head read of a transaction and its commit
-	const bool keeps_version = !MetadataCatalogIsReadCommitted();
+	const bool holds_later = !MetadataCatalogIsReadCommitted();
 	DuckLakeSchemaVersionFloor floor;
 	string removals;
 	for (auto &row : *tables) {
-		if (keeps_version && !row.IsNull(1)) {
-			floor.snapshot_id = snapshot_id;
-			floor.row_version = row.GetValue<string>(1);
+		if (holds_later && !row.IsNull(1)) {
+			floor.generation = HeadGeneration();
 		}
 		if (row.IsNull(0)) {
 			// no table is left
@@ -788,17 +787,6 @@ string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	return PostgresQuery(remote_query);
-}
-
-string PostgresMetadataManager::RowVersionColumn(const DuckLakeBranchChain &chain, optional_idx snapshot_id) const {
-	if (!snapshot_id.IsValid()) {
-		return string();
-	}
-	// a view in place of the table has no xmin, its subquery takes the NULL of the outer one
-	// where another branch took the id of a lost one, two snapshots of the chain can have this number
-	return StringUtil::Format(", (SELECT (SELECT xmin FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id = "
-	                          "id%s LIMIT 1)::TEXT FROM (VALUES (%llu, NULL::xid)) AS last_look(id, xmin))",
-	                          BranchLineageFilter(chain), snapshot_id.GetIndex());
 }
 
 string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot,

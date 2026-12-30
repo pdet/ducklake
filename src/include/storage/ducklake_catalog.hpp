@@ -188,8 +188,6 @@ struct DuckLakeReadHead {
 	DuckLakeReadTime read_time;
 	//! The commit times of the snapshots that were read with the head
 	map<idx_t, Value> commit_times;
-	//! The snapshot of the last known schema version floor, its row is read with the head
-	optional_idx floor_snapshot;
 
 	//! Whether both reads found the snapshot with the same commit time
 	bool SharesCommit(const DuckLakeReadHead &other, idx_t shared_snapshot) const;
@@ -539,7 +537,7 @@ public:
 		return commit_attempt_lock;
 	}
 
-	//! The floor of the last commit of this attach, it holds as long as its snapshot has the same row
+	//! The floor of the last commit of this attach, it holds for its generation of the catalog
 	DuckLakeSchemaVersionFloor SchemaVersionFloor() const {
 		lock_guard<mutex> guard(commit_lock);
 		return schema_version_floor;
