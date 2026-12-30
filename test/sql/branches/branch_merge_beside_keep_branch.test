@@ -1,0 +1,108 @@
+# name: test/sql/branches/branch_merge_beside_keep_branch.test
+# description: a merge with keep_branch into a branch beside it continues the branch from that one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+foreach branch,i one,10 two,20
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+INSERT INTO dl.t VALUES ({i} + 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+statement ok
+INSERT INTO {branch}.t VALUES ({i})
+
+endloop
+
+# below continues from one and moves with it
+statement ok
+CALL ducklake_create_branch('dl', 'below', from_branch => 'one')
+
+query TII
+SELECT branch_name, source_snapshot, snapshot
+FROM ducklake_merge_branch('dl', 'one', into_branch => 'two', keep_branch => true) ORDER BY ALL
+----
+one	2	5
+one	3	6
+
+query TTI
+SELECT branch.branch_name, parent.branch_name, branch.parent_branch_snapshot
+FROM ducklake_branches('dl') branch JOIN ducklake_branches('dl') parent ON parent.branch_id = branch.parent_id
+ORDER BY branch.branch_name
+----
+below	two	5
+one	two	6
+two	main	3
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('two') ORDER BY snapshot_id DESC LIMIT 2
+----
+7	{branches_created=[below, one]}
+6	{}
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dl') ORDER BY snapshot_id DESC LIMIT 1
+----
+7	{branches_created=[below, one], branches_dropped=[below], branches_merged=[one]}
+
+statement ok
+DETACH one
+
+foreach branch one below
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+endloop
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM two.t), (SELECT list(i ORDER BY i) FROM one.t),
+    (SELECT list(i ORDER BY i) FROM below.t)
+----
+[1, 10, 11, 20]	[1, 10, 11, 20]	[1, 10, 11, 20]
+
+# one goes on as a branch of two and moves into main with it
+statement ok
+INSERT INTO one.t VALUES (12)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'one', into_branch => 'two', keep_branch => true)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'two')
+
+query TT
+SELECT branch.branch_name, parent.branch_name
+FROM ducklake_branches('dl') branch JOIN ducklake_branches('dl') parent ON parent.branch_id = branch.parent_id
+ORDER BY branch.branch_name
+----
+below	main
+one	main
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 10, 11, 12, 20, 21]
+
+include test/template/branch_write_invariants.test_template
