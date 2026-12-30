@@ -45,6 +45,8 @@ public:
 	const string &CatalogToken() const {
 		return catalog_token;
 	}
+	//! The server does not know the token of a branch, so it answers for whatever it serves
+	[[noreturn]] static void ThrowOlderServer(const string &branch_name);
 	//! Keeps the data path that the server returned at the ATTACH
 	void SetServedDataPath(string data_path) {
 		ducklake.data_path = std::move(data_path);

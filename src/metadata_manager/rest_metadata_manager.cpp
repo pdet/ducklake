@@ -177,6 +177,13 @@ unique_ptr<QueryResult> RESTMetadataManager::Query(string &query) {
 //===--------------------------------------------------------------------===//
 // Reads
 //===--------------------------------------------------------------------===//
+RESTSnapshotData RESTMetadataManager::VerifySnapshotData(RESTSnapshotData response) {
+	if (response.catalog_token != GetClient().CatalogToken()) {
+		DuckLakeRESTClient::ThrowOlderServer(transaction.GetCatalog().AttachedBranchName()); // LCOV_EXCL_LINE
+	}
+	return response;
+}
+
 RESTSnapshotData RESTMetadataManager::GetSnapshotData(DuckLakeSnapshot snapshot, bool include_catalog,
                                                       bool include_stats) {
 	// a snapshot is found by its id
@@ -186,7 +193,7 @@ RESTSnapshotData RESTMetadataManager::GetSnapshotData(DuckLakeSnapshot snapshot,
 	request.include_catalog = include_catalog;
 	request.include_stats = include_stats;
 	request.catalog_token = GetClient().CatalogToken();
-	return GetClient().GetSnapshotAt(request);
+	return VerifySnapshotData(GetClient().GetSnapshotAt(request));
 }
 
 unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot() {
@@ -206,7 +213,7 @@ unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot() {
 	} else {
 		request.cached_data_version = loaded_data_version;
 	}
-	auto response = client.GetLatestSnapshot(request);
+	auto response = VerifySnapshotData(client.GetLatestSnapshot(request));
 	auto &snapshot = response.snapshot;
 	lock_guard<mutex> guard(cache_lock);
 	if (response.catalog) {
@@ -247,7 +254,7 @@ unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot(BoundAtClause &at_
 	}
 	request.newest_snapshot_id = newest_snapshot_id;
 	request.catalog_token = GetClient().CatalogToken();
-	auto response = GetClient().GetSnapshotAt(request);
+	auto response = VerifySnapshotData(GetClient().GetSnapshotAt(request));
 	return make_uniq<DuckLakeSnapshot>(response.snapshot);
 }
 
@@ -636,7 +643,7 @@ idx_t RESTMetadataManager::GetNextColumnId(TableIndex table_id) {
 	RESTGetLatestSnapshotRequest request;
 	request.include_catalog = true;
 	request.catalog_token = GetClient().CatalogToken();
-	auto response = GetClient().GetLatestSnapshot(request);
+	auto response = VerifySnapshotData(GetClient().GetLatestSnapshot(request));
 	if (response.catalog) {
 		for (auto &table : response.catalog->tables) {
 			if (table.id == table_id && table.next_column_id.IsValid()) {
@@ -1215,7 +1222,7 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 		// an older server refuses a commit with a request that it does not know
 		AddRequest<RESTVerifyCatalogRequest>(requests).catalog_token = catalog_token;
 	}
-	// deletes go first, as the catalog changes of the transaction can depend on them (e.g. SET NOT NULL)
+	// deletes go ahead of the catalog changes, which can depend on them (e.g. SET NOT NULL)
 	AddDeletes(transaction_changes, requests);
 	auto &dropped_tables = transaction_changes.dropped_tables;
 	for (auto &catalog_request : catalog_requests) {

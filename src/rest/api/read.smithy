@@ -143,6 +143,9 @@ structure SnapshotData {
     @required
     snapshot: Snapshot
 
+    /// The `catalog_token` of the request, which a server that is too old to verify it does not return.
+    catalog_token: String
+
     /// The catalog of the snapshot.
     catalog: CatalogInfo
 
