@@ -480,7 +480,7 @@ public:
 	DuckLakeBranchMerge MergeConflicts(ClientContext &context, const string &name, const string &into_branch);
 	//! Whether the transaction changed or is to change anything besides the branches it merges or rebases
 	bool ChangesMadeBesidesMerges() const;
-	//! Gives the name of the branch this transaction merges to a new branch at the snapshot of the merge
+	//! Gives the name of the branch this transaction merges to a new branch where the merge lands
 	void KeepMergedBranch();
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();

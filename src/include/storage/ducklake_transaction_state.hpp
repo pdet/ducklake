@@ -710,6 +710,8 @@ public:
 	bool deleted_branch_holds_snapshot = false;
 	//! The snapshot the commit attempt writes on a named parent of a new, rebased or moved branch, by the parent id
 	map<idx_t, DuckLakeSnapshot> parent_records;
+	//! The branches the commit attempt creates, also those that take the name of a merged or rebased branch
+	vector<DuckLakeBranchInfo> created_branches;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id
 	map<TableIndex, TableIndex> committed_tables;
 	//! The oids of the entries the commit created, by their committed id

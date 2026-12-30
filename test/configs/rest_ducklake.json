@@ -2276,7 +2276,8 @@
         "test/sql/branches/branch_cherry_pick_range_types.test",
         "test/sql/branches/branch_cherry_pick_range_undated_cumulative.test",
         "test/sql/branches/branch_merge_keep_branch.test",
-        "test/sql/branches/branch_merge_keep_branch_concurrent.test"
+        "test/sql/branches/branch_merge_keep_branch_concurrent.test",
+        "test/sql/branches/branch_merge_into_parent_keep_branch.test"
       ]
     },
     {
