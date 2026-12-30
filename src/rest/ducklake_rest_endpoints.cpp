@@ -791,9 +791,10 @@ RESTCompareBranchesResponse DuckLakeRESTEndpoints::CompareBranches(DuckLakeRESTR
 	}
 	auto &context = *request.connection.context;
 	auto &catalog = *request.catalog;
+	auto base_name = DuckLakeTableFunctionUtil::NameFromInput(Value(parameters.base_branch_name), "Branch");
 	// the attached branch ends at the snapshot of the client, the branches are those of now
 	auto side = DuckLakeTableFunctionUtil::GetBranchSide(context, catalog, request.GetSnapshot(parameters).snapshot_id,
-	                                                     parameters.base_branch_name, parameters.branch_name);
+	                                                     base_name, parameters.branch_name);
 	auto steps = request.GetMetadataManager().LoadBranchSteps(side);
 	RESTCompareBranchesResponse result;
 	result.shared_branch_id = side.chain.OwnerOf(side.after_snapshot);

@@ -70,6 +70,12 @@ FROM answer('{"branch_name": "dev"}')
 ----
 400	{"error":{"type":"Invalid Input","message":"DuckLake REST: missing required field \"base_branch_name\"","code":400}}
 
+# a branch that was reset keeps its row without a name while another branch continues from it
+query II rest_db:rest_server_con
+FROM answer('{"base_branch_name": ""}')
+----
+400	{"error":{"type":"Binder","message":"Branch name cannot be NULL or empty","code":400}}
+
 # a request for changes that needs the expired snapshot fails, one that needs the snapshots above it is answered
 statement ok rest_db:rest_server_con
 CREATE MACRO changes(body) AS TABLE
