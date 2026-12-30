@@ -1,0 +1,106 @@
+# name: test/sql/cleanup/cleanup_overridden_data_path.test
+# description: a cleanup of a DuckLake attached with another data path than the stored one removes files of that path alone
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the data path of the second attach and how many of the four expired files are its own
+foreach path,removed lakes/second,1 lakes/.,2
+
+# DuckDB writes files without the dot, so the catalog names them by their whole path
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}/lakes/./first',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(10)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(10, 20)
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}/lakes/second_added' (FORMAT parquet, PER_THREAD_OUTPUT, OVERWRITE)
+
+statement ok
+CREATE TABLE dl.added (i INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/{BASE_TEST_NAME}/lakes/second_added/data_0.parquet')
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}/lakes/first/orphan.parquet'
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}/{path}',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dl.t VALUES (20)
+
+statement ok
+DROP TABLE dl.t
+
+statement ok
+DROP TABLE dl.added
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) = {removed} FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true)
+----
+true
+
+query I
+SELECT count(*) = {removed} FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+true
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+# the other files stay listed
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion) = 4 - {removed},
+    (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}/**/*.parquet')) = 5 - {removed}
+----
+true	true
+
+statement ok
+DETACH dl
+
+# the stored data path without its dot is the same folder
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}/lakes/first',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta')
+
+query I
+SELECT count(*) = 4 - {removed} FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+true
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+1
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}/**/*.parquet')
+----
+0
+
+statement ok
+DETACH dl
+
+endloop

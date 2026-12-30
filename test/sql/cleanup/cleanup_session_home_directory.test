@@ -1,0 +1,37 @@
+# name: test/sql/cleanup/cleanup_session_home_directory.test
+# description: a cleanup compares the data paths with the home directory of the session that deletes the files
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/{BASE_TEST_NAME}/first'
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}/first/./lake',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+DETACH dl
+
+statement ok
+SET home_directory = '{TEST_DIR}/{BASE_TEST_NAME}/second'
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '~/lake', OVERRIDE_DATA_PATH TRUE)
+
+statement ok
+DROP TABLE dl.t
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+0

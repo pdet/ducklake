@@ -1,0 +1,36 @@
+# name: test/sql/cleanup/cleanup_remote_overridden_data_path.test
+# description: a cleanup of a DuckLake that moved to an object store does not look for its old local folder
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+DROP TABLE dl.t
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH 's3://bucket/moved', OVERRIDE_DATA_PATH TRUE)
+
+statement ok
+SET disabled_filesystems = 'LocalFileSystem'
+
+query I
+SELECT starts_with(path, 's3://bucket/moved/main/t/')
+FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true)
+----
+true

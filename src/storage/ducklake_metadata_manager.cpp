@@ -10757,13 +10757,63 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	return result;
 }
 
+//! The files below the data path if it is not the stored one, a copy of a DuckLake keeps those of the original
+static vector<DuckLakeFileForCleanup> FilterCleanupFiles(ClientContext &context, DuckLakeCatalog &catalog,
+                                                         vector<DuckLakeFileForCleanup> files) {
+	auto &data_path = catalog.DataPath();
+	string stored_path;
+	if (!catalog.TryGetConfigOption("data_path", stored_path, DuckLakeOptionScope()) ||
+	    stored_path == DuckLakeMetadataManager::StorePath(data_path, catalog.Separator())) {
+		return files;
+	}
+	auto &fs = FileSystem::GetFileSystem(context);
+	bool remote = DuckLakeUtil::IsRemotePath(data_path);
+	unordered_map<string, string> folders;
+	auto canonical_folder = [&](const string &path) -> const string & {
+		// a remote data path holds no local files
+		bool local = !remote && !DuckLakeUtil::IsRemotePath(path);
+		auto folder = path.substr(0, path.find_last_of(local ? "/" + fs.PathSeparator(path) : "/") + 1);
+		auto entry = folders.find(folder);
+		if (entry != folders.end()) {
+			return entry->second;
+		}
+		string canonical;
+		if (local) {
+			// links and dots can spell a folder in several ways
+			canonical = fs.CanonicalizePath(folder);
+			canonical = DuckLakeMetadataManager::StorePath(canonical, fs.PathSeparator(canonical));
+		} else {
+			canonical = Path::Normalize(folder);
+		}
+		StringUtil::RTrim(canonical, "/");
+		return folders.emplace(std::move(folder), canonical + "/").first->second;
+	};
+	auto own_folder = canonical_folder(data_path);
+	auto stored_folder = canonical_folder(stored_path);
+	if (own_folder == stored_folder) {
+		return files;
+	}
+	// the folder of a copy can hold the one of the original
+	bool holds_stored_folder = StringUtil::StartsWith(stored_folder, own_folder);
+	vector<DuckLakeFileForCleanup> own_files;
+	for (auto &file : files) {
+		auto &folder = canonical_folder(file.path);
+		bool in_stored_folder = holds_stored_folder && StringUtil::StartsWith(folder, stored_folder);
+		if (StringUtil::StartsWith(folder, own_folder) && !in_stored_folder) {
+			own_files.push_back(std::move(file));
+		}
+	}
+	return own_files;
+}
+
 vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetFilesForCleanup(ClientContext &context,
                                                                            const string &older_than, CleanupType type) {
+	auto &catalog = transaction.GetCatalog();
 	switch (type) {
 	case CleanupType::OLD_FILES:
-		return GetOldFilesForCleanup(context, older_than);
+		return FilterCleanupFiles(context, catalog, GetOldFilesForCleanup(context, older_than));
 	case CleanupType::ORPHANED_FILES:
-		return GetOrphanFilesForCleanup(older_than);
+		return FilterCleanupFiles(context, catalog, GetOrphanFilesForCleanup(older_than));
 	default:
 		throw InternalException("CleanupType in DuckLakeMetadataManager::GetFilesForCleanup is not valid");
 	}

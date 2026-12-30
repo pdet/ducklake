@@ -1,0 +1,57 @@
+# name: test/sql/cleanup/cleanup_copied_ducklake.test
+# description: the maintenance of a copied DuckLake keeps the files of the original
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS original (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}/./first',
+    METADATA_CATALOG 'original_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE original.t AS SELECT range AS i FROM range(10)
+
+statement ok
+INSERT INTO original.t SELECT range FROM range(10, 20)
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_copy.db' AS copied
+
+statement ok
+COPY FROM DATABASE original_meta TO copied
+
+statement ok
+DETACH copied
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_copy.db' AS copied (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}/second',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'copied_meta')
+
+statement ok
+CALL copied.set_option('expire_older_than', '0 seconds')
+
+statement ok
+CALL copied.set_option('delete_older_than', '0 seconds')
+
+statement ok
+CHECKPOINT copied
+
+# the files that the copy merged are those of the original
+query I
+SELECT count(*) FROM copied_meta.ducklake_files_scheduled_for_deletion
+----
+2
+
+query I
+SELECT sum(i) FROM original.t
+----
+190
+
+query I
+SELECT sum(i) FROM copied.t
+----
+190
