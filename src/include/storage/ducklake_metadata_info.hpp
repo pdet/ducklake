@@ -681,6 +681,8 @@ struct DuckLakeBranchMerge {
 	//! How far the snapshots of the source move to land above those of the target, negative where they go down
 	int64_t snapshot_offset = 0;
 	idx_t schema_version_offset = 0;
+	//! The schema version of the snapshot the branch continues from, the versions the branch raised lie above it
+	idx_t fork_schema_version = 0;
 	//! The snapshots the merge replays, oldest first
 	vector<DuckLakeMergedSnapshot> snapshots;
 	//! The delete files of the branch, read unless it lands on its fork
