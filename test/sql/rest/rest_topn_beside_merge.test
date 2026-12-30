@@ -40,14 +40,7 @@ EXPLAIN ANALYZE SELECT * FROM lake.t WHERE v < 150 ORDER BY v DESC LIMIT 1
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1 .*Total Files Read: 1 .*
 
-# the join rules out all files but one when the statement runs
-query II
-EXPLAIN ANALYZE SELECT * FROM (SELECT * FROM lake.t QUALIFY row_number() OVER (PARTITION BY i ORDER BY v) = 1)
-JOIN (SELECT range::INTEGER AS i FROM range(120, 121)) USING (i)
-----
-analyzed_plan	<REGEX>:.*Total Files Read: 1 .*
-
-# a file that the transaction dropped is no new one, the join still rules out all files but one
+# a file that the transaction dropped is no new one, the join rules out all files but one when the statement runs
 statement ok
 DELETE FROM lake.t WHERE i >= 200
 

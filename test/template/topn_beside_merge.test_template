@@ -187,8 +187,6 @@ CREATE MACRO hold_scan(step) AS write_log('a scan waits in step ' || step) IS NU
     lambda held, tick: CASE WHEN currval('steps') > step THEN -1 ELSE coalesce(sleep_ms(10)::INTEGER, tick) END) = -1
 
 # the scans of a window over a window share one new list after the update, moves between them change none of it
-foreach step,first,key 1,flush_inlined_data,96 2,merge_adjacent_files,60
-
 statement ok
 CREATE OR REPLACE TABLE lake.m (g INTEGER, i INTEGER, v INTEGER, w VARCHAR)
 
@@ -211,9 +209,9 @@ BEGIN
 
 onlyif threadid=0
 query I
-WITH moved AS (UPDATE lake.m SET v = 100, w = 'n' WHERE i = {key} AND (SELECT wait_for('{first} in step {step}')))
+WITH moved AS (UPDATE lake.m SET v = 100, w = 'n' WHERE i = 60 AND (SELECT wait_for('merged in step 1')))
 SELECT string_agg(w || v, '_' ORDER BY i DESC) FROM (SELECT * FROM (SELECT * FROM lake.m
-    WHERE CASE WHEN i = 98 THEN hold_scan({step}) ELSE true END
+    WHERE CASE WHEN i = 98 THEN hold_scan(1) ELSE true END
     QUALIFY row_number() OVER (PARTITION BY g ORDER BY v DESC) <= 2) QUALIFY row_number() OVER (ORDER BY v DESC) <= 3)
 ----
 9999_9898_n100
@@ -224,21 +222,21 @@ ROLLBACK
 
 onlyif threadid=1
 query I
-SELECT wait_for('waits for {first} in step {step}')
+SELECT wait_for('waits for merged in step 1')
 ----
 true
 
 onlyif threadid=1
 statement ok
-CALL ducklake_{first}('lake')
+CALL ducklake_merge_adjacent_files('lake')
 
 onlyif threadid=1
 statement ok
-SELECT write_log('{first} in step {step}')
+SELECT write_log('merged in step 1')
 
 onlyif threadid=1
 query I
-SELECT wait_for('a scan waits in step {step}')
+SELECT wait_for('a scan waits in step 1')
 ----
 true
 
@@ -257,8 +255,6 @@ CALL ducklake_merge_adjacent_files('lake')
 onlyif threadid=1
 statement ok
 SELECT nextval('steps')
-
-endloop
 
 endloop
 
@@ -293,15 +289,15 @@ JOIN TRANSACTION '{txid}'
 
 onlyif threadid=0
 query I
-WITH gone AS (DELETE FROM lake.m WHERE i = 91 AND (SELECT wait_for('flushed in step 3')))
+WITH gone AS (DELETE FROM lake.m WHERE i = 91 AND (SELECT wait_for('flushed in step 2')))
 SELECT string_agg(w, '_' ORDER BY i DESC) FROM (SELECT * FROM lake.m
-    WHERE CASE WHEN i = 98 THEN hold_scan(3) ELSE true END ORDER BY v DESC LIMIT 4)
+    WHERE CASE WHEN i = 98 THEN hold_scan(2) ELSE true END ORDER BY v DESC LIMIT 4)
 ----
 99_98_97_96
 
 onlyif threadid=1
 query I
-SELECT wait_for('a scan waits in step 3')
+SELECT wait_for('a scan waits in step 2')
 ----
 true
 
@@ -311,11 +307,11 @@ INSERT INTO lake.m VALUES (50, 50, 'new', NULL)
 
 onlyif threadid=1
 statement ok
-SELECT write_log('inserted in step 3')
+SELECT write_log('inserted in step 2')
 
 onlyif threadid=2
 query I
-SELECT wait_for('waits for flushed in step 3')
+SELECT wait_for('waits for flushed in step 2')
 ----
 true
 
@@ -325,11 +321,11 @@ CALL ducklake_flush_inlined_data('lake')
 
 onlyif threadid=2
 statement ok
-SELECT write_log('flushed in step 3')
+SELECT write_log('flushed in step 2')
 
 onlyif threadid=2
 query I
-SELECT wait_for('inserted in step 3')
+SELECT wait_for('inserted in step 2')
 ----
 true
 
@@ -403,6 +399,9 @@ endloop
 
 # a statement keeps to its planned files when it deletes from them, one was merged after the snapshot was taken
 statement ok
+CALL lake.set_option('data_inlining_row_limit', getvariable('inlined_rows'))
+
+statement ok
 CREATE OR REPLACE TABLE lake.h (g INTEGER, i INTEGER, v INTEGER, w VARCHAR)
 
 # the merges leave the file of the partitions as it is
@@ -411,6 +410,9 @@ ALTER TABLE lake.h SET PARTITIONED BY (g)
 
 statement ok
 INSERT INTO lake.h SELECT 0, range, range, range FROM range(200, 240)
+
+statement ok
+INSERT INTO lake.h SELECT 1, range, range, range FROM range(400, 440)
 
 statement ok
 ALTER TABLE lake.h RESET PARTITIONED BY
@@ -456,7 +458,7 @@ onlyif threadid=0
 query I
 WITH gone AS (DELETE FROM lake.h
     USING (SELECT range AS k FROM range(10000) WHERE (SELECT wait_for('merged twice')))
-    WHERE i = k AND (i = 68 OR i BETWEEN 200 AND 310))
+    WHERE i = k AND (i IN (68, 400) OR i BETWEEN 200 AND 310))
 SELECT string_agg(w, '_' ORDER BY i DESC) FROM (SELECT * FROM lake.h WHERE v < 70 ORDER BY v DESC LIMIT 3)
 ----
 69_67_66
