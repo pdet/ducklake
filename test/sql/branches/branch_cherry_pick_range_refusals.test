@@ -838,7 +838,10 @@ CALL ducklake_cherry_pick('lake', 'dev', 32, end_snapshot => 33)
 ----
 <REGEX>:.*snapshot 33 of branch "dev": row 1000000000000000001 of table "t" has a transaction local row id\n
 
-# so does a range that wrote the row itself
+# so does a range that wrote the row itself, tgt holds no row of its commits any more
+statement ok
+DELETE FROM tgt.t WHERE i IN (27, 30)
+
 statement error
 CALL ducklake_cherry_pick('tgt', 'dev', 30, end_snapshot => 33)
 ----
