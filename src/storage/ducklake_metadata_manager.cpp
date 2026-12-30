@@ -7592,13 +7592,13 @@ string DuckLakeMetadataManager::InlinedTableRegistrationTuple(idx_t table_id, co
 string
 DuckLakeMetadataManager::MoveInlinedTablesSql(const DuckLakeBranchMerge &merge,
                                               const std::function<string(const string &)> &bounded_lock_wait_sql) {
-	if (merge.inlined_tables.empty()) {
-		return string();
-	}
 	DuckLakeInlinedColNames col_names(true);
 	string renames;
 	string updates;
 	for (auto &table : merge.inlined_tables) {
+		if (merge.LeavesOut(table.table_id)) {
+			continue;
+		}
 		auto schema_version = table.schema_version;
 		if (schema_version > merge.fork_schema_version) {
 			// a version the branch raised moves with its snapshots, one it inherited stays
@@ -7616,6 +7616,9 @@ DuckLakeMetadataManager::MoveInlinedTablesSql(const DuckLakeBranchMerge &merge,
 		    merge.moved_to, SQLString(table_name.GetIdentifierName()), schema_version,
 		    MovedSnapshotColumn("begin_snapshot", merge), merge.branch.branch_id,
 		    SQLString(table.table_name.GetIdentifierName()));
+	}
+	if (renames.empty()) {
+		return string();
 	}
 	MarkPendingCacheClear();
 	return bounded_lock_wait_sql(renames) + updates;

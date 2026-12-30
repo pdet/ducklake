@@ -723,10 +723,15 @@ struct DuckLakeBranchMerge {
 		return TablesWithAnswer(DuckLakeMergeAnswer::MAIN);
 	}
 
+	//! Whether a table takes main, which leaves out what the branch did to it
+	bool LeavesOut(TableIndex table_id) const {
+		auto answer = answers.find(table_id);
+		return answer != answers.end() && answer->second == DuckLakeMergeAnswer::MAIN;
+	}
+
 	//! Whether the merge moves the rows of an inlined data table of the branch, a table that takes main keeps none
 	bool MovesInlinedRows(const DuckLakeMergedInlinedTable &table) const {
-		auto answer = answers.find(table.table_id);
-		return table.holds_rows && (answer == answers.end() || answer->second != DuckLakeMergeAnswer::MAIN);
+		return table.holds_rows && !LeavesOut(table.table_id);
 	}
 
 	//! The verb that names the operation in the texts of its refusals

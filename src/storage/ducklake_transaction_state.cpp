@@ -7070,8 +7070,13 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			auto rebased = merge.branch;
 			rebased.parent_branch_snapshot = merge.branch.parent_branch_snapshot.GetIndex() + merge.snapshot_offset;
 			created_branches.push_back(std::move(rebased));
-			// its inlined data tables move with it, the end of the old branch drops none of them
+			// its inlined data tables move with it, the end of the old branch drops those of a table that takes main
 			inlined_tables.branch_payloads.erase(merge.branch.branch_id);
+			for (auto &table : merge.inlined_tables) {
+				if (merge.LeavesOut(table.table_id)) {
+					inlined_tables.branch_payloads[merge.branch.branch_id].push_back(table.table_name);
+				}
+			}
 		} else if (keeps_merged_branch) {
 			auto kept = merge.branch;
 			kept.parent_branch_snapshot = commit_snapshot.snapshot_id;
