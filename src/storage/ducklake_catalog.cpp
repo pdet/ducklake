@@ -1286,20 +1286,19 @@ DuckLakeCatalog::LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapsh
 	return requested_entry;
 }
 
-optional_idx DuckLakeCatalog::GetTableNetRowCount(DuckLakeTransaction &transaction, DuckLakeTableEntry &table) {
+DuckLakeNetRowCount DuckLakeCatalog::GetTableNetRowCount(DuckLakeTransaction &transaction, DuckLakeTableEntry &table) {
 	auto snapshot = transaction.GetSnapshot();
 	auto key = NetRowCountCacheKey(table.GetTableId());
 	auto cached = GetObjectCacheInstance().Get<DuckLakeTableNetRowCountCacheEntry>(key);
 	if (cached && cached->snapshot_id == snapshot.snapshot_id) {
-		return cached->row_count;
+		return cached->net_count;
 	}
-	auto row_count = transaction.GetMetadataManager().GetNetRowCount(table, snapshot);
-	if (!row_count.IsValid()) {
-		return optional_idx();
+	auto net_count = transaction.GetMetadataManager().GetNetRowCount(table, snapshot);
+	if (net_count.row_count.IsValid()) {
+		PutCacheEntry(std::move(key),
+		              make_shared_ptr<DuckLakeTableNetRowCountCacheEntry>(snapshot.snapshot_id, net_count));
 	}
-	PutCacheEntry(std::move(key),
-	              make_shared_ptr<DuckLakeTableNetRowCountCacheEntry>(snapshot.snapshot_id, row_count.GetIndex()));
-	return row_count;
+	return net_count;
 }
 
 idx_t DuckLakeCatalog::GetTableRecordCount(DuckLakeTransaction &transaction, TableIndex table_id) {

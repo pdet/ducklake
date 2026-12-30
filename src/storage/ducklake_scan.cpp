@@ -241,18 +241,20 @@ vector<PartitionStatistics> DuckLakeGetPartitionStats(ClientContext &context, Ge
 		return result;
 	}
 
-	auto row_count = transaction->GetCatalog().GetTableNetRowCount(*transaction, table);
-	if (!row_count.IsValid()) {
+	auto net_row_count = transaction->GetCatalog().GetTableNetRowCount(*transaction, table);
+	if (!net_row_count.row_count.IsValid()) {
 		return result;
 	}
-	idx_t net_count = row_count.GetIndex();
+	idx_t net_count = net_row_count.row_count.GetIndex();
 
 	// MIN/MAX can be answered from the catalog column stats, but only when those stats are exact.
 	// Global column stats only ever widen on insert (via MergeStats) and are never tightened by deletes
 	// or compaction - so they are exact for the live data iff no row has ever been deleted, i.e. the gross
 	// record_count (total ever inserted) equals the net (delete-adjusted) row count. count(*) is unaffected
 	// either way: it does not consult MinMaxIsExact and subtracts delete counts independently.
-	bool min_max_exact = table_stats && !table_stats->record_count_unknown && table_stats->record_count == net_count;
+	// A rewrite of DuckDB 1.5.6 stores the net count instead, so no data file may store a deleted row either.
+	bool min_max_exact = table_stats && !table_stats->record_count_unknown && table_stats->record_count == net_count &&
+	                     !net_row_count.stores_deleted_rows;
 
 	// Return single partition with total count
 	PartitionStatistics stats;

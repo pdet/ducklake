@@ -735,6 +735,8 @@ struct RESTAggregateResult {
 	bool answered = false;
 	//! The result, `null` if the aggregate is NULL (e.g. the `min` of a column without values) or not answered.
 	Value value;
+	//! For `count_star`: `true` if the data files of the scan store deleted rows as well, absent otherwise.
+	RESTOptional<bool> stores_deleted_rows;
 };
 
 struct RESTChangeColumnType : public RESTAlteration {

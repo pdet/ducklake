@@ -845,6 +845,7 @@ The result of an aggregate of a scan.
 |-------|------|-------------|
 | `answered` | `bool` | Whether the server answered the aggregate. If not, the files of the scan have to be read to answer it. |
 | `value` | `text` (optional) | The result, `null` if the aggregate is NULL (e.g. the `min` of a column without values) or not answered. |
+| `stores_deleted_rows` | `bool` (optional) | For `count_star`: `true` if the data files of the scan store deleted rows as well, absent otherwise. The bounds in the statistics of the table can be values of those rows. |
 
 ### `Alteration`
 

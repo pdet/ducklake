@@ -79,12 +79,12 @@ struct DuckLakeTableStatsCacheEntry : public ObjectCacheEntry {
 
 //! Cached net row count of a table at a snapshot
 struct DuckLakeTableNetRowCountCacheEntry : public ObjectCacheEntry {
-	DuckLakeTableNetRowCountCacheEntry(idx_t snapshot_id_p, idx_t row_count_p)
-	    : snapshot_id(snapshot_id_p), row_count(row_count_p) {
+	DuckLakeTableNetRowCountCacheEntry(idx_t snapshot_id_p, DuckLakeNetRowCount net_count_p)
+	    : snapshot_id(snapshot_id_p), net_count(net_count_p) {
 	}
 
 	idx_t snapshot_id;
-	idx_t row_count;
+	DuckLakeNetRowCount net_count;
 
 	static string ObjectType() {
 		return "ducklake_table_net_row_count";
@@ -335,8 +335,7 @@ public:
 	shared_ptr<DuckLakeTableStats> GetTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                             TableIndex table_id,
 	                                             optional_ptr<const vector<TableIndex>> load_tables = nullptr);
-	//! Returns an invalid index when a file is only partially visible to the snapshot
-	optional_idx GetTableNetRowCount(DuckLakeTransaction &transaction, DuckLakeTableEntry &table);
+	DuckLakeNetRowCount GetTableNetRowCount(DuckLakeTransaction &transaction, DuckLakeTableEntry &table);
 	//! Returns zero when the table has no stats
 	idx_t GetTableRecordCount(DuckLakeTransaction &transaction, TableIndex table_id);
 

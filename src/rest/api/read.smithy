@@ -454,6 +454,10 @@ structure AggregateResult {
 
     /// The result, `null` if the aggregate is NULL (e.g. the `min` of a column without values) or not answered.
     value: Text
+
+    /// For `count_star`: `true` if the data files of the scan store deleted rows as well, absent otherwise.
+    /// The bounds in the statistics of the table can be values of those rows.
+    stores_deleted_rows: Boolean
 }
 
 list AggregateList {

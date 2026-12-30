@@ -2617,6 +2617,7 @@ CompactionInformation DuckLakeTransactionState::GetCompactionChanges(DuckLakeCom
 				DuckLakeCompactedFileInfo file_info;
 				file_info.path = compacted_file.file.data.path;
 				file_info.source_id = compacted_file.file.id;
+				file_info.source_row_count = compacted_file.file.row_count;
 				file_info.table_index = table_id;
 				file_info.rewrite_snapshot = commit_snapshot.snapshot_id;
 				if (has_new_files) {
@@ -2695,6 +2696,21 @@ ReadInlinedTableColumns(TableIndex table_id, const DuckLakeCommitContext &contex
 		DuckLakeColumnSchemaEntry column {field_index, row.GetValue<Identifier>(1),
 		                                  DuckLakeTypes::FromString(row.GetValue<string>(2)), true};
 		result[inlined_table_name].emplace(field_index, std::move(column));
+	}
+	return result;
+}
+
+//! The inlined data tables of a table of main that are registered when the commit is attempted
+static vector<Identifier> ReadRegisteredInlinedTables(TableIndex table_id, const DuckLakeCommitContext &context) {
+	vector<Identifier> result;
+	auto tables = context.conflict_query_executor(DuckLakeMetadataManager::GetInlinedTableNamesSql(
+	    table_id, context.SupportsRowVisibility(), DuckLakeBranchChain::Main()));
+	tables->ThrowIfError("Failed to read the inlined data tables from DuckLake: ");
+	for (auto &row : *tables) {
+		result.push_back(row.GetValue<Identifier>(0));
+		if (context.SupportsRowVisibility()) {
+			DuckLakeMetadataManager::VerifyInlinedTableName(result.back(), table_id, 0);
+		}
 	}
 	return result;
 }
@@ -4674,8 +4690,13 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		// answered from metadata (see DuckLakeGetPartitionStats). Safe no-op when a table is not fully delete-free.
 		if (!compaction_rewrite_delete_changes.compacted_files.empty()) {
 			map<TableIndex, set<DataFileIndex>> removed_source_ids_by_table;
+			map<TableIndex, idx_t> removed_rows;
 			for (auto &compacted : compaction_rewrite_delete_changes.compacted_files) {
 				removed_source_ids_by_table[compacted.table_index].insert(compacted.source_id);
+				removed_rows[compacted.table_index] += compacted.source_row_count;
+			}
+			for (auto &new_file : compaction_rewrite_delete_changes.new_files) {
+				removed_rows[new_file.table_id] -= new_file.row_count;
 			}
 			auto recompute_snapshot = context.get_snapshot();
 			for (auto &table_entry : removed_source_ids_by_table) {
@@ -4688,6 +4709,12 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 				// keep the overcount while deleted rows remain, so the bounds stay inexact
 				if (deleted_rows_remain) {
 					refreshed_record_counts.insert(table_entry.first);
+				} else if (context.KeepsTableStats()) {
+					// the bounds still cover the deleted rows that the rewrite removed, so the count keeps them too
+					batch_queries += DuckLakeMetadataManager::RefreshRecordCountSql(
+					    table_entry.first, removed_rows[table_entry.first], context.SupportsFileVisibilityEvents());
+					batch_queries += DuckLakeMetadataManager::AddInlinedRowCountsSql(
+					    table_entry.first, ReadRegisteredInlinedTables(table_entry.first, context));
 				}
 			}
 			if (compaction_rewrite_delete_changes.new_files.empty()) {

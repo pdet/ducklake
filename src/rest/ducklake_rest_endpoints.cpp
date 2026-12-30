@@ -540,10 +540,11 @@ static bool TryGetMinMax(const DuckLakeColumnStats &column_stats, bool is_min, V
 static bool AnswerAggregates(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                              const vector<RESTAggregate> &aggregates, vector<RESTAggregateResult> &results) {
 	// the net count is exact on main alone, a catalog at a branch answers no count
-	optional_idx net_count;
+	DuckLakeNetRowCount net_row_count;
 	if (!request.catalog->OnBranch()) {
-		net_count = request.GetMetadataManager().GetNetRowCount(table, snapshot);
+		net_row_count = request.GetMetadataManager().GetNetRowCount(table, snapshot);
 	}
+	auto &net_count = net_row_count.row_count;
 	// the statistics of the table are the ones of the latest snapshot
 	bool is_latest = snapshot.snapshot_id == request.transaction->GetSnapshot().snapshot_id;
 	shared_ptr<DuckLakeTableStats> table_stats;
@@ -551,8 +552,8 @@ static bool AnswerAggregates(DuckLakeRESTRequest &request, DuckLakeTableEntry &t
 		table_stats = table.GetTableStats(*request.transaction);
 	}
 	// the bounds of the statistics only widen, they are exact if no row was ever deleted
-	bool exact = net_count.IsValid() && table_stats && !table_stats->record_count_unknown &&
-	             table_stats->record_count == net_count.GetIndex();
+	bool exact = net_count.IsValid() && !net_row_count.stores_deleted_rows && table_stats &&
+	             !table_stats->record_count_unknown && table_stats->record_count == net_count.GetIndex();
 	bool all_answered = true;
 	for (auto &aggregate : aggregates) {
 		RESTAggregateResult result;
@@ -560,6 +561,9 @@ static bool AnswerAggregates(DuckLakeRESTRequest &request, DuckLakeTableEntry &t
 			if (net_count.IsValid()) {
 				result.answered = true;
 				result.value = Value::BIGINT(NumericCast<int64_t>(net_count.GetIndex()));
+				if (net_row_count.stores_deleted_rows) {
+					result.stores_deleted_rows = true;
+				}
 			}
 		} else {
 			if (!aggregate.column_id.IsValid()) {

@@ -101,7 +101,7 @@ public:
 	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
 	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr) override;
 	void RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &cleaned_up_files) override;
-	optional_idx GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) override;
+	DuckLakeNetRowCount GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) override;
 	idx_t GetNextColumnId(TableIndex table_id) override;
 	vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(const DuckLakeTableEntry &table,
 	                                                      DuckLakeSnapshot snapshot) override;

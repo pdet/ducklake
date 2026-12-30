@@ -3809,12 +3809,11 @@ COALESCE((SELECT COUNT(*) FROM {METADATA_CATALOG}.%s del
 		                                               InlinedDeletionView(file_events, chain, "del", "{SNAPSHOT_ID}"));
 	}
 	string query = StringUtil::Format(R"(
-SELECT
+SELECT stored_rows - deleted_rows, deleted_rows > 0 FROM (SELECT
   (SELECT %s FROM %s
             WHERE table_id = {TABLE_ID}%s
               AND {SNAPSHOT_ID} >= begin_snapshot
-              AND ({SNAPSHOT_ID} < end_snapshot OR end_snapshot IS NULL))
-  -
+              AND ({SNAPSHOT_ID} < end_snapshot OR end_snapshot IS NULL)) AS stored_rows,
   (SELECT %s FROM %s del
             JOIN %s data ON del.data_file_id = data.data_file_id
             WHERE del.table_id = {TABLE_ID}
@@ -3822,8 +3821,8 @@ SELECT
               AND ({SNAPSHOT_ID} < del.end_snapshot OR del.end_snapshot IS NULL)
               AND {SNAPSHOT_ID} >= data.begin_snapshot
               AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL))
-  -
-  %s)",
+  +
+  %s AS deleted_rows) AS row_counts)",
 	                                  count_aggregate("record_count", "partial_max"), data_files,
 	                                  exclude_new_files ? "\n              AND data_file_id < {NEXT_FILE_ID}" : "",
 	                                  count_aggregate("del.delete_count", "del.partial_max"), delete_files, data_files,
@@ -3845,18 +3844,19 @@ idx_t DuckLakeMetadataManager::GetNetDataFileRowCount(TableIndex table_id, DuckL
 	// LCOV_EXCL_STOP
 }
 
-optional_idx DuckLakeMetadataManager::GetNetDataFileRowCountForStats(TableIndex table_id, DuckLakeSnapshot snapshot) {
+DuckLakeNetRowCount DuckLakeMetadataManager::GetNetDataFileRowCountForStats(TableIndex table_id,
+                                                                            DuckLakeSnapshot snapshot) {
 	auto query =
 	    GetNetDataFileRowCountSql(table_id, GetInlinedDeletionTableName(table_id, snapshot),
 	                              WritesFileVisibilityEvents(), transaction.GetCatalog().AttachedChain(), true);
 	auto result = Query(snapshot, query);
 	result->ThrowIfError("Failed to get exact data file row count from DuckLake: ");
+	DuckLakeNetRowCount net_count;
 	for (auto &row : *result) {
-		return OptIdx(row, 0);
+		net_count.row_count = OptIdx(row, 0);
+		net_count.stores_deleted_rows = OptBoolFalse(row, 1);
 	}
-	// LCOV_EXCL_START
-	return optional_idx();
-	// LCOV_EXCL_STOP
+	return net_count;
 }
 
 string DuckLakeMetadataManager::GetInlinedRowCountsSql(const Identifier &inlined_table_name,
@@ -3870,13 +3870,13 @@ WHERE {SNAPSHOT_ID} >= %s)",
 	                          col_names.begin_snapshot);
 }
 
-optional_idx DuckLakeMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
+DuckLakeNetRowCount DuckLakeMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
 	// CanUseGlobalStats keeps the net count on main, both halves render the chain of the attach all the same
-	auto file_count = GetNetDataFileRowCountForStats(table.GetTableId(), snapshot);
-	if (!file_count.IsValid()) {
-		return optional_idx();
+	auto net_count = GetNetDataFileRowCountForStats(table.GetTableId(), snapshot);
+	if (net_count.row_count.IsValid()) {
+		net_count.row_count = net_count.row_count.GetIndex() + table.GetNetInlinedRowCount(transaction, snapshot);
 	}
-	return file_count.GetIndex() + table.GetNetInlinedRowCount(transaction, snapshot);
+	return net_count;
 }
 
 idx_t DuckLakeMetadataManager::GetNetInlinedRowCount(const Identifier &inlined_table_name, DuckLakeSnapshot snapshot) {
@@ -10433,6 +10433,17 @@ UPDATE {METADATA_CATALOG}.ducklake_table_stats SET file_size_bytes = (
 		                                  data_files, table_id.index, record_count, table_id.index);
 	}
 	return batch_query;
+}
+
+string DuckLakeMetadataManager::RefreshRecordCountSql(TableIndex table_id, idx_t removed_rows, bool file_events) {
+	return StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_table_stats SET record_count = %llu + (
+	SELECT COALESCE(SUM(data.record_count), 0)
+	FROM %s data
+	WHERE data.table_id = %d AND data.end_snapshot IS NULL
+) WHERE table_id = %d AND record_count IS NOT NULL;)",
+	                          removed_rows, DataFileSource(file_events, "{METADATA_CATALOG}", table_id.index),
+	                          table_id.index, table_id.index);
 }
 
 string DuckLakeMetadataManager::SnapshotFilterSql(const DuckLakeSnapshotFilter &filter) const {

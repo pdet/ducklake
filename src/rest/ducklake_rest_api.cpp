@@ -288,6 +288,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTAgg
 	auto result = writer.CreateObject();
 	result.Add("answered", RESTWriteValue<RESTBoolCodec>(writer, value.answered));
 	RESTWriteOptional<RESTTextCodec>(writer, result, "value", value.value, !RESTIsNull(value.value));
+	RESTWriteOptional<RESTBoolCodec>(writer, result, "stores_deleted_rows", value.stores_deleted_rows,
+	                                 !RESTIsNull(value.stores_deleted_rows));
 	return result;
 }
 
@@ -297,6 +299,7 @@ RESTAggregateResult DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTAggregateResult result;
 	RESTReadValue<RESTBoolCodec>(in.Get("answered"), result.answered);
 	RESTReadOptional<RESTTextCodec>(in, "value", result.value);
+	RESTReadOptional<RESTBoolCodec>(in, "stores_deleted_rows", result.stores_deleted_rows);
 	return result;
 }
 

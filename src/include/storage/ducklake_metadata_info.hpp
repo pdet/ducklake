@@ -797,6 +797,8 @@ struct DuckLakeCompactionEntry {
 struct DuckLakeCompactedFileInfo {
 	string path;
 	DataFileIndex source_id;
+	//! The rows of the source file, deleted ones included
+	idx_t source_row_count = 0;
 	DataFileIndex new_id;
 	optional_idx rewrite_snapshot;
 	//! Info on delete files, in case the compaction is a delete-rewrite
@@ -823,6 +825,14 @@ struct DuckLakeFileSizeOptions : public DuckLakeMergeAdjacentOptions {
 	}
 
 	idx_t target_file_size;
+};
+
+//! The live rows of a table at a snapshot
+struct DuckLakeNetRowCount {
+	//! Invalid if a data file is only partially visible to the snapshot
+	optional_idx row_count;
+	//! Whether the data files store deleted rows as well
+	bool stores_deleted_rows = false;
 };
 
 struct DuckLakeTableSizeInfo {

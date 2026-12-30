@@ -1,0 +1,77 @@
+# name: test/sql/stats/min_max_net_record_count.test
+# description: MIN and MAX of a table whose stored record count leaves out its deleted rows
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/min_max_net_record_count', DATA_INLINING_ROW_LIMIT 10, METADATA_CATALOG 'ducklake_meta')
+
+statement ok
+CREATE TABLE ducklake.t(i INTEGER)
+
+statement ok
+INSERT INTO ducklake.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO ducklake.t VALUES (100)
+
+statement ok
+DELETE FROM ducklake.t WHERE i < 5 OR i = 100
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', 't', delete_threshold => 0)
+
+# DuckDB 1.5.6 stores the count and the bounds of the live rows here, the deleted inlined row is in neither
+statement ok
+UPDATE ducklake_meta.ducklake_table_stats SET record_count = 15
+
+statement ok
+UPDATE ducklake_meta.ducklake_table_column_stats SET min_value = '5', max_value = '19'
+
+# the flush moves the deleted row to a data file, and the bounds cover it from then on
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+query II
+SELECT record_count, max_value FROM ducklake_meta.ducklake_table_stats JOIN ducklake_meta.ducklake_table_column_stats USING (table_id)
+----
+15	100
+
+query III
+SELECT count(*), min(i), max(i) FROM ducklake.t
+----
+15	5	19
+
+# a rewrite removes the deleted row and cannot compute the bounds again, the first file has no statistics of j
+statement ok
+ALTER TABLE ducklake.t ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO ducklake.t VALUES (10, 1)
+
+statement ok
+CREATE TABLE ducklake.other AS SELECT range AS i FROM range(20)
+
+statement ok
+DELETE FROM ducklake.other WHERE i < 3
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', delete_threshold => 0)
+
+query II
+SELECT record_count, max_value FROM ducklake_meta.ducklake_table_stats JOIN ducklake_meta.ducklake_table_column_stats USING (table_id) WHERE table_id = 1 AND column_id = 1
+----
+17	100
+
+query III
+SELECT count(*), min(i), max(i) FROM ducklake.t
+----
+16	5	19

@@ -581,7 +581,7 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadInlinedDataDeletions(DuckLakeSn
 	                             inlined_table_name.GetIdentifierName(), columns_to_read);
 }
 
-optional_idx RESTMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
+DuckLakeNetRowCount RESTMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));
 	// the server counts the rows from its statistics
 	RESTSelectRequest request;
@@ -595,10 +595,12 @@ optional_idx RESTMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, Duck
 		throw InvalidInputException("DuckLake REST: the server did not return the result of the aggregate");
 	}
 	auto &result = response.aggregate_results[0];
-	if (!result.answered) {
-		return optional_idx();
+	DuckLakeNetRowCount net_count;
+	if (result.answered) {
+		net_count.row_count = NumericCast<idx_t>(result.value.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>());
+		net_count.stores_deleted_rows = result.stores_deleted_rows.value;
 	}
-	return NumericCast<idx_t>(result.value.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>());
+	return net_count;
 }
 
 idx_t RESTMetadataManager::GetNextColumnId(TableIndex table_id) {
