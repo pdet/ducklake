@@ -181,6 +181,13 @@ INSERT INTO lake.a VALUES (3)
 statement ok
 CALL ducklake_revert('lake', 23)
 
+# with that main has deleted from a, a conflict of the tables is shown in the place of one with a revert
+query T
+SELECT split_part(conflict, ' with index', 1) FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
+WHERE source_snapshot = 19
+----
+snapshot 24 of main - attempting to insert into table
+
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'side')
 ----
