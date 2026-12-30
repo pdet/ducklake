@@ -1075,6 +1075,7 @@
         "test/sql/rest/rest_branch_serve_sqlite.test",
         "test/sql/rest/rest_branch_write.test",
         "test/sql/rest/rest_branch_write_deletes.test",
+        "test/sql/rest/rest_branch_write_inherited.test",
         "test/sql/rest/rest_branch_write_inlined.test",
         "test/sql/rest/rest_branch_write_queues.test",
         "test/sql/rest/rest_branch_write_read_committed_postgres.test",

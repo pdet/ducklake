@@ -100,22 +100,6 @@ CALL ducklake_cherry_pick('dev', 'dev', 3)
 ----
 DuckLake REST catalogs do not support branches
 
-# a DELETE, an UPDATE and a TRUNCATE that reach the inlined row of main are refused
-statement error
-DELETE FROM dev.t WHERE i = 3
-----
-A DuckLake attached at a branch does not support deleting or updating inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
-
-statement error
-UPDATE dev.t SET i = 30 WHERE i = 3
-----
-A DuckLake attached at a branch does not support deleting or updating inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
-
-statement error
-TRUNCATE dev.t
-----
-A DuckLake attached at a branch does not support deleting or updating inlined rows yet: flush them with ducklake_flush_inlined_data on an attach of main while main has the table
-
 # a refused statement ends its transaction, the COMMIT behind it answers and nothing of the transaction is written
 statement ok
 BEGIN
