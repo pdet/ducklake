@@ -1,5 +1,5 @@
 # name: test/sql/add_files/add_files_null_path.test
-# description: ducklake_add_data_files rejects a file list with a NULL element and adds no file
+# description: ducklake_add_data_files rejects a file list with a NULL element or an empty path and adds no file
 # group: [add_files]
 
 require ducklake
@@ -33,6 +33,20 @@ statement error
 CALL ducklake_add_data_files('lake', 't', NULL)
 ----
 Invalid Input Error: File list cannot be NULL
+
+# DuckDB reads every Parquet file below the working directory under an empty path
+foreach function ducklake_add_data_files ducklake_remove_data_files
+
+foreach paths '' ['{DATA_PATH}/add_files_null_path_f1.parquet',''] concat(NULL)
+
+statement error
+CALL {function}('lake', 't', {paths})
+----
+Invalid Input Error: File list cannot contain an empty path
+
+endloop
+
+endloop
 
 query I
 SELECT count(*) FROM lake.t

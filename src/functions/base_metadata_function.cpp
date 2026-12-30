@@ -380,6 +380,12 @@ void DuckLakeDataFilesBindData::BindPaths(const Value &input) {
 	} else {
 		throw InvalidInputException("File list must be a string or a list of strings");
 	}
+	for (const auto &path : paths) {
+		if (path.empty()) {
+			// DuckDB takes an empty path as the working directory
+			throw InvalidInputException("File list cannot contain an empty path");
+		}
+	}
 }
 
 TableFunctionSet DuckLakeDataFilesBindData::GetFunctions(const char *name, table_function_t function,
