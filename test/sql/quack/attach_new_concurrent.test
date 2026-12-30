@@ -30,7 +30,7 @@ statement ok
 CALL quack_query_by_name('srv', 'ALTER TABLE ducklake_metadata RENAME TO new_metadata;
     BEGIN; ALTER TABLE new_metadata RENAME TO ducklake_metadata')
 
-# an attach that does not wait names the conflict
+# an attach that does not wait names the other client and the conflict
 statement ok
 SET ducklake_max_retry_count = 0
 
@@ -38,7 +38,7 @@ statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/attach_new_concurrent',
     METADATA_CATALOG 'meta')
 ----
-Failed to initialize DuckLake: Catalog write-write conflict
+Another client has not finished creating this DuckLake: Failed to initialize DuckLake: Catalog write-write conflict
 
 statement ok
 RESET ducklake_max_retry_count

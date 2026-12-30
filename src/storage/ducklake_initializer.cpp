@@ -224,7 +224,7 @@ void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &t
 			}
 		}
 		if (waited_ms >= MAX_WAIT_MS || attempt >= retry_config.max_retry_count) {
-			first_error.Throw();
+			first_error.Throw(creation_failed ? "Another client has not finished creating this DuckLake: " : "");
 		}
 		auto wait_ms = retry_config.WaitMs(attempt, MAX_WAIT_MS - waited_ms);
 #ifndef DUCKDB_NO_THREADS
