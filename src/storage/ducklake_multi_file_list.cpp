@@ -793,6 +793,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 	static constexpr idx_t MAX_ATTEMPTS = 10;
 	auto &metadata_manager = transaction.GetMetadataManager();
 	bool commits_each_statement = metadata_manager.CommitsEachStatement();
+	bool on_branch = transaction.GetCatalog().OnBranch();
 	// a scan with a planned list takes the rows from there, at READ COMMITTED only a shared list keeps its rows
 	bool keeps_rows = !planned_list &&
 	                  (commits_each_statement || (shares_files && metadata_manager.MetadataCatalogIsReadCommitted()));
@@ -807,7 +808,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 		inlined_rows.clear();
 		if (!commits_each_statement) {
 			// a query can read the rows ahead of the counter that it returns with them, so the counter is read first
-			if (transaction.GetCatalog().OnBranch()) {
+			if (on_branch) {
 				auto id_counter = metadata_manager.Query(DuckLakeMetadataManager::ReadIdCounterSql());
 				next_file_id = DuckLakeMetadataManager::ParseIdCounter(*id_counter).next_file_id;
 			} else {
@@ -818,13 +819,20 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 			// a flush can have dropped an inlined table that it emptied since the names were read
 			inlined_data_tables =
 			    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
+			if (!on_branch && inlined_data_tables.size() == 1) {
+				// a single table of the catalog entry is returned without a look at the registered ones
+				auto registered_tables = metadata_manager.GetInlinedTableNames(read_info.table_id);
+				if (registered_tables.count(inlined_data_tables[0].table_name) == 0) {
+					inlined_data_tables.clear();
+				}
+			}
 		}
-		if (attempt > 0 && !transaction.GetCatalog().OnBranch()) {
-			// the catalog entry can still name the table that the flush dropped
-			auto registered_tables = metadata_manager.GetInlinedTableNames(read_info.table_id);
+		if (!on_branch) {
+			// a table that a later schema version registered has no row of the snapshot and can lack its columns
 			inlined_data_tables.erase(std::remove_if(inlined_data_tables.begin(), inlined_data_tables.end(),
 			                                         [&](const DuckLakeInlinedTableInfo &table) {
-				                                         return registered_tables.count(table.table_name) == 0;
+				                                         return table.schema_version >
+				                                                read_info.snapshot.schema_version;
 			                                         }),
 			                          inlined_data_tables.end());
 		}
@@ -845,7 +853,6 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 		auto result = metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
 		                                                read_info.include_local_changes, GetProjection());
 		// without inlined rows a flush cannot move any, main checks its own files and a branch every listed file
-		bool on_branch = transaction.GetCatalog().OnBranch();
 		bool written_since = next_file_id.IsValid() &&
 		                     std::any_of(result.begin(), result.end(), [&](const DuckLakeFileListEntry &entry) {
 			                     return entry.file_id.IsValid() && (on_branch || entry.snapshot_branch_id == 0) &&

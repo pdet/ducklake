@@ -1,5 +1,5 @@
 # name: test/sql/quack/topn_beside_merge.test
-# description: a top n on Quack reads the files and inlined rows it was planned with while another connection moves them
+# description: scans on Quack while another connection moves the files and inlined rows they read
 # group: [quack]
 
 require ducklake
@@ -193,3 +193,27 @@ statement ok
 {release}
 
 endloop
+
+# an ALTER TABLE registers an inlined table behind the snapshot, it lacks a column of the snapshot
+statement ok
+CREATE TABLE mover.s (i INTEGER, w VARCHAR) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO mover.s VALUES (1, 'w1')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_current_snapshot('lake')
+
+statement ok con2
+ALTER TABLE mover.s DROP COLUMN w
+
+query II con1
+FROM lake.s
+----
+1	w1
+
+statement ok con1
+COMMIT

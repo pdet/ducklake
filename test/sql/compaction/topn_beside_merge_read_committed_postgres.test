@@ -24,6 +24,55 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta')
 
 include test/template/topn_beside_merge.test_template
 
+# a flush drops the inlined table whose name the transaction has read, no lock on its rows holds the flush back
+statement ok
+CREATE TABLE opens.altered (i INTEGER, w VARCHAR)
+
+statement ok
+INSERT INTO opens.altered SELECT range, 'w' || range FROM range(5)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.altered WHERE i < 0
+----
+0
+
+statement ok con2
+ALTER TABLE opens.altered ADD COLUMN x INTEGER
+
+statement ok con2
+CALL ducklake_flush_inlined_data('opens', table_name => 'altered')
+
+query II con1
+FROM lake.altered ORDER BY i DESC LIMIT 2
+----
+4	w4
+3	w3
+
+statement ok con1
+COMMIT
+
+# an ALTER TABLE registers an inlined table behind the snapshot, it lacks a column of the snapshot
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_current_snapshot('lake')
+
+statement ok con2
+ALTER TABLE opens.altered DROP COLUMN w
+
+query III con1
+FROM lake.altered ORDER BY i DESC LIMIT 2
+----
+4	w4	NULL
+3	w3	NULL
+
+statement ok con1
+COMMIT
+
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS pg
 
