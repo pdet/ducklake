@@ -3240,7 +3240,6 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	}
 	for (const auto &snapshot : own) {
 		auto &changes = snapshot.changes;
-		// a rebase refuses a flush and a rewrite of its branch, both refuse a compaction of an older version
 		string obstacle;
 		if (merge.rebase && !changes.tables_flushed_inlined.empty()) {
 			obstacle = "flushed inlined data";

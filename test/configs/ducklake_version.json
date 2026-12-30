@@ -1726,7 +1726,8 @@
         "test/sql/rest/rest_branch_write_inlined.test",
         "test/sql/rest/rest_branch_write_queues.test",
         "test/sql/rest/rest_branch_write_read_committed_postgres.test",
-        "test/sql/rest/rest_branch_write_refused.test"
+        "test/sql/rest/rest_branch_write_refused.test",
+        "test/sql/branches/branch_rebase_rewritten_inlined_rows.test"
       ]
     },
     {
