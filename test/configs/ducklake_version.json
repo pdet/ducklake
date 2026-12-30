@@ -1393,6 +1393,7 @@
         "test/sql/branches/branch_merge_beside_older_down.test",
         "test/sql/branches/branch_merge_beside_older_expired.test",
         "test/sql/branches/branch_merge_beside_older_hand_rows.test",
+        "test/sql/branches/branch_merge_beside_older_keep_branch.test",
         "test/sql/branches/branch_merge_beside_older_kept.test",
         "test/sql/branches/branch_merge_beside_older_nested.test",
         "test/sql/branches/branch_merge_beside_older_records.test",
