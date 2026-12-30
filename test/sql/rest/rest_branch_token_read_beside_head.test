@@ -1,0 +1,84 @@
+# name: test/sql/rest/rest_branch_token_read_beside_head.test
+# description: A request that began ahead of the head read which finds another DuckLake keeps no token for its branch
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+SET VARIABLE listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl_dev'))
+
+set variable rest_server <variable:listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client (BRANCH 'dev')
+
+# a read of the uuid that the token of dev holds takes two seconds
+statement ok
+ALTER TABLE meta.ducklake_schema RENAME TO ducklake_schema_rows
+
+statement ok
+CREATE VIEW meta.ducklake_schema AS SELECT * FROM meta.ducklake_schema_rows WHERE sleep_ms(2000) IS NULL
+
+# the server forgets the token that it keeps
+statement ok
+UPDATE meta.ducklake_snapshot SET snapshot_time = snapshot_time::TIMESTAMP - INTERVAL 1 DAY
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dl_dev/snapshots/latest', '')
+----
+200
+
+# another DuckLake takes the place of the served one while a request reads the uuid of before, the head read finds it
+concurrentloop i 0 2
+
+onlyif i=0
+statement ok
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=dl_dev&branch=dev', '')
+
+onlyif i=1
+statement ok
+SELECT sleep_ms(1000)
+
+onlyif i=1
+statement ok
+UPDATE meta.ducklake_schema_rows SET schema_uuid = uuid()
+
+onlyif i=1
+statement ok
+UPDATE meta.ducklake_snapshot SET snapshot_time = snapshot_time::TIMESTAMP - INTERVAL 1 DAY
+
+onlyif i=1
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dl_dev/snapshots/latest', '')
+----
+200
+
+endloop
+
+statement error
+FROM client.t
+----
+serves another DuckLake or branch under "dl_dev" than the one this client is attached to
+
+statement ok
+DETACH client
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract('{rest_server}', '^(.*://[^/]+)', 1))
