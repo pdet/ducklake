@@ -142,7 +142,7 @@ struct DuckLakeRESTPlan {
 	idx_t page_count = 0;
 	//! The column mappings that the client of the scan has
 	set<idx_t> known_mappings;
-	//! The first and the last snapshot that the changes need, the first is unset when they need none
+	//! The first and the last snapshot that the changes need, the first is unset when the request names none
 	optional_idx first_needed;
 	idx_t last_snapshot = 0;
 	//! The entries that are not in the response of the scan, whichever the scan returns

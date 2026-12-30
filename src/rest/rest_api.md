@@ -96,9 +96,10 @@ client directly, so the data path has to be accessible from both the client and 
 A served catalog reads one branch of its DuckLake: `main`, or the branch that it is attached at. A branch is served as
 `main` is: a catalog that is attached with `BRANCH` in the database of the server is served by its name, under a prefix
 of its own, and the requests under that prefix answer for that branch. No request but `config` names the branch that it
-is for: the prefix does. A branch is not served from a `ducklake:` path, and a server whose catalog is on another
-server serves `main` alone. The server has no request that lists its prefixes: the operator tells the clients the prefix
-of each branch.
+is for: the prefix does. `compare_branches` names the branches that it compares, and every prefix compares all branches
+of its DuckLake. A branch is not served from a `ducklake:` path, and a server whose catalog is on another server serves
+`main` alone. The server has no request that lists its prefixes: the operator tells the clients the prefix of each
+branch.
 
 On a DuckDB file all attachments of one DuckLake are in one database, unless each is `READ_ONLY`, and one that names no
 `METADATA_CATALOG` takes that of the first. A DuckLake on a DuckDB file that is served from a `ducklake:` path is
@@ -106,10 +107,10 @@ attached nowhere else in the process: two databases on one file lose commits.
 
 A client attaches such a catalog with the same branch. It names the branch once, in `config`. A catalog at a branch
 fails a `config` that names another branch or none, and returns the name of its branch and a `catalog_token`, which the
-client sends with its reads of a snapshot, scans, requests for changes and commits. A catalog at `main` returns neither
-and an older server the name alone, and a client that named a branch does not connect without both. So a client that
-names no branch connects to a catalog at `main` only. A branch that no catalog is served at is read through a catalog at
-`main` by its name, as long as its head is a snapshot of `main`.
+client sends with its reads of a snapshot, scans, comparisons of branches, requests for changes and commits. A catalog
+at `main` returns neither and an older server the name alone, and a client that named a branch does not connect without
+both. So a client that names no branch connects to a catalog at `main` only. A branch that no catalog is served at is
+read through a catalog at `main` by its name, as long as its head is a snapshot of `main`.
 
 A catalog at a branch differs from a catalog at `main` in this. It takes commits that add data files, add delete files
 or end data files, and a client at a branch is writable. Such a client inlines nothing, it writes every row and every
@@ -140,16 +141,16 @@ request under its prefix fails with a `501` until it is attached at the branch i
 dropped, merged or reset fails every request under its prefix, with a `400` in place of an answer, and a branch that was
 reset or created again is another branch. Such a prefix is stopped with `ducklake_rest_stop`, and the other branch is
 served under a prefix of its own: clients that are attached to a prefix keep what they loaded for its branch. Once
-another branch or another DuckLake is served under the prefix, the reads of a snapshot, scans, requests for changes and
-commits of a client at the former branch, and the further pages of its file lists, fail with a `400`, as their
-`catalog_token` is not the one of the catalog, and the client has to attach again. The lists of snapshots and branches
-and the options carry no token and are answered for the catalog that is served. An older server ignores the token of a
-read and returns none with its snapshot, which the client refuses, and it refuses a commit that carries one. A client at
-`main` sends no token: its reads are answered for the other catalog, and its commits and the further pages of
-its file lists fail with a `400` if that is at a branch. A DuckLake keeps its token when it is attached again, served by
-another process or moved to another metadata database. A copy of it with a data path of its own has another token. A
-backup that is put back and a copy at the same data path have its token where a branch of the same name has the same id
-and continues from the same commit.
+another branch or another DuckLake is served under the prefix, the reads of a snapshot, scans, comparisons of branches,
+requests for changes and commits of a client at the former branch, and the further pages of its file lists, fail with a
+`400`, as their `catalog_token` is not the one of the catalog, and the client has to attach again. The lists of
+snapshots and branches and the options carry no token and are answered for the catalog that is served. An older server
+ignores the token of a read and returns none with its snapshot, which the client refuses, and it refuses a commit that
+carries one. A client at `main` sends no token: its reads are answered for the other catalog, and its comparisons of
+branches, its commits and the further pages of its file lists fail with a `400` if that is at a branch. A DuckLake keeps
+its token when it is attached again, served by another process or moved to another metadata database. A copy of it with
+a data path of its own has another token. A backup that is put back and a copy at the same data path have its token
+where a branch of the same name has the same id and continues from the same commit.
 A rebase ends its branch as a reset does and the rebased branch is another branch: behind a rebase the head read, a scan
 and a commit under the prefix fail as behind a reset, with a `400` in place of an answer, and `snapshots/at` by the name
 of the branch fails with a `501` where no snapshot tag answers for the name.
@@ -1027,17 +1028,17 @@ The catalog at a snapshot.
 
 ### `ChangedTable`
 
-A table that snapshots of a branch changed. Each number counts the snapshots that changed it in one way.
+A table that snapshots of a branch changed. Each count is a number of snapshots.
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `table_id` | `uint64` | The id of the table. |
-| `schema_name` | `text` (optional) | The schema of the table, as a quoted path. |
-| `table_name` | `text` (optional) | The name of the table, the last one it had if it was dropped. |
-| `previous_schema_name` | `text` (optional) | The schema at the last shared snapshot, absent unless the schema or the name is another by now. |
-| `previous_table_name` | `text` (optional) | The name at the last shared snapshot, absent unless the schema or the name is another by now. |
+| `schema_name` | `text` (optional) | The schema of the table, as a quoted path, absent if the versions of the table are gone. |
+| `table_name` | `text` (optional) | The name of the table, the last one it had if it was dropped, absent if the versions of the table are gone. |
+| `previous_schema_name` | `text` (optional) | The schema at the last shared snapshot, absent unless `schema_name` or `table_name` is another one. |
+| `previous_table_name` | `text` (optional) | The name at the last shared snapshot, absent unless `schema_name` or `table_name` is another one. |
 | `created` | `bool` | Whether the last shared snapshot does not have the table. |
-| `dropped` | `bool` | Whether the last snapshot of the branch does not have the table. |
+| `dropped` | `bool` | Whether the snapshot `last_snapshot_id` of the response does not have the table. |
 | `renamed` | `uint64` (optional) | The snapshots that gave the table another name or schema, absent if the versions of the table are gone. |
 | `altered` | `uint64` | The snapshots that altered the table. |
 | `inserted_into` | `uint64` | The snapshots that inserted into the table. |

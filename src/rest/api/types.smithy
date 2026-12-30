@@ -1020,30 +1020,30 @@ structure ExpiredSnapshots {
     last_snapshot_id: UInt64
 }
 
-/// A table that snapshots of a branch changed. Each number counts the snapshots that changed it in one way.
+/// A table that snapshots of a branch changed. Each count is a number of snapshots.
 @cppClass("DuckLakeChangedTable")
 structure ChangedTable {
     /// The id of the table.
     @required
     table_id: UInt64
 
-    /// The schema of the table, as a quoted path.
+    /// The schema of the table, as a quoted path, absent if the versions of the table are gone.
     schema_name: Text
 
-    /// The name of the table, the last one it had if it was dropped.
+    /// The name of the table, the last one it had if it was dropped, absent if the versions of the table are gone.
     table_name: Text
 
-    /// The schema at the last shared snapshot, absent unless the schema or the name is another by now.
+    /// The schema at the last shared snapshot, absent unless `schema_name` or `table_name` is another one.
     previous_schema_name: Text
 
-    /// The name at the last shared snapshot, absent unless the schema or the name is another by now.
+    /// The name at the last shared snapshot, absent unless `schema_name` or `table_name` is another one.
     previous_table_name: Text
 
     /// Whether the last shared snapshot does not have the table.
     @required
     created: Boolean
 
-    /// Whether the last snapshot of the branch does not have the table.
+    /// Whether the snapshot `last_snapshot_id` of the response does not have the table.
     @required
     dropped: Boolean
 

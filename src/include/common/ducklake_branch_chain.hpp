@@ -95,7 +95,7 @@ struct DuckLakeBranchSide {
 	idx_t base_id;
 	idx_t after_snapshot;
 	idx_t last_snapshot;
-	//! The names the two branches were asked for by, that of the chain is empty for the attached branch
+	//! The names the two branches were asked for by, that of the chain is empty when none was given
 	string base_name;
 	string described_name;
 

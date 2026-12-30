@@ -83,7 +83,7 @@ public:
 	                                              bool lists_side = true);
 	//! The branch that the branch option names, empty without the option
 	static string DescribedBranchFromInput(const TableFunctionBindInput &input);
-	//! The side of the described branch against the base branch, an empty name is the attached branch up to the head
+	//! The side of the described branch against the base, the attached branch ends at the head and needs no name
 	static DuckLakeBranchSide GetBranchSide(ClientContext &context, DuckLakeCatalog &catalog, idx_t head,
 	                                        const string &name, const string &described, bool lists_side = true);
 	//! Refuses a side whose branch went while it was read, a described branch also when its base went
