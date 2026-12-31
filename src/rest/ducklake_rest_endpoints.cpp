@@ -937,8 +937,7 @@ private:
 	//! Checks the version, the writable attach at main and the name as the branch binds do, returns the name
 	string VerifyBranchChange(const string &branch_name);
 	//! Lists the branch of the request for the commit, which plans its merge or its rebase again
-	template <class T>
-	void ReplayBranch(const T &parameters, bool rebase, idx_t into_branch_id = 0);
+	void ReplayBranch(const RESTReplayedBranch &parameters, bool rebase, idx_t into_branch_id = 0);
 	void RemapNameMap(DuckLakeDataFile &file);
 	//! Deletes inlined rows, which are in the inlined data of any schema version of the table
 	void AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids);
@@ -1539,8 +1538,7 @@ void DuckLakeRESTCommit::DropBranch(RESTDropBranchRequest &parameters) {
 	transaction.DropBranch(name, parameters.branch_id);
 }
 
-template <class T>
-void DuckLakeRESTCommit::ReplayBranch(const T &parameters, bool rebase, idx_t into_branch_id) {
+void DuckLakeRESTCommit::ReplayBranch(const RESTReplayedBranch &parameters, bool rebase, idx_t into_branch_id) {
 	VerifyServedDuckLake(request, parameters.ducklake);
 	DuckLakeTableFunctionUtil::RefuseReplayOnBranch(catalog, rebase);
 	DuckLakeBranchMerge planned;

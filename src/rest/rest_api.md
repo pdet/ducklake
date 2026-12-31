@@ -926,10 +926,10 @@ Request:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `branch_name` | `string` | The name of the branch, as for `merge_branch`. |
-| `branch_id` | `uint64` | The id of the branch, as for `merge_branch`. |
-| `head_snapshot_id` | `uint64` | The newest snapshot of the branch, as for `merge_branch`. |
-| `head_snapshot_time` | `timestamp` | When that snapshot was committed, as for `merge_branch`. |
+| `branch_name` | `string` | The name of the branch, as `plan_branch_merge` returns it. |
+| `branch_id` | `uint64` | The id of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the name no longer names this branch. |
+| `head_snapshot_id` | `uint64` | The newest snapshot of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another newest snapshot. |
+| `head_snapshot_time` | `timestamp` | When that snapshot was committed, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can. |
 | `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
 | `into_branch_id` | `uint64` | The id of the branch to merge into, the parent that `plan_branch_merge` returns. The commit fails with a `409` if that branch is gone or was reset. |
 | `keep_branch` | `bool` (default `false`) | Keep the name of the branch, as `merge_and_keep_branch` does. |
@@ -1688,6 +1688,18 @@ The inline rows returned by one scan. The stream has the same schema as the mult
 | Field | Type | Description |
 |-------|------|-------------|
 | `new_name` | `string` | The new name of the view. |
+
+### `ReplayedBranch`
+
+The branch that a merge or a rebase moves, as `plan_branch_merge` returned it.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branch_name` | `string` | The name of the branch, as `plan_branch_merge` returns it. |
+| `branch_id` | `uint64` | The id of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the name no longer names this branch. |
+| `head_snapshot_id` | `uint64` | The newest snapshot of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another newest snapshot. |
+| `head_snapshot_time` | `timestamp` | When that snapshot was committed, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can. |
+| `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
 
 ### `ResetOptions`
 

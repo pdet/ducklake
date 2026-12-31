@@ -151,6 +151,7 @@ struct RESTRenameColumn;
 struct RESTRenameField;
 struct RESTRenameTable;
 struct RESTRenameView;
+struct RESTReplayedBranch;
 struct RESTResetOptions;
 struct RESTResultColumn;
 struct RESTRetryConfig;
@@ -1038,6 +1039,20 @@ struct RESTRenameView : public RESTAlteration {
 	string new_name;
 };
 
+//! The branch that a merge or a rebase moves, as `plan_branch_merge` returned it.
+struct RESTReplayedBranch {
+	//! The name of the branch, as `plan_branch_merge` returns it.
+	string branch_name;
+	//! The id of the branch, as `plan_branch_merge` returns it.
+	idx_t branch_id = 0;
+	//! The newest snapshot of the branch, as `plan_branch_merge` returns it.
+	idx_t head_snapshot_id = 0;
+	//! When that snapshot was committed, as `plan_branch_merge` returns it.
+	timestamp_tz_t head_snapshot_time;
+	//! The DuckLake that the client is attached to.
+	RESTDuckLakeReference ducklake;
+};
+
 struct RESTResetOptions : public RESTAlteration {
 	static constexpr const RESTAlterationType TYPE = RESTAlterationType::RESET_OPTIONS;
 
@@ -1555,60 +1570,28 @@ struct RESTDropBranchRequest : public RESTCommitRequest {
 };
 
 //! The `merge_branch` request of a commit.
-struct RESTMergeBranchRequest : public RESTCommitRequest {
+struct RESTMergeBranchRequest : public RESTReplayedBranch, public RESTCommitRequest {
 	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::MERGE_BRANCH;
 
 	RESTMergeBranchRequest() : RESTCommitRequest(TYPE) {
 	}
-
-	//! The name of the branch, as `plan_branch_merge` returns it.
-	string branch_name;
-	//! The id of the branch, as `plan_branch_merge` returns it.
-	idx_t branch_id = 0;
-	//! The newest snapshot of the branch, as `plan_branch_merge` returns it.
-	idx_t head_snapshot_id = 0;
-	//! When that snapshot was committed, as `plan_branch_merge` returns it.
-	timestamp_tz_t head_snapshot_time;
-	//! The DuckLake that the client is attached to.
-	RESTDuckLakeReference ducklake;
 };
 
 //! The `merge_and_keep_branch` request of a commit.
-struct RESTMergeAndKeepBranchRequest : public RESTCommitRequest {
+struct RESTMergeAndKeepBranchRequest : public RESTReplayedBranch, public RESTCommitRequest {
 	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::MERGE_AND_KEEP_BRANCH;
 
 	RESTMergeAndKeepBranchRequest() : RESTCommitRequest(TYPE) {
 	}
-
-	//! The name of the branch, as `plan_branch_merge` returns it.
-	string branch_name;
-	//! The id of the branch, as `plan_branch_merge` returns it.
-	idx_t branch_id = 0;
-	//! The newest snapshot of the branch, as `plan_branch_merge` returns it.
-	idx_t head_snapshot_id = 0;
-	//! When that snapshot was committed, as `plan_branch_merge` returns it.
-	timestamp_tz_t head_snapshot_time;
-	//! The DuckLake that the client is attached to.
-	RESTDuckLakeReference ducklake;
 };
 
 //! The `merge_into_branch` request of a commit.
-struct RESTMergeIntoBranchRequest : public RESTCommitRequest {
+struct RESTMergeIntoBranchRequest : public RESTReplayedBranch, public RESTCommitRequest {
 	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::MERGE_INTO_BRANCH;
 
 	RESTMergeIntoBranchRequest() : RESTCommitRequest(TYPE) {
 	}
 
-	//! The name of the branch, as for `merge_branch`.
-	string branch_name;
-	//! The id of the branch, as for `merge_branch`.
-	idx_t branch_id = 0;
-	//! The newest snapshot of the branch, as for `merge_branch`.
-	idx_t head_snapshot_id = 0;
-	//! When that snapshot was committed, as for `merge_branch`.
-	timestamp_tz_t head_snapshot_time;
-	//! The DuckLake that the client is attached to.
-	RESTDuckLakeReference ducklake;
 	//! The id of the branch to merge into, the parent that `plan_branch_merge` returns.
 	idx_t into_branch_id = 0;
 	//! Keep the name of the branch, as `merge_and_keep_branch` does.
@@ -1616,22 +1599,11 @@ struct RESTMergeIntoBranchRequest : public RESTCommitRequest {
 };
 
 //! The `rebase_branch` request of a commit.
-struct RESTRebaseBranchRequest : public RESTCommitRequest {
+struct RESTRebaseBranchRequest : public RESTReplayedBranch, public RESTCommitRequest {
 	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::REBASE_BRANCH;
 
 	RESTRebaseBranchRequest() : RESTCommitRequest(TYPE) {
 	}
-
-	//! The name of the branch, as `plan_branch_merge` returns it.
-	string branch_name;
-	//! The id of the branch, as `plan_branch_merge` returns it.
-	idx_t branch_id = 0;
-	//! The newest snapshot of the branch, as `plan_branch_merge` returns it.
-	idx_t head_snapshot_id = 0;
-	//! When that snapshot was committed, as `plan_branch_merge` returns it.
-	timestamp_tz_t head_snapshot_time;
-	//! The DuckLake that the client is attached to.
-	RESTDuckLakeReference ducklake;
 };
 
 //! The `verify_catalog` request of a commit.
