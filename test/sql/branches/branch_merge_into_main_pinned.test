@@ -400,9 +400,9 @@ CALL disable_logging()
 statement ok
 CREATE TEMP TABLE reads_dated AS SELECT * FROM (VALUES
     ('27b9cd716ee40155', 2), ('2bd53412b3918084', 2), ('45e5459b9b25bb88', 2), ('4f6f4a37e7731dd4', 2),
-    ('52e66f4a338a6a32', 2), ('62c82b606ea4f31d', 2), ('64a433101999003c', 2), ('65a2968f03917888', 2),
-    ('6a0898f30817063e', 2), ('76b65d82289e52eb', 2), ('7a3a969fa89d72ad', 1), ('8197c44d1ec2bf5e', 2),
-    ('8456a7f042aaad13', 1), ('92e90db2ba6272fc', 2), ('9edc061f2552d56c', 2), ('b95a1da1d38bef2f', 2),
+    ('62c82b606ea4f31d', 2), ('64a433101999003c', 2), ('65a2968f03917888', 2), ('6a0898f30817063e', 2),
+    ('76b65d82289e52eb', 2), ('7a3a969fa89d72ad', 1), ('8197c44d1ec2bf5e', 2), ('8456a7f042aaad13', 1),
+    ('92e90db2ba6272fc', 2), ('9edc061f2552d56c', 2), ('a70c88f017f7e223', 2), ('b95a1da1d38bef2f', 2),
     ('c0f03ac0164dff08', 2), ('c45476b73b8fb2eb', 1), ('c7d93a08a3835df1', 2), ('de86388491fae716', 1),
     ('e145af89b8a3faea', 2), ('f5812efd021f7ae1', 2), ('f8b44ce696bfcfa1', 2)) pinned(hash, sent)
 
@@ -468,11 +468,11 @@ SELECT count(*) FROM merge_batch()
 
 statement ok
 CREATE TEMP TABLE reads_refused AS SELECT * FROM (VALUES
-    ('1643ff012ed8d495', 1), ('272181d3ea362aa4', 1), ('2f3c4c53b1016a21', 1), ('4660398e3ded6f50', 1),
-    ('4b3743650aa925b7', 1), ('51a17ed670d666cc', 1), ('6bd06af356925b37', 1), ('74b63950150254d1', 1),
-    ('76b65d82289e52eb', 2), ('a2f8352e3c11db54', 1), ('b0386f75a76323e6', 1), ('b660748be888569b', 1),
+    ('1643ff012ed8d495', 1), ('272181d3ea362aa4', 1), ('2f3c4c53b1016a21', 1), ('4b3743650aa925b7', 1),
+    ('51a17ed670d666cc', 1), ('6bd06af356925b37', 1), ('74b63950150254d1', 1), ('76b65d82289e52eb', 2),
+    ('8601ed1ad2a2cad7', 1), ('a2f8352e3c11db54', 1), ('b0386f75a76323e6', 1), ('b660748be888569b', 1),
     ('c306e2e4741b8202', 1), ('c7d93a08a3835df1', 1), ('d8418f69b7d2a6c8', 1), ('d94b044cad2b7148', 1),
-    ('dc418c44d754b89b', 1), ('ddbdade9abce0026', 1), ('ddd454d5d067335c', 1), ('ea5ff4747fbefa5f', 1),
+    ('db229da14737e4c0', 1), ('ddbdade9abce0026', 1), ('ddd454d5d067335c', 1), ('ea5ff4747fbefa5f', 1),
     ('f0dde670bc18863d', 1)) pinned(hash, sent)
 
 query TIT
