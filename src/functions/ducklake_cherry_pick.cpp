@@ -2215,6 +2215,9 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 			if (scans_entry && !transaction.GetCatalog().OnBranch()) {
 				CheckInlinedDataTables(transaction, *commit, entry.table);
 			}
+			if (tables_inserted_inlined.count(table_id) > 0 || changes.tables_deleted_inlined.count(table_id) > 0) {
+				CheckInlinedRowsKept(transaction, *commit, entry.table, true);
+			}
 			for (auto &copy : inserts.held) {
 				if (copy->finds_rows) {
 					// no answer lets a copy land, so its check stands ahead of the lists

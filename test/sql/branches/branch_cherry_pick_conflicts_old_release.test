@@ -1,0 +1,45 @@
+# name: test/sql/branches/branch_cherry_pick_conflicts_old_release.test
+# description: the list of conflicts is refused where a flush by DuckDB 1.4 can have dropped rows of the commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.4.4, no statement writes a file
+unzip data/old_ducklake/compacted_behind_deletes.db.gz {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta',
+    DATA_PATH 'data/old_ducklake/compacted_behind_deletes', AUTOMATIC_MIGRATION TRUE)
+
+foreach branch,version early,3 dev,5
+
+statement ok
+CALL ducklake_create_branch('lake', '{branch}', version => {version})
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS {branch} (OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta',
+    DATA_PATH 'data/old_ducklake/compacted_behind_deletes', BRANCH '{branch}')
+
+endloop
+
+# snapshots 6 and 8 inline rows of f and 7 updates one of them, the flush of 10 kept only the last version
+foreach snapshot 6 7 8
+
+foreach call ducklake_cherry_pick ducklake_cherry_pick_conflicts
+
+statement error
+FROM {call}('dev', 'main', {snapshot})
+----
+a flush by DuckDB 1.4 or older can have dropped inlined rows of table "f" that it changed
+
+endloop
+
+endloop
+
+# snapshot 4 deleted a row of a data file, which early still holds
+query I
+SELECT count(*) FROM ducklake_cherry_pick_conflicts('early', 'main', 4)
+----
+0
