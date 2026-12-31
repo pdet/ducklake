@@ -754,7 +754,7 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 	}
 }
 
-//! Adds the tables a commit inserted into and deleted from, fails for a change of another kind and in a range for none
+//! Cuts a commit to the named tables and adds those it changed rows of, fails for another change, in a range for none
 static void AddPickedTables(DuckLakePickedCommit &commit, bool range, set<TableIndex> &inserted_tables,
                             set<TableIndex> &deleted_tables) {
 	if (range && commit.changes_made.empty()) {
