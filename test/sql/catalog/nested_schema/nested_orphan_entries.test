@@ -73,6 +73,9 @@ statement ok
 UPDATE dl_meta.ducklake_partition_info SET table_id = 4242
 
 statement ok
+UPDATE dl_meta.ducklake_partition_column SET table_id = 4242
+
+statement ok
 DETACH dl
 
 statement ok
