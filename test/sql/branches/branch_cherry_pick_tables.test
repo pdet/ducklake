@@ -225,7 +225,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 13	inserted_into_table:3
 
 # a table without a change, a view, a created table without a row and an id of nothing
-foreach table 1 4 5 77
+foreach table 1 4 5
 
 statement error
 CALL ducklake_cherry_pick('dev', 'main', 8, tables => [2, {table}])
@@ -233,6 +233,11 @@ CALL ducklake_cherry_pick('dev', 'main', 8, tables => [2, {table}])
 Cannot cherry pick snapshot 8 of branch "main": for the named tables, no change is listed for table
 
 endloop
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 8, tables => [2, 77])
+----
+Cannot cherry pick snapshot 8 of branch "main": for the named tables, no change is listed for table 77
 
 # what the commit did beside the rows of items holds nothing back, the number of an expired snapshot is not a table
 query TTIII
