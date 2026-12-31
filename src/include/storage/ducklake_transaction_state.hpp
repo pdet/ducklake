@@ -350,6 +350,8 @@ public:
 	                                                 const vector<string> &stretches = {});
 	//! Validates the branch changes against the committed branches, takes new ids, old keys, retired and deleted rows
 	void PrepareBranchChanges(const DuckLakeCommitContext &context, const DuckLakeSnapshot &latest_snapshot);
+	//! The newest snapshot that the last commit attempt, a commit of main, left on the branch of the id
+	optional_idx NewestSnapshotLeftOn(idx_t branch_id) const;
 	//! Whether this transaction resets the branch of the id
 	bool ResetsBranch(idx_t branch_id) const;
 	//! Whether this transaction resets the branch of the name

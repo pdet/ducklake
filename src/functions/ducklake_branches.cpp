@@ -51,7 +51,7 @@ DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &cont
 	return catalog;
 }
 
-//! The branch an option names, empty for main and for a call without the option
+//! The branch an option names, empty for a call without the option
 static string BranchFromOption(const TableFunctionBindInput &input, const string &option) {
 	Value value;
 	if (!DuckLakeTableFunctionUtil::TryGetNonNullOption(input, option, "string", value)) {
@@ -61,7 +61,7 @@ static string BranchFromOption(const TableFunctionBindInput &input, const string
 	if (name.empty()) {
 		throw BinderException("The %s option cannot be empty", option);
 	}
-	return StringUtil::CIEquals(name, "main") ? string() : name;
+	return StringUtil::CIEquals(name, "main") ? "main" : name;
 }
 
 static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFunctionBindInput &input,
@@ -152,7 +152,7 @@ struct DuckLakeMergeBranchData : public TableFunctionData {
 
 	DuckLakeCatalog &catalog;
 	string name;
-	//! The branch the call merges into, empty for main
+	//! The branch the call says it merges into, empty for a call that names none
 	string into_branch;
 	bool dry_run = false;
 	//! The answers of the resolve_tables option by table
@@ -207,14 +207,13 @@ static FunctionSignature ReplayBranchSignature(bool rebase) {
 	return signature;
 }
 
-//! What a merge, a rebase and the list of the conflicts of a merge bind alike: an attach of main and the branch
+//! What a merge, a rebase and the list of the conflicts of a merge bind alike: the DuckLake and the branch
 static unique_ptr<DuckLakeMergeBranchData> BindMergedBranch(ClientContext &context, TableFunctionBindInput &input,
                                                             bool rebase = false) {
 	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
-	if (catalog.OnBranch()) {
-		catalog.ThrowUnsupportedOnBranch(rebase ? "rebasing branches" : "merging branches",
-		                                 rebase ? "rebase branches on an attach of main"
-		                                        : "merge branches on an attach of main");
+	if (rebase) {
+		DuckLakeTableFunctionUtil::RefuseBranchAttach(catalog, "rebasing branches",
+		                                              "rebase branches on an attach of main");
 	}
 	auto result = make_uniq<DuckLakeMergeBranchData>(
 	    catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
@@ -308,6 +307,9 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 static unique_ptr<FunctionData> MergeConflictsBind(ClientContext &context, TableFunctionBindInput &input,
                                                    vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = BindMergedBranch(context, input);
+	// only a branch that continues from main has a list
+	DuckLakeTableFunctionUtil::RefuseBranchAttach(result->catalog, "merging branches",
+	                                              "merge branches on an attach of main");
 	result->into_branch = BranchFromOption(input, "into_branch");
 	auto add_column = [&](const char *name, const LogicalType &type) {
 		names.emplace_back(name);

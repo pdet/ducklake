@@ -783,6 +783,20 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	}
 }
 
+optional_idx DuckLakeTransactionState::NewestSnapshotLeftOn(idx_t branch_id) const {
+	// the record of a branch the commit created lies above the snapshots that a merge landed
+	auto record = parent_records.find(branch_id);
+	if (record != parent_records.end()) {
+		return record->second.snapshot_id;
+	}
+	for (auto &merge : branch_merges) {
+		if (merge.moved_to == branch_id && !merge.snapshots.empty()) {
+			return merge.head + merge.snapshot_offset;
+		}
+	}
+	return optional_idx();
+}
+
 bool DuckLakeTransactionState::ResetsBranch(idx_t branch_id) const {
 	return reset_branch_heads.find(branch_id) != reset_branch_heads.end();
 }

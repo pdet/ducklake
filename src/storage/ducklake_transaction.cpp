@@ -2244,12 +2244,12 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	context.set_committed_snapshot_id = [&](idx_t snapshot_id, idx_t next_catalog_id, idx_t next_file_id) {
 		if (context.commit_chain.BranchId() != ducklake_catalog.AttachedBranchId()) {
-			// the commit is one of main, this attach takes the snapshot that it left on the attached branch
-			auto record = state->parent_records.find(ducklake_catalog.AttachedBranchId());
-			if (record == state->parent_records.end()) {
+			// the commit is one of main, this attach takes the newest snapshot that it left on the attached branch
+			auto left_snapshot = state->NewestSnapshotLeftOn(ducklake_catalog.AttachedBranchId());
+			if (!left_snapshot.IsValid()) {
 				return;
 			}
-			snapshot_id = record->second.snapshot_id;
+			snapshot_id = left_snapshot.GetIndex();
 		}
 		ducklake_catalog.SetCommittedSnapshotId(snapshot_id);
 		committed_snapshot.snapshot_id = snapshot_id;
@@ -2688,9 +2688,13 @@ const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string 
 		throw InvalidInputException("The main branch cannot be %s", change);
 	}
 	if (committed->branch_id == ducklake_catalog.AttachedBranchId()) {
+		// the hint names the branch that takes the commits of a merge
+		auto parent = DuckLakeBranchChain::FindNamedParent(branches, *committed);
+		auto place = parent && parent->branch_id != 0 ? "branch \"" + parent->name + "\"" : "main";
 		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at cannot be %s: call the "
-		                            "function on an attach of another branch",
-		                            committed->name, ducklake_catalog.GetName().GetIdentifierName(), change);
+		                            "function on an attach of %s",
+		                            ducklake_catalog.AttachedBranchName(),
+		                            ducklake_catalog.GetName().GetIdentifierName(), change, place);
 	}
 	return *committed;
 }
@@ -2827,18 +2831,25 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
 	state->dropped_branches.push_back(committed);
 }
 
-//! Fails for a merge that lands on another branch than its call names, an empty name stands for main
-static void CheckIntoBranch(const DuckLakeBranchInfo &branch, const DuckLakeBranchInfo &target,
-                            const string &into_branch) {
-	bool into_main = target.branch_id == 0;
-	if (into_main ? into_branch.empty() : StringUtil::CIEquals(into_branch, target.name)) {
+//! Fails for a merge that lands on another branch than its call names, a call that names none expects the attached one
+static void CheckIntoBranch(const DuckLakeCatalog &catalog, const DuckLakeBranchInfo &branch,
+                            const DuckLakeBranchInfo &target, const string &into_branch) {
+	auto attached_name = catalog.OnBranch() ? catalog.AttachedBranchName() : "main";
+	auto target_name = target.branch_id == 0 ? "main" : target.name;
+	string kept = target.branch_id == branch.parent_id.GetIndex() ? "" : " through the commits a reset kept";
+	if (target.branch_id == 0 && catalog.OnBranch()) {
+		// the entries and the stats of main are not those that this attach holds
+		throw InvalidInputException("Cannot merge branch \"%s\" on a DuckLake attached at branch \"%s\", it continues "
+		                            "from \"main\"%s and lands there%s: call the function on an attach of main",
+		                            branch.name, attached_name, kept, kept.empty() ? "" : " with them");
+	}
+	if (into_branch.empty() ? target.branch_id == catalog.AttachedBranchId()
+	                        : StringUtil::CIEquals(into_branch, target_name)) {
 		return;
 	}
-	auto target_name = into_main ? "main" : target.name;
-	auto kept = target.branch_id == branch.parent_id.GetIndex() ? "" : " through the commits a reset kept";
 	throw InvalidInputException("Cannot merge branch \"%s\" into \"%s\", it continues from \"%s\"%s and is merged "
 	                            "there with into_branch => %s",
-	                            branch.name, into_branch.empty() ? "main" : into_branch, target_name, kept,
+	                            branch.name, into_branch.empty() ? attached_name : into_branch, target_name, kept,
 	                            SQLString::ToString(target_name));
 }
 
@@ -2917,6 +2928,13 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayCommittedBranch(const vector<Duck
 		throw InvalidInputException("Cannot merge branch \"%s\", branch \"%s\" continues from it", committed.name,
 		                            child->name);
 	}
+	auto target = DuckLakeBranchChain::FindNamedParent(branches, committed);
+	if (!target) {
+		// a chain that does not resolve fails as it does at an attach
+		auto chain = DuckLakeBranchChain::Resolve(branches, committed.branch_id);
+		throw InvalidInputException("Corrupt DuckLake - the parents of branch %llu end at no branch with a name",
+		                            chain.BranchId());
+	}
 	auto parent = DuckLakeBranchChain::FindBranch(branches, committed.parent_id.GetIndex());
 	// a row this transaction resets or drops holds no name behind its commit
 	bool nameless =
@@ -2932,9 +2950,8 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayCommittedBranch(const vector<Duck
 		                              "a DuckLake attached at main, and it has to continue from main",
 		                              committed.name);
 	}
-	auto target = DuckLakeBranchChain::FindNamedParent(branches, committed);
-	if (!rebase && target) {
-		CheckIntoBranch(committed, *target, into_branch);
+	if (!rebase) {
+		CheckIntoBranch(ducklake_catalog, committed, *target, into_branch);
 		if (target->branch_id != 0 && (collect_conflicts || !answers.empty())) {
 			throw NotImplementedException("Cannot merge branch \"%s\" yet, its conflicts are listed and resolved only "
 			                              "for a branch that continues from main",
@@ -2955,9 +2972,12 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayCommittedBranch(const vector<Duck
 	auto newest_snapshot_id = GetNewestVisibleSnapshotId();
 	if (target_head.snapshot_id != newest_snapshot_id) {
 		// the file reads of the plan have no bound at an older snapshot
+		auto place = ducklake_catalog.OnBranch()
+		                 ? "on an attach at the head of branch \"" + ducklake_catalog.AttachedBranchName() + "\""
+		                 : "at the head of main";
 		throw InvalidInputException("Cannot %s branch \"%s\" on a DuckLake attached at snapshot %d, a %s is "
-		                            "planned at the head of main, snapshot %d",
-		                            verb, committed.name, target_head.snapshot_id, verb, newest_snapshot_id);
+		                            "planned %s, snapshot %d",
+		                            verb, committed.name, target_head.snapshot_id, verb, place, newest_snapshot_id);
 	}
 	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
 	auto target_id = merge.branch.parent_id.GetIndex();
@@ -2970,7 +2990,7 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayCommittedBranch(const vector<Duck
 			                           verb, committed.name, fork, target_head.snapshot_id);
 		}
 	} else {
-		// the snapshot of the transaction is one of main, the head of the target is read past it
+		// the snapshot of the transaction is one of the attached branch, the head of the target is read past it
 		auto result = GetMetadataManager().Query(DuckLakeMetadataManager::NewestOwnSnapshotRowQuery(target_id));
 		result->ThrowIfError("Failed to get the newest snapshot of a branch from DuckLake: ");
 		auto parent_head = DuckLakeMetadataManager::ParseSnapshot(*result);
@@ -2989,7 +3009,7 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayCommittedBranch(const vector<Duck
 		    auto branch_id = of_branch ? committed.branch_id : target_id;
 		    auto &entries = branch_entries[branch_id];
 		    if (branch_id != 0 && !entries) {
-			    // the schema cache of the attach holds the entries of main alone
+			    // the schema cache of the attach holds the entries of its own branch alone
 			    auto branch_head = plan_head;
 			    branch_head.snapshot_id = of_branch ? merge.head : plan_head.snapshot_id;
 			    entries = ducklake_catalog.LoadSchemaForSnapshot(*this, branch_head,
