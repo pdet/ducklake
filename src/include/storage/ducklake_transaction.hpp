@@ -752,6 +752,8 @@ private:
 	mutable mutex name_map_lock;
 	//! New set of transaction-local name maps
 	DuckLakeNameMapSet new_name_maps;
+	//! Name maps that this transaction read by their id, kept out of the catalog so that no new file uses them
+	map<MappingIndex, shared_ptr<DuckLakeNameMap>> read_name_maps;
 	//! Name maps deleted by direct metadata operations, applied to the catalog cache on commit
 	vector<MappingIndex> pending_name_map_cache_invalidations;
 	//! Previous values of config options set by this transaction, for rollback

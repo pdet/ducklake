@@ -8098,6 +8098,7 @@ void DuckLakeMetadataManager::ClearInlinedTableCaches() {
 	committed_inlined_deletion_tables.reset();
 	lock_guard<mutex> guard(delete_inlined_table_cache_lock);
 	delete_inlined_table_cache.clear();
+	expiry_inlined_deletion_tables.reset();
 }
 
 map<idx_t, DuckLakeOverwrittenDeleteFile> DuckLakeMetadataManager::GetDeleteFiles(DuckLakeTableEntry &table,
@@ -8389,6 +8390,14 @@ DuckLakeBranchFiles DuckLakeMetadataManager::ListBranchFiles(const vector<idx_t>
 }
 
 shared_ptr<const unordered_set<string>> DuckLakeMetadataManager::InlinedDeletionTables() {
+	if (transaction.ExpiredSnapshotsInMetadataTransaction()) {
+		// not shared, the tables that the expiry dropped are back after a rollback
+		lock_guard<mutex> guard(delete_inlined_table_cache_lock);
+		if (!expiry_inlined_deletion_tables) {
+			expiry_inlined_deletion_tables = make_shared_ptr<const unordered_set<string>>(ListInlinedDeletionTables());
+		}
+		return expiry_inlined_deletion_tables;
+	}
 	// keyed by the transaction's newest snapshot, which an attach at an older snapshot reads too
 	return transaction.GetCatalog().GetInlinedDeletionTables(transaction.GetNewestVisibleSnapshotId(),
 	                                                         [&]() { return ListInlinedDeletionTables(); });
@@ -12008,6 +12017,8 @@ WHERE scope = 'table' AND scope_id IN (%s);)",
 			// a Postgres catalog sends the batch in one postgres_execute, so the drops are not bound one by one
 			auto result = Execute(transaction.GetSnapshot(), drop_inlined_tables);
 			result->ThrowIfError("Failed to drop inlined-data table in DuckLake: ");
+			lock_guard<mutex> guard(delete_inlined_table_cache_lock);
+			expiry_inlined_deletion_tables.reset();
 		}
 	}
 

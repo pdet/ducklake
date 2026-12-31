@@ -1,0 +1,130 @@
+# name: test/sql/add_files/add_files_name_map_expiry.test
+# description: a transaction reads an added file that it sees, also when an expiry took the name map of the file from the attach
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_t.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}_t.parquet')
+
+statement ok
+DROP TABLE dl.t
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+statement ok
+COPY (SELECT 7 AS j) TO '{DATA_PATH}/{BASE_TEST_NAME}_u.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 'u', '{DATA_PATH}/{BASE_TEST_NAME}_u.parquet')
+
+statement ok
+DETACH dl
+
+# a fresh attach loads its name maps in a transaction that has deleted the one of t
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_expire_snapshots('dl', versions => [1, 2])
+
+query I con1
+FROM dl.u
+----
+7
+
+statement ok con1
+ROLLBACK
+
+query I
+FROM dl.t AT (VERSION => 2)
+----
+42
+
+statement ok
+DETACH dl
+
+# the first attempt of an expiry deletes the name map, the second keeps it for a new tag
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+
+query I
+FROM dl.t AT (VERSION => 2)
+----
+42
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_expire_snapshots('dl', versions => [1, 2])
+
+statement ok con2
+CALL ducklake_create_tag('dl', 'keep', version => 2)
+
+statement ok con1
+COMMIT
+
+query I
+FROM dl.t AT (VERSION => 2)
+----
+42
+
+# an open transaction still sees the table that another connection dropped and expired
+statement ok con1
+BEGIN
+
+query I con1
+FROM dl.u
+----
+7
+
+statement ok
+DROP TABLE dl.u
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I con1
+FROM dl.u
+----
+7
+
+query I con1
+FROM dl.u
+----
+7
+
+statement ok
+CALL disable_logging()
+
+statement ok con1
+COMMIT
+
+# the transaction read the name map once by its id
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%WHERE mapping_id IN (%'
+----
+1

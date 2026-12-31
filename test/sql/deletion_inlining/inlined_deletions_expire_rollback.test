@@ -1,0 +1,62 @@
+# name: test/sql/deletion_inlining/inlined_deletions_expire_rollback.test
+# description: behind the rollback of an expiry the dropped tables of an old version still read their inlined deletions
+# group: [deletion_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE i = 5
+
+statement ok
+DROP TABLE dl.t
+
+statement ok
+CREATE TABLE dl.u AS SELECT range AS i FROM range(100)
+
+statement ok
+CREATE TABLE dl.v AS SELECT range AS i FROM range(100)
+
+# the expiry drops the inlined deletions of t, two scans read behind it
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_expire_snapshots('dl', versions => [1, 2, 3])
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query II con1
+SELECT (SELECT count(*) FROM dl.u WHERE i >= 0), (SELECT count(*) FROM dl.v WHERE i >= 0)
+----
+100	100
+
+statement ok
+CALL disable_logging()
+
+statement ok con1
+ROLLBACK
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i = 5) FROM dl.t AT (VERSION => 2)
+----
+99	0
+
+# the scans share one listing, a catalog that looks tables up lists nothing
+query I
+SELECT count(*) <= 1 FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%pg_tables%' OR query LIKE '%duckdb_tables()%'
+----
+true

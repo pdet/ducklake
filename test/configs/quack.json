@@ -378,6 +378,12 @@
       ]
     },
     {
+      "reason": "FIXME: Each metadata query runs in its own server-side transaction on quack, so an open transaction does not read the files of a table that another connection dropped and expired.",
+      "paths": [
+        "test/sql/add_files/add_files_name_map_expiry.test"
+      ]
+    },
+    {
       "reason": "Test relies on a file-based metadata catalog.",
       "paths": [
         "test/sql/general/default_path.test",

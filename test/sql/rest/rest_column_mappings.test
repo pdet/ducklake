@@ -82,4 +82,19 @@ SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/column-map
 statement ok
 DETACH dl
 
+# a new client asks for no name map that the scan of the server lacks
+statement ok rest_db:rest_server_con
+DELETE FROM __ducklake_metadata_rest_lake.ducklake_name_mapping
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement error
+SELECT a, b FROM dl.t
+----
+Unknown name map id
+
+statement ok
+DETACH dl
+
 include test/template/rest_teardown.test_template

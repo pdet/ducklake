@@ -1655,6 +1655,8 @@ private:
 	//! The scans of one statement look up their inlined deletion tables in parallel
 	mutex delete_inlined_table_cache_lock;
 	unordered_set<idx_t> delete_inlined_table_cache;
+	//! The inlined deletion tables listed behind an expiry of the transaction, guarded by the same lock
+	shared_ptr<const unordered_set<string>> expiry_inlined_deletion_tables;
 	//! The inlined deletion tables listed for the running commit attempt
 	unique_ptr<unordered_set<string>> committed_inlined_deletion_tables;
 	//! The tables whose data files an expiry of this transaction removed from the catalog

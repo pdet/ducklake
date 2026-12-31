@@ -82,6 +82,7 @@
       "paths": [
         "test/sql/add_files/add_files_compaction.test",
         "test/sql/add_files/add_files_cleanup_shared_path.test",
+        "test/sql/add_files/add_files_name_map_expiry.test",
         "test/sql/cleanup/cleanup_old_files.test",
         "test/sql/cleanup/cleanup_old_files_migration.test",
         "test/sql/compaction/cleanup_old_files_global_option.test",
@@ -99,6 +100,7 @@
         "test/sql/concurrent/expire_snapshots_beside_insert.test",
         "test/sql/delete/delete_file_replaced_twice.test",
         "test/sql/delete/deletion_vector_replaced_twice.test",
+        "test/sql/deletion_inlining/inlined_deletions_expire_rollback.test",
         "test/sql/functions/ducklake_prepared_functions.test",
         "test/sql/issues/issue_1090_orphan_auto_compact.test",
         "test/sql/issues/issue_1472_expire_open_transaction.test",
