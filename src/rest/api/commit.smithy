@@ -324,6 +324,36 @@ structure DropBranchRequest {
     branch_id: UInt64
 }
 
+/// Merges a branch into `main` (`merge_branch`) or rebases it onto the latest snapshot of `main` (`rebase_branch`), as
+/// `ducklake_merge_branch` and `ducklake_rebase_branch` do. It is the only request of its commit.
+///
+/// The server plans the merge again when it commits, and writes the files that the merge changes. If `main` has moved
+/// since the plan, the snapshots get higher ids than the plan returned, or the commit fails with a `409` on a conflict.
+structure ReplayBranchRequest {
+    /// The name of the branch, as `plan_branch_merge` returns it.
+    @required
+    branch_name: String
+
+    /// The id of the branch, as `plan_branch_merge` returns it.
+    /// The commit fails with a `409` if the name no longer names this branch.
+    @required
+    branch_id: UInt64
+
+    /// The newest snapshot of the branch, as `plan_branch_merge` returns it.
+    /// The commit fails with a `409` if the branch has another newest snapshot.
+    @required
+    head_snapshot_id: UInt64
+
+    /// When that snapshot was committed, as `plan_branch_merge` returns it.
+    /// The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can.
+    @required
+    head_snapshot_time: Timestamp
+
+    /// The DuckLake that the client is attached to.
+    @required
+    ducklake: DuckLakeReference
+}
+
 /// Verifies that the commit reaches the DuckLake and the branch that the client is attached to, and changes nothing.
 ///
 /// A commit to a branch needs it, at any place in `requests`. An older server refuses a commit with it.

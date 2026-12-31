@@ -115,15 +115,15 @@ A catalog at a branch differs from a catalog at `main` in this. It takes commits
 or end data files, and a client at a branch is writable. Such a client inlines nothing, it writes every row and every
 deletion to a file. A commit fails with a `400` unless its `verify_catalog` names the catalog. It starts from the
 fork of the branch or from a snapshot of the branch and fails with a `400` when it names an older snapshot, and its
-conflicts are those with the later commits of the branch. A schema change, an option and the creation or the drop of a
-branch fail with a `501`, every other change fails the commit with a `409`, and `compact`, which a client at a branch
-does not send, fails with a `501`. The files of a served branch are merged and rewritten and its inlined rows are
-flushed by running the maintenance functions on an attachment at the branch of the DuckLake that the server serves. A
-catalog at a branch that is attached read only fails every commit with a `400`: one at a snapshot, one with `READ_ONLY`,
-or one whose metadata catalog reads at READ COMMITTED. `snapshots/latest` and `snapshots/at` return no statistics and
-`scan` answers no aggregate, as the statistics of the tables are those of `main`. The tables `files`, `insertions` and
-`deletions` end with the columns of the members that only a catalog at a branch sets (see [Arrow](#arrow)). The inlined
-rows of a `scan` and of `insertions` have no end snapshot.
+conflicts are those with the later commits of the branch. A schema change, an option and the creation, the drop, the
+merge or the rebase of a branch fail with a `501`, every other change fails the commit with a `409`, and `compact`,
+which a client at a branch does not send, fails with a `501`. The files of a served branch are merged and rewritten and
+its inlined rows are flushed by running the maintenance functions on an attachment at the branch of the DuckLake that
+the server serves. A catalog at a branch that is attached read only fails every commit with a `400`: one at a snapshot,
+one with `READ_ONLY`, or one whose metadata catalog reads at READ COMMITTED. `snapshots/latest` and `snapshots/at`
+return no statistics and `scan` answers no aggregate, as the statistics of the tables are those of `main`. The tables
+`files`, `insertions` and `deletions` end with the columns of the members that only a catalog at a branch sets (see
+[Arrow](#arrow)). The inlined rows of a `scan` and of `insertions` have no end snapshot.
 
 The commits of `main` and of a branch wait in two queues and meet at the id counters, where the commit that comes later
 is retried with the retry settings of its client (see [Commit scheduling](#commit-scheduling)). With the default retry
@@ -157,21 +157,35 @@ A rebase ends its branch as a reset does and the rebased branch is another branc
 and a commit under the prefix fail as behind a reset, with a `400` in place of an answer, and `snapshots/at` by the name
 of the branch fails with a `501` where no snapshot tag answers for the name.
 
-Branches are merged, rebased, renamed and reset on the served DuckLake. A client at `main` creates and drops
-branches with `ducklake_create_branch` and `ducklake_drop_branch`. They are changes of its transaction and travel in its
-commit (`create_branch`, `drop_branch`). A client lists the branches with `ducklake_branches` (`GET /v1/branches`) and
-reads `main`, a snapshot tag or a branch by its name wherever it names a version. A client refuses a read by the name of
-a branch in the transaction that creates or drops the branch, until that transaction commits.
+Branches are renamed and reset on the served DuckLake. A client of a catalog at `main` creates and drops branches with
+`ducklake_create_branch` and `ducklake_drop_branch`. They are changes of its transaction and travel in its commit
+(`create_branch`, `drop_branch`). A client lists the branches with `ducklake_branches` (`GET /v1/branches`) and reads
+`main`, a snapshot tag or a branch by its name wherever it names a version. A client refuses a read by the name of a
+branch in the transaction that creates or drops the branch, until that transaction commits.
+
+A client of a catalog at `main` merges and rebases a branch with `ducklake_merge_branch` and `ducklake_rebase_branch`.
+The call asks the server for the plan (`POST /v1/branches/merge-plan`), returns its snapshots and fails on a conflict.
+With `dry_run` it returns the conflicts and does nothing else. Without it the branch travels alone in the commit of the
+transaction (`merge_branch`, `rebase_branch`), with the id and the newest snapshot that the plan returned. The commit
+fails with a `409` if the name no longer names that branch or if the branch has another newest snapshot, also one with
+the same id that was committed at another time. The plan and the commit name the DuckLake that the client is attached
+to, by the uuid of its schema `main` and its data path, and fail with a `400` if the prefix serves another one or a
+branch by then, or with a `409` if the commit finds another one in a retry. A backup that is put back, a copy whose data
+path has the same text and any copy that a commit finds in a retry are not told from the DuckLake: they take the commit
+if the branch has the same newest snapshot there. A DuckLake that is attached again with another spelling of its data
+path counts as another one. Behind the commit the prefix of the branch fails as described above, also for a client that
+attaches again: it is stopped, and a rebased branch is attached and served again. A branch that continues from another
+branch is merged into it on the served DuckLake, with the option `into_branch`, which a client is refused.
 
 ### Commit scheduling
 
 The requests of `commit_transaction` and `group_commit_transaction` for the same attached catalog wait in one queue within the server process and run one at a time. The queue is shared across URL prefixes and listeners that serve that catalog. The metadata transaction of a commit starts when it is its turn, so it sees earlier publications.
 
-The commit at the front of the queue runs next. A `commit_transaction` runs alone and publishes a snapshot of its own. A `group_commit_transaction` that only appends rows or files runs together with the other such requests in the queue, also those behind requests that cannot join: they are published as one snapshot. A group has at most 256 requests. Its requests came in through the same listener and prefix, which was served at the same [branch](#branches) when each came in, and ask for the same response format (Arrow or JSON). Requests that differ in one of these wait for a group of their own. The responses of a group return the same snapshot, which has the commit information of the first of its requests. Conflicts of a group are checked against the oldest snapshot that one of its transactions started from. If the group cannot commit, its commits run one by one.
+The commit at the front of the queue runs next. A `commit_transaction` runs alone and publishes a snapshot of its own. One that merges or rebases a branch also makes the plan again and writes the files that it changes, while the commits behind it wait. A `group_commit_transaction` that only appends rows or files runs together with the other such requests in the queue, also those behind requests that cannot join: they are published as one snapshot. A group has at most 256 requests. Its requests came in through the same listener and prefix, which was served at the same [branch](#branches) when each came in, and ask for the same response format (Arrow or JSON). Requests that differ in one of these wait for a group of their own. The responses of a group return the same snapshot, which has the commit information of the first of its requests. Conflicts of a group are checked against the oldest snapshot that one of its transactions started from. If the group cannot commit, its commits run one by one.
 
 A commit that was published is never run again. If the server fails after the publication, for example while it builds the response, the request fails with an IO error that says that the transaction was committed.
 
-A commit that fails before it is sent to the metadata catalog published nothing, and neither did one that the catalog rejected, as it does for a conflict. After any other failure of a commit that was sent, such as a lost connection to the catalog, a server with a PostgreSQL catalog looks for the snapshot and the files of the commit. If the catalog has none of them once the commit has ended, the commit published nothing either. In every other case the commit can be published. Its request then fails with an IO error that says that it is unknown whether the transaction was committed. A client keeps the files of a commit that fails with an IO error.
+A commit that fails before it is sent to the metadata catalog published nothing, and neither did one that the catalog rejected, as it does for a conflict. After any other failure of a commit that was sent, such as a lost connection to the catalog, a server with a PostgreSQL catalog looks for the snapshot and the files of the commit. If the catalog has none of them once the commit has ended, the commit published nothing either. If it has the snapshot of a commit that merges or rebases a branch and a file that the server wrote for it, the commit is published. In every other case the commit can be published. Its request then fails with an IO error that says that it is unknown whether the transaction was committed. A client keeps the files of a commit that fails with an IO error.
 
 The commits of a group only run one by one if the group published nothing. If the group can be published, its commits do not run one by one, which could publish them twice. Each of its requests fails with the IO error.
 
@@ -455,6 +469,34 @@ Response:
 |-------|------|-------------|
 | `snapshots` | list of [`SnapshotInfo`](#snapshotinfo) (default `[]`) | The snapshots, ordered by their ids. |
 | `next_page_token` | `string` (optional) | The token of the next page, absent on the last page. |
+
+### `plan_branch_merge`
+
+Returns what a merge of a branch into `main`, or a rebase of it onto `main`, does.
+
+The snapshots are the rows that a dry run of `ducklake_merge_branch` or `ducklake_rebase_branch` returns, planned at
+the latest snapshot of `main`. The request commits nothing. A client that goes on sends the branch and its newest
+snapshot back in the `merge_branch` or the `rebase_branch` of a commit. The request fails for a branch that the
+functions refuse, with their error.
+
+`POST /v1/branches/merge-plan`
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branch_name` | `string` | The name of the branch. |
+| `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
+| `rebase` | `bool` (default `false`) | Plan a rebase of the branch instead of a merge. |
+
+Response:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branch` | [`BranchInfo`](#branchinfo) | The branch. Its parent is `main`, at the snapshot that the first of the snapshots continues from. |
+| `head_snapshot_id` | `uint64` | The newest snapshot of the branch, or the one it continues from if it has none of its own. |
+| `head_snapshot_time` | `timestamp` | When that snapshot was committed. |
+| `snapshots` | list of [`MergedSnapshot`](#mergedsnapshot) (default `[]`) | The snapshots of the branch, oldest first. |
 
 ### `select`
 
@@ -830,6 +872,46 @@ Request:
 
 Response: as for [`commit_transaction`](#commit_transaction).
 
+### `merge_branch`
+
+Merges a branch into `main` (`merge_branch`) or rebases it onto the latest snapshot of `main` (`rebase_branch`), as
+`ducklake_merge_branch` and `ducklake_rebase_branch` do. It is the only request of its commit.
+
+The server plans the merge again when it commits, and writes the files that the merge changes. If `main` has moved
+since the plan, the snapshots get higher ids than the plan returned, or the commit fails with a `409` on a conflict.
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branch_name` | `string` | The name of the branch, as `plan_branch_merge` returns it. |
+| `branch_id` | `uint64` | The id of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the name no longer names this branch. |
+| `head_snapshot_id` | `uint64` | The newest snapshot of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another newest snapshot. |
+| `head_snapshot_time` | `timestamp` | When that snapshot was committed, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can. |
+| `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
+
+Response: as for [`commit_transaction`](#commit_transaction).
+
+### `rebase_branch`
+
+Merges a branch into `main` (`merge_branch`) or rebases it onto the latest snapshot of `main` (`rebase_branch`), as
+`ducklake_merge_branch` and `ducklake_rebase_branch` do. It is the only request of its commit.
+
+The server plans the merge again when it commits, and writes the files that the merge changes. If `main` has moved
+since the plan, the snapshots get higher ids than the plan returned, or the commit fails with a `409` on a conflict.
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branch_name` | `string` | The name of the branch, as `plan_branch_merge` returns it. |
+| `branch_id` | `uint64` | The id of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the name no longer names this branch. |
+| `head_snapshot_id` | `uint64` | The newest snapshot of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another newest snapshot. |
+| `head_snapshot_time` | `timestamp` | When that snapshot was committed, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can. |
+| `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
+
+Response: as for [`commit_transaction`](#commit_transaction).
+
 ### `verify_catalog`
 
 Verifies that the commit reaches the DuckLake and the branch that the client is attached to, and changes nothing.
@@ -1198,6 +1280,17 @@ A data file that is deleted entirely.
 | `record_count` | `uint64` | The number of rows of the file. |
 | `file_size_bytes` | `uint64` | The size of the file. |
 
+### `DuckLakeReference`
+
+The DuckLake that a client is attached to, as the first answers to the client named it.
+A request that holds it fails with a `400` once another DuckLake is served under the prefix, and a commit that finds
+another one in a retry with a `409`.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `main_schema_uuid` | `string` | The uuid of the schema `main`, empty if the DuckLake has no such schema. `snapshots/latest` returns it in the catalog, as the `schema_uuid` of the schema with the id `0`. |
+| `data_path` | `string` | The `data_path` that `metadata` returned, unchanged. A client with another view of the data path sends the path of the server. |
+
 ### `EarlierDeleteFile`
 
 An earlier delete file of a data file. A later delete file that carries no snapshots copied its deleted rows,
@@ -1404,6 +1497,18 @@ The type of a macro.
 |-------|-------------|
 | `scalar` | A scalar macro. |
 | `table` | A table macro. |
+
+### `MergedSnapshot`
+
+A snapshot of a branch and the snapshot that a merge or a rebase makes of it.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `source_snapshot_id` | `uint64` | The id of the snapshot. |
+| `snapshot_id` | `uint64` | The id that the snapshot gets. |
+| `changes_made` | `string` (default `""`) | The changes of the snapshot, as in `ducklake_snapshot_changes`. |
+| `conflict` | `string` (default `""`) | The first snapshot of `main` that the snapshot conflicts with and the conflict, empty without one. |
+| `rewritten_files` | `uint64` (default `0`) | The number of files of the snapshot that the merge or the rebase writes again. |
 
 ### `Metadata`
 

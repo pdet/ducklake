@@ -594,6 +594,12 @@ CALL ducklake_drop_branch('stay', 'dev')
 ----
 A branch with the name "dev" does not exist
 
+# a merge is planned by the server, which answers the version text at the call
+statement error
+CALL ducklake_merge_branch('stay', 'dev', dry_run => true)
+----
+<REGEX>:.*DuckLake 1\.[01] does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE to migrate the catalog to a newer version.*
+
 # the server migrates the lake to 2.0 and serves it under the same name, the client stays attached
 statement ok rest_db:rest_server_con
 DETACH rest_lake

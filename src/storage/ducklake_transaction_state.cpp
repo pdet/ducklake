@@ -131,13 +131,14 @@ DuckLakeTransactionState::~DuckLakeTransactionState() {
 }
 
 void DuckLakeTransactionState::CleanupFiles() {
+	// the process that commits a merge wrote its files
+	RemoveMergedFiles();
 	if (files_owned_by_client) {
 		// the client that wrote the files removes them, also when the commit was passed on to another server
 		return;
 	}
 	// remove any files that were written
 	local_changes.CleanupFiles(db);
-	RemoveMergedFiles();
 }
 
 void DuckLakeTransactionState::AddDataChanges(TransactionChangeInformation &changes,
@@ -1018,6 +1019,10 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(
 		result->ThrowIfError("Failed to read the newest snapshot of a merged branch from DuckLake: ");
 		DuckLakeMetadataManager::ReadBranchHead(merge, *result);
 		merge.rebase = rebase;
+		if (verify_planned_merge) {
+			// a REST client lands the commits that its call showed and no other
+			verify_planned_merge(merge);
+		}
 		auto call = merge_calls.find(branch.branch_id);
 		if (call != merge_calls.end()) {
 			if (merge.head != call->second.head) {
@@ -6440,7 +6445,8 @@ static void CommitMetadata(DuckLakeTransactionState &state, const DuckLakeCommit
 		} else {
 			auto outcome = commit_snapshot ? context.read_commit_outcome(*commit_snapshot)
 			                               : DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
-			if (outcome == DuckLakeCommitOutcome::PUBLISHED && state.files_owned_by_client) {
+			if (outcome == DuckLakeCommitOutcome::PUBLISHED && state.files_owned_by_client &&
+			    state.branch_merges.empty()) {
 				// the client of a server can name its files in any way, so they do not prove its commit
 				// an IO error keeps it unknown, and it is not sent again
 				throw IOException(error.RawMessage());

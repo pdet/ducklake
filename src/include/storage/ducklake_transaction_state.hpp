@@ -635,6 +635,10 @@ public:
 	map<idx_t, DuckLakeMergeCall> merge_calls;
 	//! The committed branches this transaction rebases onto the head of main
 	vector<DuckLakeBranchInfo> rebased_branches;
+	//! The merge or the rebase of a branch as a REST client planned it, by the id of the branch
+	map<idx_t, DuckLakeBranchMerge> planned_merges;
+	//! Fails when a commit attempt of a server does not read what its REST client planned for
+	std::function<void(const DuckLakeBranchMerge &)> verify_planned_merge;
 	//! What the commit attempt read of the branches it merges or rebases
 	vector<DuckLakeBranchMerge> branch_merges;
 	//! The lineage of every branch the commit attempt merges or rebases, by the id of the branch

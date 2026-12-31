@@ -75,6 +75,7 @@ service DuckLake {
         Select
         ListSnapshots
         ListBranches
+        PlanBranchMerge
         Compact
         TableChanges
         CommitTransaction
@@ -96,6 +97,8 @@ union CommitRequest {
     delete_data: DeleteDataRequest
     create_branch: CreateBranchRequest
     drop_branch: DropBranchRequest
+    merge_branch: ReplayBranchRequest
+    rebase_branch: ReplayBranchRequest
     verify_catalog: VerifyCatalogRequest
 }
 

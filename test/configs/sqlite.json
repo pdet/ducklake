@@ -309,7 +309,8 @@
         "test/sql/rest/rest_branch_write_read_committed_postgres.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_read.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_call.test",
-        "test/sql/branches/postgres_branch_merge_resolve_held_listing.test"
+        "test/sql/branches/postgres_branch_merge_resolve_held_listing.test",
+        "test/sql/rest/rest_branch_merge_outcome_postgres.test"
       ]
     },
     {

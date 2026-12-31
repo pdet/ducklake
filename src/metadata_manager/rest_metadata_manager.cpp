@@ -56,6 +56,19 @@ static T &AddRequest(vector<unique_ptr<RESTCommitRequest>> &requests) {
 	return result;
 }
 
+//! Adds the requests of the branches that the transaction merges or rebases
+template <class T>
+static void AddReplays(DuckLakeTransaction &transaction, bool rebase, vector<unique_ptr<RESTCommitRequest>> &requests) {
+	for (auto &planned : transaction.GetPlannedReplays(rebase)) {
+		auto &replay = AddRequest<T>(requests);
+		replay.branch_name = planned.branch.name;
+		replay.branch_id = planned.branch.branch_id;
+		replay.head_snapshot_id = planned.head;
+		replay.head_snapshot_time = planned.head_time;
+		replay.ducklake = transaction.GetCatalog().GetRESTClient().GetDuckLake();
+	}
+}
+
 DuckLakeRESTClient &RESTMetadataManager::GetClient() {
 	return transaction.GetCatalog().GetRESTClient();
 }
@@ -204,6 +217,7 @@ unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot() {
 	auto &snapshot = response.snapshot;
 	lock_guard<mutex> guard(cache_lock);
 	if (response.catalog) {
+		client.NoteMainSchema(*response.catalog);
 		prefetched_catalog = std::move(response.catalog);
 		prefetched_metadata_version = snapshot.schema_version;
 	}
@@ -264,6 +278,8 @@ DuckLakeCatalogInfo RESTMetadataManager::GetCatalogForSnapshot(DuckLakeSnapshot 
 		                            snapshot.snapshot_id);
 		// LCOV_EXCL_STOP
 	}
+	// the first catalog of a relay can be the one of a snapshot that a request names
+	client.NoteMainSchema(*response.catalog);
 	return std::move(*response.catalog);
 }
 
@@ -708,7 +724,41 @@ vector<DuckLakeSnapshotTagInfo> RESTMetadataManager::GetSnapshotTags(bool with_s
 }
 
 vector<DuckLakeBranchInfo> RESTMetadataManager::LoadBranches() {
-	return GetClient().ListBranches(RESTListBranchesRequest()).branches;
+	auto branches = GetClient().ListBranches(RESTListBranchesRequest()).branches;
+	lock_guard<mutex> guard(cache_lock);
+	for (auto &branch : branches) {
+		listed_branches.emplace(branch.name, branch);
+	}
+	return branches;
+}
+
+DuckLakeBranchMerge RESTMetadataManager::LoadReplayPlan(const string &name, bool rebase) {
+	auto &plans = rebase ? rebase_plans : merge_plans;
+	{
+		lock_guard<mutex> guard(cache_lock);
+		auto entry = plans.find(name);
+		if (entry != plans.end()) {
+			return entry->second;
+		}
+	}
+	RESTPlanBranchMergeRequest request;
+	request.branch_name = name;
+	request.ducklake = GetClient().GetDuckLake();
+	request.rebase = rebase;
+	auto response = GetClient().PlanBranchMerge(request);
+	lock_guard<mutex> guard(cache_lock);
+	auto listed = listed_branches.find(name);
+	if (listed != listed_branches.end()) {
+		// another branch can have taken the name since the transaction listed it
+		DuckLakeTransactionState::CheckMergedBranchRow({response.branch}, listed->second, rebase, false);
+	}
+	DuckLakeBranchMerge merge;
+	merge.branch = std::move(response.branch);
+	merge.rebase = rebase;
+	merge.head = response.head_snapshot_id;
+	merge.head_time = response.head_snapshot_time;
+	merge.snapshots = std::move(response.snapshots);
+	return plans.emplace(name, std::move(merge)).first->second;
 }
 
 vector<DuckLakeFileForCleanup> RESTMetadataManager::GetOldFilesForCleanup(ClientContext &, const string &) {
@@ -1200,6 +1250,8 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 		create_branch.branch_name = branch.name;
 		create_branch.snapshot_id = branch.parent_branch_snapshot.GetIndex();
 	}
+	AddReplays<RESTMergeBranchRequest>(flush_transaction, false, requests);
+	AddReplays<RESTRebaseBranchRequest>(flush_transaction, true, requests);
 	// inserts go last, they are in the format of the tables at the end of the transaction
 	AddInserts(transaction_changes, requests);
 	if (transaction_snapshot.snapshot_id != DConstants::INVALID_INDEX) {

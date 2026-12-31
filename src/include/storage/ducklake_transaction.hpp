@@ -476,6 +476,14 @@ public:
 	                                           bool changes_made, const map<TableIndex, DuckLakeMergeAnswer> &answers);
 	//! The snapshots a rebase of the branch moves above the head of main, the commit rebases unless it is a dry run
 	vector<DuckLakeMergedSnapshot> RebaseBranch(const string &name, bool dry_run, bool changes_made);
+	//! Plans the replay a merge and a rebase share and lists the branch for the commit unless it is a dry run
+	DuckLakeBranchMerge
+	ReplayBranch(const string &name, bool dry_run, bool changes_made, bool rebase, const string &into_branch = string(),
+	             const map<TableIndex, DuckLakeMergeAnswer> &answers = map<TableIndex, DuckLakeMergeAnswer>());
+	//! Lists the branch of a merge or a rebase that a REST client planned, every commit attempt verifies what it reads
+	void ReplayPlannedBranch(DuckLakeBranchMerge planned, std::function<void(const DuckLakeBranchMerge &)> verify);
+	//! The merges or the rebases of the commit as a REST client planned them
+	vector<DuckLakeBranchMerge> GetPlannedReplays(bool rebase);
 	//! The plan of a merge of the branch with every conflict it meets on main, nothing is merged
 	DuckLakeBranchMerge MergeConflicts(const string &name, const string &into_branch);
 	//! Whether the transaction changed or is to change anything besides the branches it merges or rebases
@@ -661,6 +669,13 @@ private:
 	                                          bool changes_made, const DuckLakeSnapshot &target_head,
 	                                          const map<TableIndex, DuckLakeMergeAnswer> &answers, bool rebase,
 	                                          const string &into_branch);
+	//! Fails when this transaction merges or rebases the branch already
+	void CheckNotReplayed(const DuckLakeBranchInfo &committed, bool rebase) const;
+	//! Checks the read of main, plans the replay unless a server did and queues it for a call
+	DuckLakeBranchMerge PlanReplay(const vector<DuckLakeBranchInfo> &branches, DuckLakeBranchMerge merge,
+	                               const DuckLakeSnapshot &target_head, bool queue, bool changes_made);
+	//! Lists the branch for the commit, which merges or rebases it and does nothing else
+	void QueueReplay(const DuckLakeBranchInfo &committed, bool rebase, bool changes_made);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none
