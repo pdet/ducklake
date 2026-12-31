@@ -3101,7 +3101,7 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 		held = answer.empty() || !held.empty() ? held : answer + " for table " + to_string(table.index);
 	}
 	if (!held.empty()) {
-		held += answers.count("") > 0 ? ", the option tables can take the others" : "";
+		held += answers.count("") > 0 ? ", the option tables can leave it out" : "";
 		ThrowCannotCherryPick(commit, answers.size() == 1 ? *answers.begin() : held);
 	}
 }

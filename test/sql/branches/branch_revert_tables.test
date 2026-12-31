@@ -140,12 +140,12 @@ CALL ducklake_revert('lake', 4, tables => [1, 3])
 statement error
 CALL ducklake_revert('lake', 4)
 ----
-<REGEX>:.*"main": snapshot 12 has reverted snapshot 4 already for table 1, the option tables can take the others\n
+<REGEX>:.*"main": snapshot 12 has reverted snapshot 4 already for table 1, the option tables can leave it out\n
 
 statement error
 CALL ducklake_revert('lake', 4, tables => [1, 2])
 ----
-for the named tables, snapshot 12 has reverted snapshot 4 already for table 1, the option tables can take the others
+for the named tables, snapshot 12 has reverted snapshot 4 already for table 1, the option tables can leave it out
 
 statement ok
 CALL ducklake_revert('lake', 10)
@@ -190,7 +190,7 @@ COMMIT
 statement error
 CALL ducklake_revert('lake', 3)
 ----
-<REGEX>:.*"main": snapshot 15 has reverted snapshot 3 already for table 2, the option tables can take the others\n
+<REGEX>:.*"main": snapshot 15 has reverted snapshot 3 already for table 2, the option tables can leave it out\n
 
 query TTIII
 CALL ducklake_revert('lake', 3, tables => [1])
@@ -201,7 +201,7 @@ main	orders	1	0	0
 statement error
 CALL ducklake_revert('lake', 16)
 ----
-<REGEX>:.*"main": snapshot 17 and snapshot 15 would both revert snapshot 3 for table 1, the option tables can take the others\n
+<REGEX>:.*"main": snapshot 17 and snapshot 15 would both revert snapshot 3 for table 1, the option tables can leave it out\n
 
 query TTIII
 CALL ducklake_revert('lake', 16, tables => [2])
@@ -241,7 +241,7 @@ CALL ducklake_revert('lake', 6, tables => [1])
 statement error
 CALL ducklake_revert('lake', 6)
 ----
-<REGEX>:.*"main": this transaction has reverted snapshot 6 already for table 1, the option tables can take the others\n
+<REGEX>:.*"main": this transaction has reverted snapshot 6 already for table 1, the option tables can leave it out\n
 
 statement ok
 ROLLBACK
