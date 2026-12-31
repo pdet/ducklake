@@ -100,7 +100,6 @@ static unique_ptr<FunctionData> DuckLakeListFilesBind(ClientContext &context, Ta
 	auto files =
 	    metadata_manager.GetFilesForTable(ducklake_table, snapshot, nullptr, include_local_changes, no_columns);
 	transaction.VerifyTableRead(ducklake_table.GetTableId(), snapshot);
-	// generate the result
 	auto result = make_uniq<DuckLakeListFilesBindData>();
 	for (auto &file : files) {
 		result->data_files.push_back(std::move(file.file));
