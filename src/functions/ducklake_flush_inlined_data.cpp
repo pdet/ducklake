@@ -357,78 +357,128 @@ struct FileDeleteInfo {
 	optional<DuckLakeDeleteFile> local_delete_file;
 };
 
-//! Moves the inlined file deletions of the attached branch into one delete file per live data file of its view
-static void FlushBranchInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &catalog,
-                                            DuckLakeTransaction &transaction, DuckLakeTableEntry &table) {
-	auto table_id = table.GetTableId();
-	auto snapshot = transaction.GetSnapshot();
-	auto branch_id = catalog.AttachedBranchId();
-	auto &fs = FileSystem::GetFileSystem(context);
-	string encryption_key;
-	if (catalog.IsEncrypted()) {
-		encryption_key = catalog.GenerateEncryptionKey(context);
+//! The data files of a table with inlined deletions of the attached branch, and the delete files they are flushed to
+struct BranchTableDeleteInfo {
+	explicit BranchTableDeleteInfo(DuckLakeTableEntry &table) : table(table) {
 	}
-	bool use_deletion_vectors = catalog.WriteDeletionVectors(table);
+
+	DuckLakeTableEntry &table;
+	string encryption_key;
+	bool use_deletion_vectors = false;
+	vector<DuckLakeFileListEntry> files_to_flush;
 	vector<DuckLakeDeleteFile> delete_files;
-	set<DataFileIndex> flushed_files;
-	// removes the written files when a later one fails
-	DeleteFileTasks tasks(context, transaction);
+};
+
+static unique_ptr<BranchTableDeleteInfo> GetBranchTableDeletes(ClientContext &context, DuckLakeCatalog &catalog,
+                                                               DuckLakeTransaction &transaction,
+                                                               DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
+	auto &metadata_manager = transaction.GetMetadataManager();
+	auto result = make_uniq<BranchTableDeleteInfo>(table);
+	if (catalog.IsEncrypted()) {
+		result->encryption_key = catalog.GenerateEncryptionKey(context);
+	}
+	result->use_deletion_vectors = catalog.WriteDeletionVectors(table);
 	// the reads of a scan of the branch, the deletions before the files and without local changes
-	auto files = transaction.GetMetadataManager().GetFilesForTable(table, snapshot, nullptr, false);
+	auto files = metadata_manager.GetFilesForTable(table, snapshot, nullptr, false);
 	transaction.VerifyAttachedBranchRow();
 	for (auto &file_entry : files) {
-		auto &moved_deletions = file_entry.own_inlined_deletions;
-		if (moved_deletions.empty()) {
-			continue;
+		if (!file_entry.own_inlined_deletions.empty()) {
+			result->files_to_flush.push_back(std::move(file_entry));
 		}
-		DuckLakeDeletesWithSnapshots deletions(context);
-		if (file_entry.delete_file_id.IsValid()) {
-			// the delete file of the view, the file of an ancestor up to the cap of the segment that wrote it
-			auto existing_deletions = DuckLakeDeleteFilter::ScanDeleteFile(
-			    context, file_entry.delete_file, optional_idx(), file_entry.delete_snapshot_filter_max);
-			MergeDeletesWithSnapshots(existing_deletions, file_entry.delete_file_begin_snapshot.GetIndex(), deletions);
-		}
-		MergeDatedDeletes(file_entry.inherited_inlined_deletions, deletions);
-		MergeDatedDeletes(moved_deletions, deletions);
-		deletions.Finalize();
-		auto max_snapshot = deletions.MaxSnapshot();
+	}
+	metadata_manager.ReadDeleteCounts(table.GetTableId(), result->files_to_flush);
+	result->delete_files.resize(result->files_to_flush.size());
+	return result;
+}
 
-		WriteDeleteFileWithSnapshotsInput file_input {context,
-		                                              transaction,
-		                                              fs,
-		                                              table.DataPath(),
-		                                              encryption_key,
-		                                              file_entry.file.path,
-		                                              deletions,
-		                                              DeleteFileSource::FLUSH,
-		                                              [&](const string &path) {
-			                                              tasks.AddFile(path);
-		                                              }};
-		auto delete_file = DuckLakeDeleteFileWriter::Write(file_input, use_deletion_vectors);
-		delete_file.data_file_id = file_entry.file_id;
-		SetNewestSnapshot(delete_file, max_snapshot);
-		// the file begins at its first moved deletion, the writer would take a date an ancestor wrote
-		idx_t begin_snapshot = max_snapshot;
-		for (auto &deletion : moved_deletions) {
-			begin_snapshot = MinValue(begin_snapshot, deletion.second);
+//! Writes the inlined deletions of the attached branch on a data file to a delete file, with those its view has already
+static DuckLakeDeleteFile FlushBranchFileDeletions(ClientContext &context, DuckLakeTransaction &transaction,
+                                                   idx_t branch_id, const BranchTableDeleteInfo &table_info,
+                                                   const DuckLakeFileListEntry &file_entry,
+                                                   const std::function<void(const string &)> &on_create) {
+	auto &moved_deletions = file_entry.own_inlined_deletions;
+	DuckLakeDeletesWithSnapshots deletions(context);
+	if (file_entry.delete_file_id.IsValid()) {
+		// the delete file of the view, the file of an ancestor up to the cap of the segment that wrote it
+		auto existing_deletions = DuckLakeDeleteFilter::ScanDeleteFile(context, file_entry.delete_file, optional_idx(),
+		                                                               file_entry.delete_snapshot_filter_max);
+		MergeDeletesWithSnapshots(existing_deletions, file_entry.delete_file_begin_snapshot.GetIndex(), deletions);
+	}
+	MergeDatedDeletes(file_entry.inherited_inlined_deletions, deletions);
+	MergeDatedDeletes(moved_deletions, deletions);
+	deletions.Finalize();
+	auto max_snapshot = deletions.MaxSnapshot();
+
+	WriteDeleteFileWithSnapshotsInput file_input {context,
+	                                              transaction,
+	                                              FileSystem::GetFileSystem(context),
+	                                              table_info.table.DataPath(),
+	                                              table_info.encryption_key,
+	                                              file_entry.file.path,
+	                                              deletions,
+	                                              DeleteFileSource::FLUSH,
+	                                              on_create};
+	auto delete_file = DuckLakeDeleteFileWriter::Write(file_input, table_info.use_deletion_vectors);
+	delete_file.data_file_id = file_entry.file_id;
+	SetNewestSnapshot(delete_file, max_snapshot);
+	// the file begins at its first moved deletion, the writer would take a date an ancestor wrote
+	idx_t begin_snapshot = max_snapshot;
+	for (auto &deletion : moved_deletions) {
+		begin_snapshot = MinValue(begin_snapshot, deletion.second);
+	}
+	auto committed_delete_file = CommittedDeleteFile(file_entry);
+	if (committed_delete_file.delete_file_id.IsValid() && committed_delete_file.branch_id == branch_id) {
+		// a branch replaces a delete file of its own alone, the written file keeps the earlier begin of the two
+		delete_file.overwrites_existing_delete = true;
+		begin_snapshot = MinValue(begin_snapshot, committed_delete_file.begin_snapshot.GetIndex());
+		delete_file.overwritten_delete_file = std::move(committed_delete_file);
+	}
+	delete_file.begin_snapshot = begin_snapshot;
+	return delete_file;
+}
+
+//! Moves the inlined file deletions of the attached branch into one delete file per live data file of its view
+static void FlushBranchInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &catalog,
+                                            DuckLakeTransaction &transaction,
+                                            const vector<reference<DuckLakeTableEntry>> &tables) {
+	auto snapshot = transaction.GetSnapshot();
+	auto branch_id = catalog.AttachedBranchId();
+	// the tasks refer to the data files of their table
+	vector<unique_ptr<BranchTableDeleteInfo>> table_deletes;
+	// removes the written files when a later one fails
+	DeleteFileTasks tasks(context, transaction);
+	for (auto &table : tables) {
+		table_deletes.push_back(GetBranchTableDeletes(context, catalog, transaction, table.get(), snapshot));
+		auto &table_info = *table_deletes.back();
+		idx_t file_idx = 0;
+		for (auto &file_entry : table_info.files_to_flush) {
+			auto &delete_file = table_info.delete_files[file_idx++];
+			auto delete_count = file_entry.own_inlined_deletions.size() + file_entry.inherited_inlined_deletions.size();
+			if (file_entry.delete_file.row_count.IsValid()) {
+				delete_count += file_entry.delete_file.row_count.GetIndex();
+			}
+			tasks.Add(delete_count, file_entry.delete_file.file_size_bytes, [&]() {
+				// frees the deletions of the file once it is written
+				auto written_entry = std::move(file_entry);
+				delete_file = FlushBranchFileDeletions(context, transaction, branch_id, table_info, written_entry,
+				                                       [&](const string &path) { tasks.AddFile(path); });
+			});
 		}
-		auto committed_delete_file = CommittedDeleteFile(file_entry);
-		if (committed_delete_file.delete_file_id.IsValid() && committed_delete_file.branch_id == branch_id) {
-			// a branch replaces a delete file of its own alone, the written file keeps the earlier begin of the two
-			delete_file.overwrites_existing_delete = true;
-			begin_snapshot = MinValue(begin_snapshot, committed_delete_file.begin_snapshot.GetIndex());
-			delete_file.overwritten_delete_file = std::move(committed_delete_file);
-		}
-		delete_file.begin_snapshot = begin_snapshot;
-		flushed_files.insert(file_entry.file_id);
-		delete_files.push_back(std::move(delete_file));
 	}
 	tasks.Finish();
-	if (delete_files.empty()) {
-		return;
+
+	for (auto &table_info : table_deletes) {
+		if (table_info->delete_files.empty()) {
+			continue;
+		}
+		set<DataFileIndex> flushed_files;
+		for (auto &delete_file : table_info->delete_files) {
+			flushed_files.insert(delete_file.data_file_id);
+		}
+		auto table_id = table_info->table.GetTableId();
+		transaction.AddDeletes(context, table_id, std::move(table_info->delete_files));
+		transaction.MarkInlinedFileDeletionsFlushed(table_id, snapshot.snapshot_id, std::move(flushed_files));
 	}
-	transaction.AddDeletes(context, table_id, std::move(delete_files));
-	transaction.MarkInlinedFileDeletionsFlushed(table_id, snapshot.snapshot_id, std::move(flushed_files));
 }
 
 //! The inlined deletions of a table by data file, and the delete files they are flushed to
@@ -608,9 +658,7 @@ public:
 		auto &transaction = DuckLakeTransaction::Get(context, catalog);
 		// ahead of the first write, a transaction that flushes on a branch holds nothing else
 		transaction.MarkBranchFlush(context);
-		for (auto &table : tables) {
-			FlushBranchInlinedFileDeletions(context, catalog, transaction, table.get());
-		}
+		FlushBranchInlinedFileDeletions(context, catalog, transaction, tables);
 		transaction.VerifyAttachedBranchRow();
 		return planner.CreatePlan(*children[0]);
 	}

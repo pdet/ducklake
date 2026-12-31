@@ -8770,6 +8770,28 @@ WHERE %s OR data.data_file_id IS NULL
 	return deletions;
 }
 
+void DuckLakeMetadataManager::ReadDeleteCounts(TableIndex table_id, vector<DuckLakeFileListEntry> &files) {
+	string delete_file_ids;
+	unordered_map<idx_t, reference<DuckLakeFileData>> delete_files;
+	for (auto &file_entry : files) {
+		if (!file_entry.delete_file_id.IsValid()) {
+			continue;
+		}
+		delete_file_ids += (delete_file_ids.empty() ? "" : ", ") + to_string(file_entry.delete_file_id.index);
+		delete_files.emplace(file_entry.delete_file_id.index, file_entry.delete_file);
+	}
+	if (delete_files.empty()) {
+		return;
+	}
+	auto result = Query(StringUtil::Format("SELECT delete_file_id, delete_count FROM {METADATA_CATALOG}."
+	                                       "ducklake_delete_file WHERE table_id = %d AND delete_file_id IN (%s);",
+	                                       table_id.index, delete_file_ids));
+	result->ThrowIfError("Failed to get the delete counts of the delete files from DuckLake: ");
+	for (auto &row : *result) {
+		delete_files.at(row.GetValue<idx_t>(0)).get().row_count = row.GetValue<idx_t>(1);
+	}
+}
+
 string DuckLakeMetadataManager::ReadInlinedDataAggregatesSql(const Identifier &inlined_table_name,
                                                              const string &select_list,
                                                              const DuckLakeInlinedColNames &col_names,

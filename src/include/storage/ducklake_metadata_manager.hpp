@@ -984,6 +984,8 @@ public:
 	//! Sets has_unlisted_files when the table holds inlined deletions of data files that left the catalog
 	virtual vector<DuckLakeInlinedFileDeletionEntry>
 	GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot, bool &has_unlisted_files);
+	//! Reads how many deletions the delete files of a file list hold, a scan does not need the counts
+	void ReadDeleteCounts(TableIndex table_id, vector<DuckLakeFileListEntry> &files);
 	//! SQL builders for the stats-refresh queries used by DuckLakeTransactionState::RecomputeGlobalStatsAfterRewrite.
 	//! Caller substitutes `{METADATA_CATALOG}` / `{SNAPSHOT_ID}` and executes via the commit context's executor.
 	static string ReadInlinedDataAggregatesSql(const Identifier &inlined_table_name, const string &select_list,

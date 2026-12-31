@@ -1,0 +1,122 @@
+# name: test/sql/branches/branch_flush_delete_files_side_by_side.test
+# description: a flush on a branch writes the delete files of all tables side by side, as many as fit in the memory limit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET threads = 4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 20000)
+
+# every partition is one data file, t and w have six of them and u and v one each
+statement ok
+CREATE TABLE dl.t (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO dl.t SELECT i, i % 6 FROM range(24000) r(i)
+
+statement ok
+CREATE TABLE dl.w (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE dl.w SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO dl.w SELECT i, i % 6 FROM range(24000) r(i)
+
+statement ok
+CREATE TABLE dl.u AS SELECT i FROM range(24000) r(i)
+
+statement ok
+CREATE TABLE dl.v AS SELECT i FROM range(24000) r(i)
+
+# the branch inherits a delete file for each data file of t and inlined deletions on those of t and w
+statement ok
+DELETE FROM dl.t WHERE i < 6
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DELETE FROM dl.t WHERE i < 12
+
+statement ok
+DELETE FROM dl.w WHERE i < 6600
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 20000)
+
+# an eighth holds the upload buffers of four files and little more than 4000 deletes
+statement ok
+SET memory_limit = '260MiB'
+
+statement ok
+CALL enable_logging('AsyncTaskSchedule')
+
+statement ok
+DELETE FROM dev.t WHERE i < 18
+
+statement ok
+DELETE FROM dev.u WHERE i < 6
+
+statement ok
+DELETE FROM dev.v WHERE i < 7
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+query III
+SELECT count(*), max(task_count), sum(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule')
+WHERE pool = 'SYNCHRONOUS_ASYNC'
+----
+2	4	8
+
+# three files fit with 1100 deletions each, those of the branch, those of a delete file or those that it inherits
+foreach table,deleted t,6618 t,6624 w,6606
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DELETE FROM dev.{table} WHERE i < {deleted}
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+query III
+SELECT count(*), max(task_count), sum(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule')
+WHERE pool = 'SYNCHRONOUS_ASYNC'
+----
+2	3	6
+
+endloop
+
+foreach table,deleted t,6624 w,6606 u,6 v,7
+
+query II
+SELECT count(*) - 24000 + {deleted}, min(i) - {deleted} FROM dev.{table}
+----
+0	0
+
+endloop
+
+query II
+SELECT count(DISTINCT data_file), count(DISTINCT delete_file) FROM ducklake_list_files('dev', 't')
+----
+6	6
