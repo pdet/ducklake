@@ -124,6 +124,13 @@ CALL ducklake_rebase_branch('dl_rebased', 'dev')
 statement ok
 CALL disable_logging()
 
+# the branch reverts no commit, so neither reads the change lists of main from its first snapshot on
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_snapshot_changes WHERE % AND snapshot_id > 0 AND %'
+----
+0
+
 statement ok
 CREATE TEMP TABLE merge_batch AS SELECT * FROM commit_batch('merged_branch')
 

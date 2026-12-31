@@ -110,8 +110,8 @@ ORDER BY branch_id, snapshot_id
 0	5	inserted_into_table:1
 1	4	inserted_into_table:1
 1	5	inserted_into_table:1,deleted_from_table:1
-1	6	inserted_into_table:1,deleted_from_table:1
-1	7	inserted_into_table:1,deleted_from_table:1
+1	6	inserted_into_table:1,deleted_from_table:1,reverted_snapshot:5
+1	7	inserted_into_table:1,deleted_from_table:1,reverted_snapshot:3
 
 include test/template/branch_lake_state.test_template
 
@@ -130,11 +130,17 @@ SELECT rowid, i, v FROM lake.t ORDER BY rowid
 5	11	y
 9	77	main
 
-# a commit the branch no longer holds as it was is refused, the text names the branch as its attach does
+# a commit that is undone already is refused, the text names the branch as its attach does
 statement error
 CALL ducklake_revert('dev', 3)
 ----
-Cannot revert snapshot 3 of branch "DEV": it updated row 2 of table "t", which the attached branch holds with other
+Cannot revert snapshot 3 of branch "DEV": snapshot 7 has reverted snapshot 3 already
+
+# so is a commit the branch no longer holds as it was
+statement error
+CALL ducklake_revert('dev', 2)
+----
+Cannot revert snapshot 2 of branch "DEV": it inserted row 0 of table "t", which the attached branch does not hold
 
 # the revert of a revert commits with the author, the message and the extra info of its transaction
 statement ok

@@ -120,12 +120,14 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t dropped_branches;
 	case_insensitive_set_t merged_branches;
 	set<idx_t> expired_snapshots;
+	//! The snapshots whose commits the reverts of the commit undid
+	set<idx_t> reverted_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
 	//! Finds the first entry a pick does not take, the flags let inlined rows, schema changes and dropped tables pass
 	static bool FindChangeNotPicked(const string &changes_made, bool inlined_rows, bool alters, string &entry,
 	                                bool drops = false);
-	//! The change list without created branches and without the expired snapshots above the given one
-	static string WithoutExpiredSnapshots(const string &changes_made, idx_t after_snapshot);
+	//! The list without created branches and expired snapshots above the given one, reverted ones above it are moved
+	static string MovedChanges(const string &changes_made, idx_t after_snapshot, idx_t offset);
 };
 
 } // namespace duckdb

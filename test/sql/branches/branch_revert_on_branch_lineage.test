@@ -71,7 +71,13 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TES
 statement ok
 INSERT INTO kid.t VALUES (26)
 
-# it undoes its own commit, one of dev and one of main, each by a commit of its own
+# dev reverted its snapshot 4 ahead of kid
+statement error
+CALL ducklake_revert('kid', 4)
+----
+Cannot revert snapshot 4 of branch "kid": snapshot 5 has reverted snapshot 4 already
+
+# kid undoes its own commit, one of dev and one of main, each by a commit of its own
 query TTIII
 CALL ducklake_revert('kid', 6)
 ----
@@ -104,12 +110,12 @@ ORDER BY branch_id, snapshot_id
 ----
 1	3	inserted_into_table:1
 1	4	inserted_into_table:1
-1	5	deleted_from_table:1
+1	5	deleted_from_table:1,reverted_snapshot:4
 1	6	created_branch:"kid"
 2	6	inserted_into_table:1
-2	7	deleted_from_table:1
-2	8	deleted_from_table:1
-2	9	deleted_from_table:1
+2	7	deleted_from_table:1,reverted_snapshot:6
+2	8	deleted_from_table:1,reverted_snapshot:3
+2	9	deleted_from_table:1,reverted_snapshot:2
 
 # a reset of dev to its snapshot 4 leaves snapshot 5 to the row without a name that kid continues from
 statement ok
@@ -145,6 +151,9 @@ SELECT i FROM dev.t ORDER BY i
 14
 
 # a range takes 4 of that row and 5 of dev, the revert of 3
+statement ok
+BEGIN
+
 query TTIII
 CALL ducklake_revert('dev', 4, end_snapshot => 5)
 ----
@@ -155,6 +164,28 @@ SELECT i FROM dev.t ORDER BY i
 ----
 2
 13
+
+statement ok
+ROLLBACK
+
+# the revert of snapshot 4 went with the reset, so that snapshot is reverted once more
+query TTIII
+CALL ducklake_revert('dev', 4)
+----
+main	t	0	0	1
+
+# a pick of a revert deletes the row as the revert did and lists the snapshot of main that it undid
+query TTIII
+CALL ducklake_cherry_pick('dev', 'kid', 9)
+----
+main	t	0	0	1
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dev') WHERE snapshot_id > 4 ORDER BY snapshot_id
+----
+5	{tables_deleted_from=[1], snapshots_reverted=[3]}
+6	{tables_deleted_from=[1], snapshots_reverted=[4]}
+7	{tables_deleted_from=[1], snapshots_reverted=[2]}
 
 # side continues from snapshot 9 of main and undoes a commit of its own, main goes on in another table
 statement ok
@@ -188,7 +219,7 @@ query IITT
 SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_rebase_branch('lake', 'side')
 ----
 10	12	{tables_inserted_into=[1]}	NULL
-11	13	{tables_deleted_from=[1]}	NULL
+11	13	{tables_deleted_from=[1], snapshots_reverted=[10]}	NULL
 
 statement ok
 DETACH side
@@ -219,8 +250,8 @@ query IITT
 SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('lake', 'side')
 ----
 12	13	{tables_inserted_into=[1]}	NULL
-13	14	{tables_deleted_from=[1]}	NULL
-14	15	{tables_inserted_into=[1]}	NULL
+13	14	{tables_deleted_from=[1], snapshots_reverted=[12]}	NULL
+14	15	{tables_inserted_into=[1], snapshots_reverted=[13]}	NULL
 
 query I
 SELECT i FROM lake.t ORDER BY i

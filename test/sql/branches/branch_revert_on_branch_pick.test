@@ -1,0 +1,189 @@
+# name: test/sql/branches/branch_revert_on_branch_pick.test
+# description: a pick of a revert undoes a snapshot that both branches hold, once on each of them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 1 creates the tables, the snapshots 2 to 4 delete a row of a, b and c, dev and side continue from there
+statement ok
+BEGIN
+
+foreach t a b c d
+
+statement ok
+CREATE TABLE lake.{t} AS SELECT * FROM (VALUES (1), (2)) v(i)
+
+endloop
+
+statement ok
+CREATE TABLE lake.e (i INTEGER)
+
+statement ok
+COMMIT
+
+foreach t a b c
+
+statement ok
+DELETE FROM lake.{t} WHERE i = 2
+
+endloop
+
+foreach name dev side
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# side inserts the rows of e in its snapshot 5 and reverts 2 in its snapshot 6
+statement ok
+INSERT INTO side.e VALUES (1), (2)
+
+statement ok
+CALL ducklake_revert('side', 2)
+
+# dev deletes a row of d in its snapshot 5, the snapshots 6 to 9 revert 3, that revert, 4 and 5
+statement ok
+DELETE FROM dev.d WHERE i = 2
+
+foreach snapshot 3 6 4 5
+
+statement ok
+CALL ducklake_revert('dev', {snapshot})
+
+endloop
+
+# one transaction undoes no snapshot by a pick and by a revert
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'side', 6)
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+Cannot revert snapshot 2 of branch "main": this transaction has reverted snapshot 2 already
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_revert('lake', 2)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'side', 6)
+----
+Cannot cherry pick snapshot 6 of branch "side": this transaction has reverted snapshot 2 already
+
+statement ok
+ROLLBACK
+
+# main picks one revert in its snapshot 7 and a range in its snapshot 8, which reverts 3 and undoes that itself
+statement ok
+CALL ducklake_cherry_pick('lake', 'side', 6)
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 8)
+
+query IT
+SELECT snapshot_id, regexp_replace(changes_made, '_table:\d+', '', 'g') FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id > 6 ORDER BY snapshot_id
+----
+7	inserted_into,reverted_snapshot:2
+8	inserted_into,reverted_snapshot:4
+
+foreach snapshot 2 4
+
+statement error
+CALL ducklake_revert('lake', {snapshot})
+----
+<REGEX>:.*snapshot [24] of branch "main": snapshot (7 has reverted snapshot 2|8 has reverted snapshot 4) already\n
+
+endloop
+
+# a revert of a snapshot that dev alone holds is not picked without it, a pick of that one is reverted on main
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 9)
+----
+Cannot cherry pick snapshot 9 of branch "dev": it reverts snapshot 5 of that branch, which the attached branch does not hold, undo a pick of it with ducklake_revert
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 9)
+----
+Cannot cherry pick snapshot 9 of branch "dev": it reverts snapshot 5 of that branch, which the attached branch does not hold
+
+# snapshot 10 of main reverts that pick and 11 reverts 3, which main takes from no branch then
+foreach snapshot 9 3
+
+statement ok
+CALL ducklake_revert('lake', {snapshot})
+
+endloop
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 6)
+----
+Cannot cherry pick snapshot 6 of branch "dev": snapshot 11 has reverted snapshot 3 already
+
+# dev picks that revert in its snapshot 10
+statement ok
+CALL ducklake_cherry_pick('dev', 'main', 11)
+
+statement error
+CALL ducklake_revert('dev', 3)
+----
+Cannot revert snapshot 3 of branch "dev": snapshot 10 has reverted snapshot 3 already
+
+# a merge of side would undo 2 once more, behind a reset ahead of its revert it lands
+statement error
+CALL ducklake_merge_branch('lake', 'side')
+----
+merge branch "side" - but its snapshot 6 meets a revert of main - snapshot 7 has reverted snapshot 2 already
+
+statement ok
+CALL ducklake_reset_branch('lake', 'side', version => 5)
+
+statement ok
+CALL ducklake_merge_branch('lake', 'side')
+
+# a revert of the pick lets 2 stand again, a revert of 2 lands behind it
+foreach snapshot 7 2
+
+statement ok
+CALL ducklake_revert('lake', {snapshot})
+
+endloop
+
+# each row stands once
+foreach t a b c d e
+
+query I
+SELECT i FROM lake.{t} ORDER BY i
+----
+1
+2
+
+endloop
+
+include test/template/branch_write_invariants.test_template

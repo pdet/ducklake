@@ -205,7 +205,7 @@ void ConflictCheck(const set<T> &indexes, const char *action, std::initializer_l
 	}
 }
 
-[[noreturn]] void ThrowPickConflict(const DuckLakePickedCommit &commit, const char *conflict_action) {
+[[noreturn]] void ThrowPickConflict(const DuckLakePickedCommit &commit, const string &conflict_action) {
 	throw TransactionException("Transaction conflict - attempting to %s snapshot %d of branch %s"
 	                           " - but another transaction has %s",
 	                           commit.Operation(), commit.snapshot.snapshot_id, commit.branch_name, conflict_action);
@@ -454,6 +454,14 @@ void DuckLakeTransactionState::CheckChangeConflicts(const TransactionChangeInfor
 void DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformation &changes,
                                                  const SnapshotChangeInformation &other_changes,
                                                  const DuckLakeCommitContext &context) const {
+	for (auto &commit : picked_commits) {
+		for (auto &reverted_id : other_changes.reverted_snapshots) {
+			// a revert of a revert brings back what that one had undone
+			if (commit.standing_reverts.find(reverted_id) != commit.standing_reverts.end()) {
+				ThrowPickConflict(commit, StringUtil::Format("reverted snapshot %d", reverted_id));
+			}
+		}
+	}
 	DuckLakeConflictChecks checks;
 	checks.schemas = [&]() {
 		CheckSchemaConflicts(changes, other_changes);
@@ -1983,10 +1991,32 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		}
 	}
 	bool conflicts = false;
+	map<idx_t, SnapshotChangeInformation> commits;
 	for (idx_t i = 0; i < own.size(); i++) {
 		auto &snapshot = own[i];
 		auto &conflict = merge.snapshots[i].conflict;
 		idx_t conflict_snapshot = DConstants::INVALID_INDEX;
+		// a revert of the branch passes the reverts of main as a call at the head of main would
+		auto moved =
+		    SnapshotChangeInformation::MovedChanges(merge.snapshots[i].changes_made, fork, merge.snapshot_offset);
+		DuckLakePickedCommit revert;
+		revert.undone = SnapshotChangeInformation::ParseChangesMade(moved).reverted_snapshots;
+		if (!revert.undone.empty()) {
+			if (commits.empty()) {
+				auto rows = read(DuckLakeMetadataManager::BranchChangesQuery(target_rows, 0, target_head.snapshot_id),
+				                 "the snapshot changes of main");
+				for (auto &other : DuckLakeMetadataManager::ReadMergedSnapshots(*rows, 0)) {
+					commits.emplace(other.snapshot, SnapshotChangeInformation::ParseChangesMade(other.changes_made));
+				}
+			}
+			auto reverted = DuckLakeTransaction::FindEarlierRevert(revert, commits);
+			if (!reverted.empty()) {
+				conflict = "a revert of main - " + reverted;
+				// what it undid on the branch itself stays undone for the snapshots behind it
+				revert.undone.erase(revert.undone.begin(), revert.undone.upper_bound(target_head.snapshot_id));
+			}
+			commits[merge.snapshots[i].snapshot].reverted_snapshots = revert.undone;
+		}
 		auto changes = MergedSnapshotChanges(snapshot);
 		for (const MergeSideSnapshot &other : distinct_others) {
 			DuckLakeConflictChecks checks;
@@ -2471,6 +2501,11 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	}
 	for (auto &snapshot_id : changes.expired_snapshots) {
 		changes_made.push_back("expired_snapshot:" + to_string(snapshot_id));
+	}
+	for (auto &commit : picked_commits) {
+		for (auto &snapshot_id : commit.undone) {
+			changes_made.push_back("reverted_snapshot:" + to_string(snapshot_id));
+		}
 	}
 	SnapshotChangeInfo change_info;
 	change_info.changes_made = StringUtil::Join(changes_made, ",");

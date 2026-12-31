@@ -88,7 +88,7 @@ Cannot cherry pick snapshot 6 of branch "main": its range to snapshot 7 changed 
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 5, end_snapshot => 7)
 ----
-snapshot 5 of branch "main": it updates row 1 of table "t", which the attached branch holds with other values
+snapshot 5 of branch "main": it reverts snapshot 4 of that branch, which the attached branch does not hold
 
 # a range of both leaves the rows of main, the updated row under its row id and the deleted one under a new one
 query TTIII
@@ -170,7 +170,7 @@ SELECT (SELECT id FROM lake.current_snapshot()), (SELECT list(i || v ORDER BY i)
 # one statement holds a revert or a range
 statement error
 SELECT * FROM ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
-UNION ALL SELECT * FROM ducklake_revert('lake', 9)
+UNION ALL SELECT * FROM ducklake_revert('lake', 12)
 ----
 Binder Error: ducklake_revert: one call per statement, call it again for the next commit
 
