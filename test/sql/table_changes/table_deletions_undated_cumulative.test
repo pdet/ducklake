@@ -1,0 +1,82 @@
+# name: test/sql/table_changes/table_deletions_undated_cumulative.test
+# description: The deletion feed lists a row once that a delete file without snapshot ids copied from the one before it
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT i FROM range(20) r(i)
+
+# snapshot 2 deletes three rows, snapshot 3 a fourth one
+statement ok
+DELETE FROM lake.t WHERE i < 3
+
+statement ok
+DELETE FROM lake.t WHERE i = 3
+
+# DuckDB 1.4 wrote a new delete file for each of them, with every row removed so far and no snapshot id in it
+statement ok
+DELETE FROM meta.ducklake_delete_file_visibility
+
+statement ok
+DELETE FROM meta.ducklake_delete_file
+
+foreach file_id,begin,rows 1001,2,3 1002,3,4
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, pos FROM range({rows}) r(pos))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_{file_id}.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes) SELECT {file_id}, 1, 0, '{TEST_DIR}/{BASE_TEST_NAME}_{file_id}.parquet', false,
+    'parquet', {rows}, file_size_bytes FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_{file_id}.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
+    VALUES (0, 1, {file_id}, {begin}, false)
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
+    VALUES (0, 1, 1001, 3, true)
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_deletions('lake', 'main', 't', 3, 3) ORDER BY ALL
+----
+3	3
+
+# this version replaces the second delete file in place and dates its rows by the begin of it
+statement ok
+DELETE FROM lake.t WHERE i = 7
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_deletions('lake', 'main', 't', 3, 3) ORDER BY ALL
+----
+3	3
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_deletions('lake', 'main', 't', 3, 4) ORDER BY ALL
+----
+3	3
+4	7
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_deletions('lake', 'main', 't', 2, 4) ORDER BY ALL
+----
+2	0
+2	1
+2	2
+3	3
+4	7

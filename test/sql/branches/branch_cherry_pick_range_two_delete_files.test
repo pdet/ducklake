@@ -236,7 +236,7 @@ SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dev', 'main', 'u', 9
 2	9	3
 3	14	4
 
-# where the file of dev names none the files before it do, the range is refused and 14 alone is not
+# where the file of dev names none its begin does, the ended file dates the last row past its own end
 statement ok
 DELETE FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1 AND table_id = 2
 
@@ -253,12 +253,11 @@ statement ok
 INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
     VALUES (1, 2, 1007, 14, false)
 
-statement error
-SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dev', 'main', 'u', 13, 14)
-----
-<REGEX>:.*was deleted and became visible again before snapshot 13, ask for the snapshots one at a time\n
+foreach first 13 14
 
 query III
-SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dev', 'main', 'u', 14, 14)
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dev', 'main', 'u', {first}, 14)
 ----
 3	14	4
+
+endloop

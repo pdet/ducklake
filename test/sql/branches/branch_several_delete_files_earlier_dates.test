@@ -1,0 +1,80 @@
+# name: test/sql/branches/branch_several_delete_files_earlier_dates.test
+# description: The deletion feed of a branch dates the rows of each live delete file as the feed of main does
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT i FROM range(20) r(i)
+
+statement ok
+CREATE TABLE lake.o (i INTEGER)
+
+# snapshots 3 to 8
+loop i 0 6
+
+statement ok
+INSERT INTO lake.o VALUES ({i})
+
+endloop
+
+# by hand a dated delete file lives from snapshot 5 to 8, an undated one from 6, one from 8 copied the dated rows
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, pos::BIGINT AS pos, snapshot::BIGINT AS _ducklake_internal_snapshot_id
+    FROM (VALUES (10, 5), (11, 6), (12, 7)) r(pos, snapshot))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_1001.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, 1::BIGINT AS pos) TO '{TEST_DIR}/{BASE_TEST_NAME}_1002.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, 10 + range::BIGINT AS pos FROM range(4))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_1003.parquet' (FORMAT PARQUET)
+
+foreach file_id,begin,last 1001,5,7 1002,6,NULL 1003,8,NULL
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes, partial_max)
+SELECT {file_id}, 1, 0, '{TEST_DIR}/{BASE_TEST_NAME}_{file_id}.parquet', false, 'parquet', num_rows,
+    file_size_bytes, {last}
+FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_{file_id}.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
+    VALUES (0, 1, {file_id}, {begin}, false)
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
+    VALUES (0, 1, 1001, 8, true)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 8)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach reader lake dev
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_deletions('{reader}', 'main', 't', 4, 8) ORDER BY ALL
+----
+5	10
+6	1
+6	11
+7	12
+8	13
+
+endloop

@@ -1,0 +1,58 @@
+# name: test/sql/delete/several_delete_files_dated.test
+# description: The deletion feed leaves out a row of a dated delete file that another one took out ahead of the range
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/several_delete_files_dated',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t FROM range(20)
+
+statement ok
+INSERT INTO lake.t FROM range(100, 120)
+
+# snapshot 4 deletes rows of the second data file, 5 and 6 those of the first, whose delete file holds both dates
+statement ok
+DELETE FROM lake.t WHERE i IN (103, 105, 107)
+
+statement ok
+DELETE FROM lake.t WHERE i IN (5, 10)
+
+statement ok
+DELETE FROM lake.t WHERE i = 8
+
+# an older release could leave a data file with two live delete files that share a row
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_delete_file SET data_file_id = 0 WHERE data_file_id = 1
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_deletions('lake', 'main', 't', 4, 6) ORDER BY ALL
+----
+4	3
+4	5
+4	7
+5	10
+6	8
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_deletions('lake', 'main', 't', 5, 5) ORDER BY ALL
+----
+5	10
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_deletions('lake', 'main', 't', 5, 6) ORDER BY ALL
+----
+5	10
+6	8

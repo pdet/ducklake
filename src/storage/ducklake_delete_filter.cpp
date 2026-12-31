@@ -495,6 +495,11 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDele
 		    delete_scan.other_scans.empty()
 		        ? ScanDeleteFile(context, delete_scan.delete_file, delete_scan.start_snapshot, delete_scan.end_snapshot)
 		        : ScanListedDeletes(context, delete_scan);
+		bool names_again = current_deletes.has_embedded_snapshots && !delete_scan.dated_by_earlier_files;
+		if (names_again && delete_scan.other_scans.empty() && !delete_scan.earlier_delete_files.empty()) {
+			// a dated file can name a row again that an earlier file of the range took out
+			current_deletes = ScanListedDeletes(context, delete_scan);
+		}
 		// a dated file can hold the rows it copied from an undated one under one date, the files before it date them
 		has_embedded_snapshots = current_deletes.has_embedded_snapshots && !delete_scan.dated_by_earlier_files;
 
@@ -554,7 +559,10 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDele
 
 	// a dated file and the earlier files of the view name the rows deleted before the range themselves
 	bool rows_dated = has_embedded_snapshots || !delete_scan.earlier_delete_files.empty();
-	if (!rows_dated || !delete_scan.other_scans.empty()) {
+	// a previous file that lives beside a dated one can name a row of it as well
+	bool other_previous =
+	    has_embedded_snapshots && delete_scan.previous_delete_file.path != delete_scan.delete_file.path;
+	if (!rows_dated || other_previous || !delete_scan.other_scans.empty()) {
 		skip_previous_deletes();
 	}
 

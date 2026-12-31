@@ -6562,6 +6562,8 @@ FROM main_results
 
 	// a pick that starts on main can meet delete files an older release filled with the rows of those before them
 	bool dates_copied_rows = read_chain && chain.OwnerOf(start_snapshot.snapshot_id) == 0;
+	// so can the feed of a branch, a dated file of the branch holds the rows of them all under one date
+	bool feed_from_main = !read_chain && chain.OwnerOf(start_snapshot.snapshot_id) == 0;
 	// Build entries from the unified query result
 	unordered_set<idx_t> files_with_previous_deletes;
 	vector<DuckLakeDeleteScanEntry> files;
@@ -6605,7 +6607,8 @@ FROM main_results
 				entry.row_snapshot_max = chain.SnapshotBound(data_segment, end_snapshot.snapshot_id);
 			}
 			// a chosen file that begins in the range can hold copied rows, which the earlier files of the view date
-			if (!entry.delete_file.path.empty() && (dates_copied_rows || !partial_max.IsValid()) &&
+			bool holds_copies = dates_copied_rows || feed_from_main || !partial_max.IsValid();
+			if (!entry.delete_file.path.empty() && holds_copies &&
 			    entry.snapshot_id.GetIndex() > start_snapshot.snapshot_id) {
 				copied_entries.push_back(files.size());
 			}
@@ -6627,7 +6630,7 @@ FROM main_results
 		files.push_back(std::move(entry));
 	}
 	if (!copied_entries.empty()) {
-		ReadEarlierDeleteFiles(table, end_snapshot, files, copied_entries, chain);
+		ReadEarlierDeleteFiles(table, end_snapshot, files, copied_entries, chain, feed_from_main);
 	}
 	if (!has_inlined_table) {
 		return files;
@@ -6676,20 +6679,25 @@ WHERE %sbegin_snapshot < %d AND file_id IN (%s)
 void DuckLakeMetadataManager::ReadEarlierDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
                                                      vector<DuckLakeDeleteScanEntry> &files,
                                                      const vector<idx_t> &copied_entries,
-                                                     const DuckLakeBranchChain &chain) {
+                                                     const DuckLakeBranchChain &chain, bool read_ends) {
 	auto table_id = table.GetTableId();
 	unordered_map<idx_t, reference<DuckLakeDeleteScanEntry>> entries;
+	unordered_map<idx_t, idx_t> last_begins;
 	vector<string> file_filters;
 	for (auto position : copied_entries) {
 		auto &entry = files[position];
 		entries.emplace(entry.file_id.index, entry);
+		auto &last_begin = last_begins[entry.file_id.index];
+		last_begin = MaxValue(last_begin, entry.snapshot_id.GetIndex());
 		file_filters.push_back(StringUtil::Format("(data_file_id = %d AND begin_snapshot < %d)", entry.file_id.index,
 		                                          entry.snapshot_id.GetIndex()));
 	}
 	// the files per begin below the chosen file, those of the later segment are the cumulative ones of an equal begin
 	auto filter = StringUtil::Format("table_id = %d AND (%s)", table_id.index, StringUtil::Join(file_filters, " OR "));
+	// a pick keeps the dates past the end of a file, it refuses a row that became visible again
+	string ends = read_ends ? "earlier.end_snapshot, " : "";
 	auto query = StringUtil::Format(
-	    "SELECT earlier.data_file_id, earlier.begin_snapshot, earlier.begin_segment, %s\nFROM (%s) earlier",
+	    "SELECT earlier.data_file_id, earlier.begin_snapshot, earlier.begin_segment, " + ends + "%s\nFROM (%s) earlier",
 	    GetDeleteFileSelectList("earlier"), ChosenDeleteFiles(chain, DeleteFiles(table_id, chain), filter, true));
 	auto result = Query(end_snapshot, query);
 	result->ThrowIfError("Failed to get the earlier delete files from DuckLake: ");
@@ -6699,8 +6707,13 @@ void DuckLakeMetadataManager::ReadEarlierDeleteFiles(DuckLakeTableEntry &table, 
 		DuckLakeEarlierDeleteFile earlier;
 		earlier.begin_snapshot = row.GetValue<idx_t>(col_idx++);
 		auto begin_segment = OptIdx(row, col_idx++);
+		auto file_end = read_ends ? OptIdx(row, col_idx++) : optional_idx();
 		// a date past the cap of the writer's segment never applied, the chosen file dates the rows from its begin on
-		earlier.snapshot_max = chain.SnapshotBound(begin_segment, entry.snapshot_id.GetIndex() - 1);
+		auto last_date = last_begins.at(entry.file_id.index) - 1;
+		if (file_end.IsValid()) {
+			last_date = MinValue(last_date, file_end.GetIndex() - 1);
+		}
+		earlier.snapshot_max = chain.SnapshotBound(begin_segment, last_date);
 		earlier.file = ReadDeleteFile(table, row, col_idx, IsEncrypted());
 		entry.earlier_delete_files.push_back(std::move(earlier));
 	}

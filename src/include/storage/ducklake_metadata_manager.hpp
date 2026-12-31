@@ -621,7 +621,7 @@ public:
 	//! The earlier delete files of the view dating the rows the chosen files of the entries copied
 	void ReadEarlierDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
 	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &copied_entries,
-	                            const DuckLakeBranchChain &chain);
+	                            const DuckLakeBranchChain &chain, bool read_ends);
 	//! The snapshots of the range that rewrote data files of the table and still exist, memoized for the attached chain
 	set<idx_t> GetTableRewriteSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
 	                                    optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
