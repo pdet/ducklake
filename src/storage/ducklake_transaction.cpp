@@ -1730,10 +1730,12 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 		                       GetFlushedInlinedTables().empty() && GetFlushedInlinedFileDeletions().empty();
 		bool allowed =
 		    transaction_changes.ChangesNoBranch() && (holds_flush || flushed_nothing) && ConfigOptionLockSql().empty();
-		// a commit of a REST client on a branch carries files alone
-		bool client_inlines = FilesOwnedByClient() && (!transaction_changes.tables_inserted_inlined.empty() ||
-		                                               !transaction_changes.tables_deleted_inlined.empty());
-		if (!allowed || client_inlines) {
+		// a commit of a REST client on a branch carries files and the inlined rows that it deletes
+		bool client_inlines = !transaction_changes.tables_inserted_inlined.empty();
+		for (auto &table_id : transaction_changes.tables_deleted_inlined) {
+			client_inlines |= state->local_changes.HasLocalInlinedFileDeletes(table_id);
+		}
+		if (!allowed || (FilesOwnedByClient() && client_inlines)) {
 			CleanupFiles();
 			ducklake_catalog.ThrowUnsupportedOnBranch("this change");
 		}
