@@ -178,7 +178,7 @@ SELECT unit, table_id, rule, main_change, answers FROM ducklake_merge_conflicts(
 ----
 table	4	attempting to alter table with index "4" - but another transaction has altered it	altered_table	[]
 other	NULL	attempting to create view "v" in schema "main" - but this view has been created by another transaction already	NULL	[]
-table	4	attempting to delete from table with index "4" - but another transaction has altered it	altered_table	[]
+table	4	attempting to delete from table with index "4" - but another transaction has altered it	altered_table	[both]
 
 statement error
 CALL ducklake_merge_branch('dl', 'viewing', resolve_tables => MAP {4: 'main'})

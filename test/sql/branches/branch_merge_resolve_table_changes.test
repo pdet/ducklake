@@ -120,8 +120,8 @@ FROM ducklake_merge_conflicts('dl', 'dev')
 ----
 1	checked	altered_table	inserted_into_table	[main]	[]
 2	added	altered_table	altered_table	[main]	[]
-2	added	inserted_into_table	altered_table	[main]	[]
-2	added	deleted_from_table	altered_table	[main]	[]
+2	added	inserted_into_table	altered_table	[main, both]	[]
+2	added	deleted_from_table	altered_table	[main, both]	[]
 2	added	deleted_from_table	inserted_into_table	[main, both]	[]
 3	keyed	dropped_table	altered_table	[main]	[]
 4	twice_main	created_table	created_table	[main]	[]
