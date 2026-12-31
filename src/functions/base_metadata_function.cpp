@@ -422,6 +422,11 @@ DuckLakeDataFilesBindData::DuckLakeDataFilesBindData(ClientContext &context, Tab
                                                      DatabaseModificationType modification)
     : catalog(DuckLakeBaseMetadataFunction::GetCatalog(context, input)),
       table(GetWritableTable(context, input, catalog, modification)) {
+	if (!context.ActiveQueryIsLastStatement()) {
+		// the engine runs all of them but the last also for an EXPLAIN, a DESCRIBE or a PREPARE
+		throw BinderException("This call cannot stand in a statement that the engine runs as several, name the values "
+		                      "of a PIVOT in an IN list");
+	}
 }
 
 void DuckLakeDataFilesBindData::BindPaths(const Value &input) {

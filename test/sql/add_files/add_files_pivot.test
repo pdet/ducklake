@@ -1,0 +1,59 @@
+# name: test/sql/add_files/add_files_pivot.test
+# description: a call that adds or removes a data file is refused in a PIVOT that reads its values from the data
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/add_files_pivot')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/add_files_pivot_f1.parquet'
+
+statement ok
+SET VARIABLE file = '{DATA_PATH}/add_files_pivot_f1.parquet'
+
+foreach action,before,after add,0,1 remove,1,0
+
+# the engine runs it as two statements that both hold the call, the first one also for an EXPLAIN
+foreach prefix EXPLAIN DESCRIBE
+
+statement error
+{prefix} PIVOT (SELECT filename, 1 AS g FROM ducklake_{action}_data_files('lake', 't', getvariable('file'))) ON filename USING count(*) GROUP BY g
+----
+Binder Error: This call cannot stand in a statement that the engine runs as several, name the values of a PIVOT in an IN list
+
+endloop
+
+statement error
+PIVOT (SELECT filename, 1 AS g FROM ducklake_{action}_data_files('lake', 't', getvariable('file'))) ON filename USING count(*) GROUP BY g
+----
+Binder Error: This call cannot stand in a statement that the engine runs as several, name the values of a PIVOT in an IN list
+
+query I
+SELECT count(*) = {before} FROM lake.t
+----
+true
+
+statement ok
+PIVOT (SELECT filename, 1 AS g FROM ducklake_{action}_data_files('lake', 't', getvariable('file'))) ON filename IN ('f1') USING count(*) GROUP BY g
+
+query I
+SELECT count(*) = {after} FROM lake.t
+----
+true
+
+# a file is removed by the path that the table lists
+statement ok
+SET VARIABLE file = (SELECT max(filename) FROM lake.t)
+
+endloop
