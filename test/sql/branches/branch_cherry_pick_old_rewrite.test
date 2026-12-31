@@ -1,0 +1,120 @@
+# name: test/sql/branches/branch_cherry_pick_old_rewrite.test
+# description: a cherry pick is refused where a rewrite by DuckDB 1.4 hides which rows the commit deleted
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.4.4, 2 deletes one of the four rows of r and 9 rewrites the files of r
+unzip data/old_ducklake/compacted_behind_deletes.db.gz {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}.db' AS old
+
+foreach kind data delete
+
+statement ok
+UPDATE old.ducklake_{kind}_file AS file SET path_is_relative = false,
+    path = 'data/old_ducklake/compacted_behind_deletes/main/' || tbl.table_name || '/' || file.path
+FROM old.ducklake_table AS tbl WHERE tbl.table_id = file.table_id
+
+endloop
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
+
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id IN (2, 4, 9, 11) ORDER BY ALL
+----
+2	deleted_from_table:1
+4	deleted_from_table:2
+9	compacted_table:1
+11	deleted_from_table:1
+
+# the file of all four rows ends at 2 and the rewritten one begins there
+query III
+SELECT snapshot_id, is_delete, record_count
+FROM meta.ducklake_file_visibility JOIN meta.ducklake_data_file USING (table_id, data_file_id)
+WHERE table_id = 1 AND snapshot_id < 3 ORDER BY ALL
+----
+1	false	4
+2	false	3
+2	true	4
+
+foreach branch,version one,1 two,1 three,3 ten,10
+
+statement ok
+CALL ducklake_create_branch('lake', '{branch}', version => {version})
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS {branch} (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+endloop
+
+statement error
+CALL ducklake_cherry_pick('one', 'main', 2)
+----
+<REGEX>:.*Cannot cherry pick snapshot 2 of branch "main": the rows it deleted from table "r" are no longer known for certain, since DuckDB 1.4 or older can have rewritten its files\n
+
+# DuckDB 1.4 rewrote no file of k, and it rewrote r ahead of 11
+query TTIII
+CALL ducklake_cherry_pick('three', 'main', 4)
+----
+main	k	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('ten', 'main', 11)
+----
+main	r	0	0	1
+
+# a range that begins ahead of the fork of its branch
+statement ok
+CALL ducklake_create_branch('lake', 'fork', version => 2)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS fork (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'fork')
+
+statement ok
+INSERT INTO fork.r VALUES (9, 90)
+
+statement error
+CALL ducklake_cherry_pick('one', 'fork', 2, end_snapshot => 3)
+----
+Cannot cherry pick snapshot 2 of branch "fork": the rows it deleted from table "r" are no longer known
+
+# snapshot 2 of another branch ends the same file, and a merge removes the file it wrote
+statement ok
+UPDATE two.r SET v = v + 1
+
+statement ok
+INSERT INTO two.r VALUES (7, 70)
+
+statement ok
+CALL ducklake_merge_adjacent_files('two')
+
+query TTIII
+CALL ducklake_cherry_pick('one', 'two', 2)
+----
+main	r	0	4	0
+
+# an expiry by DuckDB 1.4 removes the list that names the rewrite
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 9
+
+statement error
+CALL ducklake_cherry_pick('one', 'main', 2)
+----
+Cannot cherry pick snapshot 2 of branch "main": the rows it deleted from table "r" are no longer known
+
+query III
+SELECT (SELECT list((i, v) ORDER BY i) FROM one.r), (SELECT list((i, v) ORDER BY i) FROM three.k),
+    (SELECT list((i, v) ORDER BY i) FROM ten.r)
+----
+[(1, 11), (2, 21), (3, 31), (4, 41)]	[(1, 10), (3, 30), (4, 40)]	[(1, 10), (4, 40)]
