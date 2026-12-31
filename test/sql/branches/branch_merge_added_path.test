@@ -99,3 +99,23 @@ query I
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 20, 30, 30]
+
+# a merge into another branch meets the path that branch added
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+foreach branch dev kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH '{branch}')
+
+statement ok
+CALL ducklake_add_data_files('{branch}', 'u', '{DATA_PATH}/{BASE_TEST_NAME}_newer.parquet')
+
+endloop
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+<REGEX>:.*its snapshot 8 meets snapshot 9 of branch "dev" - attempting to add data file.*index "2" - but another.*
