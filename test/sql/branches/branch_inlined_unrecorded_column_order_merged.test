@@ -1,0 +1,155 @@
+# name: test/sql/branches/branch_inlined_unrecorded_column_order_merged.test
+# description: a branch reads the rows a merge wrote by name behind columns that another writer put into another order
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+BEGIN
+
+foreach table t before_first before_last
+
+statement ok
+CREATE TABLE dl.{table} (a INTEGER, b INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+# a row that reads the same at both places
+statement ok
+INSERT INTO dl.before_last VALUES (7, 7)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the inlined data table keeps the order a, b
+statement ok
+ALTER TABLE dl.t DROP COLUMN a
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN a INTEGER
+
+# two columns exchange their names
+foreach table before_first before_last
+
+statement ok
+ALTER TABLE dl.{table} RENAME COLUMN a TO c
+
+statement ok
+ALTER TABLE dl.{table} RENAME COLUMN b TO a
+
+statement ok
+ALTER TABLE dl.{table} RENAME COLUMN c TO b
+
+endloop
+
+# the state behind another writer that records no change of the columns
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE schema_version > 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach table t before_first before_last
+
+statement ok
+INSERT INTO dev.{table} (a, b) VALUES (1, 2)
+
+endloop
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_inlined_data_tables), (SELECT COUNT(*) FROM meta.ducklake_data_file)
+----
+3	0
+
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (METADATA_CATALOG 'meta', BRANCH 'late')
+
+query II
+SELECT a, b FROM late.t
+----
+1	2
+
+query II
+SELECT a, b FROM late.before_last ORDER BY a
+----
+1	2
+7	7
+
+# the names go back before the last row and are exchanged again behind it
+statement ok
+ALTER TABLE dl.before_first RENAME COLUMN a TO c
+
+statement ok
+ALTER TABLE dl.before_first RENAME COLUMN b TO a
+
+statement ok
+ALTER TABLE dl.before_first RENAME COLUMN c TO b
+
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE schema_version > 1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS writer (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO writer.before_first VALUES (7, 7)
+
+statement ok
+DETACH writer
+
+statement ok
+ALTER TABLE dl.before_first RENAME COLUMN a TO c
+
+statement ok
+ALTER TABLE dl.before_first RENAME COLUMN b TO a
+
+statement ok
+ALTER TABLE dl.before_first RENAME COLUMN c TO b
+
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE schema_version > 1
+
+query II
+SELECT (SELECT COUNT(*) FROM meta.ducklake_inlined_data_tables), (SELECT COUNT(*) FROM meta.ducklake_data_file)
+----
+3	0
+
+statement ok
+CALL ducklake_create_branch('dl', 'later')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS later (METADATA_CATALOG 'meta', BRANCH 'later')
+
+query II
+SELECT a, b FROM later.before_first ORDER BY a
+----
+1	2
+7	7

@@ -1,0 +1,56 @@
+# name: test/sql/rest/rest_branch_inlined_unrecorded_column_change.test
+# description: A REST server reads the inlined rows of main for a branch when another writer recorded no schema version
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+# without inlining the table is registered with its first inlined row
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (a INTEGER)
+
+statement ok rest_db:rest_server_con
+ALTER TABLE rest_lake.t ADD COLUMN b INTEGER
+
+# the state behind another writer that records no change of the columns
+statement ok rest_db:rest_server_con
+DELETE FROM __ducklake_metadata_rest_lake.ducklake_schema_versions WHERE schema_version > 1
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1, 2)
+
+# DuckLake records its own change of the columns
+statement ok rest_db:rest_server_con
+ALTER TABLE rest_lake.t ADD COLUMN c INTEGER
+
+query II rest_db:rest_server_con
+SELECT begin_snapshot, schema_version FROM __ducklake_metadata_rest_lake.ducklake_schema_versions ORDER BY ALL
+----
+1	1
+4	4
+
+query III rest_db:rest_server_con
+SELECT table_name, schema_version, begin_snapshot FROM __ducklake_metadata_rest_lake.ducklake_inlined_data_tables ORDER BY ALL
+----
+ducklake_inlined_data_1_3	3	3
+ducklake_inlined_data_1_4	4	4
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+query III
+FROM dev.t
+----
+1	2	NULL

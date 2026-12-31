@@ -1,0 +1,89 @@
+# name: test/sql/branches/branch_inlined_unrecorded_column_type_sqlite.test
+# description: on SQLite a branch reads the rows main inlined around an unrecorded type change with the later type
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE dl.t (a SMALLINT)
+
+statement ok
+CREATE TABLE dl.nested (a STRUCT(x INTEGER))
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.nested VALUES ({'x': 1})
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE dl.t ALTER COLUMN a TYPE INTEGER
+
+statement ok
+ALTER TABLE dl.nested RENAME COLUMN a.x TO y
+
+statement ok
+ALTER TABLE dl.nested RENAME COLUMN a.y TO "X"
+
+# the state behind another writer that records no change of the columns
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE schema_version > 2
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.t VALUES (100000)
+
+statement ok
+INSERT INTO dl.nested VALUES ({'X': 2})
+
+query II
+SELECT table_name, schema_version FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+ducklake_inlined_data_1_1	1
+ducklake_inlined_data_2_2	2
+
+# DuckLake records its own change of the columns
+statement ok
+ALTER TABLE dl.t ADD COLUMN b INTEGER
+
+statement ok
+ALTER TABLE dl.nested ADD COLUMN b INTEGER
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT a, b FROM dev.t ORDER BY a
+----
+1	NULL
+100000	NULL
+
+# SQLite stores a nested value as text, whose field names are read with their case
+query I
+SELECT a FROM dev.nested AT (VERSION => 4)
+----
+{'x': 1}

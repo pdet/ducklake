@@ -1,0 +1,361 @@
+# name: test/sql/branches/branch_inlined_unrecorded_column_change.test
+# description: a branch reads the rows main inlined with their columns when another writer recorded no schema version
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# with inlining a table is registered with its columns when it is created
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+foreach table added_again renamed moved mixed
+
+statement ok
+CREATE TABLE dl.{table} (a INTEGER, b INTEGER)
+
+endloop
+
+foreach table plain retyped
+
+statement ok
+CREATE TABLE dl.{table} (a INTEGER)
+
+endloop
+
+statement ok
+CREATE TABLE dl.nested (a STRUCT(x INTEGER, y INTEGER))
+
+# rows from before the changes, one of them deleted again
+statement ok
+INSERT INTO dl.plain VALUES (1)
+
+statement ok
+INSERT INTO dl.added_again VALUES (0, 9)
+
+statement ok
+DELETE FROM dl.added_again
+
+statement ok
+INSERT INTO dl.mixed VALUES (1, 2)
+
+statement ok
+INSERT INTO dl.nested VALUES ({'x': 1, 'y': 2})
+
+statement ok
+DETACH dl
+
+# without inlining it is registered with its first inlined row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table added bare flushed
+
+statement ok
+CREATE TABLE dl.{table} (a INTEGER)
+
+endloop
+
+foreach table dropped swapped copies
+
+statement ok
+CREATE TABLE dl.{table} (a INTEGER, b INTEGER)
+
+endloop
+
+foreach table added_again mixed dropped
+
+statement ok
+ALTER TABLE dl.{table} DROP COLUMN b
+
+endloop
+
+foreach table added_again mixed added bare
+
+statement ok
+ALTER TABLE dl.{table} ADD COLUMN b INTEGER
+
+endloop
+
+foreach table renamed moved flushed
+
+statement ok
+ALTER TABLE dl.{table} RENAME COLUMN a TO z
+
+endloop
+
+statement ok
+ALTER TABLE dl.retyped ALTER COLUMN a TYPE BIGINT
+
+statement ok
+ALTER TABLE dl.nested RENAME COLUMN a.y TO z
+
+# the state behind another writer that records no change of the columns, and that did not record table 9 at all
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE schema_version > 13 OR table_id = 9
+
+# the writer also puts the renamed column behind the other one
+statement ok
+UPDATE meta.ducklake_column SET column_order = 3 WHERE table_id = 3 AND column_name = 'z'
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+foreach table added_again renamed moved mixed added bare swapped
+
+statement ok
+INSERT INTO dl.{table} VALUES (3, 4)
+
+endloop
+
+foreach table retyped flushed dropped
+
+statement ok
+INSERT INTO dl.{table} VALUES (3)
+
+endloop
+
+statement ok
+INSERT INTO dl.nested VALUES ({'x': 3, 'z': 4})
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'flushed')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the writer exchanges the names of two columns behind their inlined row
+statement ok
+ALTER TABLE dl.swapped RENAME COLUMN a TO c
+
+statement ok
+ALTER TABLE dl.swapped RENAME COLUMN b TO a
+
+statement ok
+ALTER TABLE dl.swapped RENAME COLUMN c TO b
+
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE schema_version > 13
+
+# DuckLake records its own change of the columns
+foreach table mixed nested added bare flushed dropped
+
+statement ok
+ALTER TABLE dl.{table} ADD COLUMN c INTEGER
+
+endloop
+
+query II
+SELECT table_id, count(*) FROM meta.ducklake_schema_versions GROUP BY ALL ORDER BY ALL
+----
+1	1
+2	1
+3	1
+4	2
+5	1
+6	1
+7	2
+8	2
+9	1
+10	2
+11	2
+12	1
+13	1
+
+query II
+SELECT table_id, schema_version FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+1	1
+2	2
+3	3
+4	4
+5	5
+6	6
+7	7
+8	26
+9	27
+10	29
+11	30
+12	28
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+# main goes on without the branches and inlines a row behind another change that is not recorded
+statement ok
+ALTER TABLE dl.renamed DROP COLUMN b
+
+statement ok
+ALTER TABLE dl.renamed ADD COLUMN b INTEGER
+
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE table_id = 2 AND schema_version > 13
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.renamed VALUES (5, 6)
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_id = 2
+----
+1
+
+# the rows of before the changes at their own snapshots
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+SELECT a, b FROM dev.mixed AT (VERSION => 11)
+----
+1	2
+
+query I
+SELECT a FROM dev.nested AT (VERSION => 12)
+----
+{'x': 1, 'y': 2}
+
+query II
+SELECT a, b FROM dev.dropped AT (VERSION => 16)
+----
+
+# the next read of a table does not look for such a change again
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT a, b FROM dev.mixed AT (VERSION => 11)
+----
+1	2
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'EXCEPT')
+----
+0
+
+statement ok
+DETACH dev
+
+# before and behind an expiry of the snapshots of main
+foreach state before behind
+
+foreach branch dev kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT a FROM {branch}.plain
+----
+1
+
+query II
+SELECT a, b FROM {branch}.added_again
+----
+3	4
+
+query II
+SELECT z, b FROM {branch}.renamed
+----
+3	4
+
+query II
+SELECT b, z FROM {branch}.moved
+----
+3	4
+
+query II
+SELECT a, typeof(a) FROM {branch}.retyped
+----
+3	BIGINT
+
+foreach table added bare
+
+query III
+SELECT a, b, c FROM {branch}.{table}
+----
+3	4	NULL
+
+endloop
+
+# the inlined data table of the flushed row holds no row
+query II
+SELECT z, c FROM {branch}.flushed
+----
+3	NULL
+
+query II
+SELECT a, c FROM {branch}.dropped
+----
+3	NULL
+
+query II
+SELECT a, b FROM {branch}.swapped
+----
+4	3
+
+statement ok
+DETACH {branch}
+
+endloop
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+endloop
+
+# a row the branch inlines itself has the columns of the branch
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO kid.added VALUES (5, 6, 7)
+
+query III
+SELECT a, b, c FROM kid.added ORDER BY a
+----
+3	4	NULL
+5	6	7
+
+statement ok
+DETACH kid
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+# a copy of a row on the branch reaches main with its values
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.copies SELECT a, b FROM dev.added
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query II
+FROM dl.copies
+----
+3	4
