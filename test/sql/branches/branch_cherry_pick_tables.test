@@ -115,10 +115,23 @@ CALL ducklake_cherry_pick('lake', 'dev', 6, tables => [])
 ----
 Cannot cherry pick snapshot 6 of branch "dev": for the named tables, it changed no rows
 
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 6, tables => [2, 2])
 ----
 main	items	0	0	1
+
+statement ok
+CALL disable_logging()
+
+# a commit that created no table asks for the names of no table
+query II
+SELECT count(*) > 0, count(*) FILTER (contains(query, 'SELECT t.table_id, t.begin_snapshot, t.schema_id'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0
 
 # inlined rows hold back their own table alone
 statement error
