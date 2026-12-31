@@ -811,8 +811,15 @@ static unique_ptr<LogicalOperator> ScanInsertedRows(ClientContext &context, Bind
 	    ScanPickedChanges(context, binder, transaction, commit, table, RemovedScan(commit), false, true, false, true);
 	auto removed = ColumnRefs(*removed_rows);
 	// a row that the same commit removed and wrote is one it updated
-	return JoinRowIds(context, binder, JoinType::ANTI, std::move(rows), *row[0], std::move(removed_rows), *removed[0],
+	rows = JoinRowIds(context, binder, JoinType::ANTI, std::move(rows), *row[0], std::move(removed_rows), *removed[0],
 	                  row[1].get(), removed[1].get());
+	if (!commit.revert || commit.range.empty()) {
+		return rows;
+	}
+	// a revert brings back no row that its range wrote itself
+	return FilterRowIds(
+	    context, binder, JoinType::SEMI, std::move(rows),
+	    ScanPickedChanges(context, binder, transaction, commit, table, WrittenScan(commit), false, true, true));
 }
 
 //! The row ids of the rows that a snapshot inserted
@@ -861,6 +868,10 @@ static bool ReadPickedSnapshot(DuckLakeTransaction &transaction, DuckLakePickedC
 			// another transaction can expire it before the scans list their files
 			call.compared_snapshots.emplace(previous.snapshot.branch_id, previous.snapshot.snapshot_id);
 		}
+	}
+	for (auto &later : commit.range) {
+		later.chain = commit.chain;
+		found &= ReadPickedSnapshot(transaction, call, later, table_id);
 	}
 	// the scans of another chain do not find what was deleted inline
 	auto changes = SnapshotChangeInformation::ParseChangesMade(commit.changes_made);
@@ -947,10 +958,13 @@ static string CopyRefusal(const DuckLakePickedInserts &inserts, const DuckLakePi
 	if (copy.local) {
 		refusal = StringUtil::Format("this transaction %s its rows already", exact ? "inserted" : "can have inserted");
 	} else if (copy.commit.revert) {
-		refusal = StringUtil::Format(
-		    "it %s back rows that snapshot %d deleted from table \"%s\", which the attached branch %s",
-		    inserts.exact ? "brings" : "can bring", snapshot_id, table_name,
-		    copy.finds_rows && copy.exact ? "still holds" : "can still hold");
+		auto last_snapshot_id = copy.commit.Last().snapshot.snapshot_id;
+		auto deleted_by = last_snapshot_id == snapshot_id
+		                      ? StringUtil::Format("snapshot %d", snapshot_id)
+		                      : StringUtil::Format("snapshots %d to %d", snapshot_id, last_snapshot_id);
+		refusal = StringUtil::Format("it %s back rows that %s deleted from table \"%s\", which the attached branch %s",
+		                             inserts.exact ? "brings" : "can bring", deleted_by, table_name,
+		                             copy.finds_rows && copy.exact ? "still holds" : "can still hold");
 		way_on = ", delete them first to cherry pick it";
 	} else if (copy.finds_rows && inserts.brought_back) {
 		// the row it finds can be one that another commit brought back

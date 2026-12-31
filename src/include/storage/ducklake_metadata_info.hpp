@@ -1066,7 +1066,7 @@ struct DuckLakeRowNames {
 
 struct DuckLakePickedInserts;
 
-//! A snapshot that a revert took back, as the commit of that revert, with the inserts whose rows it can have deleted
+//! What a revert took back, a snapshot or a range as its commit, with the inserts whose rows that can have deleted
 struct DuckLakeRevertedSnapshot {
 	string name;
 	DuckLakePickedCommit commit;

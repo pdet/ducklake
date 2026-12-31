@@ -1376,8 +1376,9 @@ vector<string> PickedSnapshotNames(const DuckLakePickedCommit &commit, const Sna
                                    TableIndex table_id) {
 	vector<string> names {PickedSnapshotName(commit.snapshot.branch_id, commit.snapshot.snapshot_id)};
 	if (commit.revert) {
-		// a revert names its commit behind a minus
-		return {"-" + names[0]};
+		// a revert names its commit behind a minus, a range by its first commit and the id of its last
+		auto &last = commit.Last().snapshot;
+		return {"-" + names[0] + (commit.range.empty() ? "" : "-" + to_string(last.snapshot_id))};
 	}
 	for (auto &moved : commit.moved_from) {
 		names.push_back(PickedSnapshotName(moved.first, moved.second));
@@ -1414,6 +1415,15 @@ vector<pair<TableIndex, shared_ptr<DuckLakePickedInserts>>> NamedInserts(const D
 				reverted.commit.revert = true;
 				reverted.commit.snapshot.branch_id = StringUtil::ToUnsigned(name.substr(1));
 				reverted.commit.snapshot.snapshot_id = StringUtil::ToUnsigned(name.substr(name.find('.') + 1));
+				auto last_id = name.find('-', 1);
+				if (last_id != string::npos) {
+					// that of a range holds the id of its last commit as well
+					auto later = reverted.commit;
+					while (later.snapshot.snapshot_id < StringUtil::ToUnsigned(name.substr(last_id + 1))) {
+						later.snapshot.snapshot_id++;
+						reverted.commit.range.push_back(later);
+					}
+				}
 				inserts->reverted.push_back(std::move(reverted));
 				inserts->brought_back = true;
 			}
@@ -1448,7 +1458,7 @@ void LinkInserts(DuckLakeTableInserts &table, const vector<shared_ptr<DuckLakePi
 	for (idx_t entry_idx = 0; entry_idx < entries.size(); entry_idx++) {
 		for (auto &reverted : entries[entry_idx]->reverted) {
 			auto &commit = reverted.commit;
-			auto &snapshot = commit.snapshot;
+			auto &snapshot = commit.Last().snapshot;
 			commit.chain = DuckLakeBranchChain::OfBranch(snapshot.branch_id);
 			for (auto &chain : {source, attached}) {
 				if (chain.Contains(snapshot.branch_id, snapshot.snapshot_id)) {
