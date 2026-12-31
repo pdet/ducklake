@@ -111,7 +111,15 @@
         "test/sql/branches/branch_cherry_pick_range_removed_file_sqlite.test",
         "test/sql/branches/branch_cherry_pick_range_beside_inlined_target_sqlite.test",
         "test/sql/branches/branch_cherry_pick_range_beside_maintenance_sqlite.test",
-        "test/sql/branches/branch_cherry_pick_range_beside_rebase_sqlite.test"
+        "test/sql/branches/branch_cherry_pick_range_beside_rebase_sqlite.test",
+        "test/sql/branches/branch_revert_open_transaction_sqlite.test",
+        "test/sql/branches/branch_revert_expiry_of_main_sqlite.test",
+        "test/sql/branches/branch_revert_concurrent_sqlite.test",
+        "test/sql/branches/branch_revert_concurrent_flush_sqlite.test",
+        "test/sql/branches/branch_revert_concurrent_open_sqlite.test",
+        "test/sql/branches/branch_revert_concurrent_maintenance_sqlite.test",
+        "test/sql/branches/branch_revert_beside_merge_sqlite.test",
+        "test/sql/branches/branch_revert_expiry_ahead_of_call_sqlite.test"
       ]
     },
     {
@@ -293,7 +301,8 @@
         "test/sql/branches/postgres_branch_merge_flush_held_read.test",
         "test/sql/branches/branch_rebase_inlined_writers_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_inlined_tables_postgres.test",
-        "test/sql/rest/rest_branch_write_read_committed_postgres.test"
+        "test/sql/rest/rest_branch_write_read_committed_postgres.test",
+        "test/sql/branches/postgres_branch_revert_read_committed.test"
       ]
     },
     {
@@ -425,7 +434,9 @@
         "test/sql/branches/branch_cherry_pick_unknown_publication.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_unknown_publication.test",
         "test/sql/remove_orphans/orphan_cleanup_head_error.test",
-        "test/sql/branches/branch_cherry_pick_range_statements.test"
+        "test/sql/branches/branch_cherry_pick_range_statements.test",
+        "test/sql/branches/branch_revert_oracle.test",
+        "test/sql/branches/branch_revert_unknown_publication.test"
       ]
     },
     {
@@ -728,7 +739,8 @@
       "reason": "Closes the external access of the session, which a Quack client needs to reach its server",
       "paths": [
         "test/sql/branches/branch_cherry_pick_orphan_cleanup.test",
-        "test/sql/data_inlining/flush_failure_removes_delete_files.test"
+        "test/sql/data_inlining/flush_failure_removes_delete_files.test",
+        "test/sql/branches/branch_revert_failed_call_beside_pick.test"
       ]
     },
     {
@@ -758,6 +770,35 @@
       "reason": "Closes the external access of the session, which a Quack client needs to reach its server, test/sql/quack/branch_cherry_pick_range_failed_call_flush.test covers the catalog",
       "paths": [
         "test/sql/branches/branch_cherry_pick_range_failed_call_files.test"
+      ]
+    },
+    {
+      "reason": "On Quack a revert refuses a commit that inlined rows",
+      "paths": [
+        "test/sql/branches/branch_revert.test",
+        "test/sql/branches/branch_revert_changed_twice.test",
+        "test/sql/branches/branch_revert_concurrent_flush.test",
+        "test/sql/branches/branch_revert_concurrent_inlined.test",
+        "test/sql/branches/branch_revert_inlined.test",
+        "test/sql/branches/branch_revert_inlined_attaches.test",
+        "test/sql/branches/branch_revert_inlined_file_rows.test",
+        "test/sql/branches/branch_revert_inlined_files.test",
+        "test/sql/branches/branch_revert_inlined_flush.test",
+        "test/sql/branches/branch_revert_inlined_later_commits.test",
+        "test/sql/branches/branch_revert_inlined_superseded.test",
+        "test/sql/branches/branch_revert_undated_cumulative.test"
+      ]
+    },
+    {
+      "reason": "A call of a Quack client reads the expiry of its moment and is refused, test/sql/quack/branch_revert.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_revert_expiry_ahead_of_call.test"
+      ]
+    },
+    {
+      "reason": "Closes the external access of the session, which a Quack client needs to reach its server, test/sql/quack/branch_revert_failed_call_flush.test covers the catalog",
+      "paths": [
+        "test/sql/branches/branch_revert_failed_call_files.test"
       ]
     }
   ]
