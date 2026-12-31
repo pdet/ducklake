@@ -926,7 +926,7 @@ Request:
 |-------|------|-------------|
 | `branch_name` | `string` | The name of the branch. |
 | `branch_id` | `uint64` | The id of the branch, as `branches` returns it. The commit fails with a `409` if the name no longer names this branch. |
-| `head_snapshot_id` | `uint64` | The newest snapshot of the branch, as `get_branch_snapshot` returns it. The commit fails with a `409` if the branch holds snapshots of its own and the newest of them is another. |
+| `head_snapshot_id` | `uint64` | The newest snapshot of the branch, as `get_branch_snapshot` returns it. The commit fails with a `409` if the branch has another newest snapshot. |
 | `head_snapshot_time` | `timestamp` | When that snapshot was committed, as `get_branch_snapshot` returns it. The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can. |
 | `snapshot_id` | `uint64` | The snapshot that the branch is reset to. |
 | `snapshot_time` | `timestamp` | When that snapshot was committed, as `get_branch_snapshot` returns it. The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can. |

@@ -177,6 +177,15 @@ FROM ducklake_rest_request('{relay_server}', 'GET', '/v1/branches/2/snapshot', '
 ----
 true	true
 
+# a reset of x has to name that snapshot as well
+statement ok
+SET VARIABLE head_time = getvariable('own_time')
+
+query II
+FROM raw_commit('{rest_server}', [reset('x', 2, 3, head := 3)])
+----
+409	Transaction conflict - attempting to reset branch with name x - but another transaction has replaced its newest snapshot 3 since the call: call it again
+
 statement ok relay_db:relay_con
 SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
 

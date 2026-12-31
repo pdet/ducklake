@@ -355,7 +355,7 @@ structure ResetBranchRequest {
     branch_id: UInt64
 
     /// The newest snapshot of the branch, as `get_branch_snapshot` returns it.
-    /// The commit fails with a `409` if the branch holds snapshots of its own and the newest of them is another.
+    /// The commit fails with a `409` if the branch has another newest snapshot.
     @required
     head_snapshot_id: UInt64
 

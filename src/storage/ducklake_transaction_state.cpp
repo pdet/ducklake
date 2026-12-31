@@ -2129,10 +2129,10 @@ map<idx_t, idx_t> DuckLakeTransactionState::DroppedBranchKeys(const DuckLakeComm
 			ThrowNameConflict(dropped.name, "reset branch", conflict.c_str());
 		}
 		if (verify_ducklake && reset_head != reset_branch_heads.end()) {
-			// a copy of the DuckLake can hold another commit under the id that the REST client read
+			// the client can have read the newest snapshot of a copy of the DuckLake, also one with the same id
 			auto &read = reset_head->second;
 			auto owner = DuckLakeBranchChain::Resolve(branches, dropped.branch_id).OwnerOf(read.snapshot_id);
-			if (context.get_snapshot_time(owner, read.snapshot_id) != read.snapshot_time) {
+			if (head != read.snapshot_id || context.get_snapshot_time(owner, read.snapshot_id) != read.snapshot_time) {
 				auto conflict = StringUtil::Format("replaced its newest snapshot %d since the call: call it again",
 				                                   read.snapshot_id);
 				ThrowNameConflict(dropped.name, "reset branch", conflict.c_str());
