@@ -1152,7 +1152,9 @@
         "test/sql/branches/postgres_branch_merge_flush_held_read.test",
         "test/sql/branches/branch_rebase_inlined_writers_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_inlined_tables_postgres.test",
-        "test/sql/rest/rest_branch_write_read_committed_postgres.test"
+        "test/sql/rest/rest_branch_write_read_committed_postgres.test",
+        "test/sql/branches/branch_merge_resolve_altered_read_committed_postgres.test",
+        "test/sql/branches/branch_revert_end_snapshot_concurrent_sqlite.test"
       ]
     },
     {
@@ -1789,6 +1791,7 @@
         "test/sql/branches/branch_rebase_across_rewrite_split_dates.test",
         "test/sql/branches/branch_rebase_across_rewrite_conflict_inlined.test",
         "test/sql/branches/branch_rebase_answers_main.test",
+        "test/sql/branches/branch_rebase_answers_altered.test",
         "test/sql/branches/branch_rebase_answers_both.test",
         "test/sql/branches/branch_rebase_answers_refused.test",
         "test/sql/branches/branch_rebase_answers_again.test",
@@ -2220,7 +2223,10 @@
         "test/sql/branches/branch_rebase_inlined_failed_batch.test",
         "test/sql/branches/branch_rebase_inlined_retried.test",
         "test/sql/branches/branch_rebase_inlined_mixed_kinds.test",
-        "test/sql/branches/branch_merge_resolve_flushed.test"
+        "test/sql/branches/branch_merge_resolve_flushed.test",
+        "test/sql/branches/branch_merge_resolve_altered.test",
+        "test/sql/branches/branch_merge_resolve_altered_bounds.test",
+        "test/sql/branches/branch_merge_resolve_altered_not_null.test"
       ]
     },
     {
@@ -2291,7 +2297,20 @@
         "test/sql/branches/branch_revert_twice.test",
         "test/sql/branches/branch_revert_types.test",
         "test/sql/branches/branch_revert_undated_cumulative.test",
-        "test/sql/branches/branch_revert_unknown_publication.test"
+        "test/sql/branches/branch_revert_unknown_publication.test",
+        "test/sql/branches/branch_revert_end_snapshot.test",
+        "test/sql/branches/branch_revert_end_snapshot_concurrent.test",
+        "test/sql/branches/branch_revert_end_snapshot_inlined.test",
+        "test/sql/branches/branch_revert_end_snapshot_merge.test",
+        "test/sql/branches/branch_revert_end_snapshot_older_files.test",
+        "test/sql/branches/branch_revert_end_snapshot_refusals.test",
+        "test/sql/branches/branch_revert_end_snapshot_twice.test"
+      ]
+    },
+    {
+      "reason": "Checks the width of decimals in a VARIANT, but the REST server sends a VARIANT in the Parquet encoding, which has no width",
+      "paths": [
+        "test/sql/data_inlining/data_inlining_variant_decimal_width.test"
       ]
     }
   ]
