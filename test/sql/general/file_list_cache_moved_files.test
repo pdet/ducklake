@@ -1,0 +1,71 @@
+# name: test/sql/general/file_list_cache_moved_files.test
+# description: A cached file list does not outlive the data path its files had
+# group: [general]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_old' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+COPY (SELECT 2 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_new' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_old')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/{BASE_TEST_NAME}_old/data_0.parquet')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_new', OVERRIDE_DATA_PATH TRUE)
+
+query I
+SELECT i FROM lake.t
+----
+1
+
+# the transaction that moves the files reads them at once, and leaves nothing behind when it rolls back
+statement ok
+BEGIN
+
+statement ok
+CALL lake.set_option('data_path', '{DATA_PATH}/{BASE_TEST_NAME}_new')
+
+query I
+SELECT i FROM lake.t
+----
+2
+
+statement ok
+ROLLBACK
+
+query I
+SELECT i FROM lake.t
+----
+1
+
+# the option writes no snapshot
+statement ok
+CALL lake.set_option('data_path', '{DATA_PATH}/{BASE_TEST_NAME}_new')
+
+query I
+SELECT i FROM lake.t
+----
+2
+
+query I
+SELECT max(snapshot_id) FROM lake.snapshots()
+----
+2

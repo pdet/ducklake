@@ -1304,7 +1304,7 @@ optional_idx DuckLakeCatalog::GetTableNetRowCount(DuckLakeTransaction &transacti
 shared_ptr<const vector<DuckLakeFileListEntry>> DuckLakeCatalog::GetCommittedFileList(DuckLakeTransaction &transaction,
                                                                                       DuckLakeTableEntry &table,
                                                                                       DuckLakeSnapshot snapshot) {
-	auto key = FileListCacheKey(table.GetTableId());
+	auto key = FileListCacheKey(transaction, table.GetTableId());
 	auto cached = GetObjectCacheInstance().Get<DuckLakeFileListCacheEntry>(key);
 	if (cached && cached->snapshot_id == snapshot.snapshot_id) {
 		return cached->files;
@@ -1923,8 +1923,9 @@ string DuckLakeCatalog::NetRowCountCacheKey(TableIndex table_id) const {
 	return StringUtil::Format("ducklake:%s:net_row_count:table:%llu", instance_id, table_id.index);
 }
 
-string DuckLakeCatalog::FileListCacheKey(TableIndex table_id) const {
-	return StringUtil::Format("ducklake:%s:file_list:table:%llu", instance_id, table_id.index);
+string DuckLakeCatalog::FileListCacheKey(const DuckLakeTransaction &transaction, TableIndex table_id) const {
+	return StringUtil::Format("ducklake:%s:file_list:%llu:table:%llu", instance_id, transaction.MovedFileCommits(),
+	                          table_id.index);
 }
 
 //! A node of a std::set<idx_t>: the value, three pointers and the color

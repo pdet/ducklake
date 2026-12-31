@@ -362,6 +362,13 @@ public:
 	//! The committed data files of a table at a snapshot, without filter or transaction-local changes
 	shared_ptr<const vector<DuckLakeFileListEntry>>
 	GetCommittedFileList(DuckLakeTransaction &transaction, DuckLakeTableEntry &table, DuckLakeSnapshot snapshot);
+	//! The number of commits that stored new paths for committed files, which changes the file lists of a snapshot
+	idx_t MovedFileCommits() const {
+		return moved_file_commits;
+	}
+	void AddMovedFileCommit() {
+		moved_file_commits++;
+	}
 
 	optional_ptr<CatalogEntry> GetEntryById(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                        SchemaIndex schema_id);
@@ -619,7 +626,7 @@ private:
 	string StatsLoadKey(const DuckLakeSnapshot &snapshot) const;
 	string RecordCountCacheKey(idx_t snapshot_id) const;
 	string NetRowCountCacheKey(TableIndex table_id) const;
-	string FileListCacheKey(TableIndex table_id) const;
+	string FileListCacheKey(const DuckLakeTransaction &transaction, TableIndex table_id) const;
 	string SchemaCacheKey(idx_t schema_version) const;
 	ObjectCache &GetObjectCacheInstance();
 	//! A load in progress, which the callers that miss what it loads wait for
@@ -714,6 +721,7 @@ private:
 	//! Whether or not the metadata server can execute the commit retry loop server-side.
 	bool retrials_server_side = false;
 	atomic<bool> scoped_cache_clear {true};
+	atomic<idx_t> moved_file_commits {0};
 	//! Cache for inlined deletion table existence checks
 	mutex inlined_deletion_cache_lock;
 	//! Table IDs where the inlined deletion table is known to exist (permanent - never invalidated)

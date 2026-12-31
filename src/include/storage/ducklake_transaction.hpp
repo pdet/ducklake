@@ -285,6 +285,10 @@ public:
 	}
 	//! Whether the connection that started the transaction lets its scans share cached file lists
 	bool CachesFileLists() const;
+	//! The commits that moved files before this transaction started
+	idx_t MovedFileCommits() const {
+		return moved_file_commits;
+	}
 
 	//! Pins the entry until the transaction ends and returns the entry the running query reads for the schema version
 	shared_ptr<DuckLakeSchemaCacheEntry> PinSchemaCacheEntry(idx_t schema_version,
@@ -700,6 +704,9 @@ private:
 	mutex connection_lock;
 	bool metadata_transaction_released = false;
 	atomic<bool> metadata_view_differs {false};
+	idx_t moved_file_commits;
+	//! Whether the transaction stored new paths for committed files
+	bool moves_files = false;
 	//! Whether the metadata transaction was ever released, as later reads can show newer commits
 	bool metadata_transaction_ever_released = false;
 	unique_ptr<Connection> connection;

@@ -745,6 +745,8 @@
       "reason": "Changes the data path of the DuckLake, which is done on the DuckLake that the REST server serves",
       "paths": [
         "test/sql/settings/set_option_data_path.test",
+        "test/sql/general/file_list_cache_moved_files.test",
+        "test/sql/general/file_list_cache_moved_files_open_reader.test",
         "test/sql/settings/set_option_data_path_absolute_folder.test",
         "test/sql/settings/set_option_data_path_added_files.test",
         "test/sql/settings/set_option_data_path_added_spelling.test",

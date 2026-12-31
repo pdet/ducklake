@@ -867,6 +867,7 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
       local_catalog_id(DuckLakeConstants::TRANSACTION_LOCAL_ID_START), catalog_version(0) {
 	metadata_manager = DuckLakeMetadataManager::Create(*this);
 	schema_pins = make_uniq<DuckLakeSchemaPinState>();
+	moved_file_commits = ducklake_catalog.MovedFileCommits();
 	state = make_uniq<DuckLakeTransactionState>(db, ducklake_catalog.IsCommitInfoRequired(), new_name_maps,
 	                                            ducklake_catalog.DataPath(), ducklake_catalog.Separator());
 	start_time = timestamp_tz_t(meta_transaction.start_timestamp);
@@ -1005,6 +1006,9 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 		rewrote_config_options = false;
 	}
 	FlushNameMapCacheInvalidations();
+	if (moves_files) {
+		ducklake_catalog.AddMovedFileCommit();
+	}
 	connection.reset();
 	state->local_changes.Clear();
 	config_option_undo.clear();
@@ -3819,6 +3823,8 @@ void DuckLakeTransaction::AddPendingFile(const string &path) {
 
 void DuckLakeTransaction::AddMovedFile(const string &path) {
 	state->local_changes.AddMovedFile(path);
+	moves_files = true;
+	metadata_view_differs = true;
 }
 
 void DuckLakeTransaction::GetWrittenFiles(vector<string> &result) const {
