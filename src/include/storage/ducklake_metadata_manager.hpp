@@ -976,8 +976,8 @@ public:
 	//! The reverts and old compactions of a chain, fails where an old lake lost a change list behind the commit
 	map<idx_t, SnapshotChangeInformation> ReadRevertsAndCompactions(const DuckLakePickedCommit &commit,
 	                                                                idx_t last_snapshot_id);
-	//! Whether DuckDB 1.4 or older can have flushed inlined rows of a table that a commit changed, listed or not
-	bool CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id, bool listed);
+	//! Whether DuckDB 1.5 or older can have flushed inlined rows that a commit changed, no list has to name them
+	bool CanPrecedeOldFlush(const DuckLakePickedCommit &commit);
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
 	map<idx_t, DuckLakeColumnRow> GetTableColumnRows(TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                                 const DuckLakeBranchChain &chain);
@@ -1272,6 +1272,9 @@ public:
 	//! The statement that reads the scalar macros a branch made above a snapshot and the given ones, newest first
 	static string MergedScalarMacrosQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot,
 	                                      const set<MacroIndex> &dropped_macros);
+	//! The statement that reads the names of tables up to a snapshot and those a branch gave since, oldest first
+	static string MergedTableNamesQuery(const DuckLakeBranchChain &rows, const DuckLakeBranchChain &target_rows,
+	                                    idx_t fork, const set<TableIndex> &table_ids);
 	//! The statement that reads the data files a branch deleted from or ended, with table, dates and delete file
 	static string MergedFileChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot, idx_t next_file_id);
 	//! The statement that reads the data files a branch ended above a snapshot, each with its table and no delete file
