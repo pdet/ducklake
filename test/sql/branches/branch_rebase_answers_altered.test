@@ -1,0 +1,158 @@
+# name: test/sql/branches/branch_rebase_answers_altered.test
+# description: a rebase with the answer both keeps the rows of the branch in a table main altered
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the tables have the ids 1 to 4
+foreach name added renamed widened strict
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, f FLOAT)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 0), (2, 0)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+foreach name added renamed widened
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.{name} VALUES (3, 0.1), (4, 0.3)
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 2
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+DETACH dev
+
+statement ok
+ALTER TABLE dl.added ADD COLUMN k INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE dl.renamed RENAME COLUMN f TO g
+
+statement ok
+ALTER TABLE dl.widened ALTER COLUMN f TYPE DOUBLE
+
+statement ok
+INSERT INTO dl.widened VALUES (5, 0.2)
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+Transaction conflict - attempting to rebase branch "dev" - but its snapshot 9 meets snapshot 10 of main - attempting to insert into table with index "1" - but another transaction has altered it
+
+# the commits of the branch follow the head of main
+query IITT
+SELECT source_snapshot, snapshot, changes, resolved FROM ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both'})
+----
+9	14	{tables_inserted_into=[1], tables_deleted_from=[1]}	{both=[1]}
+10	15	{tables_inserted_into=[2], tables_deleted_from=[2]}	{both=[2]}
+11	16	{tables_inserted_into=[3], tables_deleted_from=[3]}	{both=[3]}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+# the rows of the branch are read with the columns of main
+query T
+SELECT list(t ORDER BY i) FROM dev.added t
+----
+[{'i': 1, 'f': 0.0, 'k': 7}, {'i': 3, 'f': 0.1, 'k': 7}, {'i': 4, 'f': 0.3, 'k': 7}]
+
+query T
+SELECT list(t ORDER BY i) FROM dev.renamed t
+----
+[{'i': 1, 'g': 0.0}, {'i': 3, 'g': 0.1}, {'i': 4, 'g': 0.3}]
+
+# a FLOAT widened to DOUBLE lies above the text of its bound
+query T
+SELECT list(i ORDER BY i) FROM dev.widened WHERE f > 0.3::DOUBLE
+----
+[4]
+
+# main holds no row of the branch yet
+query T
+SELECT list(i ORDER BY i) FROM dl.widened
+----
+[1, 2, 5]
+
+# the branch follows main, so that a merge meets nothing
+statement ok
+DETACH dev
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+14	15	NULL
+15	16	NULL
+16	17	NULL
+
+query TTTT
+SELECT (SELECT list(t ORDER BY i) FROM dl.added t), (SELECT list(t ORDER BY i) FROM dl.renamed t),
+    (SELECT list(i ORDER BY i) FROM dl.widened WHERE f > 0.3::DOUBLE), (SELECT max(f) FROM dl.widened)
+----
+[{'i': 1, 'f': 0.0, 'k': 7}, {'i': 3, 'f': 0.1, 'k': 7}, {'i': 4, 'f': 0.3, 'k': 7}]	[{'i': 1, 'g': 0.0}, {'i': 3, 'g': 0.1}, {'i': 4, 'g': 0.3}]	[4]	0.30000001192092896
+
+# a NOT NULL column of main takes no data file that can hold a NULL
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0, BRANCH 'late')
+
+statement ok
+INSERT INTO late.strict VALUES (3, NULL)
+
+statement ok
+DETACH late
+
+statement ok
+ALTER TABLE dl.strict ALTER COLUMN f SET NOT NULL
+
+query TITT
+SELECT unit, table_id, main_change, answers FROM ducklake_merge_conflicts('dl', 'late')
+----
+table	4	altered_table	[main]
+
+statement error
+CALL ducklake_rebase_branch('dl', 'late', resolve_tables => MAP {4: 'both'})
+----
+Cannot rebase branch "late", table 4 cannot take both: main set column "f" NOT NULL since snapshot 18, and data file 13 of the branch may hold a NULL in it
+
+query IITT
+SELECT source_snapshot, snapshot, changes, resolved FROM ducklake_rebase_branch('dl', 'late',
+    resolve_tables => MAP {4: 'main'})
+----
+19	21	{}	{main=[4]}
+
+statement ok
+DETACH dl
