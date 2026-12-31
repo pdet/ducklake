@@ -1,0 +1,59 @@
+# name: test/sql/rest/rest_branch_rename_catalogs.test
+# description: A server on the metadata catalog that the tests run with renames a branch for a request and for a client
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+set variable rest_server <variable:rest_listen_uri>
+
+statement ok
+SET VARIABLE ducklake_value = (SELECT json_object('main_schema_uuid', schema_uuid, 'data_path', value)
+    FROM meta.ducklake_schema, meta.ducklake_metadata WHERE schema_id = 0 AND key = 'data_path')
+
+set variable ducklake <variable:ducklake_value>
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+    '{"requests": [{"rename_branch": {"branch_name": "dev", "branch_id": 1, "new_name": "next",
+                                      "ducklake": {ducklake}}}]}')
+----
+200
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+statement ok
+CALL ducklake_rename_branch('client', 'next', 'feature')
+
+query II
+SELECT list(branch_name ORDER BY branch_id), (SELECT i FROM client.t AT (VERSION => 'feature'))
+FROM ducklake_branches('lake')
+----
+[main, feature]	1
+
+statement ok
+DETACH client
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))

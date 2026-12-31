@@ -318,7 +318,7 @@ SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 1)
 statement ok
 ROLLBACK
 
-# and its new name, which the server took from the branch that the transaction read
+# and its new name, the branch that the transaction read by it was dropped on the server since
 statement ok
 BEGIN
 
