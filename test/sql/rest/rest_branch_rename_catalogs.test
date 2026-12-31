@@ -28,8 +28,11 @@ SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake
 set variable rest_server <variable:rest_listen_uri>
 
 statement ok
-SET VARIABLE ducklake_value = (SELECT json_object('main_schema_uuid', schema_uuid, 'data_path', value)
-    FROM meta.ducklake_schema, meta.ducklake_metadata WHERE schema_id = 0 AND key = 'data_path')
+SET VARIABLE main_schema = (SELECT schema_uuid FROM meta.ducklake_schema WHERE schema_id = 0)
+
+statement ok
+SET VARIABLE ducklake_value = (SELECT json_object('main_schema_uuid', getvariable('main_schema'), 'data_path', value)
+    FROM meta.ducklake_metadata WHERE key = 'data_path')
 
 set variable ducklake <variable:ducklake_value>
 
