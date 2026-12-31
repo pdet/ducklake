@@ -2123,6 +2123,7 @@
         "test/sql/branches/branch_merge_past_parent_later.test",
         "test/sql/branches/branch_merge_past_parent_tag_names.test",
         "test/sql/branches/branch_merge_beside.test",
+        "test/sql/branches/branch_merge_beside_altered.test",
         "test/sql/branches/branch_merge_beside_answers.test",
         "test/sql/branches/branch_merge_beside_answers_main.test",
         "test/sql/branches/branch_merge_beside_between.test",
