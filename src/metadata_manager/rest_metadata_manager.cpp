@@ -734,9 +734,9 @@ vector<DuckLakeBranchInfo> RESTMetadataManager::LoadBranches() {
 
 void RESTMetadataManager::VerifyListedBranch(const string &name, const DuckLakeBranchInfo &branch, bool rebase) {
 	lock_guard<mutex> guard(cache_lock);
-	auto listed = listed_branches.find(name);
-	if (listed != listed_branches.end()) {
-		DuckLakeTransactionState::CheckMergedBranchRow({branch}, listed->second, rebase, false);
+	auto listed = listed_branches.emplace(name, branch);
+	if (!listed.second) {
+		DuckLakeTransactionState::CheckMergedBranchRow({branch}, listed.first->second, rebase, false);
 	}
 }
 

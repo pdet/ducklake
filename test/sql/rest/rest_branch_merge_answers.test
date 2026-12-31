@@ -266,18 +266,20 @@ ORDER BY ALL
 409	Cannot merge branch "dev", table 1 cannot take main alone: snapshot 15 of the branch also changed table 2, which has no answer 'main'
 409	Transaction conflict - attempting to merge branch "dev" - but its snapshot 15 meets snapshot 15 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
 
-# another branch takes a name that the transaction listed
+# another branch takes a name that the transaction found first by a listing, by a list of conflicts or by a dry run
+foreach first ducklake_branches('client') ducklake_merge_conflicts('client','side') ducklake_merge_branch('client','side',dry_run=>true)
+
 statement ok
 BEGIN
 
 statement ok
-FROM ducklake_branches('client')
+FROM {first}
 
 statement ok other_client
 CALL ducklake_drop_branch('lake', 'side')
 
 statement ok other_client
-CALL ducklake_create_branch('lake', 'side')
+CALL ducklake_create_branch('lake', 'side', version => 3)
 
 statement error
 FROM ducklake_merge_conflicts('client', 'side')
@@ -286,6 +288,8 @@ branch with name side - but another transaction has dropped
 
 statement ok
 ROLLBACK
+
+endloop
 
 # a branch without a commit has no conflict that an answer could name
 statement ok

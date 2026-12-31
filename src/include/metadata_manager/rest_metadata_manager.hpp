@@ -156,7 +156,7 @@ private:
 	                                         DuckLakeSnapshot snapshot, const string &changes,
 	                                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection);
 	vector<RESTDroppedFile> GetDroppedFiles(TableIndex table_id);
-	//! Fails if another branch has taken the name since the transaction listed it
+	//! Fails if another branch has taken the name since the transaction first found it
 	void VerifyListedBranch(const string &name, const DuckLakeBranchInfo &branch, bool rebase);
 
 private:
@@ -176,7 +176,7 @@ private:
 	unordered_map<idx_t, vector<DuckLakeGlobalStatsInfo>> table_stats;
 	//! The data files dropped by the transaction, by table
 	map<TableIndex, vector<RESTDroppedFile>> dropped_files;
-	//! The branch that a listing of the transaction first found under each name
+	//! The branch that the transaction first found under each name
 	case_insensitive_map_t<DuckLakeBranchInfo> listed_branches;
 	//! The plans the server returned to the transaction, a call after a dry run lands what the dry run showed
 	case_insensitive_map_t<DuckLakeBranchMerge> merge_plans;
