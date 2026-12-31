@@ -725,7 +725,7 @@ static timestamp_tz_t GetHeadTime(DuckLakeRESTRequest &request, const DuckLakeBr
 	return metadata_manager.GetSnapshotTime(branch_id, merge.head);
 }
 
-//! Checks that a client of main reaches its DuckLake, returns the name of the branch to merge
+//! Checks that a client of main reaches its DuckLake, returns the name of the branch in the request
 static string VerifyMergedBranch(DuckLakeRESTRequest &request, const string &branch_name,
                                  const RESTDuckLakeReference &ducklake) {
 	// a client of main has no token, the prefix can serve a branch of the same DuckLake by now
@@ -735,7 +735,7 @@ static string VerifyMergedBranch(DuckLakeRESTRequest &request, const string &bra
 	return DuckLakeTableFunctionUtil::NameFromInput(Value(branch_name), "Branch");
 }
 
-//! The answers of a request by table, which names each table once as a call does
+//! The answers of a request by table, fails if it names a table twice
 static map<TableIndex, DuckLakeMergeAnswer>
 GetMergeAnswers(const multimap<TableIndex, DuckLakeMergeAnswer> &resolve_tables) {
 	map<TableIndex, DuckLakeMergeAnswer> answers(resolve_tables.begin(), resolve_tables.end());

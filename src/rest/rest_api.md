@@ -175,8 +175,8 @@ path counts as another one. Behind the commit the prefix of the branch fails as 
 attaches again: it is stopped, and a rebased or a kept branch is attached and served again. A merge with the option
 `keep_branch` travels as `merge_and_keep_branch`. A merge into a branch other than `main` travels as
 `merge_into_branch`, which holds the id of that branch and fails with a `409` if that branch was reset by then. A merge
-with the option `resolve_tables` travels as `merge_with_answers`, which holds the answers that the plan took. An older
-server refuses the three.
+with the option `resolve_tables` travels as `merge_with_answers`, which holds the answers that the plan took. The last
+two have a field `keep_branch` for that option. An older server refuses the three.
 
 A client of a catalog at `main` lists the conflicts of a merge with `ducklake_merge_conflicts`. The server returns the
 ids of the tables (`POST /v1/branches/merge-conflicts`), the client finds their names in the catalog.
@@ -506,8 +506,8 @@ Returns what a merge of a branch into `main` or into its parent branch, or a reb
 The snapshots are the rows that a dry run of `ducklake_merge_branch` or `ducklake_rebase_branch` returns, planned at
 the latest snapshot of `main` or of that parent. The request commits nothing. A client that goes on sends the branch
 and its newest snapshot back in the `merge_branch`, the `merge_and_keep_branch` or the `rebase_branch` of a commit,
-or together with the id of a parent other than `main` in the `merge_into_branch`, or together with its answers in the
-`merge_with_answers`. The request fails for a branch that the functions refuse, with their error.
+or together with the id of a parent other than `main` in the `merge_into_branch`, or together with its answers in
+the `merge_with_answers`. The request fails for a branch or for answers that the functions refuse, with their error.
 
 `POST /v1/branches/merge-plan`
 

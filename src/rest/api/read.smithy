@@ -300,8 +300,8 @@ operation ListBranches {
 /// The snapshots are the rows that a dry run of `ducklake_merge_branch` or `ducklake_rebase_branch` returns, planned at
 /// the latest snapshot of `main` or of that parent. The request commits nothing. A client that goes on sends the branch
 /// and its newest snapshot back in the `merge_branch`, the `merge_and_keep_branch` or the `rebase_branch` of a commit,
-/// or together with the id of a parent other than `main` in the `merge_into_branch`, or together with its answers in the
-/// `merge_with_answers`. The request fails for a branch that the functions refuse, with their error.
+/// or together with the id of a parent other than `main` in the `merge_into_branch`, or together with its answers in
+/// the `merge_with_answers`. The request fails for a branch or for answers that the functions refuse, with their error.
 @http(method: "POST", uri: "/v1/branches/merge-plan")
 @readonly
 operation PlanBranchMerge {
