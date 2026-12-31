@@ -2821,7 +2821,7 @@ void DuckLakeTransaction::ReplayPlannedBranch(DuckLakeBranchMerge planned,
 		throw InvalidInputException("The main branch cannot be %sd", planned.Verb());
 	}
 	auto branches = GetMetadataManager().LoadBranches();
-	DuckLakeTransactionState::CheckMergedBranchRow(branches, planned.branch, planned.rebase, !planned.rebase);
+	DuckLakeTransactionState::CheckMergedBranchRow(branches, planned.branch, planned.rebase);
 	auto &committed = *DuckLakeBranchChain::FindBranch(branches, branch_id);
 	// the commit writes the name as the row of the branch has it, the parent fields name the branch it lands on
 	auto merge = DuckLakeMetadataManager::NewBranchMerge(branches, committed);
