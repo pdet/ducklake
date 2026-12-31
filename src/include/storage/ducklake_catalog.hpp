@@ -557,6 +557,8 @@ public:
 	//! Cache the version row snapshot of a committed (table, schema version) pair. Version rows are written once
 	//! with a new schema version and never updated, so the latest row at or below a committed version is permanent.
 	void CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot snapshot);
+	//! Whether main changed a column of a table without a version row up to the fork, `find` runs once per table
+	bool HasUnrecordedColumnChange(TableIndex table_id, const std::function<bool()> &find);
 	//! Whether a commit found values of the column at the snapshot, which then keeps its unknown table bounds
 	bool ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
 	void SetColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
@@ -707,6 +709,9 @@ private:
 	//! it. Version rows are never updated, so entries are permanent (only committed rows are cached)
 	mutex schema_version_snapshot_lock;
 	map<pair<idx_t, idx_t>, pair<idx_t, idx_t>> schema_version_row_snapshots;
+	//! The tables looked up so far, the lock is held during a lookup
+	mutex unrecorded_column_changes_lock;
+	map<TableIndex, bool> unrecorded_column_changes;
 	mutex columns_with_values_lock;
 	optional_idx columns_with_values_snapshot;
 	set<pair<idx_t, idx_t>> columns_with_values;

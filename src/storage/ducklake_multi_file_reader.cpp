@@ -362,10 +362,17 @@ DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const Mul
 	auto result = make_uniq<DuckLakeMultiFileReaderGlobalState>(file_list, deletion_scan_snapshot_col,
 	                                                            deletion_scan_file_row_number_col);
 	// the columns of the inlined tables too, in tasks on the regular pool since their queries can need the async pool
-	auto &inlined_tables = file_list.Cast<DuckLakeMultiFileList>().GetInlinedDataTables();
+	auto &multi_file_list = file_list.Cast<DuckLakeMultiFileList>();
+	auto &inlined_tables = multi_file_list.GetInlinedDataTables();
 	result->inlined_table_columns.resize(inlined_tables.size());
 	vector<unique_ptr<AsyncTask>> lookups;
 	for (idx_t i = 0; i < inlined_tables.size(); i++) {
+		auto file_index = multi_file_list.GetInlinedDataFileStart() + i;
+		auto &committed_rows = multi_file_list.GetFileEntry(file_index).inlined_rows;
+		if (committed_rows) {
+			result->inlined_table_columns[i] = committed_rows->table_columns;
+			continue;
+		}
 		lookups.push_back(make_uniq<CallbackAsyncTask>([&, i]() {
 			context.InterruptCheck();
 			result->inlined_table_columns[i] = GetInlinedTableColumns(read_info, inlined_tables[i]);
@@ -535,22 +542,75 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 	return result;
 }
 
+//! The fields that the column rows hold below a parent, the columns of the table where it is unset
+static vector<unique_ptr<DuckLakeFieldId>> FieldIdsFromRows(const map<idx_t, DuckLakeColumnRow> &rows,
+                                                            optional_idx parent_column = optional_idx()) {
+	vector<unique_ptr<DuckLakeFieldId>> field_ids;
+	for (auto &entry : rows) {
+		auto &row = entry.second;
+		if (row.parent_column != parent_column) {
+			continue;
+		}
+		DuckLakeColumnData column_data;
+		column_data.id = FieldIndex(entry.first);
+		column_data.initial_default = row.initial_default;
+		auto type = row.type;
+		vector<unique_ptr<DuckLakeFieldId>> children;
+		if (DuckLakeTypes::IsNested(type)) {
+			children = FieldIdsFromRows(rows, entry.first);
+			const idx_t child_count = type.id() == LogicalTypeId::MAP ? 2 : 1;
+			if (children.size() < child_count ||
+			    (type.id() != LogicalTypeId::STRUCT && children.size() > child_count)) {
+				throw InvalidInputException("Column \"%s\" has the nested type \"%s\" but %d child columns",
+				                            row.name.GetIdentifierName(), EnumUtil::ToString(type.id()),
+				                            children.size());
+			}
+			if (type.id() == LogicalTypeId::MAP &&
+			    rows.at(children[0]->GetFieldIndex().index).place > rows.at(children[1]->GetFieldIndex().index).place) {
+				// the key of a map comes first
+				std::swap(children[0], children[1]);
+			}
+			type = GetNewNestedType(type, children);
+		}
+		field_ids.push_back(
+		    make_uniq<DuckLakeFieldId>(std::move(column_data), row.name, std::move(type), std::move(children)));
+	}
+	return field_ids;
+}
+
+shared_ptr<DuckLakeFieldData>
+DuckLakeMultiFileReader::GetInlinedTableFields(DuckLakeTransaction &transaction, TableIndex table_id,
+                                               const DuckLakeInlinedTableInfo &inlined_table) {
+	auto &catalog = transaction.GetCatalog();
+	auto &metadata_manager = transaction.GetMetadataManager();
+	if (catalog.OnBranch() && inlined_table.branch_id == 0 && metadata_manager.HasUnrecordedColumnChange(table_id)) {
+		// the schema version may not name the columns of the rows
+		map<idx_t, DuckLakeColumnRow> columns;
+		if (metadata_manager.TryGetWrittenColumnRows(table_id, inlined_table.table_name, columns)) {
+			auto field_data = make_shared_ptr<DuckLakeFieldData>();
+			for (auto &field_id : FieldIdsFromRows(columns)) {
+				field_data->Add(std::move(field_id));
+			}
+			return field_data;
+		}
+	}
+	auto table =
+	    catalog.GetTableAtSchemaVersion(transaction, table_id, inlined_table.schema_version, inlined_table.branch_id);
+	return table ? table->GetSharedFieldData() : nullptr;
+}
+
 vector<MultiFileColumnDefinition>
 DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_info,
                                                 const DuckLakeInlinedTableInfo &inlined_table) {
-	reference<DuckLakeTableEntry> schema_table = read_info.table;
+	auto field_data = read_info.table.GetSharedFieldData();
 	if (inlined_table.schema_version != DConstants::INVALID_INDEX) {
 		// read the table at the specified version
-		auto transaction = read_info.GetTransaction();
-		auto &catalog = transaction->GetCatalog();
-		auto entry = catalog.GetTableAtSchemaVersion(*transaction, read_info.table.GetTableId(),
-		                                             inlined_table.schema_version, inlined_table.branch_id);
-		if (!entry) {
+		field_data = GetInlinedTableFields(*read_info.GetTransaction(), read_info.table.GetTableId(), inlined_table);
+		if (!field_data) {
 			throw InvalidInputException(
 			    "Failed to read inlined data from DuckLake table %s: table %s does not exist at schema version %llu",
 			    inlined_table.table_name, read_info.table.name, inlined_table.schema_version);
 		}
-		schema_table = *entry;
 	} else {
 		// the inlined data is in the schema of the table at the snapshot of the scan, without the changes of the
 		// transaction
@@ -558,10 +618,10 @@ DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_info,
 		auto entry =
 		    transaction->GetCatalog().GetEntryById(*transaction, read_info.snapshot, read_info.table.GetTableId());
 		if (entry) {
-			schema_table = entry->Cast<DuckLakeTableEntry>();
+			field_data = entry->Cast<DuckLakeTableEntry>().GetSharedFieldData();
 		}
 	}
-	auto columns = DuckLakeMultiFileReader::ColumnsFromFieldData(schema_table.get().GetFieldData(), true);
+	auto columns = DuckLakeMultiFileReader::ColumnsFromFieldData(*field_data, true);
 	columns.insert(columns.begin(), SnapshotIdColumn());
 	columns.insert(columns.begin(), RowIdColumn());
 	return columns;

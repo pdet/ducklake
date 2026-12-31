@@ -760,7 +760,8 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 			    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
 		}
 		for (auto &table : inlined_data_tables) {
-			auto columns = DuckLakeMultiFileReader::GetInlinedTableColumns(read_info, table);
+			auto table_columns = DuckLakeMultiFileReader::GetInlinedTableColumns(read_info, table);
+			auto columns = table_columns;
 			if (scan_field_ids) {
 				columns.erase(std::remove_if(columns.begin(), columns.end(),
 				                             [&](const MultiFileColumnDefinition &col) {
@@ -770,8 +771,10 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 				                             }),
 				              columns.end());
 			}
-			inlined_rows[table.table_name] =
+			auto rows =
 			    DuckLakeInlinedDataReader::ReadCommittedRows(read_info, table.table_name, columns, next_file_id);
+			rows->table_columns = std::move(table_columns);
+			inlined_rows[table.table_name] = std::move(rows);
 		}
 		auto result = metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
 		                                                read_info.include_local_changes, GetProjection());

@@ -10356,9 +10356,98 @@ map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableI
 			// the catalog stores the default as text and casts it to the type of a column that holds no fields
 			column.initial_default = Value(row.GetValue<string>(4)).DefaultCastAs(column.type);
 		}
+		column.place = columns.size();
 		columns.emplace(row.GetValue<idx_t>(0), std::move(column));
 	}
 	return columns;
+}
+
+bool DuckLakeMetadataManager::HasUnrecordedColumnChange(TableIndex table_id) {
+	auto &catalog = transaction.GetCatalog();
+	return catalog.HasUnrecordedColumnChange(table_id, [&]() {
+		auto fork = catalog.AttachedChain().SegmentCap(0).GetIndex();
+		auto result = Query(StringUtil::Format(R"(
+SELECT EXISTS (
+	SELECT begin_snapshot FROM {METADATA_CATALOG}.ducklake_column
+	WHERE table_id = %d AND branch_id = 0 AND begin_snapshot <= %d
+	UNION
+	SELECT end_snapshot FROM {METADATA_CATALOG}.ducklake_column_visibility
+	WHERE table_id = %d AND branch_id = 0 AND end_snapshot <= %d
+	EXCEPT
+	SELECT begin_snapshot FROM {METADATA_CATALOG}.ducklake_schema_versions WHERE table_id = %d AND branch_id = 0
+))",
+		                                       table_id.index, fork, table_id.index, fork, table_id.index));
+		result->ThrowIfError("Failed to compare the columns and the schema versions of a table in DuckLake: ");
+		return result->Fetch()->GetValue(0, 0).GetValue<bool>();
+	});
+}
+
+bool DuckLakeMetadataManager::TryGetWrittenColumnRows(TableIndex table_id, const Identifier &inlined_table_name,
+                                                      map<idx_t, DuckLakeColumnRow> &columns) {
+	auto main = DuckLakeBranchChain::Main();
+	auto fork = transaction.GetCatalog().AttachedChain().SegmentCap(0).GetIndex();
+	auto col_names = InlinedColNames();
+	auto &begin_snapshot = col_names.begin_snapshot;
+	auto rows = Query(StringUtil::Format("SELECT MIN(%s), MAX(%s) FROM {METADATA_CATALOG}.%s WHERE %s <= %d",
+	                                     begin_snapshot, begin_snapshot, inlined_table_name, begin_snapshot, fork));
+	CheckInlinedDataReadError(*rows, inlined_table_name);
+	map<idx_t, DuckLakeColumnRow> first_columns;
+	for (auto &row : *rows) {
+		if (row.IsNull(0)) {
+			// without a row there is no column to read
+			return true;
+		}
+		first_columns = GetTableColumnRows(table_id, DuckLakeSnapshot(row.GetValue<idx_t>(0), 0, 0, 0), main);
+		columns = GetTableColumnRows(table_id, DuckLakeSnapshot(row.GetValue<idx_t>(1), 0, 0, 0), main);
+	}
+	using column_row_t = pair<const idx_t, DuckLakeColumnRow>;
+	auto same_column = [](const column_row_t &left, const column_row_t &right) {
+		// main stores the columns of a row by position and the fields of a nested value by name, with their case
+		return left.first == right.first && left.second.place == right.second.place &&
+		       (!left.second.parent_column.IsValid() ||
+		        left.second.name.GetIdentifierName() == right.second.name.GetIdentifierName());
+	};
+	if (first_columns.size() != columns.size() ||
+	    !std::equal(columns.begin(), columns.end(), first_columns.begin(), same_column)) {
+		return false;
+	}
+	map<idx_t, reference<DuckLakeColumnRow>> columns_by_place;
+	for (auto &entry : columns) {
+		if (!entry.second.parent_column.IsValid()) {
+			columns_by_place.emplace(entry.second.place, entry.second);
+		}
+	}
+	auto stored = Query(StringUtil::Format("SELECT * FROM {METADATA_CATALOG}.%s LIMIT 0", inlined_table_name));
+	CheckInlinedDataReadError(*stored, inlined_table_name);
+	auto next_column = columns_by_place.begin();
+	for (idx_t i = 0; i < stored->GetNames().size(); i++) {
+		auto &stored_name = stored->GetNames()[i];
+		if (col_names.ConflictsWith(stored_name)) {
+			continue;
+		}
+		if (next_column == columns_by_place.end()) {
+			return false;
+		}
+		auto &column = next_column->second.get();
+		auto is_later_column = [&](const column_row_t &entry) {
+			return !entry.second.parent_column.IsValid() && entry.second.place > column.place &&
+			       entry.second.name == stored_name;
+		};
+		if (std::any_of(first_columns.begin(), first_columns.end(), is_later_column) ||
+		    std::any_of(columns.begin(), columns.end(), is_later_column)) {
+			// a merge stores its rows by name, so the value of this column can stand at either place
+			return false;
+		}
+		// the inlined data table keeps the names it was created with
+		column.name = stored_name;
+		auto quoted_name = SQLIdentifier::ToString(stored_name);
+		if (CastColumnToTarget(quoted_name, column.type) == quoted_name) {
+			// a column that is read without a cast has the type of its values
+			column.type = stored->GetTypes()[i];
+		}
+		++next_column;
+	}
+	return next_column == columns_by_place.end();
 }
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {

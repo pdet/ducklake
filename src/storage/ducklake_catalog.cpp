@@ -1818,6 +1818,15 @@ void DuckLakeCatalog::CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t s
 	    make_pair(snapshot.snapshot_id, snapshot.schema_version);
 }
 
+bool DuckLakeCatalog::HasUnrecordedColumnChange(TableIndex table_id, const std::function<bool()> &find) {
+	lock_guard<mutex> guard(unrecorded_column_changes_lock);
+	auto entry = unrecorded_column_changes.find(table_id);
+	if (entry == unrecorded_column_changes.end()) {
+		entry = unrecorded_column_changes.emplace(table_id, find()).first;
+	}
+	return entry->second;
+}
+
 bool DuckLakeCatalog::ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id) {
 	lock_guard<mutex> guard(columns_with_values_lock);
 	if (!columns_with_values_snapshot.IsValid() || columns_with_values_snapshot.GetIndex() != snapshot_id) {

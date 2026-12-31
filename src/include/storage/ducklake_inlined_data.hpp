@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "storage/ducklake_stats.hpp"
 #include "common/index.hpp"
@@ -38,6 +39,8 @@ struct DuckLakeInlinedData {
 
 //! The committed rows of an inlined table, read before the file list of a scan
 struct DuckLakeCommittedInlinedRows {
+	//! The columns of the inlined table, looked up while it stands since a flush can drop it before the scan
+	vector<MultiFileColumnDefinition> table_columns;
 	//! The column each inlined data reader selects, in the order of the columns of the rows
 	vector<string> columns;
 	shared_ptr<DuckLakeInlinedData> rows;

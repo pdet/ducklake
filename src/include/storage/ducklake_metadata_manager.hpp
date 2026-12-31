@@ -972,6 +972,11 @@ public:
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
 	map<idx_t, DuckLakeColumnRow> GetTableColumnRows(TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                                 const DuckLakeBranchChain &chain);
+	//! Whether main changed a column of a table without a version row up to the fork of the attached branch
+	bool HasUnrecordedColumnChange(TableIndex table_id);
+	//! The columns that all rows of an inlined data table of main were written with, false if they cannot be told
+	bool TryGetWrittenColumnRows(TableIndex table_id, const Identifier &inlined_table_name,
+	                             map<idx_t, DuckLakeColumnRow> &columns);
 
 	virtual idx_t GetNextColumnId(TableIndex table_id);
 	//! The next free column id of every table, from the column id counter on 2.0 and from its column ids below 2.0

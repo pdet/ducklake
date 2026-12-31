@@ -28,6 +28,7 @@
 #include "functions/ducklake_table_functions.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
+#include "storage/ducklake_multi_file_reader.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
@@ -415,10 +416,9 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 	auto result = make_uniq<RESTInlinedRows>();
 	unique_ptr<ColumnDataCollection> collection;
 	for (auto &inlined_table : inlined_tables) {
-		// a table a branch registered binds through the version rows of that branch
-		auto table_at_version = request.catalog->GetTableAtSchemaVersion(
-		    *request.transaction, table.GetTableId(), inlined_table.schema_version, inlined_table.branch_id);
-		if (!table_at_version) {
+		auto written_fields =
+		    DuckLakeMultiFileReader::GetInlinedTableFields(*request.transaction, table.GetTableId(), inlined_table);
+		if (!written_fields) {
 			continue; // LCOV_EXCL_LINE: every schema version of an inlined table has its table
 		}
 		vector<string> columns;
@@ -430,7 +430,7 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 			columns.back() = "CAST(NULL AS BIGINT)";
 		}
 		for (auto &field : fields) {
-			auto written = table_at_version->GetFieldData().GetByFieldIndex(field.get().GetFieldIndex());
+			auto written = written_fields->GetByFieldIndex(field.get().GetFieldIndex());
 			if (!written) {
 				columns.push_back(MissingFieldExpression(field.get()));
 				continue;
