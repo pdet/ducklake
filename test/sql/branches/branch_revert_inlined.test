@@ -219,6 +219,20 @@ SELECT not_inverse('k4', 13, 14),
 ----
 0	0	0
 
+# a delete of an inlined row is not undone twice in its table
+statement ok
+DELETE FROM lake.k2 WHERE id = 1
+
+query TTIII
+CALL ducklake_revert('lake', 15, tables => [2])
+----
+main	k2	1	0	0
+
+statement error
+CALL ducklake_revert('lake', 15, tables => [2])
+----
+for the named tables, snapshot 16 has reverted snapshot 15 already
+
 # no revert wrote a file
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_data_file) + (SELECT count(*) FROM meta.ducklake_delete_file),

@@ -59,7 +59,43 @@ CALL ducklake_revert('lake', 4, tables => [1, 3])
 ----
 Cannot revert snapshot 4 of branch "main": for the named tables, no change is listed for table 3
 
-# a later change of items, snapshot 7, holds back the whole commit and not what it did to orders
+# 7 inserts into orders and deletes a row of items, the transaction that reverts it deletes that row once more
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.orders VALUES (5, 50)
+
+statement ok
+DELETE FROM lake.items WHERE id = 4
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_revert('lake', 7)
+
+statement ok
+DELETE FROM lake.items WHERE id = 4
+
+statement ok
+COMMIT
+
+# 8 undid snapshot 7 in orders alone, the refusal of the whole commit names no table while no list does
+statement error
+CALL ducklake_revert('lake', 7)
+----
+<REGEX>:.*snapshot 7 of branch "main": snapshot 8 has reverted snapshot 7 already\n
+
+query TTIII
+CALL ducklake_revert('lake', 7, tables => [2])
+----
+main	items	1	0	0
+
+# a later change of items, snapshot 10, holds back the whole commit and not what it did to orders
 statement ok
 UPDATE lake.items SET amount = 1 WHERE id = 12
 
@@ -68,23 +104,28 @@ CALL ducklake_revert('lake', 4)
 ----
 Cannot revert snapshot 4 of branch "main": it inserted row 5 of table "items", which the attached branch holds with
 
+# 11 creates notes as table 3
+statement ok
+CREATE TABLE lake.notes AS SELECT i AS id FROM range(1, 5) r(i)
+
 query TTIII
 CALL ducklake_revert('lake', 4, tables => [1])
 ----
 main	orders	1	0	0
 
+# notes is none of the others that the option can take, snapshot 4 changed no row of it
 statement error
-CALL ducklake_revert('lake', 4, tables => [1])
+CALL ducklake_revert('lake', 4, tables => [1, 3])
 ----
-<REGEX>:.*snapshot 4 of branch "main": for the named tables, snapshot 8 has reverted snapshot 4 already\n
+<REGEX>:.*snapshot 4 of branch "main": for the named tables, snapshot 12 has reverted snapshot 4 already\n
 
 statement error
 CALL ducklake_revert('lake', 4)
 ----
-<REGEX>:.*"main": snapshot 8 has reverted snapshot 4 already for table 1, the option tables can take the others\n
+<REGEX>:.*"main": snapshot 12 has reverted snapshot 4 already for table 1, the option tables can take the others\n
 
 statement ok
-CALL ducklake_revert('lake', 7)
+CALL ducklake_revert('lake', 10)
 
 query TTIII
 CALL ducklake_revert('lake', 4, tables => [2])
@@ -94,25 +135,25 @@ main	items	0	0	1
 statement error
 CALL ducklake_revert('lake', 4)
 ----
-<REGEX>:.*snapshot 4 of branch "main": snapshot 8 has reverted snapshot 4 already for table 1\n
+<REGEX>:.*snapshot 4 of branch "main": snapshot 12 has reverted snapshot 4 already for table 1\n
 
-# 11 reverts snapshot 5 whole, 12 takes that back in orders and writes a row of its own into items
+# 15 reverts snapshot 3 whole, 16 takes that back in orders and writes a row of its own into items
 query TTIII
-CALL ducklake_revert('lake', 5)
+CALL ducklake_revert('lake', 3)
 ----
 main	orders	1	0	0
 main	items	0	0	1
 
 statement error
-CALL ducklake_revert('lake', 5, tables => [1])
+CALL ducklake_revert('lake', 3, tables => [1])
 ----
-<REGEX>:.*snapshot 5 of branch "main": for the named tables, snapshot 11 has reverted snapshot 5 already\n
+<REGEX>:.*snapshot 3 of branch "main": for the named tables, snapshot 15 has reverted snapshot 3 already\n
 
 statement ok
 BEGIN
 
 query TTIII
-CALL ducklake_revert('lake', 11, tables => [1])
+CALL ducklake_revert('lake', 15, tables => [1])
 ----
 main	orders	0	0	1
 
@@ -122,25 +163,25 @@ INSERT INTO lake.items VALUES (20, 200)
 statement ok
 COMMIT
 
-# in items snapshot 11 stands on, in orders snapshot 5 is reverted once more
+# in items snapshot 15 stands on, in orders snapshot 3 is reverted once more
 statement error
-CALL ducklake_revert('lake', 5)
+CALL ducklake_revert('lake', 3)
 ----
-<REGEX>:.*"main": snapshot 11 has reverted snapshot 5 already for table 2, the option tables can take the others\n
+<REGEX>:.*"main": snapshot 15 has reverted snapshot 3 already for table 2, the option tables can take the others\n
 
 query TTIII
-CALL ducklake_revert('lake', 5, tables => [1])
+CALL ducklake_revert('lake', 3, tables => [1])
 ----
 main	orders	1	0	0
 
-# a revert of 12 would let 11 stand beside 13 in orders, in items it takes away the row of 12 alone
+# a revert of 16 would let 15 stand beside 17 in orders, in items it takes away the row of 16 alone
 statement error
-CALL ducklake_revert('lake', 12)
+CALL ducklake_revert('lake', 16)
 ----
-<REGEX>:.*"main": snapshot 13 and snapshot 11 would both revert snapshot 5 for table 1, the option tables can take the others\n
+<REGEX>:.*"main": snapshot 17 and snapshot 15 would both revert snapshot 3 for table 1, the option tables can take the others\n
 
 query TTIII
-CALL ducklake_revert('lake', 12, tables => [2])
+CALL ducklake_revert('lake', 16, tables => [2])
 ----
 main	items	0	0	1
 
@@ -159,18 +200,12 @@ CALL ducklake_revert('lake', 6)
 statement ok
 ROLLBACK
 
-# 15 creates notes as table 3, 16 reverts snapshot 3 whole and snapshot 6 by a call for each table, 17 fills notes
-statement ok
-CREATE TABLE lake.notes AS SELECT i AS id FROM range(1, 5) r(i)
-
+# 19 reverts snapshot 5 whole and snapshot 6 by a call for each table, 20 fills notes
 statement ok
 BEGIN
 
 statement ok
-CALL ducklake_set_commit_message('lake', 'ann', 'undo two commits')
-
-statement ok
-CALL ducklake_revert('lake', 3)
+CALL ducklake_revert('lake', 5)
 
 foreach tables [1] [2]
 
@@ -183,16 +218,7 @@ statement ok
 COMMIT
 
 statement ok
-BEGIN
-
-statement ok
-CALL ducklake_set_commit_message('lake', 'bob', 'a note')
-
-statement ok
 INSERT INTO lake.notes VALUES (5)
-
-statement ok
-COMMIT
 
 # each row stands as at snapshot 2
 query II
@@ -201,46 +227,49 @@ SELECT (SELECT list((id, amount) ORDER BY id) FROM lake.orders), (SELECT list((i
 [(1, 10), (2, 20), (3, 30), (4, 40)]	[(1, 10), (2, 20), (3, 30), (4, 40)]
 
 query IT
-SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 7 ORDER BY snapshot_id
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 10 ORDER BY snapshot_id
 ----
-8	inserted_into_table:1,partly_reverted_snapshot:4:1
-9	inserted_into_table:2,deleted_from_table:2,reverted_snapshot:7
-10	deleted_from_table:2,partly_reverted_snapshot:4:2
-11	inserted_into_table:1,deleted_from_table:2,reverted_snapshot:5
-12	inserted_into_table:2,deleted_from_table:1,partly_reverted_snapshot:11:1
-13	inserted_into_table:1,partly_reverted_snapshot:5:1
-14	deleted_from_table:2,partly_reverted_snapshot:12:2
-15	created_table:"main"."notes",inserted_into_table:3
-16	inserted_into_table:1,deleted_from_table:2,reverted_snapshot:3,partly_reverted_snapshot:6:1,partly_reverted_snapshot:6:2
-17	inserted_into_table:3
+11	created_table:"main"."notes",inserted_into_table:3
+12	inserted_into_table:1,partly_reverted_snapshot:4:1
+13	inserted_into_table:2,deleted_from_table:2,reverted_snapshot:10
+14	deleted_from_table:2,partly_reverted_snapshot:4:2
+15	inserted_into_table:1,deleted_from_table:2,reverted_snapshot:3
+16	inserted_into_table:2,deleted_from_table:1,partly_reverted_snapshot:15:1
+17	inserted_into_table:1,partly_reverted_snapshot:3:1
+18	deleted_from_table:2,partly_reverted_snapshot:16:2
+19	inserted_into_table:1,deleted_from_table:2,reverted_snapshot:5,partly_reverted_snapshot:6:1,partly_reverted_snapshot:6:2
+20	inserted_into_table:3
 
 query T
-SELECT changes FROM ducklake_snapshots('lake') WHERE snapshot_id = 16
+SELECT changes FROM ducklake_snapshots('lake') WHERE snapshot_id = 19
 ----
-{tables_inserted_into=[1], tables_deleted_from=[2], snapshots_partly_reverted=['6:1', '6:2'], snapshots_reverted=[3]}
+{tables_inserted_into=[1], tables_deleted_from=[2], snapshots_partly_reverted=['6:1', '6:2'], snapshots_reverted=[5]}
 
-# a pick of 16 and 17 for table 3 has the author of 17, the reverted snapshot 3 of the other list is no table
+# a pick of 15 to 20 for table 3 has the author of 20, the snapshot 3 that 15 and 17 list is no table
 statement ok
-CALL ducklake_create_branch('lake', 'dev', version => 15)
+UPDATE meta.ducklake_snapshot_changes SET author = 'author ' || snapshot_id, commit_message = 'message ' || snapshot_id
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 14)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query TTIII
-CALL ducklake_cherry_pick('dev', 'main', 16, end_snapshot => 17, tables => [3])
+CALL ducklake_cherry_pick('dev', 'main', 15, end_snapshot => 20, tables => [3])
 ----
 main	notes	1	0	0
 
 query TTT
-SELECT changes, author, commit_message FROM ducklake_snapshots('dev') WHERE snapshot_id = 16
+SELECT changes, author, commit_message FROM ducklake_snapshots('dev') WHERE snapshot_id = 15
 ----
-{tables_inserted_into=[3]}	bob	a note
+{tables_inserted_into=[3]}	author 20	message 20
 
 statement ok
 DETACH dev
 
-# 19 inserts into orders, updates a row of items and deletes one of notes, 20 undoes it by the ids of all three
+# 22 inserts into orders, updates a row of items and deletes one of notes, 23 undoes it by the ids of all three
 statement ok
 BEGIN
 
@@ -257,47 +286,16 @@ statement ok
 COMMIT
 
 query TTIII
-CALL ducklake_revert('lake', 19, tables => [3, 1, 2])
+CALL ducklake_revert('lake', 22, tables => [3, 1, 2])
 ----
 main	orders	0	0	1
 main	items	0	1	0
 main	notes	1	0	0
 
 statement error
-CALL ducklake_revert('lake', 19)
+CALL ducklake_revert('lake', 22)
 ----
-<REGEX>:.*snapshot 19 of branch "main": snapshot 20 has reverted snapshot 19 already\n
-
-# 21 inserts into orders and deletes a row of items, the transaction that reverts it deletes that row once more
-statement ok
-BEGIN
-
-statement ok
-INSERT INTO lake.orders VALUES (5, 50)
-
-statement ok
-DELETE FROM lake.items WHERE id = 4
-
-statement ok
-COMMIT
-
-statement ok
-BEGIN
-
-statement ok
-CALL ducklake_revert('lake', 21)
-
-statement ok
-DELETE FROM lake.items WHERE id = 4
-
-statement ok
-COMMIT
-
-# so 22 undid nothing in items
-query TTIII
-CALL ducklake_revert('lake', 21, tables => [2])
-----
-main	items	1	0	0
+<REGEX>:.*snapshot 22 of branch "main": snapshot 23 has reverted snapshot 22 already\n
 
 # 24 deletes a row of orders, 25 one of items, 26 reverts both, 27 takes that back in orders, 28 reverts 24 again
 statement ok
@@ -364,21 +362,36 @@ INSERT INTO lake.notes VALUES (7)
 statement ok
 COMMIT
 
-# in notes 32 and 34 stand side by side, the snapshot that both revert changed no row of it
+# in notes 32 and 34 stand side by side, one read of the list of 31 tells that it changed no row there
 statement ok
 INSERT INTO lake.notes VALUES (8)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 query TTIII
 CALL ducklake_revert('lake', 35)
 ----
 main	notes	0	0	1
 
-# 37 to 40 delete a row of orders beside a table they create, one they put in its place, a rename and an ALTER of it
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'WHERE c.snapshot_id >= ')
+----
+1
+
+# 37 renames orders
+statement ok
+ALTER TABLE lake.orders RENAME TO sales
+
+# 38 to 41 delete a row of sales beside a table they create, one they put in its place, a rename and an ALTER of it
 statement ok
 BEGIN
 
 statement ok
-DELETE FROM lake.orders WHERE id = 1
+DELETE FROM lake.sales WHERE id = 1
 
 statement ok
 CREATE TABLE lake.fresh AS SELECT 1 AS id
@@ -390,7 +403,7 @@ statement ok
 BEGIN
 
 statement ok
-DELETE FROM lake.orders WHERE id = 2
+DELETE FROM lake.sales WHERE id = 2
 
 statement ok
 CREATE OR REPLACE TABLE lake.fresh AS SELECT 2 AS id
@@ -402,7 +415,7 @@ statement ok
 BEGIN
 
 statement ok
-DELETE FROM lake.orders WHERE id = 3
+DELETE FROM lake.sales WHERE id = 3
 
 statement ok
 INSERT INTO lake.fresh VALUES (3)
@@ -417,7 +430,7 @@ statement ok
 BEGIN
 
 statement ok
-DELETE FROM lake.orders WHERE id = 4
+DELETE FROM lake.sales WHERE id = 4
 
 statement ok
 INSERT INTO lake.known VALUES (4)
@@ -430,42 +443,53 @@ COMMIT
 
 # such a table is refused where the call names it
 statement error
-CALL ducklake_revert('lake', 37, tables => [1, 4])
+CALL ducklake_revert('lake', 37, tables => [1])
 ----
-<REGEX>:.*for the named tables, it created or renamed table "fresh", which a revert does not undo yet\n
+<REGEX>:.*for the named tables, it created or renamed table "sales", which a revert does not undo yet\n
 
 statement error
-CALL ducklake_revert('lake', 38, tables => [5])
+CALL ducklake_revert('lake', 38, tables => [1, 4])
 ----
 <REGEX>:.*for the named tables, it created or renamed table "fresh", which a revert does not undo yet\n
 
 statement error
 CALL ducklake_revert('lake', 39, tables => [5])
 ----
-<REGEX>:.*for the named tables, it created or renamed table "known", which a revert does not undo yet\n
+<REGEX>:.*for the named tables, it created or renamed table "fresh", which a revert does not undo yet\n
 
 statement error
-CALL ducklake_revert('lake', 40, tables => [1, 5])
+CALL ducklake_revert('lake', 40, tables => [5])
 ----
-for the named tables, it holds the change altered_table:5, only inserts, updates and deletes of rows are reverted
+<REGEX>:.*for the named tables, it created or renamed table "known", which a revert does not undo yet\n
 
-loop k 37 41
+loop k 38 42
 
 query TTIII
 CALL ducklake_revert('lake', {k}, tables => [1])
 ----
-main	orders	1	0	0
+main	sales	1	0	0
 
 endloop
 
-# the whole commit is refused by its list, not by the revert that stands in orders
+# the table created beside them does not hide that the rows of sales are undone
 statement error
-CALL ducklake_revert('lake', 40)
+CALL ducklake_revert('lake', 38, tables => [1])
 ----
-Cannot revert snapshot 40 of branch "main": it holds the change altered_table:5, only inserts, updates and deletes of
+<REGEX>:.*snapshot 38 of branch "main": for the named tables, snapshot 42 has reverted snapshot 38 already\n
+
+# a call that takes the altered table too is refused by the list, not by the revert that stands in sales
+statement error
+CALL ducklake_revert('lake', 41, tables => [1, 5])
+----
+for the named tables, it holds the change altered_table:5, only inserts, updates and deletes of rows are reverted
+
+statement error
+CALL ducklake_revert('lake', 41)
+----
+Cannot revert snapshot 41 of branch "main": it holds the change altered_table:5, only inserts, updates and deletes of
 
 query III
-SELECT (SELECT list(id ORDER BY id) FROM lake.orders), (SELECT list(id ORDER BY id) FROM lake.items),
+SELECT (SELECT list(id ORDER BY id) FROM lake.sales), (SELECT list(id ORDER BY id) FROM lake.items),
     (SELECT list(id ORDER BY id) FROM lake.notes)
 ----
 [1, 2, 3, 4]	[1, 2, 3, 4]	[1, 2, 3, 4, 5, 6, 7]
@@ -477,7 +501,7 @@ foreach ids 4:1:2 4
 
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,partly_reverted_snapshot:{ids}'
-WHERE branch_id = 0 AND snapshot_id = 8
+WHERE branch_id = 0 AND snapshot_id = 12
 
 statement error
 CALL ducklake_revert('lake', 3)

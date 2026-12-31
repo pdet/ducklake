@@ -447,6 +447,25 @@ CALL ducklake_revert('lake', 39, tables => [2])
 statement ok con1
 COMMIT
 
+# a revert in t alone ends beside a whole revert of 42, which it takes for undone, or of 46, which it rests on
+foreach k,whole 45,42 38,46
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', {k}, tables => [1])
+
+statement ok con2
+CALL ducklake_revert('lake', {whole})
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*revert snapshot \d+ of branch main - but another transaction has reverted snapshot \d+\n
+
+endloop
+
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 34 ORDER BY snapshot_id
 ----
@@ -461,6 +480,8 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 43	{tables_inserted_into=[1], snapshots_partly_reverted=['42:1']}
 44	{tables_inserted_into=[2], snapshots_partly_reverted=['39:2']}
 45	{tables_deleted_from=[1], snapshots_reverted=[43]}
+46	{tables_inserted_into=[1], snapshots_reverted=[42]}
+47	{tables_deleted_from=[1], snapshots_reverted=[46]}
 
 query TT
 SELECT 'd', list(id ORDER BY id) FROM lake.d UNION ALL SELECT 't', list(id ORDER BY id) FROM lake.t ORDER BY 1
