@@ -419,6 +419,8 @@ public:
 	bool SupportsBranchWrites() const;
 	//! Refuses the writes of an attach at a branch that cannot write
 	[[noreturn]] void ThrowUnsupportedBranchWrites() const;
+	//! Refuses the schema changes of a REST client at a branch, which writes data alone
+	void VerifySchemaChange() const;
 	//! The files of the transaction were written by a client of a REST server, which cleans them up itself
 	void SetFilesOwnedByClient();
 	bool FilesOwnedByClient() const;
@@ -628,6 +630,8 @@ private:
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
 	//! Fails when the expiry of this transaction removes the snapshot of a reverted commit or the snapshot before it
 	void CheckRevertedSnapshotNotExpired(const DuckLakePickedCommit &commit, const pair<idx_t, idx_t> &snapshot);
+	//! Fails for a revert that undoes a commit a second time, notes the reverts it rests on and the compacted tables
+	void CheckNotReverted(DuckLakePickedCommit &commit);
 	//! Queues a branch that continues from the snapshot of its parent and notes whether that parent holds a name
 	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot,
 	                    const vector<DuckLakeBranchInfo> &branches);

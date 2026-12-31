@@ -918,6 +918,29 @@ static DuckLakePickedTable GetPickedTable(DuckLakeTransaction &transaction, Duck
 	return result;
 }
 
+//! Fails where DuckDB 1.4 or older compacted the table behind the commit, it kept no record of the rows it moved
+static void CheckNotCompacted(const DuckLakePickedCommit &commit, const DuckLakeTableEntry &table) {
+	auto compaction = commit.compacted_tables.find(table.GetTableId());
+	if (compaction != commit.compacted_tables.end()) {
+		DuckLakeTransaction::ThrowCannotCherryPick(
+		    commit,
+		    StringUtil::Format("the rows it changed are no longer known, since snapshot %d compacted table \"%s\" with "
+		                       "DuckDB 1.4 or older",
+		                       compaction->second, table.name.GetIdentifierName()));
+	}
+}
+
+//! Fails where a flush by DuckDB 1.4 or older can be behind the commit, it drops deleted rows and may not be listed
+static void CheckInlinedRowsKept(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
+                                 const DuckLakeTableEntry &table, bool listed) {
+	if (transaction.GetMetadataManager().CanPrecedeOldFlush(commit, table.GetTableId(), listed)) {
+		DuckLakeTransaction::ThrowCannotCherryPick(
+		    commit, StringUtil::Format("a flush by DuckDB 1.4 or older can have dropped inlined rows of table \"%s\" "
+		                               "that it changed",
+		                               table.name.GetIdentifierName()));
+	}
+}
+
 //! Fails where the entry of the table lacks an inlined data table of the transaction, its scans would miss the rows
 static void CheckInlinedDataTables(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
                                    const DuckLakeTableEntry &table) {
@@ -1606,7 +1629,7 @@ static string CopyRefusal(const DuckLakePickedInserts &inserts, const DuckLakePi
 		refusal = StringUtil::Format("the attached branch may hold it already by snapshot %d, which was expired",
 		                             snapshot_id);
 	}
-	// behind a delete of the inserted rows the check of the removed rows refuses a commit that removed any
+	// behind a delete of the inserted rows a commit that removed rows too is refused without an answer
 	return only_inserts ? refusal + way_on : refusal;
 }
 
@@ -2214,6 +2237,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		auto &table = entry.table;
 		auto table_id = table.GetTableId();
 		auto &inserts = copies[table_id];
+		CheckNotCompacted(*commit, table);
 		bool inserts_inlined = tables_inserted_inlined.count(table_id) > 0;
 		// the scans of a branch attach take their inlined data tables from the catalog and not from the entry
 		bool scans_entry = !inserts.held.empty() || commit->answers.count(table_id) > 0;
@@ -2221,6 +2245,16 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		    (commit->revert && (inserts_inlined || changes.tables_deleted_inlined.count(table_id) > 0))) {
 			// the scans of a pick list the inlined data tables of its chain themselves, those of an answer do not
 			CheckInlinedDataTables(transaction, *commit, table);
+		}
+		// each commit of a range is asked by its own list
+		for (auto id = commit->snapshot.snapshot_id; id <= commit->Last().snapshot.snapshot_id; id++) {
+			auto own = SnapshotChangeInformation::ParseChangesMade(commit->At(id).changes_made);
+			if (own.tables_inserted_inlined.count(table_id) > 0 || own.tables_deleted_inlined.count(table_id) > 0) {
+				CheckInlinedRowsKept(transaction, commit->At(id), table, true);
+			} else if (commit->revert &&
+			           (own.inserted_tables.count(table_id) > 0 || own.tables_deleted_from.count(table_id) > 0)) {
+				CheckInlinedRowsKept(transaction, commit->At(id), table, false);
+			}
 		}
 		bool writes_rows = written_tables.count(table_id) > 0;
 		bool removes_rows = removed_tables.count(table_id) > 0;
