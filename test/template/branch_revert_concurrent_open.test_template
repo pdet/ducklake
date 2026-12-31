@@ -466,6 +466,39 @@ COMMIT
 
 endloop
 
+# 48 and 50 revert 27, which deleted a row of e, and fill d, 49 and 51 take that back in e
+foreach k 48 50
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_revert('lake', 27)
+
+statement ok
+INSERT INTO lake.d VALUES ({k})
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_revert('lake', {k}, tables => [4])
+
+endloop
+
+# 27 changed no row of d, a revert there does not rest on 48, the older of the two, and lands beside its revert
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_revert('lake', 33, tables => [2])
+
+statement ok con2
+CALL ducklake_revert('lake', 48, tables => [2])
+
+statement ok con1
+COMMIT
+
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 34 ORDER BY snapshot_id
 ----
@@ -482,9 +515,15 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 45	{tables_deleted_from=[1], snapshots_reverted=[43]}
 46	{tables_inserted_into=[1], snapshots_reverted=[42]}
 47	{tables_deleted_from=[1], snapshots_reverted=[46]}
+48	{tables_inserted_into=[2, 4], snapshots_reverted=[27]}
+49	{tables_deleted_from=[4], snapshots_partly_reverted=['48:4']}
+50	{tables_inserted_into=[2, 4], snapshots_reverted=[27]}
+51	{tables_deleted_from=[4], snapshots_partly_reverted=['50:4']}
+52	{tables_deleted_from=[2], snapshots_partly_reverted=['48:2']}
+53	{tables_deleted_from=[2], snapshots_partly_reverted=['33:2']}
 
 query TT
 SELECT 'd', list(id ORDER BY id) FROM lake.d UNION ALL SELECT 't', list(id ORDER BY id) FROM lake.t ORDER BY 1
 ----
-d	[1, 2, 3, 4, 5, 13, 14]
+d	[1, 2, 3, 4, 5, 14, 50]
 t	[2, 3, 31, 32]
