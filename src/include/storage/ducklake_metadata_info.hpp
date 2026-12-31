@@ -12,6 +12,7 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/reference_map.hpp"
@@ -396,12 +397,22 @@ struct DuckLakeColumnCounterMove {
 	idx_t ended = 0;
 };
 
+//! A snapshot of a branch as a call of a transaction read it
+struct DuckLakeBranchSnapshot {
+	idx_t branch_id = 0;
+	idx_t snapshot_id = 0;
+	//! When it was committed, which a REST client and its server alone read
+	optional<timestamp_tz_t> snapshot_time;
+};
+
 struct DuckLakeBranchInfo {
 	idx_t branch_id = 0;
 	string name;
 	//! The parent branch and the snapshot of it the branch continues from, unset on main
 	optional_idx parent_id;
 	optional_idx parent_branch_snapshot;
+	//! When that snapshot was committed, set when a REST client creates the branch from another one or resets it
+	optional<timestamp_tz_t> fork_time;
 	//! Whether the parent held a name when the branch was queued, false on a committed row
 	bool parent_named = false;
 };

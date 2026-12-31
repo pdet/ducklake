@@ -1,0 +1,212 @@
+# name: test/sql/rest/rest_branch_reset_served_again.test
+# description: A REST client resets a branch and creates one from it only in the DuckLake that it attached
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+# the server stands in the database of the test, where a statement runs while a commit waits for its retry
+# other is another DuckLake with the data path of lake, dev has the same id and the same newest snapshot in both
+foreach name lake other
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{name}.db' AS {name} (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE {name}.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('{name}', 'dev')
+
+endloop
+
+# copied has the uuid and the data path of lake, its dev gets other commits under the same ids
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_copied.db' AS __ducklake_metadata_copied
+
+statement ok
+COPY FROM DATABASE __ducklake_metadata_lake TO __ducklake_metadata_copied
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_copied.db' AS copied (METADATA_CATALOG '__ducklake_metadata_copied')
+
+foreach name lake other copied
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{name}.db' AS {name}_dev (
+    METADATA_CATALOG '__ducklake_metadata_{name}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO {name}_dev.t VALUES (10)
+
+statement ok
+INSERT INTO {name}_dev.t VALUES (11)
+
+statement ok
+DETACH {name}_dev
+
+endloop
+
+statement ok
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+set variable rest_server <variable:rest_listen_uri>
+
+statement ok
+SET VARIABLE rest_port = regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT
+
+set variable rest_port <variable:rest_port>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+# the prefix serves other between the call and the COMMIT
+foreach call create_branch('client','x',from_branch=>'dev') create_branch('client','x',from_branch=>'dev',version=>1) reset_branch('client','dev',version=>1)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_{call}
+
+statement ok
+SELECT * FROM ducklake_rest_serve('other', prefix := 'lake', port := getvariable('rest_port'))
+
+statement error con1
+COMMIT
+----
+The DuckLake REST server serves another DuckLake under "lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
+
+statement ok
+SELECT * FROM ducklake_rest_serve('lake', port := getvariable('rest_port'))
+
+endloop
+
+# the prefix serves copied between the call and the COMMIT, which changes no commit that the call did not read
+foreach call create_branch('client','x',from_branch=>'dev') reset_branch('client','dev',version=>1)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_{call}
+
+statement ok
+SELECT * FROM ducklake_rest_serve('copied', prefix := 'lake', port := getvariable('rest_port'))
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*to (create branch with name x|reset branch with name dev) - but another transaction has replaced (|its newest )snapshot 3 since the call: call it again.*
+
+statement ok
+SELECT * FROM ducklake_rest_serve('lake', port := getvariable('rest_port'))
+
+endloop
+
+# the prefix serves copied for the call of the reset alone, behind a call of its transaction that read dev in lake
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('client', 'x', from_branch => 'dev')
+
+statement ok
+SELECT * FROM ducklake_rest_serve('copied', prefix := 'lake', port := getvariable('rest_port'))
+
+statement ok con1
+CALL ducklake_reset_branch('client', 'dev', version => 2)
+
+statement ok
+SELECT * FROM ducklake_rest_serve('lake', port := getvariable('rest_port'))
+
+statement error con1
+COMMIT
+----
+attempting to reset branch with name dev - but another transaction has replaced snapshot 2 since the call: call it again
+
+# other takes the name lake while the reset waits for its retry, its first attempt fails on the row that holder has
+statement ok
+SET GLOBAL ducklake_retry_wait_ms = 4000
+
+statement ok holder
+BEGIN
+
+statement ok holder
+UPDATE __ducklake_metadata_lake.ducklake_branch SET branch_name = branch_name WHERE branch_id = 1
+
+concurrentloop i 0 2
+
+onlyif i=0
+statement error
+CALL ducklake_reset_branch('client', 'dev', version => 1)
+----
+The DuckLake REST server serves another DuckLake under "lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
+
+onlyif i=1
+statement ok
+SELECT sleep_ms(1000)
+
+onlyif i=1
+statement ok
+DETACH lake
+
+onlyif i=1
+statement ok
+DETACH other
+
+onlyif i=1
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake
+
+endloop
+
+statement ok holder
+ROLLBACK
+
+statement ok
+DETACH lake
+
+foreach name lake other
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{name}.db' AS {name}
+
+endloop
+
+foreach name lake other copied
+
+query IIII
+FROM ducklake_branches('{name}')
+----
+0	main	NULL	NULL
+1	dev	0	1
+
+endloop
+
+# each read of the branches gives the prefix to the next DuckLake, so copied looks up the id that dev has in lake
+foreach name,next lake,copied copied,lake
+
+statement ok
+ALTER TABLE __ducklake_metadata_{name}.ducklake_branch RENAME TO branch_rows
+
+statement ok
+CREATE VIEW __ducklake_metadata_{name}.ducklake_branch AS SELECT branch_rows.*
+FROM __ducklake_metadata_{name}.branch_rows, ducklake_rest_serve('{next}', prefix := 'lake', port := {rest_port})
+
+endloop
+
+statement ok
+UPDATE __ducklake_metadata_copied.branch_rows SET branch_name = 'side' WHERE branch_id = 1
+
+statement error
+CALL ducklake_create_branch('client', 'x', from_branch => 'dev')
+----
+Invalid Input Error: A branch with the name "dev" does not exist
+
+statement ok
+DETACH client
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))

@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_functions.test
-# description: A REST client creates, lists, drops, merges and rebases branches, a reset, a pick and a diff are refused
+# description: A REST client creates, lists, resets, drops, merges and rebases branches, a pick and a diff are refused
 # group: [rest]
 
 include test/template/rest_setup.test_template
@@ -15,11 +15,11 @@ query I
 CALL ducklake_create_branch('dl', 'dev')
 ----
 
-# the refusal answers ahead of the branch to create from
+# the options are checked as on a direct attach
 statement error
 CALL ducklake_create_branch('dl', 'dev', from_branch => '')
 ----
-DuckLake REST catalogs do not support the from_branch option
+The from_branch option cannot be empty
 
 # the call binds on a REST catalog, it returns no rows in one column
 query II
@@ -45,7 +45,7 @@ CALL ducklake_drop_branch('dl', 'dev')
 statement error
 CALL ducklake_reset_branch('dl', 'dev', version => 1)
 ----
-DuckLake REST catalogs do not support branches
+A branch with the name "dev" does not exist
 
 # the server finds no branch of the name
 statement error
@@ -53,21 +53,20 @@ CALL ducklake_merge_branch('dl', 'dev')
 ----
 A branch with the name "dev" does not exist
 
-statement error
-DESCRIBE SELECT * FROM ducklake_reset_branch('dl', 'dev', version => 1)
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_reset_branch('dl', 'dev', version => 1))
 ----
-DuckLake REST catalogs do not support branches
+Success	BOOLEAN
 
-# the refusal answers ahead of the check of the options
 statement error
 CALL ducklake_reset_branch('dl', 'dev')
 ----
-DuckLake REST catalogs do not support branches
+ducklake_reset_branch: specify version or timestamp
 
 statement error
 CALL ducklake_reset_branch('dl', 'dev', version => 1, timestamp => now(), expected_snapshot => 1)
 ----
-DuckLake REST catalogs do not support branches
+ducklake_reset_branch: specify either version or timestamp, not both
 
 query II
 SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true))

@@ -48,11 +48,15 @@ A DuckLake attached at a branch does not support creating or dropping branches t
 
 endloop
 
-# a creation that names the branch to continue from answers the text of every REST client
 statement error
 CALL ducklake_create_branch('dev', 'kid', from_branch => 'dev')
 ----
-DuckLake REST catalogs do not support the from_branch option
+A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+
+statement error
+CALL ducklake_reset_branch('dev', 'dev', version => 1)
+----
+A DuckLake attached at a branch does not support resetting branches yet: reset a branch on an attach of main
 
 # a flush and a CHECKPOINT are refused with the text of the catalog at the branch
 statement error
@@ -65,7 +69,7 @@ CHECKPOINT dev
 ----
 Failed to perform CHECKPOINT; in DuckLake:  Maintaining a branch through a DuckLake REST server is not supported yet
 
-# a snapshot tag, a cleanup, an expiry and a reset of a branch answer the text of every REST client
+# a snapshot tag, a cleanup and an expiry answer the text of every REST client
 statement error
 CALL ducklake_create_tag('dev', 'v1')
 ----
@@ -86,12 +90,7 @@ CALL ducklake_expire_snapshots('dev', older_than => now())
 ----
 DuckLake REST catalogs do not support expiring snapshots: run the maintenance functions on the DuckLake that the server serves
 
-statement error
-CALL ducklake_reset_branch('dev', 'dev')
-----
-DuckLake REST catalogs do not support branches
-
-# a cherry pick answers the same text
+# a cherry pick answers the text of every REST client
 statement error
 CALL ducklake_cherry_pick('dev', 'dev', 3)
 ----

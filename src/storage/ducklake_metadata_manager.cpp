@@ -191,6 +191,12 @@ void DuckLakeMetadataManager::FlushChangesServerSide(ClientContext &, DuckLakeTr
 }
 
 // LCOV_EXCL_START
+DuckLakeBranchSnapshot DuckLakeMetadataManager::GetBranchSnapshot(const DuckLakeBranchInfo &,
+                                                                  optional_ptr<const BoundAtClause>,
+                                                                  DuckLakeBranchSnapshot &) {
+	throw InternalException("GetBranchSnapshot invoked on a metadata backend that reads a branch itself");
+}
+
 DuckLakeBranchMerge DuckLakeMetadataManager::LoadReplayPlan(const string &, bool) {
 	throw InternalException("LoadReplayPlan invoked on a metadata backend that plans a merge itself");
 }

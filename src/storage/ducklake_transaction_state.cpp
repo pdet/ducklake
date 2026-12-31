@@ -719,6 +719,9 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	if (new_branches.empty() && dropped_branches.empty() && merged_branches.empty() && rebased_branches.empty()) {
 		return;
 	}
+	if (verify_ducklake) {
+		verify_ducklake();
+	}
 	// the parent heads are read first, a later commit of a parent forces a retry
 	auto parent_heads = ParentHeads(context);
 	// every branch change commits a snapshot, so a change these rows miss fails the snapshot insert of the attempt
@@ -2861,6 +2864,12 @@ void DuckLakeTransactionState::CheckBranchForksExist(const DuckLakeCommitContext
 			                           " - but another transaction has expired the snapshot",
 			                           reset ? "reset" : "create", branch.name, reset ? "to" : "at", fork.second);
 		}
+		if (branch.fork_time && context.get_snapshot_time(fork.first, fork.second) != *branch.fork_time) {
+			// a copy of the DuckLake can hold another commit under the id that the REST client read
+			auto conflict = StringUtil::Format("replaced snapshot %d since the call: call it again", fork.second);
+			ThrowNameConflict(branch.name, ResetsBranch(branch.name) ? "reset branch" : "create branch",
+			                  conflict.c_str());
+		}
 	}
 }
 
@@ -2963,10 +2972,21 @@ map<idx_t, idx_t> DuckLakeTransactionState::DroppedBranchKeys(const DuckLakeComm
 			deleted_holds_snapshot = true;
 		}
 		auto reset_head = reset_branch_heads.find(dropped.branch_id);
-		if (branch_holds_snapshot && reset_head != reset_branch_heads.end() && head.GetIndex() != reset_head->second) {
+		if (branch_holds_snapshot && reset_head != reset_branch_heads.end() &&
+		    head.GetIndex() != reset_head->second.snapshot_id) {
 			// a reset removes the commits its call read and no commit that landed behind them
 			auto conflict = StringUtil::Format("committed snapshot %d on it", head.GetIndex());
 			ThrowNameConflict(dropped.name, "reset branch", conflict.c_str());
+		}
+		if (verify_ducklake && reset_head != reset_branch_heads.end()) {
+			// the client can have read the newest snapshot of a copy of the DuckLake, also one with the same id
+			auto &read = reset_head->second;
+			auto owner = DuckLakeBranchChain::Resolve(branches, dropped.branch_id).OwnerOf(read.snapshot_id);
+			if (head != read.snapshot_id || context.get_snapshot_time(owner, read.snapshot_id) != read.snapshot_time) {
+				auto conflict = StringUtil::Format("replaced its newest snapshot %d since the call: call it again",
+				                                   read.snapshot_id);
+				ThrowNameConflict(dropped.name, "reset branch", conflict.c_str());
+			}
 		}
 		// a branch row without either takes the first key
 		keys[dropped.branch_id] = head.IsValid() ? head.GetIndex() + 1 : 0;

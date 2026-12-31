@@ -1,0 +1,19 @@
+# name: test/sql/branches/branch_reset_behind_call.test
+# description: a reset ends at what others committed on the branch since a call of its transaction read it first
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+set variable writer_meta meta
+
+include test/template/branch_reset_behind_call.test_template

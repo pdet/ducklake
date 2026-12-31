@@ -518,6 +518,18 @@ public:
 	vector<DuckLakeBranchInfo> GetDroppedBranches();
 	//! Whether this transaction resets the branch of the name
 	bool ResetsBranch(const string &name);
+	//! The heads the resets of this transaction read, by the id of the branch
+	map<idx_t, DuckLakeBranchSnapshot> GetResetHeads();
+	//! The snapshot an AT clause names on a listed branch, or its newest one, and the head, both with their times
+	DuckLakeBranchSnapshot GetBranchSnapshot(const vector<DuckLakeBranchInfo> &branches,
+	                                         const DuckLakeBranchInfo &branch,
+	                                         optional_ptr<const BoundAtClause> at_clause, DuckLakeBranchSnapshot &head);
+	//! Creates a branch at the snapshot of the parent that a REST client found
+	void CreateBranch(const string &name, const DuckLakeBranchSnapshot &fork, bool parent_named);
+	//! Resets a branch to the snapshot that a REST client found, at the head that the client read
+	void ResetBranch(const string &name, const DuckLakeBranchSnapshot &head, DuckLakeBranchSnapshot target);
+	//! Verifies the DuckLake of a REST client in every attempt of the commit
+	void VerifyDuckLakeOnCommit(std::function<void()> verify);
 
 	//! The catalog of the attached metadata database
 	Catalog &GetMetadataCatalog();
@@ -642,7 +654,7 @@ private:
 	//! Fails for a revert that undoes a commit a second time, notes the reverts it rests on and the compacted tables
 	void CheckNotReverted(DuckLakePickedCommit &commit);
 	//! Queues a branch that continues from the snapshot of its parent and notes whether that parent holds a name
-	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot,
+	void QueueNewBranch(const string &name, const DuckLakeBranchSnapshot &fork,
 	                    const vector<DuckLakeBranchInfo> &branches);
 	//! Reads the head of the chain of a branch and returns the snapshot an AT clause names in it, else that head
 	unique_ptr<DuckLakeSnapshot> FindBranchSnapshot(const DuckLakeBranchChain &chain, const string &branch_name,
@@ -654,6 +666,13 @@ private:
 	const DuckLakeBranchInfo &LoadCommittedBranch(const string &name, const char *change,
 	                                              vector<DuckLakeBranchInfo> &branches,
 	                                              optional_idx expected_branch_id = optional_idx());
+	//! Finds the snapshot an AT clause names in a listed branch, the head is the one the first call to read it found
+	DuckLakeBranchSnapshot ReadBranchSnapshot(const DuckLakeBranchChain &chain, const DuckLakeBranchInfo &branch,
+	                                          optional_ptr<const BoundAtClause> at_clause, const char *action,
+	                                          DuckLakeBranchSnapshot &head);
+	//! Queues the reset of a branch to the snapshot of its parent, at the head that was read of it
+	void QueueReset(const vector<DuckLakeBranchInfo> &branches, DuckLakeBranchInfo branch,
+	                const DuckLakeBranchSnapshot &target, const DuckLakeBranchSnapshot &head);
 	//! Reads the head and the target of a listed branch over its chain and queues its reset, or refuses it
 	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
 	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
@@ -667,6 +686,9 @@ private:
 	                                          const string &into_branch);
 	//! Fails when this transaction merges or rebases the branch already
 	void CheckNotReplayed(const DuckLakeBranchInfo &committed, bool rebase) const;
+	//! Fails when a listed branch or one of this transaction continues from the branch to merge or to rebase
+	void CheckNotContinued(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
+	                       bool rebase) const;
 	//! Checks the read of main, plans the replay unless a server did and queues it for a call
 	DuckLakeBranchMerge PlanReplay(const vector<DuckLakeBranchInfo> &branches, DuckLakeBranchMerge merge,
 	                               const DuckLakeSnapshot &target_head, bool queue, bool changes_made);
@@ -771,6 +793,8 @@ private:
 	//! Per-transaction mutable change state (new/dropped/renamed entries, local file changes, flushed
 	//! inlined tables) and the Commit loop. Owns the data formerly held directly on the transaction.
 	unique_ptr<DuckLakeTransactionState> state;
+	//! What the first call that read a branch found, by the name of the branch
+	case_insensitive_map_t<DuckLakeBranchSnapshot> branch_reads;
 	//! Snapshot cache for the AT (...) conditions that are referenced in the transaction
 	value_map_t<DuckLakeSnapshot> snapshot_cache;
 	//! What the committed tags and the committed branches answered for the names this transaction changed

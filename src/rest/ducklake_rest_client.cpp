@@ -197,7 +197,9 @@ RESTHttpResponse DuckLakeRESTClient::Call(const string &endpoint, const string &
                                           const vector<RESTBodyPart> &parts) {
 	auto &route = DuckLakeRESTAPI::GetRoute(endpoint);
 	if (!endpoints.empty() && endpoints.find(route.method + " " + route.path) == endpoints.end()) {
-		throw NotImplementedException("The DuckLake REST server does not support \"%s %s\"", route.method, route.path);
+		throw NotImplementedException("The DuckLake REST server does not support \"%s %s\": update the server, then "
+		                              "attach the catalog again",
+		                              route.method, route.path);
 	}
 	string body;
 	auto target = route.ClientTarget(json, prefix, body);

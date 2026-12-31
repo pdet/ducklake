@@ -48,7 +48,7 @@ use ducklake.rest.codegen#wireType
             `-2` the second one, etc. A request that creates an entry sets its `placeholder_id`.
 
             Clients send the deletes of committed data first, then the catalog changes in the order in which they were made,
-            then the branches that the transaction drops and the branches that it creates, and then the inserted data in the
+            then the branches that the transaction drops, resets and creates, and then the inserted data in the
             format of the tables at the end of the transaction. This order matters: e.g. a `SET NOT NULL` that follows a delete
             of the `NULL` rows only succeeds after the delete. A client at a branch sends `verify_catalog` ahead of them.
 
@@ -74,6 +74,7 @@ service DuckLake {
         GetSnapshotAt
         Select
         ListSnapshots
+        GetBranchSnapshot
         ListBranches
         PlanBranchMerge
         Compact
@@ -96,6 +97,8 @@ union CommitRequest {
     insert_files: InsertFilesRequest
     delete_data: DeleteDataRequest
     create_branch: CreateBranchRequest
+    create_branch_from: CreateBranchFromRequest
+    reset_branch: ResetBranchRequest
     drop_branch: DropBranchRequest
     merge_branch: ReplayBranchRequest
     rebase_branch: ReplayBranchRequest

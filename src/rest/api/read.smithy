@@ -280,6 +280,54 @@ operation ListSnapshots {
     }
 }
 
+/// Returns the newest snapshot of a branch and the snapshot of an `AT` clause in its lineage.
+///
+/// The lineage of a branch holds its own snapshots and those of the branches that it continues from, up to the snapshot
+/// where it continues from each. A client resets the branch to that snapshot (`reset_branch`) or creates a branch that
+/// continues from it (`create_branch_from`). The request fails if the lineage has no such snapshot, e.g. because it
+/// expired. A catalog at a branch fails it with a `400`.
+@http(method: "GET", uri: "/v1/branches/{branch_id}/snapshot")
+@readonly
+operation GetBranchSnapshot {
+    input := {
+        /// The id of the branch, as `branches` returns it.
+        @required
+        @httpLabel
+        branch_id: UInt64
+
+        /// The unit of the value of the `AT` clause, absent for the newest snapshot of the branch.
+        @httpQuery("unit")
+        unit: AtUnit
+
+        /// The snapshot id (for `version`), or the timestamp (for `timestamp`).
+        @httpQuery("value")
+        value: String
+    }
+
+    output := {
+        /// The name of the branch, empty if it has none.
+        /// A client refuses the answer if `branches` returned another name for the id.
+        @required
+        branch_name: String
+
+        /// The newest snapshot of the branch, or the one it continues from if it has none of its own.
+        @required
+        head_snapshot_id: UInt64
+
+        /// When that snapshot was committed.
+        @required
+        head_snapshot_time: Timestamp
+
+        /// The snapshot of the clause.
+        @required
+        snapshot_id: UInt64
+
+        /// When that snapshot was committed.
+        @required
+        snapshot_time: Timestamp
+    }
+}
+
 /// Returns the branches of the DuckLake.
 ///
 /// The list is the one of `ducklake_branches` on the DuckLake that the server serves, `main` and every branch that

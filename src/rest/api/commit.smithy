@@ -311,6 +311,73 @@ structure CreateBranchRequest {
     snapshot_id: UInt64
 }
 
+/// Creates a branch that continues from a snapshot in the lineage of another branch, as `ducklake_create_branch` does
+/// with `from_branch`. The branch gets its id when the transaction commits.
+structure CreateBranchFromRequest {
+    /// The name of the branch.
+    @required
+    branch_name: String
+
+    /// The snapshot that the branch continues from.
+    @required
+    snapshot_id: UInt64
+
+    /// When that snapshot was committed, as `get_branch_snapshot` returns it.
+    /// The commit fails with a `409` if the parent has another commit under the same id, as a copy of the DuckLake can.
+    @required
+    snapshot_time: Timestamp
+
+    /// The id of the branch that holds the snapshot.
+    /// A branch holds the snapshots above the one that it continues from, the older ones belong to its parents.
+    @required
+    parent_id: UInt64
+
+    /// Whether `branches` returned a name for that branch.
+    /// The commit fails with a `409` if the branch is gone, or lost its name since.
+    @required
+    parent_named: Boolean
+
+    /// The DuckLake that the client is attached to.
+    @required
+    ducklake: DuckLakeReference
+}
+
+/// Resets a branch to a snapshot of its lineage, as `ducklake_reset_branch` does. The name moves to a new branch, which
+/// gets its id when the transaction commits.
+structure ResetBranchRequest {
+    /// The name of the branch.
+    @required
+    branch_name: String
+
+    /// The id of the branch, as `branches` returns it.
+    /// The commit fails with a `409` if the name no longer names this branch.
+    @required
+    branch_id: UInt64
+
+    /// The newest snapshot of the branch, as `get_branch_snapshot` returns it.
+    /// The commit fails with a `409` if the branch has another newest snapshot.
+    @required
+    head_snapshot_id: UInt64
+
+    /// When that snapshot was committed, as `get_branch_snapshot` returns it.
+    /// The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can.
+    @required
+    head_snapshot_time: Timestamp
+
+    /// The snapshot that the branch is reset to.
+    @required
+    snapshot_id: UInt64
+
+    /// When that snapshot was committed, as `get_branch_snapshot` returns it.
+    /// The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can.
+    @required
+    snapshot_time: Timestamp
+
+    /// The DuckLake that the client is attached to.
+    @required
+    ducklake: DuckLakeReference
+}
+
 /// Drops a branch, as `ducklake_drop_branch` does.
 structure DropBranchRequest {
     /// The name of the branch.

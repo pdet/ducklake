@@ -725,6 +725,32 @@ static timestamp_tz_t GetHeadTime(DuckLakeRESTRequest &request, const DuckLakeBr
 	return metadata_manager.GetSnapshotTime(branch_id, merge.head);
 }
 
+RESTGetBranchSnapshotResponse DuckLakeRESTEndpoints::GetBranchSnapshot(DuckLakeRESTRequest &request,
+                                                                       const RESTGetBranchSnapshotRequest &parameters) {
+	// a client of main has no token, the prefix can serve a branch of the same DuckLake by now
+	request.VerifyCatalogToken(string());
+	VerifySupportsBranches(request);
+	unique_ptr<BoundAtClause> at_clause;
+	if (!parameters.unit.empty()) {
+		auto type = parameters.unit == "timestamp" ? LogicalType::TIMESTAMP_TZ : LogicalType::UBIGINT;
+		at_clause = make_uniq<BoundAtClause>(Identifier(parameters.unit), Value(parameters.value).DefaultCastAs(type));
+	}
+	auto branches = request.GetMetadataManager().LoadBranches();
+	auto branch = DuckLakeBranchChain::FindBranch(branches, parameters.branch_id);
+	if (!branch) {
+		throw InvalidInputException("A branch with the id %llu does not exist", parameters.branch_id);
+	}
+	DuckLakeBranchSnapshot head;
+	auto snapshot = request.transaction->GetBranchSnapshot(branches, *branch, at_clause.get(), head);
+	RESTGetBranchSnapshotResponse result;
+	result.branch_name = branch->name;
+	result.head_snapshot_id = head.snapshot_id;
+	result.head_snapshot_time = *head.snapshot_time;
+	result.snapshot_id = snapshot.snapshot_id;
+	result.snapshot_time = *snapshot.snapshot_time;
+	return result;
+}
+
 RESTPlanBranchMergeResponse DuckLakeRESTEndpoints::PlanBranchMerge(DuckLakeRESTRequest &request,
                                                                    const RESTPlanBranchMergeRequest &parameters) {
 	// a client of main has no token, the prefix can serve a branch of the same DuckLake by now
@@ -919,6 +945,8 @@ protected:
 	void InsertFiles(RESTInsertFilesRequest &parameters) override;
 	void DeleteData(RESTDeleteDataRequest &parameters) override;
 	void CreateBranch(RESTCreateBranchRequest &parameters) override;
+	void CreateBranchFrom(RESTCreateBranchFromRequest &parameters) override;
+	void ResetBranch(RESTResetBranchRequest &parameters) override;
 	void DropBranch(RESTDropBranchRequest &parameters) override;
 	void MergeBranch(RESTMergeBranchRequest &parameters) override;
 	void RebaseBranch(RESTRebaseBranchRequest &parameters) override;
@@ -929,6 +957,8 @@ protected:
 private:
 	//! Checks the version, the writable attach at main and the name as the branch binds do, returns the name
 	string VerifyBranchChange(const string &branch_name);
+	//! Fails here and in every attempt of the commit unless the prefix serves the DuckLake of the client
+	void VerifyDuckLake(const RESTDuckLakeReference &ducklake);
 	//! Lists the branch of the request for the commit, which plans its merge or its rebase again
 	template <class T>
 	void ReplayBranch(const T &parameters, bool rebase);
@@ -1527,6 +1557,27 @@ void DuckLakeRESTCommit::CreateBranch(RESTCreateBranchRequest &parameters) {
 	transaction.CreateBranch(name, parameters.snapshot_id);
 }
 
+void DuckLakeRESTCommit::VerifyDuckLake(const RESTDuckLakeReference &ducklake) {
+	VerifyServedDuckLake(request, ducklake);
+	// a retry finds the metadata by name, which another DuckLake can have taken
+	transaction.VerifyDuckLakeOnCommit([this, &ducklake]() { VerifyServedDuckLake(request, ducklake); });
+}
+
+void DuckLakeRESTCommit::CreateBranchFrom(RESTCreateBranchFromRequest &parameters) {
+	VerifyDuckLake(parameters.ducklake);
+	auto name = VerifyBranchChange(parameters.branch_name);
+	DuckLakeTableFunctionUtil::RefuseSnapshotIdName(Value(name), "branch");
+	DuckLakeBranchSnapshot fork {parameters.parent_id, parameters.snapshot_id, parameters.snapshot_time};
+	transaction.CreateBranch(name, fork, parameters.parent_named);
+}
+
+void DuckLakeRESTCommit::ResetBranch(RESTResetBranchRequest &parameters) {
+	VerifyDuckLake(parameters.ducklake);
+	auto name = VerifyBranchChange(parameters.branch_name);
+	DuckLakeBranchSnapshot head {parameters.branch_id, parameters.head_snapshot_id, parameters.head_snapshot_time};
+	transaction.ResetBranch(name, head, {0, parameters.snapshot_id, parameters.snapshot_time});
+}
+
 void DuckLakeRESTCommit::DropBranch(RESTDropBranchRequest &parameters) {
 	auto name = VerifyBranchChange(parameters.branch_name);
 	transaction.DropBranch(name, parameters.branch_id);
@@ -1609,6 +1660,7 @@ void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &param
 		}
 		auto type = requests[i]->type;
 		if (type != RESTCommitRequestType::CREATE_BRANCH && type != RESTCommitRequestType::DROP_BRANCH &&
+		    type != RESTCommitRequestType::CREATE_BRANCH_FROM && type != RESTCommitRequestType::RESET_BRANCH &&
 		    type != RESTCommitRequestType::MERGE_BRANCH && type != RESTCommitRequestType::REBASE_BRANCH) {
 			// a change of a branch checks the version ahead of this
 			catalog.VerifyWritable();

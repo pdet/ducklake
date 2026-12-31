@@ -1,0 +1,24 @@
+# name: test/sql/branches/postgres_branch_reset_behind_call_read_committed.test
+# description: under READ COMMITTED a reset ends at what others committed on the branch since a call read it first
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED')
+
+# dev commits on a metadata catalog of its own, which reads at the default level
+set variable writer_meta meta_writer
+
+include test/template/branch_reset_behind_call.test_template

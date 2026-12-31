@@ -58,6 +58,9 @@ public:
 	unique_ptr<QueryResult> Query(string &query) override;
 
 	unique_ptr<DuckLakeSnapshot> GetSnapshot() override;
+	DuckLakeBranchSnapshot GetBranchSnapshot(const DuckLakeBranchInfo &branch,
+	                                         optional_ptr<const BoundAtClause> at_clause,
+	                                         DuckLakeBranchSnapshot &head) override;
 	unique_ptr<DuckLakeSnapshot> GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound, idx_t newest_snapshot_id,
 	                                         optional_ptr<ClientContext> context = nullptr) override;
 	DuckLakeCatalogInfo GetCatalogForSnapshot(DuckLakeSnapshot snapshot) override;
