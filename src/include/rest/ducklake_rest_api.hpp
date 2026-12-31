@@ -1226,10 +1226,12 @@ struct RESTPlanBranchMergeRequest {
 	RESTDuckLakeReference ducklake;
 	//! Plan a rebase of the branch instead of a merge.
 	bool rebase = false;
+	//! The name of the branch to merge into, the option `into_branch` of the function. It is `main` if absent.
+	string into_branch;
 };
 
 struct RESTPlanBranchMergeResponse {
-	//! The branch. Its parent is `main`, at the snapshot that the first of the snapshots continues from.
+	//! The branch. Its parent is the branch that the merge or the rebase lands on.
 	DuckLakeBranchInfo branch;
 	//! The newest snapshot of the branch, or the one it continues from if it has none of its own.
 	idx_t head_snapshot_id = 0;
@@ -1564,6 +1566,8 @@ struct RESTMergeBranchRequest : public RESTCommitRequest {
 	timestamp_tz_t head_snapshot_time;
 	//! The DuckLake that the client is attached to.
 	RESTDuckLakeReference ducklake;
+	//! The id of the branch to merge into, the parent that `plan_branch_merge` returns. It is `main` if absent.
+	optional_idx into_branch_id;
 };
 
 //! The `merge_and_keep_branch` request of a commit.
@@ -1583,6 +1587,8 @@ struct RESTMergeAndKeepBranchRequest : public RESTCommitRequest {
 	timestamp_tz_t head_snapshot_time;
 	//! The DuckLake that the client is attached to.
 	RESTDuckLakeReference ducklake;
+	//! The id of the branch to merge into, the parent that `plan_branch_merge` returns. It is `main` if absent.
+	optional_idx into_branch_id;
 };
 
 //! The `rebase_branch` request of a commit.
@@ -1602,6 +1608,8 @@ struct RESTRebaseBranchRequest : public RESTCommitRequest {
 	timestamp_tz_t head_snapshot_time;
 	//! The DuckLake that the client is attached to.
 	RESTDuckLakeReference ducklake;
+	//! The id of the branch to merge into, the parent that `plan_branch_merge` returns. It is `main` if absent.
+	optional_idx into_branch_id;
 };
 
 //! The `verify_catalog` request of a commit.
@@ -1635,7 +1643,7 @@ struct DuckLakeRESTEndpoints {
 	//! Returns the snapshots, optionally filtered.
 	static RESTListSnapshotsResponse ListSnapshots(DuckLakeRESTRequest &request,
 	                                               const RESTListSnapshotsRequest &parameters);
-	//! Returns what a merge of a branch into `main`, or a rebase of it onto `main`, does.
+	//! Returns what a merge of a branch into `main` or into its parent branch, or a rebase of it onto `main`, does.
 	static RESTPlanBranchMergeResponse PlanBranchMerge(DuckLakeRESTRequest &request,
 	                                                   const RESTPlanBranchMergeRequest &parameters);
 	//! Plans a scan of a table.
@@ -1752,7 +1760,7 @@ public:
 	RESTListBranchesResponse ListBranches(const RESTListBranchesRequest &request);
 	//! Returns the snapshots, optionally filtered.
 	RESTListSnapshotsResponse ListSnapshots(const RESTListSnapshotsRequest &request);
-	//! Returns what a merge of a branch into `main`, or a rebase of it onto `main`, does.
+	//! Returns what a merge of a branch into `main` or into its parent branch, or a rebase of it onto `main`, does.
 	RESTPlanBranchMergeResponse PlanBranchMerge(const RESTPlanBranchMergeRequest &request);
 	//! Plans a scan of a table.
 	RESTSelectResponse Select(const RESTSelectRequest &request);

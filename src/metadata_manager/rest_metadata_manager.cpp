@@ -65,6 +65,10 @@ static void AddReplays(DuckLakeTransaction &transaction, bool rebase, vector<uni
 		replay.branch_id = planned.branch.branch_id;
 		replay.head_snapshot_id = planned.head;
 		replay.head_snapshot_time = planned.head_time;
+		auto target_id = planned.branch.parent_id.GetIndex();
+		if (target_id != 0) {
+			replay.into_branch_id = target_id;
+		}
 		replay.ducklake = transaction.GetCatalog().GetRESTClient().GetDuckLake();
 	}
 }
@@ -730,7 +734,7 @@ vector<DuckLakeBranchInfo> RESTMetadataManager::LoadBranches() {
 	return branches;
 }
 
-DuckLakeBranchMerge RESTMetadataManager::LoadReplayPlan(const string &name, bool rebase) {
+DuckLakeBranchMerge RESTMetadataManager::LoadReplayPlan(const string &name, bool rebase, const string &into_branch) {
 	auto &plans = rebase ? rebase_plans : merge_plans;
 	{
 		lock_guard<mutex> guard(cache_lock);
@@ -743,6 +747,7 @@ DuckLakeBranchMerge RESTMetadataManager::LoadReplayPlan(const string &name, bool
 	request.branch_name = name;
 	request.ducklake = GetClient().GetDuckLake();
 	request.rebase = rebase;
+	request.into_branch = into_branch;
 	auto response = GetClient().PlanBranchMerge(request);
 	lock_guard<mutex> guard(cache_lock);
 	auto listed = listed_branches.find(name);
@@ -753,6 +758,7 @@ DuckLakeBranchMerge RESTMetadataManager::LoadReplayPlan(const string &name, bool
 	DuckLakeBranchMerge merge;
 	merge.branch = std::move(response.branch);
 	merge.rebase = rebase;
+	merge.target_name = into_branch;
 	merge.head = response.head_snapshot_id;
 	merge.head_time = response.head_snapshot_time;
 	merge.snapshots = std::move(response.snapshots);

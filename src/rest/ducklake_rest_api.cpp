@@ -2021,6 +2021,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTPla
 	result.Add("branch_name", RESTWriteValue<RESTStringCodec>(writer, value.branch_name));
 	result.Add("ducklake", RESTWriteValue<RESTObjectCodec<RESTDuckLakeReference>>(writer, value.ducklake));
 	result.Add("rebase", RESTWriteValue<RESTBoolCodec>(writer, value.rebase));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "into_branch", value.into_branch,
+	                                   !RESTIsNull(value.into_branch));
 	return result;
 }
 
@@ -2031,6 +2033,7 @@ RESTPlanBranchMergeRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadValue<RESTStringCodec>(in.Get("branch_name"), result.branch_name);
 	RESTReadValue<RESTObjectCodec<RESTDuckLakeReference>>(in.Get("ducklake"), result.ducklake);
 	RESTReadOptional<RESTBoolCodec>(in, "rebase", result.rebase, false);
+	RESTReadOptional<RESTStringCodec>(in, "into_branch", result.into_branch);
 	return result;
 }
 
@@ -2522,6 +2525,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTMer
 	result.Add("head_snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.head_snapshot_id));
 	result.Add("head_snapshot_time", RESTWriteValue<RESTTimestampCodec>(writer, value.head_snapshot_time));
 	result.Add("ducklake", RESTWriteValue<RESTObjectCodec<RESTDuckLakeReference>>(writer, value.ducklake));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "into_branch_id", value.into_branch_id,
+	                                   !RESTIsNull(value.into_branch_id));
 	return result;
 }
 
@@ -2534,6 +2539,7 @@ RESTMergeBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadValue<RESTUInt64Codec>(in.Get("head_snapshot_id"), result.head_snapshot_id);
 	RESTReadValue<RESTTimestampCodec>(in.Get("head_snapshot_time"), result.head_snapshot_time);
 	RESTReadValue<RESTObjectCodec<RESTDuckLakeReference>>(in.Get("ducklake"), result.ducklake);
+	RESTReadOptional<RESTUInt64Codec>(in, "into_branch_id", result.into_branch_id);
 	return result;
 }
 
@@ -2544,6 +2550,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTMer
 	result.Add("head_snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.head_snapshot_id));
 	result.Add("head_snapshot_time", RESTWriteValue<RESTTimestampCodec>(writer, value.head_snapshot_time));
 	result.Add("ducklake", RESTWriteValue<RESTObjectCodec<RESTDuckLakeReference>>(writer, value.ducklake));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "into_branch_id", value.into_branch_id,
+	                                   !RESTIsNull(value.into_branch_id));
 	return result;
 }
 
@@ -2556,6 +2564,7 @@ RESTMergeAndKeepBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadValue<RESTUInt64Codec>(in.Get("head_snapshot_id"), result.head_snapshot_id);
 	RESTReadValue<RESTTimestampCodec>(in.Get("head_snapshot_time"), result.head_snapshot_time);
 	RESTReadValue<RESTObjectCodec<RESTDuckLakeReference>>(in.Get("ducklake"), result.ducklake);
+	RESTReadOptional<RESTUInt64Codec>(in, "into_branch_id", result.into_branch_id);
 	return result;
 }
 
@@ -2566,6 +2575,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTReb
 	result.Add("head_snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.head_snapshot_id));
 	result.Add("head_snapshot_time", RESTWriteValue<RESTTimestampCodec>(writer, value.head_snapshot_time));
 	result.Add("ducklake", RESTWriteValue<RESTObjectCodec<RESTDuckLakeReference>>(writer, value.ducklake));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "into_branch_id", value.into_branch_id,
+	                                   !RESTIsNull(value.into_branch_id));
 	return result;
 }
 
@@ -2578,6 +2589,7 @@ RESTRebaseBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadValue<RESTUInt64Codec>(in.Get("head_snapshot_id"), result.head_snapshot_id);
 	RESTReadValue<RESTTimestampCodec>(in.Get("head_snapshot_time"), result.head_snapshot_time);
 	RESTReadValue<RESTObjectCodec<RESTDuckLakeReference>>(in.Get("ducklake"), result.ducklake);
+	RESTReadOptional<RESTUInt64Codec>(in, "into_branch_id", result.into_branch_id);
 	return result;
 }
 

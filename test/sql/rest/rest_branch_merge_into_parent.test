@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_merge_into_parent.test
-# description: a merge by the server of a branch that continues from a branch other than main, as REST clients meet it
+# description: a merge by a REST client of a branch that continues from a branch other than main, as others meet it
 # group: [rest]
 
 require json
@@ -88,12 +88,6 @@ BEGIN
 statement ok at_dev
 UPDATE dev.t SET i = 12 WHERE i = 11
 
-# a client merges into main alone, so it is refused the option
-statement error
-SELECT source_snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
-----
-DuckLake REST catalogs do not support the into_branch option
-
 # a merge by hand that names kid as a plan would is refused as a call without the option is
 statement ok rest_db:rest_server_con
 SET VARIABLE kid_merge = (SELECT json_object('requests', [json_object('merge_branch', json_object('branch_name', 'kid',
@@ -109,10 +103,10 @@ SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_se
 ----
 400	Cannot merge branch "kid" into "main", it continues from "dev" and is merged there with into_branch => 'dev'
 
-# the server merges kid on its attach of main, the snapshots of kid land behind snapshot 5 of dev
-query IITTI rest_db:rest_server_con
+# the client of main merges kid into dev, the snapshots of kid land behind snapshot 5 of dev
+query IITTI
 SELECT source_snapshot, snapshot, changes, conflict, rewritten_files
-FROM ducklake_merge_branch('rest_lake', 'kid', into_branch => 'dev')
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
 ----
 5	6	{tables_inserted_into=[1]}	NULL	0
 6	7	{tables_deleted_from=[1]}	NULL	0

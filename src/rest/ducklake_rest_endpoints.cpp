@@ -732,7 +732,9 @@ RESTPlanBranchMergeResponse DuckLakeRESTEndpoints::PlanBranchMerge(DuckLakeRESTR
 	VerifyServedDuckLake(request, parameters.ducklake);
 	VerifySupportsBranches(request);
 	auto name = DuckLakeTableFunctionUtil::NameFromInput(Value(parameters.branch_name), "Branch");
-	auto merge = request.transaction->ReplayBranch(name, true, false, parameters.rebase);
+	// a merge that names main in any case is the one that names no branch
+	auto into_branch = StringUtil::CIEquals(parameters.into_branch, "main") ? string() : parameters.into_branch;
+	auto merge = request.transaction->ReplayBranch(name, true, false, parameters.rebase, into_branch);
 	RESTPlanBranchMergeResponse result;
 	result.head_snapshot_id = merge.head;
 	result.head_snapshot_time = GetHeadTime(request, merge);
@@ -1540,6 +1542,7 @@ void DuckLakeRESTCommit::ReplayBranch(const T &parameters, bool rebase) {
 	DuckLakeBranchMerge planned;
 	planned.branch.name = VerifyBranchChange(parameters.branch_name);
 	planned.branch.branch_id = parameters.branch_id;
+	planned.branch.parent_id = parameters.into_branch_id.IsValid() ? parameters.into_branch_id.GetIndex() : 0;
 	planned.rebase = rebase;
 	planned.head = parameters.head_snapshot_id;
 	planned.head_time = parameters.head_snapshot_time;
@@ -1572,6 +1575,9 @@ void DuckLakeRESTCommit::MergeAndKeepBranch(RESTMergeAndKeepBranchRequest &param
 }
 
 void DuckLakeRESTCommit::RebaseBranch(RESTRebaseBranchRequest &parameters) {
+	if (parameters.into_branch_id.IsValid()) {
+		throw InvalidInputException("rebase_branch cannot name an into_branch_id, a branch is rebased onto main");
+	}
 	ReplayBranch(parameters, true);
 }
 

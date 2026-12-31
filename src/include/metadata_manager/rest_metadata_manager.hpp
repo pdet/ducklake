@@ -84,7 +84,7 @@ public:
 	void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows) override;
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(bool with_snapshot_time = true) override;
 	vector<DuckLakeBranchInfo> LoadBranches() override;
-	DuckLakeBranchMerge LoadReplayPlan(const string &name, bool rebase) override;
+	DuckLakeBranchMerge LoadReplayPlan(const string &name, bool rebase, const string &into_branch) override;
 	vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(ClientContext &context, const string &older_than) override;
 	unique_ptr<QueryResult> ReadMetadataTable(const string &table_name) override;
 	vector<string> GetKnownFilePaths(CleanupType type, const string &older_than) override;

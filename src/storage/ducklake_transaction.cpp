@@ -2821,13 +2821,15 @@ void DuckLakeTransaction::ReplayPlannedBranch(DuckLakeBranchMerge planned,
 		throw InvalidInputException("The main branch cannot be %sd", planned.Verb());
 	}
 	auto branches = GetMetadataManager().LoadBranches();
-	DuckLakeTransactionState::CheckMergedBranchRow(branches, planned.branch, planned.rebase, false);
+	DuckLakeTransactionState::CheckMergedBranchRow(branches, planned.branch, planned.rebase, !planned.rebase);
 	auto &committed = *DuckLakeBranchChain::FindBranch(branches, branch_id);
 	// the commit writes the name as the row of the branch has it, the parent fields name the branch it lands on
 	auto merge = DuckLakeMetadataManager::NewBranchMerge(branches, committed);
 	if (!planned.rebase) {
-		// a REST client merges into main alone
-		CheckIntoBranch(committed, *DuckLakeBranchChain::FindNamedParent(branches, committed), string());
+		// the request names the branch the merge lands on by its id
+		auto into_id = planned.branch.parent_id.GetIndex();
+		auto into_branch = into_id == 0 ? string() : DuckLakeBranchChain::FindBranch(branches, into_id)->name;
+		CheckIntoBranch(committed, *DuckLakeBranchChain::FindNamedParent(branches, committed), into_branch);
 	}
 	QueueReplay(merge.branch, planned.rebase, changes_made);
 	state->planned_merges[branch_id] = std::move(planned);
@@ -2858,11 +2860,16 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayBranch(const string &name, bool d
 	}
 	if (GetMetadataManager().IsRemote()) {
 		// the server finds the branch, refuses it with the texts of a direct attach and plans at the head it serves
-		auto merge = GetMetadataManager().LoadReplayPlan(name, rebase);
+		auto merge = GetMetadataManager().LoadReplayPlan(name, rebase, into_branch);
 		if (DuckLakeBranchChain::FindBranch(state->dropped_branches, merge.branch.branch_id)) {
 			throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 		}
 		CheckNotReplayed(merge.branch, rebase);
+		// a plan of an earlier call or of an older server can land on another branch than this call names
+		DuckLakeBranchInfo target;
+		target.branch_id = merge.branch.parent_id.GetIndex();
+		target.name = merge.target_name;
+		CheckIntoBranch(merge.branch, target, into_branch);
 		return PlanReplay({}, std::move(merge), target_head, newest_snapshot_id, dry_run, changes_made);
 	}
 	vector<DuckLakeBranchInfo> branches;
@@ -2974,6 +2981,7 @@ DuckLakeBranchMerge DuckLakeTransaction::PlanReplay(const vector<DuckLakeBranchI
 	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
 	auto target_id = merge.branch.parent_id.GetIndex();
 	auto plan_head = target_head;
+	bool planned_by_server = GetMetadataManager().IsRemote();
 	if (target_id == 0) {
 		if (target_head.snapshot_id < fork) {
 			// a catalog that shows later commits can show a branch newer than what the transaction read of main
@@ -2981,7 +2989,7 @@ DuckLakeBranchMerge DuckLakeTransaction::PlanReplay(const vector<DuckLakeBranchI
 			                           "from snapshot %d of main and this transaction reads main at snapshot %d",
 			                           verb, committed.name, fork, target_head.snapshot_id);
 		}
-	} else {
+	} else if (!planned_by_server) {
 		// the snapshot of the transaction is one of main, the head of the target is read past it
 		auto result = GetMetadataManager().Query(DuckLakeMetadataManager::NewestOwnSnapshotRowQuery(target_id));
 		result->ThrowIfError("Failed to get the newest snapshot of a branch from DuckLake: ");
@@ -2991,7 +2999,6 @@ DuckLakeBranchMerge DuckLakeTransaction::PlanReplay(const vector<DuckLakeBranchI
 		}
 		plan_head = *parent_head;
 	}
-	bool planned_by_server = GetMetadataManager().IsRemote();
 	if (!planned_by_server) {
 		DuckLakeTransactionState::PlanBranchMerge(
 		    merge, plan_head, [&]() { return GetMetadataManager().ListInlinedTables({}); },

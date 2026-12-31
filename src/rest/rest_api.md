@@ -173,8 +173,10 @@ path has the same text and any copy that a commit finds in a retry are not told 
 if the branch has the same newest snapshot there. A DuckLake that is attached again with another spelling of its data
 path counts as another one. Behind the commit the prefix of the branch fails as described above, also for a client that
 attaches again: it is stopped, and a rebased or a kept branch is attached and served again. A merge with the option
-`keep_branch` travels as `merge_and_keep_branch`, which an older server refuses. A branch that continues from another
-branch is merged into it on the served DuckLake, with the option `into_branch`, which a client is refused.
+`keep_branch` travels as `merge_and_keep_branch`, which an older server refuses. A merge into another branch than `main`
+names that branch in the plan (`into_branch`) and its id in the commit (`into_branch_id`), which fails with a `409` if
+that branch is gone or was reset by then. An older server plans a merge into `main` for every name, so the client
+compares the parent of the returned branch with the option.
 
 ### Commit scheduling
 
@@ -471,12 +473,13 @@ Response:
 
 ### `plan_branch_merge`
 
-Returns what a merge of a branch into `main`, or a rebase of it onto `main`, does.
+Returns what a merge of a branch into `main` or into its parent branch, or a rebase of it onto `main`, does.
 
 The snapshots are the rows that a dry run of `ducklake_merge_branch` or `ducklake_rebase_branch` returns, planned at
-the latest snapshot of `main`. The request commits nothing. A client that goes on sends the branch and its newest
-snapshot back in the `merge_branch`, the `merge_and_keep_branch` or the `rebase_branch` of a commit. The request
-fails for a branch that the functions refuse, with their error.
+the latest snapshot of `main` or of that parent. The request commits nothing. A client that goes on sends the
+branch, its newest snapshot and the id of a parent other than `main` back in the `merge_branch`, the
+`merge_and_keep_branch` or the `rebase_branch` of a commit. The request fails for a branch that the functions
+refuse, with their error.
 
 `POST /v1/branches/merge-plan`
 
@@ -487,12 +490,13 @@ Request:
 | `branch_name` | `string` | The name of the branch. |
 | `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
 | `rebase` | `bool` (default `false`) | Plan a rebase of the branch instead of a merge. |
+| `into_branch` | `string` (optional) | The name of the branch to merge into, the option `into_branch` of the function. It is `main` if absent. |
 
 Response:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `branch` | [`BranchInfo`](#branchinfo) | The branch. Its parent is `main`, at the snapshot that the first of the snapshots continues from. |
+| `branch` | [`BranchInfo`](#branchinfo) | The branch. Its parent is the branch that the merge or the rebase lands on. The first of the snapshots continues from the snapshot of the parent that it names. |
 | `head_snapshot_id` | `uint64` | The newest snapshot of the branch, or the one it continues from if it has none of its own. |
 | `head_snapshot_time` | `timestamp` | When that snapshot was committed. |
 | `snapshots` | list of [`MergedSnapshot`](#mergedsnapshot) (default `[]`) | The snapshots of the branch, oldest first. |
@@ -873,13 +877,14 @@ Response: as for [`commit_transaction`](#commit_transaction).
 
 ### `merge_branch`
 
-Merges a branch into `main` (`merge_branch`) or rebases it onto the latest snapshot of `main` (`rebase_branch`), as
-`ducklake_merge_branch` and `ducklake_rebase_branch` do. `merge_and_keep_branch` is the merge with the option
-`keep_branch`, which gives the name of the branch to a new branch at the snapshot of the merge. Each of the three is
-the only change of its commit.
+Merges a branch into `main` or into its parent branch (`merge_branch`) or rebases it onto the latest snapshot of
+`main` (`rebase_branch`), as `ducklake_merge_branch` and `ducklake_rebase_branch` do. `merge_and_keep_branch` is the
+merge with the option `keep_branch`, which gives the name of the branch to a new branch where the merge lands. Each
+of the three is the only change of its commit.
 
-The server plans the merge again when it commits, and writes the files that the merge changes. If `main` has moved
-since the plan, the snapshots get higher ids than the plan returned, or the commit fails with a `409` on a conflict.
+The server plans the merge again when it commits, and writes the files that the merge changes. If the branch that it
+lands on has moved since the plan, the snapshots get higher ids than the plan returned, or the commit fails with a
+`409` on a conflict.
 
 Request:
 
@@ -890,18 +895,20 @@ Request:
 | `head_snapshot_id` | `uint64` | The newest snapshot of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another newest snapshot. |
 | `head_snapshot_time` | `timestamp` | When that snapshot was committed, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can. |
 | `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
+| `into_branch_id` | `uint64` (optional) | The id of the branch to merge into, the parent that `plan_branch_merge` returns. It is `main` if absent. The commit fails with a `409` if that branch is gone or was reset, and with a `400` if a rebase names one. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
 
 ### `merge_and_keep_branch`
 
-Merges a branch into `main` (`merge_branch`) or rebases it onto the latest snapshot of `main` (`rebase_branch`), as
-`ducklake_merge_branch` and `ducklake_rebase_branch` do. `merge_and_keep_branch` is the merge with the option
-`keep_branch`, which gives the name of the branch to a new branch at the snapshot of the merge. Each of the three is
-the only change of its commit.
+Merges a branch into `main` or into its parent branch (`merge_branch`) or rebases it onto the latest snapshot of
+`main` (`rebase_branch`), as `ducklake_merge_branch` and `ducklake_rebase_branch` do. `merge_and_keep_branch` is the
+merge with the option `keep_branch`, which gives the name of the branch to a new branch where the merge lands. Each
+of the three is the only change of its commit.
 
-The server plans the merge again when it commits, and writes the files that the merge changes. If `main` has moved
-since the plan, the snapshots get higher ids than the plan returned, or the commit fails with a `409` on a conflict.
+The server plans the merge again when it commits, and writes the files that the merge changes. If the branch that it
+lands on has moved since the plan, the snapshots get higher ids than the plan returned, or the commit fails with a
+`409` on a conflict.
 
 Request:
 
@@ -912,18 +919,20 @@ Request:
 | `head_snapshot_id` | `uint64` | The newest snapshot of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another newest snapshot. |
 | `head_snapshot_time` | `timestamp` | When that snapshot was committed, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can. |
 | `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
+| `into_branch_id` | `uint64` (optional) | The id of the branch to merge into, the parent that `plan_branch_merge` returns. It is `main` if absent. The commit fails with a `409` if that branch is gone or was reset, and with a `400` if a rebase names one. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
 
 ### `rebase_branch`
 
-Merges a branch into `main` (`merge_branch`) or rebases it onto the latest snapshot of `main` (`rebase_branch`), as
-`ducklake_merge_branch` and `ducklake_rebase_branch` do. `merge_and_keep_branch` is the merge with the option
-`keep_branch`, which gives the name of the branch to a new branch at the snapshot of the merge. Each of the three is
-the only change of its commit.
+Merges a branch into `main` or into its parent branch (`merge_branch`) or rebases it onto the latest snapshot of
+`main` (`rebase_branch`), as `ducklake_merge_branch` and `ducklake_rebase_branch` do. `merge_and_keep_branch` is the
+merge with the option `keep_branch`, which gives the name of the branch to a new branch where the merge lands. Each
+of the three is the only change of its commit.
 
-The server plans the merge again when it commits, and writes the files that the merge changes. If `main` has moved
-since the plan, the snapshots get higher ids than the plan returned, or the commit fails with a `409` on a conflict.
+The server plans the merge again when it commits, and writes the files that the merge changes. If the branch that it
+lands on has moved since the plan, the snapshots get higher ids than the plan returned, or the commit fails with a
+`409` on a conflict.
 
 Request:
 
@@ -934,6 +943,7 @@ Request:
 | `head_snapshot_id` | `uint64` | The newest snapshot of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another newest snapshot. |
 | `head_snapshot_time` | `timestamp` | When that snapshot was committed, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can. |
 | `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
+| `into_branch_id` | `uint64` (optional) | The id of the branch to merge into, the parent that `plan_branch_merge` returns. It is `main` if absent. The commit fails with a `409` if that branch is gone or was reset, and with a `400` if a rebase names one. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
 

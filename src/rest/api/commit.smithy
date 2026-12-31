@@ -324,13 +324,14 @@ structure DropBranchRequest {
     branch_id: UInt64
 }
 
-/// Merges a branch into `main` (`merge_branch`) or rebases it onto the latest snapshot of `main` (`rebase_branch`), as
-/// `ducklake_merge_branch` and `ducklake_rebase_branch` do. `merge_and_keep_branch` is the merge with the option
-/// `keep_branch`, which gives the name of the branch to a new branch at the snapshot of the merge. Each of the three is
-/// the only change of its commit.
+/// Merges a branch into `main` or into its parent branch (`merge_branch`) or rebases it onto the latest snapshot of
+/// `main` (`rebase_branch`), as `ducklake_merge_branch` and `ducklake_rebase_branch` do. `merge_and_keep_branch` is the
+/// merge with the option `keep_branch`, which gives the name of the branch to a new branch where the merge lands. Each
+/// of the three is the only change of its commit.
 ///
-/// The server plans the merge again when it commits, and writes the files that the merge changes. If `main` has moved
-/// since the plan, the snapshots get higher ids than the plan returned, or the commit fails with a `409` on a conflict.
+/// The server plans the merge again when it commits, and writes the files that the merge changes. If the branch that it
+/// lands on has moved since the plan, the snapshots get higher ids than the plan returned, or the commit fails with a
+/// `409` on a conflict.
 structure ReplayBranchRequest {
     /// The name of the branch, as `plan_branch_merge` returns it.
     @required
@@ -354,6 +355,10 @@ structure ReplayBranchRequest {
     /// The DuckLake that the client is attached to.
     @required
     ducklake: DuckLakeReference
+
+    /// The id of the branch to merge into, the parent that `plan_branch_merge` returns. It is `main` if absent.
+    /// The commit fails with a `409` if that branch is gone or was reset, and with a `400` if a rebase names one.
+    into_branch_id: UInt64
 }
 
 /// Verifies that the commit reaches the DuckLake and the branch that the client is attached to, and changes nothing.

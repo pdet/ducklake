@@ -294,12 +294,13 @@ operation ListBranches {
     }
 }
 
-/// Returns what a merge of a branch into `main`, or a rebase of it onto `main`, does.
+/// Returns what a merge of a branch into `main` or into its parent branch, or a rebase of it onto `main`, does.
 ///
 /// The snapshots are the rows that a dry run of `ducklake_merge_branch` or `ducklake_rebase_branch` returns, planned at
-/// the latest snapshot of `main`. The request commits nothing. A client that goes on sends the branch and its newest
-/// snapshot back in the `merge_branch`, the `merge_and_keep_branch` or the `rebase_branch` of a commit. The request
-/// fails for a branch that the functions refuse, with their error.
+/// the latest snapshot of `main` or of that parent. The request commits nothing. A client that goes on sends the
+/// branch, its newest snapshot and the id of a parent other than `main` back in the `merge_branch`, the
+/// `merge_and_keep_branch` or the `rebase_branch` of a commit. The request fails for a branch that the functions
+/// refuse, with their error.
 @http(method: "POST", uri: "/v1/branches/merge-plan")
 @readonly
 operation PlanBranchMerge {
@@ -314,10 +315,14 @@ operation PlanBranchMerge {
 
         /// Plan a rebase of the branch instead of a merge.
         rebase: Boolean = false
+
+        /// The name of the branch to merge into, the option `into_branch` of the function. It is `main` if absent.
+        into_branch: String
     }
 
     output := {
-        /// The branch. Its parent is `main`, at the snapshot that the first of the snapshots continues from.
+        /// The branch. Its parent is the branch that the merge or the rebase lands on.
+        /// The first of the snapshots continues from the snapshot of the parent that it names.
         @required
         branch: BranchInfo
 

@@ -191,7 +191,7 @@ void DuckLakeMetadataManager::FlushChangesServerSide(ClientContext &, DuckLakeTr
 }
 
 // LCOV_EXCL_START
-DuckLakeBranchMerge DuckLakeMetadataManager::LoadReplayPlan(const string &, bool) {
+DuckLakeBranchMerge DuckLakeMetadataManager::LoadReplayPlan(const string &, bool, const string &) {
 	throw InternalException("LoadReplayPlan invoked on a metadata backend that plans a merge itself");
 }
 // LCOV_EXCL_STOP
