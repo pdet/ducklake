@@ -796,7 +796,7 @@ Request:
 | `inlined_row_ids` | list of `uint64` (default `[]`) | The row ids of the inlined rows that are deleted. |
 | `file_row_deletes` | list of [`FileRowDeletes`](#filerowdeletes) (default `[]`) | Deletes of rows of data files that are inlined in the catalog. |
 | `dropped_files` | list of [`DroppedFile`](#droppedfile) (default `[]`) | Data files that are deleted entirely. |
-| `delete_attempted` | `bool` (default `false`) | Whether a delete was evaluated against the table, even if it did not delete any rows. This makes the commit conflict with concurrent inserts. A client that read the table before it drops the table or one of its columns sets it too, and a commit that drops the table then conflicts with concurrent deletes and alters as well. |
+| `delete_attempted` | `bool` (default `false`) | Whether a delete was evaluated against the table, even if it did not delete any rows. This makes the commit conflict with concurrent inserts. A client also sets it when it read the table and then drops it or one of its columns. A commit that drops the table then conflicts with concurrent deletes and alters too. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
 
