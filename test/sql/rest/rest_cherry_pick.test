@@ -266,6 +266,12 @@ SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{relay_s
 ----
 501	Calling ducklake_cherry_pick on another server through a DuckLake REST server is not supported yet
 
+query IT
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/reverts',
+    '{"snapshot_id": 6}')
+----
+501	Calling ducklake_revert on another server through a DuckLake REST server is not supported yet
+
 statement ok relay_db:relay_con
 SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
 
