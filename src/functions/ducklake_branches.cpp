@@ -32,11 +32,17 @@ static DuckLakeCatalog &GetBranchChangeCatalog(ClientContext &context, TableFunc
 				                              option.first.GetIdentifierName());
 			}
 		}
-		// a commit of a client changes branches on main alone, the server checks the version of the DuckLake
-		DuckLakeTableFunctionUtil::RefuseBranchAttach(catalog);
+		// the server checks the version of the DuckLake
 		return catalog;
 	}
 	return DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
+}
+
+//! Refuses a creation and a drop by a REST client at a branch, a commit of a client makes both on main alone
+static void RefuseClientOnBranch(const DuckLakeCatalog &catalog) {
+	if (catalog.IsREST()) {
+		DuckLakeTableFunctionUtil::RefuseBranchAttach(catalog);
+	}
 }
 
 void DuckLakeTableFunctionUtil::RefuseBranchAttach(const DuckLakeCatalog &catalog, const string &action,
@@ -75,6 +81,7 @@ static string BranchFromOption(const TableFunctionBindInput &input, const string
 static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = GetBranchChangeCatalog(context, input, {"version", "timestamp"});
+	RefuseClientOnBranch(catalog);
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
 	                                                DatabaseModificationType::CREATE_CATALOG_ENTRY);
 	auto result =
@@ -115,6 +122,7 @@ static void CreateBranchExecute(ClientContext &context, TableFunctionInput &data
 static unique_ptr<FunctionData> DropBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = GetBranchChangeCatalog(context, input);
+	RefuseClientOnBranch(catalog);
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
 	                                                DatabaseModificationType::DROP_CATALOG_ENTRY);
 	auto result =
