@@ -130,12 +130,16 @@ query III
 SELECT status, message, count(*)
 FROM (FROM change('create_tag', '{"snapshot_id": 2, "expires_at": "infinity"}')
     UNION ALL FROM change('create_tag', '{"snapshot_id": 2, "expires_at": "2020-01-01 00:00:00+00"}')
+    UNION ALL FROM change('create_tag', '{"snapshot_id": 2, "tag_name": ""}')
+    UNION ALL FROM change('create_tag', '{"snapshot_id": 2, "tag_name": "2"}')
     UNION ALL FROM change('create_tag', '{"snapshot_id": 2, "ducklake": {"data_path": "another/"}}')
     UNION ALL FROM change('drop_tag', '{"created_snapshot_id": 4, "created_branch_id": 0,
         "ducklake": {"data_path": "another/"}}'))
 GROUP BY ALL ORDER BY ALL
 ----
 200	NULL	1
+400	A snapshot tag cannot be named like a snapshot id, got "2"	1
+400	Tag name cannot be NULL or empty	1
 400	The DuckLake REST server serves another DuckLake under "rest_lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again	2
 400	The expires_at option must be a finite timestamp in the year 1 or later, not 'infinity'	1
 

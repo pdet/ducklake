@@ -688,9 +688,8 @@ vector<DuckLakeInlinedTableInfo> RESTMetadataManager::GetInlinedDataTables(const
 	return {std::move(inlined_table)};
 }
 
-static constexpr const idx_t SNAPSHOT_IDS_PER_REQUEST = 100;
-
 vector<DuckLakeSnapshotInfo> RESTMetadataManager::GetAllSnapshots(const DuckLakeSnapshotFilter &filter) {
+	static constexpr const idx_t SNAPSHOT_IDS_PER_REQUEST = 100;
 	if (filter.snapshot_ids.size() > SNAPSHOT_IDS_PER_REQUEST) {
 		// each id is a parameter of the URL, whose length the server limits
 		vector<DuckLakeSnapshotInfo> result;

@@ -137,11 +137,13 @@ CALL ducklake_replace_tag('{lake}', 'release')
 statement ok
 CALL ducklake_replace_tag('{lake}', 'release', version => 2)
 
-# a transaction keeps the tags that it listed
-query III dropping
-SELECT tag_name, snapshot_id, (SELECT count(*) FROM {lake}.t AT (VERSION => 'release')) FROM ducklake_tags('{lake}')
+# a transaction keeps the tags that it listed and the snapshot that it listed them at
+query IIII dropping
+SELECT tag_name, snapshot_id, (SELECT count(*) FROM {lake}.t AT (VERSION => 'release')),
+    (SELECT max(snapshot_id) FROM ducklake_snapshots('{lake}'))
+FROM ducklake_tags('{lake}')
 ----
-release	1	0
+release	1	0	7
 
 statement ok dropping
 CALL ducklake_drop_tag('{lake}', 'release')
