@@ -23,17 +23,13 @@ DELETE FROM lake.t WHERE i = 7
 statement ok
 UPDATE lake.t SET v = v + 100 WHERE i < 3
 
-# DuckDB 1.5.1 could leave two delete files on a data file
-statement ok
-DELETE FROM meta.ducklake_delete_file_visibility WHERE is_delete
-
 statement ok
 CALL lake.set_option('data_inlining_row_limit', 10)
 
 statement ok
 DELETE FROM lake.t WHERE i = 5
 
-# a reader of one delete file still showed row 0, the next DELETE then named it again
+# the inlined deletion of snapshot 4 names row 0 again, which the update of snapshot 3 had deleted
 statement ok
 INSERT INTO meta.ducklake_inlined_delete_1 BY NAME
     (SELECT * REPLACE (0 AS row_id) FROM meta.ducklake_inlined_delete_1)

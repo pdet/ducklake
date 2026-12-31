@@ -1,0 +1,56 @@
+# name: test/sql/rest/rest_branch_delete_chain.test
+# description: A REST client at a branch dates the rows a delete file with snapshots copied by the earlier files
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+# DuckDB 1.4.4 deleted 20, 30 and 10 rows of u at the snapshots 8, 9 and 10, every delete file holds all rows deleted
+# so far. DuckDB 2.0.0 deleted 15 more at 11, its delete file dates the rows it copied at 10
+unzip data/old_ducklake/delete_chain.db.gz {TEST_DIR}/{BASE_TEST_NAME}_rest_server.db
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (
+    DATA_PATH 'data/old_ducklake/delete_chain/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_dev (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'dev', DATA_PATH 'data/old_ducklake/delete_chain/',
+    OVERRIDE_DATA_PATH TRUE)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_dev_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake_dev',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable rest_server_dev <variable:rest_server_con:rest_dev_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+# the server sends the two earlier delete files of u with the delete file of DuckDB 2.0.0
+query II
+SELECT snapshot_id, len(earlier_delete_files)
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/2/changes',
+    '{"start_snapshot_id": 7, "changes": "deletions"}', part := 'deletions')
+----
+10	2
+
+query IIII
+SELECT snapshot_id, count(*), min(id), max(id) FROM ducklake_table_deletions('dev', 'main', 'u', 7, 11)
+GROUP BY ALL ORDER BY ALL
+----
+8	20	0	19
+9	30	20	49
+10	10	50	59
+11	15	60	74
+
+include test/template/rest_teardown.test_template

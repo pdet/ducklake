@@ -6562,7 +6562,7 @@ FROM main_results
 
 	// a pick that starts on main can meet delete files an older release filled with the rows of those before them
 	bool dates_copied_rows = read_chain && chain.OwnerOf(start_snapshot.snapshot_id) == 0;
-	// so can the feed of a branch, a dated file of the branch holds the rows of them all under one date
+	// so can the feed of a branch, where a later file gives the rows of all of them one date
 	bool feed_from_main = !read_chain && chain.OwnerOf(start_snapshot.snapshot_id) == 0;
 	// Build entries from the unified query result
 	unordered_set<idx_t> files_with_previous_deletes;
@@ -6623,7 +6623,9 @@ FROM main_results
 				auto &struct_children = StructValue::GetChildren(child);
 				auto row_id = struct_children[0].GetValue<idx_t>();
 				auto snapshot_id = struct_children[1].GetValue<idx_t>();
-				entry.inlined_file_deletions[row_id] = snapshot_id;
+				// a row that was named again was deleted at the first of its dates
+				auto dated = entry.inlined_file_deletions.emplace(row_id, snapshot_id);
+				dated.first->second = MinValue(dated.first->second, snapshot_id);
 			}
 		}
 
@@ -6635,25 +6637,23 @@ FROM main_results
 	if (!has_inlined_table) {
 		return files;
 	}
-	// the inlined deletions of a deleted data file are scanned with its file delete only
-	unordered_map<idx_t, reference<DuckLakeDeleteScanEntry>> deleted_files;
+	unordered_map<idx_t, vector<reference<DuckLakeDeleteScanEntry>>> file_entries;
 	for (auto &entry : files) {
-		if (entry.file_deleted) {
-			deleted_files.emplace(entry.file_id.index, entry);
+		file_entries[entry.file_id.index].push_back(entry);
+		if (entry.file_deleted && files_with_inlined_deletions.count(entry.file_id.index)) {
+			// the scan of the delete files lists the inlined deletions, the file delete leaves out every row of them
+			entry.start_snapshot = entry.snapshot_id.GetIndex() + 1;
 		}
 	}
-	if (deleted_files.empty()) {
+	// the rows of earlier inlined deletions are no part of a file delete, nor of a delete that names them again
+	vector<DataFileIndex> repeated_file_ids;
+	for (auto &entry : file_entries) {
+		if (entry.second.size() > 1 || entry.second.front().get().file_deleted) {
+			repeated_file_ids.emplace_back(entry.first);
+		}
+	}
+	if (repeated_file_ids.empty()) {
 		return files;
-	}
-	for (auto &entry : files) {
-		if (!entry.file_deleted && deleted_files.count(entry.file_id.index)) {
-			entry.inlined_file_deletions.clear();
-		}
-	}
-	// the rows of earlier inlined deletions are not part of the file delete
-	vector<DataFileIndex> deleted_file_ids;
-	for (auto &entry : deleted_files) {
-		deleted_file_ids.emplace_back(entry.first);
 	}
 	// on 2.0 only the deletion rows of the lineage apply
 	string lineage_filter;
@@ -6667,11 +6667,14 @@ FROM {METADATA_CATALOG}.%s
 WHERE %sbegin_snapshot < %d AND file_id IN (%s)
 )",
 	                                           inlined_table_name, lineage_filter, start_snapshot.snapshot_id,
-	                                           GenerateIDList(deleted_file_ids)));
-	earlier_deletions->ThrowIfError("Failed to get inlined deletions of deleted data files from DuckLake: ");
+	                                           GenerateIDList(repeated_file_ids)));
+	earlier_deletions->ThrowIfError("Failed to get earlier inlined deletions of data files from DuckLake: ");
 	for (auto &row : *earlier_deletions) {
-		auto &entry = deleted_files.at(row.GetValue<idx_t>(0)).get();
-		entry.inlined_file_deletions[row.GetValue<idx_t>(1)] = row.GetValue<idx_t>(2);
+		auto row_id = row.GetValue<idx_t>(1);
+		auto snapshot_id = row.GetValue<idx_t>(2);
+		for (auto &entry : file_entries.at(row.GetValue<idx_t>(0))) {
+			entry.get().inlined_file_deletions[row_id] = snapshot_id;
+		}
 	}
 	return files;
 }
@@ -6694,7 +6697,7 @@ void DuckLakeMetadataManager::ReadEarlierDeleteFiles(DuckLakeTableEntry &table, 
 	}
 	// the files per begin below the chosen file, those of the later segment are the cumulative ones of an equal begin
 	auto filter = StringUtil::Format("table_id = %d AND (%s)", table_id.index, StringUtil::Join(file_filters, " OR "));
-	// a pick keeps the dates past the end of a file, it refuses a row that became visible again
+	// a pick also reads the dates past the end of a file, so that it refuses a row that became visible again
 	string ends = read_ends ? "earlier.end_snapshot, " : "";
 	auto query = StringUtil::Format(
 	    "SELECT earlier.data_file_id, earlier.begin_snapshot, earlier.begin_segment, " + ends + "%s\nFROM (%s) earlier",

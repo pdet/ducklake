@@ -1,0 +1,203 @@
+# name: test/sql/table_changes/table_deletions_delete_chain_branch.test
+# description: At a branch the change feed dates the rows of the delete files of DuckDB 1.4.4 by the earlier files
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+# DuckDB 1.4.4 deleted three times from the data file of each table (20, 30 and 10 rows), every delete file holds
+# all rows deleted so far and ends the one before. DuckDB 2.0.0 then deleted 15 more rows of u
+unzip data/old_ducklake/delete_chain.db.gz {TEST_DIR}/chain.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/chain.db' AS chain (DATA_PATH '{TEST_DIR}/chain_files', OVERRIDE_DATA_PATH TRUE,
+    AUTOMATIC_MIGRATION TRUE, METADATA_CATALOG 'chain_meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the deletes below write into the table directories, which an empty insert creates for copies of the files
+foreach tbl t u
+
+statement ok
+INSERT INTO chain.{tbl} SELECT 0, 0 WHERE false
+
+loop i 0 4
+
+statement ok
+SET VARIABLE data_file = (
+    SELECT file FROM glob('data/old_ducklake/delete_chain/main/{tbl}/*.parquet') ORDER BY file LIMIT 1 OFFSET {i})
+
+statement ok
+COPY (SELECT content FROM read_blob(getvariable('data_file')))
+TO ('{TEST_DIR}/chain_files/main/{tbl}/' || parse_filename(getvariable('data_file'))) (FORMAT BLOB)
+
+endloop
+
+endloop
+
+# a table of this writer that is deleted from twice, its data file has one delete file with a snapshot for each row
+statement ok
+CREATE TABLE chain.w AS SELECT range AS id FROM range(100)
+
+statement ok
+DELETE FROM chain.w WHERE id < 10
+
+statement ok
+DELETE FROM chain.w WHERE id BETWEEN 10 AND 19
+
+# main deletes from this one once before the branch begins, its delete file has no snapshots
+statement ok
+CREATE TABLE chain.x AS SELECT range AS id FROM range(100)
+
+statement ok
+DELETE FROM chain.x WHERE id < 10
+
+statement ok
+CALL ducklake_create_branch('chain', 'dev')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/chain.db' AS dev (BRANCH 'dev', METADATA_CATALOG 'chain_meta',
+    DATA_PATH '{TEST_DIR}/chain_files', OVERRIDE_DATA_PATH TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+# the delete file of DuckDB 2.0.0 holds the rows of the file it replaced with the snapshot of that file
+query IIII
+SELECT snapshot_id, count(*), min(id), max(id) FROM ducklake_table_deletions('dev', 'main', 'u', 7, 11)
+GROUP BY ALL ORDER BY ALL
+----
+8	20	0	19
+9	30	20	49
+10	10	50	59
+11	15	60	74
+
+query III
+SELECT snapshot_id, change_type, count(*) FROM ducklake_table_changes('dev', 'main', 'u', 7, 11)
+GROUP BY ALL ORDER BY ALL
+----
+7	insert	100
+8	delete	20
+9	delete	30
+10	delete	10
+11	delete	15
+
+query IIII
+SELECT snapshot_id, count(*), min(id), max(id) FROM ducklake_table_deletions('dev', 'main', 'u', 10, 10)
+GROUP BY ALL ORDER BY ALL
+----
+10	10	50	59
+
+query IIII
+SELECT snapshot_id, count(*), min(id), max(id) FROM ducklake_table_deletions('dev', 'main', 't', 2, 5)
+GROUP BY ALL ORDER BY ALL
+----
+3	20	0	19
+4	30	20	49
+5	10	50	59
+
+# main deletes from the data file of t after the branch began, its delete file replaces the last one of DuckDB 1.4.4
+statement ok
+DELETE FROM chain.t WHERE id BETWEEN 60 AND 64
+
+query II
+SELECT (SELECT count(*) FROM chain.t), (SELECT count(*) FROM dev.t)
+----
+35	40
+
+query IIII
+SELECT snapshot_id, count(*), min(id), max(id) FROM ducklake_table_deletions('dev', 'main', 't', 2, 5)
+GROUP BY ALL ORDER BY ALL
+----
+3	20	0	19
+4	30	20	49
+5	10	50	59
+
+query IIII
+SELECT snapshot_id, count(*), min(id), max(id) FROM ducklake_table_deletions('dev', 'main', 't', 4, 5)
+GROUP BY ALL ORDER BY ALL
+----
+4	30	20	49
+5	10	50	59
+
+query IIII
+SELECT snapshot_id, count(*), min(id), max(id) FROM ducklake_table_deletions('dev', 'main', 't', 5, 5)
+GROUP BY ALL ORDER BY ALL
+----
+5	10	50	59
+
+query III
+SELECT snapshot_id, change_type, count(*) FROM ducklake_table_changes('dev', 'main', 't', 2, 5)
+GROUP BY ALL ORDER BY ALL
+----
+2	insert	100
+3	delete	20
+4	delete	30
+5	delete	10
+
+# the branch deletes from the file itself
+statement ok
+DELETE FROM dev.t WHERE id BETWEEN 70 AND 74
+
+statement ok
+SET VARIABLE branch_head = (SELECT max(snapshot_id) FROM ducklake_snapshots('dev'))
+
+query IIII
+SELECT CASE WHEN snapshot_id = getvariable('branch_head') THEN 'head' ELSE snapshot_id::VARCHAR END, count(*), min(id),
+    max(id)
+FROM ducklake_table_deletions('dev', 'main', 't', 2, getvariable('branch_head')) GROUP BY ALL ORDER BY ALL
+----
+3	20	0	19
+4	30	20	49
+5	10	50	59
+head	5	70	74
+
+query I
+SELECT count(*) FROM dev.t
+----
+35
+
+# the branch deletes from x, its delete file holds the rows of the one of main with their snapshot
+statement ok
+DELETE FROM dev.x WHERE id BETWEEN 20 AND 29
+
+statement ok
+SET VARIABLE branch_head = (SELECT max(snapshot_id) FROM ducklake_snapshots('dev'))
+
+# the newest delete files of w and x hold the snapshot of each row
+query III
+SELECT snapshot_id, count(*), max(id) FROM ducklake_table_deletions('dev', 'main', 'w', 12, 14)
+GROUP BY ALL ORDER BY ALL
+----
+13	10	9
+14	10	19
+
+query III
+SELECT count(*), min(id), max(id) FROM ducklake_table_deletions('dev', 'main', 'x', 15, getvariable('branch_head'))
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+10	0	9
+10	20	29
+
+# a delete file of main dates row 90 of t at 6 and ends there, so the row was never gone before the branch deletes it
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, 90::BIGINT AS pos, 6::BIGINT AS _ducklake_internal_snapshot_id)
+TO '{TEST_DIR}/chain_files/ended.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO chain_meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes, partial_max)
+SELECT 1000, 1, 0, '{TEST_DIR}/chain_files/ended.parquet', false, 'parquet', num_rows, file_size_bytes, 6
+FROM parquet_file_metadata('{TEST_DIR}/chain_files/ended.parquet')
+
+statement ok
+INSERT INTO chain_meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
+VALUES (0, 1, 1000, 5, false), (0, 1, 1000, 6, true)
+
+statement ok
+DELETE FROM dev.t WHERE id = 90
+
+statement ok
+SET VARIABLE branch_head = (SELECT max(snapshot_id) FROM ducklake_snapshots('dev'))
+
+query II
+SELECT snapshot_id = getvariable('branch_head'), id
+FROM ducklake_table_deletions('dev', 'main', 't', 2, getvariable('branch_head')) WHERE id >= 75
+----
+true	90
