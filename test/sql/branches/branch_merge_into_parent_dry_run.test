@@ -214,7 +214,7 @@ SELECT snapshot, conflict FROM ducklake_merge_branch('dl', 'late', into_branch =
 ----
 11	NULL
 
-# without the date its id alone finds it and names the head of dev
+# without the date its id finds the deletion of dev behind the fork
 statement ok
 SET VARIABLE lowered = (SELECT delete_file_id FROM meta.ducklake_delete_file
     WHERE data_file_id = 0 AND partial_max = 7)
@@ -225,7 +225,7 @@ UPDATE meta.ducklake_delete_file SET partial_max = NULL WHERE delete_file_id = g
 query IT
 SELECT snapshot, conflict FROM ducklake_merge_branch('dl', 'late', into_branch => 'dev', dry_run => true)
 ----
-11	snapshot 10 of branch "dev" - attempting to delete from file with index "0" - but another transaction has deleted from it
+11	snapshot 9 of branch "dev" - attempting to delete from file with index "0" - but another transaction has deleted from it
 
 statement ok
 UPDATE meta.ducklake_delete_file SET partial_max = 9 WHERE delete_file_id = getvariable('lowered')
