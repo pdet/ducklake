@@ -411,7 +411,7 @@ struct DuckLakeBranchInfo {
 	//! The parent branch and the snapshot of it the branch continues from, unset on main
 	optional_idx parent_id;
 	optional_idx parent_branch_snapshot;
-	//! When that snapshot was committed, set when a REST client creates the branch from another one or resets it
+	//! When that snapshot was committed, set when a REST client resets the branch or creates it from or at another one
 	optional<timestamp_tz_t> fork_time;
 	//! Whether the parent held a name when the branch was queued, false on a committed row
 	bool parent_named = false;

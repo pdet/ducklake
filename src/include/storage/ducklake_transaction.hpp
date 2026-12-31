@@ -288,7 +288,7 @@ public:
 	DuckLakeSnapshot GetSnapshot();
 	//! Pins the snapshot that the transaction operates on
 	void SetSnapshot(DuckLakeSnapshot new_snapshot);
-	//! The snapshot written by the commit of this transaction, invalid if it did not write one
+	//! The snapshot that the commit of this transaction left on the attached branch, invalid if it left none
 	DuckLakeSnapshot GetCommittedSnapshot() const;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id
 	const ducklake_entry_oids_t &GetCommittedEntryOids() const;
@@ -662,6 +662,8 @@ private:
 	                                                unique_ptr<DuckLakeSnapshot> &head);
 	//! Loads the branches and returns the committed one of the name, fails for a name none has
 	const DuckLakeBranchInfo &LoadNamedBranch(const string &name, vector<DuckLakeBranchInfo> &branches);
+	//! Fails for main and for the attached branch, which no call of this attach drops, resets or merges
+	void CheckOtherBranch(const DuckLakeBranchInfo &branch, const char *change) const;
 	//! Loads the branches and returns the one to drop or reset, fails for main, the attached one, an unknown name or id
 	const DuckLakeBranchInfo &LoadCommittedBranch(const string &name, const char *change,
 	                                              vector<DuckLakeBranchInfo> &branches,

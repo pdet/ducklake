@@ -2593,8 +2593,16 @@ void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_s
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	auto branches = LoadBranchesForNewBranch(name);
 	CheckNotExpiredInTransaction(parent_branch_snapshot, "branch from");
-	QueueNewBranch(name, {ducklake_catalog.AttachedChain().OwnerOf(parent_branch_snapshot), parent_branch_snapshot},
-	               branches);
+	auto &chain = ducklake_catalog.AttachedChain();
+	DuckLakeBranchSnapshot fork {chain.OwnerOf(parent_branch_snapshot), parent_branch_snapshot};
+	if (ducklake_catalog.OnBranch() && GetMetadataManager().IsRemote()) {
+		// a client at a branch names the time of the snapshot as well
+		BoundAtClause at_clause("version", Value::UBIGINT(parent_branch_snapshot));
+		DuckLakeBranchInfo attached {chain.BranchId(), ducklake_catalog.AttachedBranchName()};
+		DuckLakeBranchSnapshot head;
+		fork = ReadBranchSnapshot(chain, attached, &at_clause, "branch from", head);
+	}
+	QueueNewBranch(name, fork, branches);
 }
 
 void DuckLakeTransaction::CreateBranch(const string &name, const DuckLakeBranchSnapshot &fork, bool parent_named) {
@@ -2676,6 +2684,17 @@ const DuckLakeBranchInfo &DuckLakeTransaction::LoadNamedBranch(const string &nam
 	return *committed;
 }
 
+void DuckLakeTransaction::CheckOtherBranch(const DuckLakeBranchInfo &branch, const char *change) const {
+	if (branch.branch_id == 0) {
+		throw InvalidInputException("The main branch cannot be %s", change);
+	}
+	if (branch.branch_id == ducklake_catalog.AttachedBranchId()) {
+		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at cannot be %s: call the "
+		                            "function on an attach of another branch",
+		                            branch.name, ducklake_catalog.GetName().GetIdentifierName(), change);
+	}
+}
+
 const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string &name, const char *change,
                                                                    vector<DuckLakeBranchInfo> &branches,
                                                                    optional_idx expected_branch_id) {
@@ -2690,15 +2709,8 @@ const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string 
 	if (!committed) {
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 	}
-	if (committed->branch_id == 0) {
-		// the row of main under another name
-		throw InvalidInputException("The main branch cannot be %s", change);
-	}
-	if (committed->branch_id == ducklake_catalog.AttachedBranchId()) {
-		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at cannot be %s: call the "
-		                            "function on an attach of another branch",
-		                            committed->name, ducklake_catalog.GetName().GetIdentifierName(), change);
-	}
+	// the row of main can stand under another name
+	CheckOtherBranch(*committed, change);
 	return *committed;
 }
 
@@ -2775,14 +2787,13 @@ void DuckLakeTransaction::ResetBranch(const string &name, const BoundAtClause &a
 void DuckLakeTransaction::ResetBranch(const string &name, const DuckLakeBranchSnapshot &head,
                                       DuckLakeBranchSnapshot target) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	if (head.branch_id == 0) {
-		throw InvalidInputException("The main branch cannot be reset");
-	}
+	DuckLakeBranchInfo branch {head.branch_id, name};
+	CheckOtherBranch(branch, "reset");
 	if (DuckLakeBranchChain::FindBranch(state->dropped_branches, head.branch_id)) {
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 	}
 	auto branches = GetMetadataManager().LoadBranches();
-	DuckLakeTransactionState::CheckResetBranchRow(branches, DuckLakeBranchInfo {head.branch_id, name});
+	DuckLakeTransactionState::CheckResetBranchRow(branches, branch);
 	target.branch_id = DuckLakeBranchChain::Resolve(branches, head.branch_id).OwnerOf(target.snapshot_id);
 	QueueReset(branches, *DuckLakeBranchChain::FindBranch(branches, head.branch_id), target, head);
 }
@@ -4033,7 +4044,9 @@ void DuckLakeTransaction::SetSnapshot(DuckLakeSnapshot new_snapshot) {
 }
 
 DuckLakeSnapshot DuckLakeTransaction::GetCommittedSnapshot() const {
-	return committed_snapshot;
+	// a branch change commits on main and can leave a snapshot on the attached branch
+	auto record = state->parent_records.find(ducklake_catalog.AttachedBranchId());
+	return record == state->parent_records.end() ? committed_snapshot : record->second;
 }
 
 const ducklake_entry_oids_t &DuckLakeTransaction::GetCommittedEntryOids() const {

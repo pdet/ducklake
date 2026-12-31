@@ -56,7 +56,7 @@ static T &AddRequest(vector<unique_ptr<RESTCommitRequest>> &requests) {
 	return result;
 }
 
-//! Adds the creation of a branch, one from another branch names the commit that it continues from and the DuckLake
+//! Adds the creation of a branch, one from or at another branch names the commit it continues from and the DuckLake
 static void AddCreateBranch(DuckLakeRESTClient &client, const DuckLakeBranchInfo &branch,
                             vector<unique_ptr<RESTCommitRequest>> &requests) {
 	if (!branch.fork_time) {
@@ -754,6 +754,7 @@ DuckLakeBranchSnapshot RESTMetadataManager::GetBranchSnapshot(const DuckLakeBran
                                                               optional_ptr<const BoundAtClause> at_clause,
                                                               DuckLakeBranchSnapshot &head) {
 	RESTGetBranchSnapshotRequest request;
+	request.catalog_token = GetClient().CatalogToken();
 	request.branch_id = branch.branch_id;
 	if (at_clause) {
 		auto value = at_clause->GetValue();

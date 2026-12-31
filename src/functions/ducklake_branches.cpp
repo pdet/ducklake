@@ -42,13 +42,6 @@ static DuckLakeCatalog &GetBranchChangeCatalog(ClientContext &context, TableFunc
 	return DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
 }
 
-//! Refuses a creation and a drop by a REST client at a branch, a commit of a client makes both on main alone
-static void RefuseClientOnBranch(const DuckLakeCatalog &catalog) {
-	if (catalog.IsREST()) {
-		DuckLakeTableFunctionUtil::RefuseBranchAttach(catalog);
-	}
-}
-
 void DuckLakeTableFunctionUtil::RefuseBranchAttach(const DuckLakeCatalog &catalog, const string &action,
                                                    const string &hint) {
 	if (catalog.OnBranch()) {
@@ -86,7 +79,6 @@ static unique_ptr<FunctionData> CreateBranchBind(ClientContext &context, TableFu
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	bool reads_branch = input.named_parameters.find("from_branch") != input.named_parameters.end();
 	auto &catalog = GetBranchChangeCatalog(context, input, {"version", "timestamp", "from_branch"}, reads_branch);
-	RefuseClientOnBranch(catalog);
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
 	                                                DatabaseModificationType::CREATE_CATALOG_ENTRY);
 	auto result =
@@ -127,7 +119,6 @@ static void CreateBranchExecute(ClientContext &context, TableFunctionInput &data
 static unique_ptr<FunctionData> DropBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = GetBranchChangeCatalog(context, input);
-	RefuseClientOnBranch(catalog);
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
 	                                                DatabaseModificationType::DROP_CATALOG_ENTRY);
 	auto result =
@@ -150,11 +141,6 @@ static unique_ptr<FunctionData> ResetBranchBind(ClientContext &context, TableFun
 	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog,
 	                                                DatabaseModificationType::DROP_CATALOG_ENTRY |
 	                                                    DatabaseModificationType::CREATE_CATALOG_ENTRY);
-	if (catalog.IsREST()) {
-		// a commit of a client resets a branch on main alone
-		DuckLakeTableFunctionUtil::RefuseBranchAttach(catalog, "resetting branches through a DuckLake REST server",
-		                                              "reset a branch on an attach of main");
-	}
 	auto result =
 	    make_uniq<DuckLakeBranchData>(catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));
 	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);

@@ -285,7 +285,7 @@ operation ListSnapshots {
 /// The lineage of a branch holds its own snapshots and those of the branches that it continues from, up to the snapshot
 /// where it continues from each. A client resets the branch to that snapshot (`reset_branch`) or creates a branch that
 /// continues from it (`create_branch_from`). The request fails if the lineage has no such snapshot, e.g. because it
-/// expired. A catalog at a branch fails it with a `400`.
+/// expired.
 @http(method: "GET", uri: "/v1/branches/{branch_id}/snapshot")
 @readonly
 operation GetBranchSnapshot {
@@ -302,6 +302,11 @@ operation GetBranchSnapshot {
         /// The snapshot id (for `version`), or the timestamp (for `timestamp`).
         @httpQuery("value")
         value: String
+
+        /// The `catalog_token` that `config` returned, absent for `main`.
+        /// The request fails with a `400` if another DuckLake or branch is served under the prefix by now.
+        @httpQuery("catalog_token")
+        catalog_token: String
     }
 
     output := {

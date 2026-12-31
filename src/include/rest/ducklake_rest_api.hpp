@@ -1197,6 +1197,8 @@ struct RESTGetBranchSnapshotRequest {
 	string unit;
 	//! The snapshot id (for `version`), or the timestamp (for `timestamp`).
 	string value;
+	//! The `catalog_token` that `config` returned, absent for `main`.
+	string catalog_token;
 };
 
 struct RESTGetBranchSnapshotResponse {

@@ -72,11 +72,8 @@ public:
 	//! The catalog of a function, no REST client and no catalog before 2.0, the feature names it in both errors
 	static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
 	                                         const string &feature = "branches");
-	//! Refuses a branch function on an attach of a branch, by default with the words of a creation or a drop by REST
-	static void RefuseBranchAttach(const DuckLakeCatalog &catalog,
-	                               const string &action = "creating or dropping branches through a DuckLake REST "
-	                                                      "server",
-	                               const string &hint = "create and drop branches on an attach of main");
+	//! Refuses a branch function on an attach of a branch
+	static void RefuseBranchAttach(const DuckLakeCatalog &catalog, const string &action, const string &hint);
 	//! Refuses a merge or a rebase of a branch on an attach of a branch
 	static void RefuseReplayOnBranch(const DuckLakeCatalog &catalog, bool rebase);
 	//! The side of the branch the branch option names against the base branch, by default the attached branch

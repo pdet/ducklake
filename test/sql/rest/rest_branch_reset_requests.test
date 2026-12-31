@@ -72,7 +72,7 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query
 statement ok rest_db:rest_server_con
 CALL disable_logging()
 
-# a catalog at a branch looks up none
+# a catalog at a branch looks up none without its token
 query II
 FROM lookup('{rest_server_dev}', '1/snapshot')
 ----

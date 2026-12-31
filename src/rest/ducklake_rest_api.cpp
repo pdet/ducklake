@@ -1882,6 +1882,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTGet
 	result.Add("branch_id", RESTWriteValue<RESTUInt64Codec>(writer, value.branch_id));
 	RESTWriteOptional<RESTAtUnitCodec>(writer, result, "unit", value.unit, !RESTIsNull(value.unit));
 	RESTWriteOptional<RESTStringCodec>(writer, result, "value", value.value, !RESTIsNull(value.value));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "catalog_token", value.catalog_token,
+	                                   !RESTIsNull(value.catalog_token));
 	return result;
 }
 
@@ -1892,6 +1894,7 @@ RESTGetBranchSnapshotRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadValue<RESTUInt64Codec>(in.Get("branch_id"), result.branch_id);
 	RESTReadOptional<RESTAtUnitCodec>(in, "unit", result.unit);
 	RESTReadOptional<RESTStringCodec>(in, "value", result.value);
+	RESTReadOptional<RESTStringCodec>(in, "catalog_token", result.catalog_token);
 	return result;
 }
 
@@ -3158,7 +3161,8 @@ const vector<RESTRoute> &DuckLakeRESTAPI::GetRoutes() {
 	     "/v1/branches/{branch_id}/snapshot",
 	     {{"branch_id", RESTParameterType::UINT, ""},
 	      {"unit", RESTParameterType::STRING, "unit"},
-	      {"value", RESTParameterType::STRING, "value"}}},
+	      {"value", RESTParameterType::STRING, "value"},
+	      {"catalog_token", RESTParameterType::STRING, "catalog_token"}}},
 	    {"get_latest_snapshot",
 	     "GET",
 	     "/v1/snapshots/latest",

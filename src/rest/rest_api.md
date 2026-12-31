@@ -112,11 +112,12 @@ names no branch connects to a catalog at `main` only. A branch that no catalog i
 `main` by its name, as long as its head is a snapshot of `main`.
 
 A catalog at a branch differs from a catalog at `main` in this. It takes commits that add data files, add delete files
-or end data files, and a client at a branch is writable. Such a client inlines nothing, it writes every row and every
-deletion to a file. A commit fails with a `400` unless its `verify_catalog` names the catalog. It starts from the
-fork of the branch or from a snapshot of the branch and fails with a `400` when it names an older snapshot, and its
-conflicts are those with the later commits of the branch. A schema change, an option and the creation, reset, drop,
-merge or rebase of a branch fail with a `501`, every other change fails the commit with a `409`, and `compact`,
+or end data files, and commits that create, reset or drop other branches, and a client at a branch is writable. Such a
+client inlines nothing, it writes every row and every deletion to a file. A commit fails with a `400` unless its
+`verify_catalog` names the catalog. It starts from the fork of the branch or from a snapshot of the branch and fails
+with a `400` when it names an older snapshot, and its conflicts are those with the later commits of the branch. A
+schema change, an option and the merge or rebase of a branch fail with a `501`, every other change and a branch change
+beside another change fail the commit with a `409`, and `compact`,
 which a client at a branch does not send, fails with a `501`. The files of a served branch are merged and rewritten and
 its inlined rows are flushed by running the maintenance functions on an attachment at the branch of the DuckLake that
 the server serves. A catalog at a branch that is attached read only fails every commit with a `400`: one at a snapshot,
@@ -154,14 +155,22 @@ A rebase ends its branch as a reset does and the rebased branch is another branc
 and a commit under the prefix fail as behind a reset, with a `400` in place of an answer, and `snapshots/at` by the name
 of the branch fails with a `501` where no snapshot tag answers for the name.
 
-A client of a catalog at `main` creates, resets and drops branches with `ducklake_create_branch`,
-`ducklake_reset_branch` and `ducklake_drop_branch`. They are changes of its transaction and travel in its commit
+A client creates, resets and drops branches with `ducklake_create_branch`, `ducklake_reset_branch` and
+`ducklake_drop_branch`. They are changes of its transaction and travel in its commit
 (`create_branch`, or `create_branch_from` for one from a branch other than `main`, `reset_branch`, `drop_branch`).
 A client lists the branches with `ducklake_branches` (`GET /v1/branches`) and reads `main`, a snapshot tag or a branch
 by its name wherever it names a version. A client refuses a read by the name of a branch in the transaction that
 creates, resets or drops the branch, until that transaction commits.
 
-A reset and a creation from a branch other than `main` ask the server for the newest snapshot of the branch and for the
+A client at a branch sends every creation as `create_branch_from`: without `from_branch` the new branch continues from a
+snapshot in the lineage of the branch of the client. A catalog at a branch fails `create_branch`, which names a snapshot
+of `main`, and a reset or a drop of the branch that it is attached at with a `400`. The client refuses the last two at
+the call, and a branch change in one transaction with another change at the commit. A branch change is a commit of `main`
+from there too. A new branch that continues from a snapshot of the attached branch leaves a snapshot on that as well,
+which the commit returns as its `snapshot`. It returns none otherwise.
+
+A reset, a creation from a branch other than `main` and each creation by a client at a branch ask the server for the
+newest snapshot of the branch and for the
 snapshot that the call names (`GET /v1/branches/{branch_id}/snapshot`), and the call fails as on the served DuckLake. A
 reset carries the newest snapshot of the branch that its transaction read first, be it for the reset, for a creation
 from the branch or for the plan of a merge or a rebase. The commit fails with a `409` if the branch has another newest
@@ -382,7 +391,7 @@ Returns the newest snapshot of a branch and the snapshot of an `AT` clause in it
 The lineage of a branch holds its own snapshots and those of the branches that it continues from, up to the snapshot
 where it continues from each. A client resets the branch to that snapshot (`reset_branch`) or creates a branch that
 continues from it (`create_branch_from`). The request fails if the lineage has no such snapshot, e.g. because it
-expired. A catalog at a branch fails it with a `400`.
+expired.
 
 `GET /v1/branches/{branch_id}/snapshot`
 
@@ -393,6 +402,7 @@ Parameters in the URL (the other fields of the request are the JSON body):
 | `branch_id` | path | `uint64` | The id of the branch, as `branches` returns it. |
 | `unit` | query | [`AtUnit`](#atunit) | The unit of the value of the `AT` clause, absent for the newest snapshot of the branch. |
 | `value` | query | `string` | The snapshot id (for `version`), or the timestamp (for `timestamp`). |
+| `catalog_token` | query | `string` | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. |
 
 Request: no body.
 
@@ -887,7 +897,7 @@ Response: as for [`commit_transaction`](#commit_transaction).
 ### `create_branch`
 
 Creates a branch that continues from a snapshot of `main`, as `ducklake_create_branch` does. The branch gets its
-id when the transaction commits.
+id when the transaction commits. A catalog at a branch fails it with a `400`.
 
 Request:
 
@@ -901,7 +911,8 @@ Response: as for [`commit_transaction`](#commit_transaction).
 ### `create_branch_from`
 
 Creates a branch that continues from a snapshot in the lineage of another branch, as `ducklake_create_branch` does
-with `from_branch`. The branch gets its id when the transaction commits.
+with `from_branch`. The branch gets its id when the transaction commits. A client at a branch sends every creation
+as this request.
 
 Request:
 
@@ -1225,7 +1236,7 @@ The result of a commit.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `snapshot` | [`Snapshot`](#snapshot) (optional) | The committed snapshot, absent if the requests did not create a snapshot (e.g. if they only set options). If other transactions created snapshots since the snapshot of the request, its id is more than one above the id of the snapshot of the request. |
+| `snapshot` | [`Snapshot`](#snapshot) (optional) | The committed snapshot, absent if the requests did not create a snapshot (e.g. if they only set options). A change of branches commits on `main`: a catalog at a branch returns the snapshot that it left on that branch. If other transactions created snapshots since the snapshot of the request, its id is more than one above the id of the snapshot of the request. |
 | `entry_ids` | list of [`CreatedEntry`](#createdentry) (default `[]`) | The entries the transaction created, with the ids the commit gave them. |
 | `table_options` | list of [`OptionSetting`](#optionsetting) (default `[]`) | The options of the tables the transaction created or altered, with the ids the commit gave the tables. |
 

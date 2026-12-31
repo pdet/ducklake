@@ -728,7 +728,7 @@ static timestamp_tz_t GetHeadTime(DuckLakeRESTRequest &request, const DuckLakeBr
 RESTGetBranchSnapshotResponse DuckLakeRESTEndpoints::GetBranchSnapshot(DuckLakeRESTRequest &request,
                                                                        const RESTGetBranchSnapshotRequest &parameters) {
 	// a client of main has no token, the prefix can serve a branch of the same DuckLake by now
-	request.VerifyCatalogToken(string());
+	request.VerifyCatalogToken(parameters.catalog_token);
 	VerifySupportsBranches(request);
 	unique_ptr<BoundAtClause> at_clause;
 	if (!parameters.unit.empty()) {
@@ -955,7 +955,7 @@ protected:
 	}
 
 private:
-	//! Checks the version, the writable attach at main and the name as the branch binds do, returns the name
+	//! Checks the version, the writable attach and the name as the branch binds do, returns the name
 	string VerifyBranchChange(const string &branch_name);
 	//! Fails here and in every attempt of the commit unless the prefix serves the DuckLake of the client
 	void VerifyDuckLake(const RESTDuckLakeReference &ducklake);
@@ -1547,11 +1547,14 @@ void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
 string DuckLakeRESTCommit::VerifyBranchChange(const string &branch_name) {
 	VerifySupportsBranches(request);
 	catalog.VerifyWritable();
-	DuckLakeTableFunctionUtil::RefuseBranchAttach(catalog);
 	return DuckLakeTableFunctionUtil::NameFromInput(Value(branch_name), "Branch");
 }
 
 void DuckLakeRESTCommit::CreateBranch(RESTCreateBranchRequest &parameters) {
+	if (catalog.OnBranch()) {
+		throw InvalidInputException("The request create_branch continues from a snapshot of main, a catalog at a "
+		                            "branch takes create_branch_from");
+	}
 	auto name = VerifyBranchChange(parameters.branch_name);
 	DuckLakeTableFunctionUtil::RefuseSnapshotIdName(Value(name), "branch");
 	transaction.CreateBranch(name, parameters.snapshot_id);

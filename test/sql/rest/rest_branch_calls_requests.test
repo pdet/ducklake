@@ -1,0 +1,121 @@
+# name: test/sql/rest/rest_branch_calls_requests.test
+# description: Requests by hand create, drop and reset branches under the prefix of a branch
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT 1 AS i
+
+foreach branch dev side
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', '{branch}')
+
+statement ok rest_db:rest_server_con
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS writer (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH '{branch}')
+
+# dev continues from snapshot 1 of main and side from 2, each commits a file in a snapshot of its own
+statement ok rest_db:rest_server_con
+INSERT INTO writer.t VALUES (10)
+
+endloop
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+SET VARIABLE token = (SELECT response->>'$.catalog_token'
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_dev&branch=dev', ''))
+
+# the lookup of a snapshot names the token of the branch, a catalog at main has none
+statement ok
+CREATE MACRO lookup(server, branch, token) AS TABLE
+SELECT status, coalesce(response->>'$.error.message',
+    json_merge_patch(response, '{"head_snapshot_time": null, "snapshot_time": null}')::VARCHAR) AS answer, response
+FROM ducklake_rest_request(server, 'GET', '/v1/' || parse_filename(server) || '/branches/' || branch ||
+    '/snapshot?catalog_token=' || url_encode(token), '')
+
+query II
+SELECT status, answer FROM (FROM lookup('{rest_server_dev}', 1, getvariable('token'))
+    UNION ALL FROM lookup('{rest_server_dev}', 2, getvariable('token'))
+    UNION ALL FROM lookup('{rest_server_dev}', 1, '')
+    UNION ALL FROM lookup('{rest_server}', 1, getvariable('token')))
+ORDER BY ALL
+----
+200	{"branch_name":"dev","head_snapshot_id":2,"snapshot_id":2}
+200	{"branch_name":"side","head_snapshot_id":3,"snapshot_id":3}
+400	The DuckLake REST server serves another DuckLake or branch under "rest_lake" than the one this client is attached to: detach the catalog and attach it again
+400	The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+
+# the uuid of the schema main and the data path of the served DuckLake, as the server returns them
+statement ok
+SET VARIABLE ducklake = (SELECT json_object('main_schema_uuid', schema_uuid, 'data_path', tag.value)
+    FROM (SELECT response->>'$.catalog.schemas[0].schema_uuid' AS schema_uuid
+          FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake/snapshots/latest?include_catalog=true', '')),
+         (SELECT unnest(from_json(response->'$.tags', '[{"key": "VARCHAR", "value": "VARCHAR"}]')) AS tag
+          FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake/metadata', ''))
+    WHERE tag.key = 'data_path')
+
+foreach branch,id dev,1 side,2
+
+statement ok
+SET VARIABLE {branch}_time = (SELECT response->'$.head_snapshot_time' FROM lookup('{rest_server}', {id}, ''))
+
+endloop
+
+# a new branch from a snapshot of dev, a reset to snapshot 2 and a merge of a branch at the snapshot of side
+statement ok
+CREATE MACRO create_from(id, snapshot_time) AS json_object('create_branch_from', json_object('branch_name', 'x',
+    'snapshot_id', id, 'snapshot_time', snapshot_time, 'parent_id', 1, 'parent_named', true,
+    'ducklake', getvariable('ducklake')))
+
+statement ok
+CREATE MACRO change(request, name, id) AS json_object(request::VARCHAR, json_object('branch_name', name,
+    'branch_id', id, 'snapshot_id', 2, 'snapshot_time', getvariable('dev_time'), 'head_snapshot_id', 3,
+    'head_snapshot_time', getvariable('side_time'), 'ducklake', getvariable('ducklake')))
+
+statement ok
+CREATE MACRO raw_commit(requests, token := getvariable('token')) AS TABLE
+SELECT status, coalesce(regexp_extract(response->>'$.error.message', '[^\n]*$'), 'ok') AS message, response
+FROM ducklake_rest_request('{rest_server_dev}', 'POST', '/v1/rest_lake_dev/transactions/commit',
+    json_object('requests', list_prepend(json_object('verify_catalog', json_object('catalog_token', token)), requests)))
+
+query II
+SELECT status, message FROM (FROM raw_commit([create_from(2, getvariable('dev_time'))], token := '1')
+    UNION ALL FROM raw_commit([create_from(3, getvariable('side_time'))])
+    UNION ALL FROM raw_commit([create_from(2, getvariable('side_time'))])
+    UNION ALL FROM raw_commit([change('reset_branch', 'dev', 1)])
+    UNION ALL FROM raw_commit([change('merge_branch', 'side', 2)])
+    UNION ALL FROM raw_commit([change('rebase_branch', 'side', 2)])
+    UNION ALL FROM raw_commit([create_from(2, getvariable('dev_time')), '{"insert_files": {"table_id": 1, "files":
+        [{"path": "plain.parquet", "record_count": 1, "file_size_bytes": 1}]}}'::JSON]))
+ORDER BY ALL
+----
+400	The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev" than the one this client is attached to: detach the catalog and attach it again
+400	The branch "dev" that DuckLake "rest_lake_dev" is attached at cannot be reset: call the function on an attach of another branch
+409	Failed to commit: A DuckLake attached at a branch does not support changing branches together with other changes of the same transaction yet: change branches in a transaction of their own
+409	Transaction conflict - attempting to create branch with name x - but another transaction has replaced snapshot 2 since the call: call it again
+409	Transaction conflict - attempting to create branch x at snapshot 3 - but another transaction has expired the snapshot
+501	A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
+501	A DuckLake attached at a branch does not support rebasing branches yet: rebase branches on an attach of main
+
+# the response of a creation has the snapshot that it leaves on dev
+statement ok
+SET VARIABLE committed = (SELECT response->'$.snapshot' FROM raw_commit([create_from(2, getvariable('dev_time'))]))
+
+query I
+SELECT (response->'$.snapshot') = getvariable('committed') FROM ducklake_rest_request('{rest_server_dev}', 'GET',
+    '/v1/rest_lake_dev/snapshots/latest?catalog_token=' || url_encode(getvariable('token')), '')
+----
+true
+
+statement ok rest_db:rest_server_con
+DETACH writer
+
+include test/template/rest_teardown.test_template

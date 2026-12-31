@@ -38,26 +38,6 @@ CALL dev.set_option('parquet_compression', 'zstd')
 ----
 A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
 
-# a direct attach at a branch creates and drops branches, the client refuses both
-foreach change create drop
-
-statement error
-CALL ducklake_{change}_branch('dev', 'dev')
-----
-A DuckLake attached at a branch does not support creating or dropping branches through a DuckLake REST server yet: create and drop branches on an attach of main
-
-endloop
-
-statement error
-CALL ducklake_create_branch('dev', 'kid', from_branch => 'dev')
-----
-A DuckLake attached at a branch does not support creating or dropping branches through a DuckLake REST server yet: create and drop branches on an attach of main
-
-statement error
-CALL ducklake_reset_branch('dev', 'dev', version => 1)
-----
-A DuckLake attached at a branch does not support resetting branches through a DuckLake REST server yet: reset a branch on an attach of main
-
 # a flush and a CHECKPOINT are refused with the text of the catalog at the branch
 statement error
 CALL ducklake_flush_inlined_data('dev')
@@ -182,17 +162,13 @@ GROUP BY ALL ORDER BY ALL
 1	501	A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
 2	501	A DuckLake attached at a branch does not support schema changes yet
 
-# so are a new branch, a dropped branch and a branch that one commit creates and drops beside a file
-query III
-SELECT count(*), status, message
-FROM (FROM raw_commit('{"create_branch": {"branch_name": "x", "snapshot_id": 2}}')
-    UNION ALL FROM raw_commit('{"drop_branch": {"branch_name": "dev", "branch_id": 1}}')
-    UNION ALL FROM raw_commit('{"create_branch": {"branch_name": "x", "snapshot_id": 2}}, {"drop_branch": ' ||
-        '{"branch_name": "x", "branch_id": 1}}, {"insert_files": {"table_id": 1, "files": [{"path": ' ||
-        '"plain.parquet", "record_count": 1, "file_size_bytes": 1}]}}'))
-GROUP BY ALL
+# so are a new branch that names a snapshot by its id alone and a drop of the branch of the attach
+query II
+FROM raw_commit('{"create_branch": {"branch_name": "x", "snapshot_id": 2}}')
+    UNION ALL FROM raw_commit('{"drop_branch": {"branch_name": "dev", "branch_id": 1}}') ORDER BY ALL
 ----
-3	501	A DuckLake attached at a branch does not support creating or dropping branches through a DuckLake REST server yet: create and drop branches on an attach of main
+400	The branch "dev" that DuckLake "rest_lake_dev" is attached at cannot be dropped: call the function on an attach of another branch
+400	The request create_branch continues from a snapshot of main, a catalog at a branch takes create_branch_from
 
 # a row of a file that is deleted inline is refused by the commit
 query II
