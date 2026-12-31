@@ -153,13 +153,13 @@ endloop
 statement ok
 CALL ducklake_expire_snapshots('lake', versions => [6])
 
-# an expired copy in the second table is told ahead of the one in the first, it leaves no way on
+# beside an expired copy in the second table the one in the first is named, without a way on
 foreach call ducklake_cherry_pick ducklake_cherry_pick_conflicts
 
 statement error
 FROM {call}('lake', 'dev', 4)
 ----
-Cannot cherry pick snapshot 4 of branch "dev": the attached branch may hold it already by snapshot 6, which was expired
+<REGEX>:.*Cannot cherry pick snapshot 4 of branch "dev": the attached branch holds it already by snapshot 8\n
 
 endloop
 

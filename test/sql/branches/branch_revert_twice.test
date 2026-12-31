@@ -159,7 +159,7 @@ SELECT not_inverse('ti', 2, 11), not_inverse('tu', 3, 12), not_inverse('td', 13,
 ----
 0	0	0	0
 
-# each revert lists the snapshot it undoes
+# each revert lists the snapshot it undoes, one that only brings rows back to a table names it there too
 query IT
 SELECT snapshot_id, regexp_replace(changes_made, '_table:\d+', '', 'g') FROM meta.ducklake_snapshot_changes
 WHERE snapshot_id > 10 ORDER BY snapshot_id
