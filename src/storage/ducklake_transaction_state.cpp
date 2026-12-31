@@ -2347,22 +2347,23 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		auto &snapshot = own[i];
 		auto &conflict = merge.snapshots[i].conflict;
 		idx_t conflict_snapshot = DConstants::INVALID_INDEX;
-		// a revert of the branch passes the reverts of main as a call at the head of main would
+		// a revert of the branch passes the reverts that the target reads as a call at its head would
 		auto moved =
 		    SnapshotChangeInformation::MovedChanges(merge.snapshots[i].changes_made, fork, merge.snapshot_offset);
 		DuckLakePickedCommit revert;
 		revert.undone = SnapshotChangeInformation::ParseChangesMade(moved).reverted_snapshots;
 		if (!revert.undone.empty()) {
 			if (commits.empty()) {
-				auto rows = read(DuckLakeMetadataManager::BranchChangesQuery(target_rows, 0, target_head.snapshot_id),
-				                 "the snapshot changes of main");
+				auto rows =
+				    read(DuckLakeMetadataManager::BranchChangesQuery(merge.target_chain, 0, target_head.snapshot_id),
+				         "the snapshot changes of " + merge.Target());
 				for (auto &other : DuckLakeMetadataManager::ReadMergedSnapshots(*rows, 0)) {
 					commits.emplace(other.snapshot, SnapshotChangeInformation::ParseChangesMade(other.changes_made));
 				}
 			}
 			auto reverted = DuckLakeTransaction::FindEarlierRevert(revert, commits);
 			if (!reverted.empty()) {
-				conflict = "a revert of main - " + reverted;
+				conflict = "a revert of " + merge.Target() + " - " + reverted;
 				// what it undid on the branch itself stays undone for the snapshots behind it
 				revert.undone.erase(revert.undone.begin(), revert.undone.upper_bound(target_head.snapshot_id));
 			}

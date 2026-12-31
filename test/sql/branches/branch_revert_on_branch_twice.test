@@ -218,4 +218,76 @@ SELECT i FROM lake.{t} ORDER BY i
 
 endloop
 
+# base undoes snapshot 4 of main and takes that back, so 4 stands on it again, kid undoes 3 in the meantime
+statement ok
+CALL ducklake_create_branch('lake', 'base', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS base (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'base', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_revert('base', 4)
+
+statement ok
+CALL ducklake_create_branch('lake', 'kid', from_branch => 'base')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_revert('kid', 3)
+
+statement ok
+CALL ducklake_revert('base', 5)
+
+# a merge into a branch meets the reverts that this one inherited
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('lake', 'kid', into_branch => 'base', dry_run => true)
+----
+6	a revert of branch "base" - snapshot 4 has reverted snapshot 3 already
+
+statement error
+CALL ducklake_merge_branch('lake', 'kid', into_branch => 'base')
+----
+<REGEX>:.*merge branch "kid" - but its snapshot 6 meets a revert of branch "base" - snapshot 4 has reverted snapshot 3.*
+
+# late undoes a snapshot of base and its own one, a merge into base moves the record of its own snapshot alone
+statement ok
+CALL ducklake_create_branch('lake', 'late', from_branch => 'base')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+foreach snapshot 7 8
+
+statement ok
+CALL ducklake_revert('late', {snapshot})
+
+endloop
+
+statement ok
+INSERT INTO base.a VALUES (3)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'late', into_branch => 'base')
+----
+8	10	NULL
+9	11	NULL
+
+query IT
+SELECT snapshot_id, regexp_replace(changes_made, '_table:\d+', '', 'g') FROM meta.ducklake_snapshot_changes
+JOIN meta.ducklake_branch USING (branch_id) WHERE branch_name = 'base' AND snapshot_id > 9 ORDER BY snapshot_id
+----
+10	deleted_from,reverted_snapshot:7
+11	inserted_into,reverted_snapshot:10
+
+query I
+SELECT i FROM base.b ORDER BY i
+----
+1
+2
+
 include test/template/branch_write_invariants.test_template
