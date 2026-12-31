@@ -269,6 +269,19 @@ constexpr TableRule PICKED_DELETE_RULES[] = {
     {&SnapshotChangeInformation::tables_deleted_from, "delete from table", PICKED_CHANGE, "deleted_from_table", true},
     {&SnapshotChangeInformation::tables_deleted_inlined, "delete from table", PICKED_CHANGE, "inlined_delete", true}};
 
+//! What the others did where a cherry picked revert can have brought back rows that they hold as well
+constexpr const char *RESTORED_CHANGE = "written rows that the cherry picked revert may have brought back";
+
+//! The rules for a table that the commit may have brought such rows back to, whatever the others did to its rows
+constexpr TableRule RESTORED_INSERT_RULES[] = {
+    {&SnapshotChangeInformation::inserted_tables, "insert into table", RESTORED_CHANGE, "inserted_into_table", true},
+    {&SnapshotChangeInformation::tables_inserted_inlined, "insert into table", RESTORED_CHANGE, "inlined_insert", true},
+    {&SnapshotChangeInformation::tables_deleted_from, "insert into table", RESTORED_CHANGE, "deleted_from_table", true},
+    {&SnapshotChangeInformation::tables_deleted_inlined, "insert into table", RESTORED_CHANGE, "inlined_delete", true}};
+
+//! The rules for cherry picks have the places ahead of the others
+constexpr idx_t PICKED_RULE_COUNT = std::size(PICKED_INSERT_RULES) + std::size(PICKED_DELETE_RULES);
+
 //! Whether a rule sets a change of the commit against a drop of the table by the others
 bool IsDropRule(const TableRule &rule) {
 	return rule.other_tables == &SnapshotChangeInformation::dropped_tables;
@@ -315,8 +328,7 @@ void CollectTableConflicts(const set<TableIndex> &tables, const char *change, co
 vector<TableConflict> CollectTableConflicts(const TransactionChangeInformation &changes,
                                             const SnapshotChangeInformation &other_changes) {
 	vector<TableConflict> conflicts;
-	// the rules for cherry picks have the places ahead of these
-	idx_t rule_order = std::size(PICKED_INSERT_RULES) + std::size(PICKED_DELETE_RULES);
+	idx_t rule_order = PICKED_RULE_COUNT + std::size(RESTORED_INSERT_RULES);
 	CollectTableConflicts(changes.tables_inserted_into, "inserted_into_table", INSERT_RULES, other_changes, rule_order,
 	                      conflicts);
 	CollectTableConflicts(changes.tables_deleted_from, "deleted_from_table", DELETE_RULES, other_changes, rule_order,
@@ -1436,7 +1448,6 @@ vector<TableConflict> CollectPickedConflicts(const MergeSideSnapshot &snapshot, 
 		collect_change(changes.tables_deleted_from, "deleted_from_table", picked, delete_rules, delete_order);
 		collect_change(changes.tables_deleted_inlined, "inlined_delete", picked, delete_rules, delete_order);
 	};
-	const char *made_change = "made this change, which the branch cherry picked";
 	auto &other_picked = other.changes.picked_snapshots;
 	// a commit of the target that the snapshot picked made the change, also where it is a cherry pick itself
 	auto picked_other = changes.picked_snapshots.find(other.name);
@@ -1467,8 +1478,7 @@ vector<TableConflict> CollectPickedConflicts(const MergeSideSnapshot &snapshot, 
 					restored_tables.insert(table_id);
 				}
 			}
-			collect_inserts(restored_tables, RESTORED_INSERT_RULES,
-			                std::size(PICKED_INSERT_RULES) + std::size(PICKED_DELETE_RULES));
+			collect_inserts(restored_tables, RESTORED_INSERT_RULES, PICKED_RULE_COUNT);
 		}
 	}
 	return conflicts;
@@ -2305,6 +2315,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				}
 			}
 			if (!side.changes.picked_snapshots.empty()) {
+				changes.picked_snapshots = std::move(side.changes.picked_snapshots);
+				side.changes = std::move(changes);
 				restored_others.push_back(std::move(side));
 			}
 		}
