@@ -313,7 +313,8 @@ structure CreateBranchRequest {
 
 /// Renames a branch, as `ducklake_rename_branch` does. The branch keeps its id.
 ///
-/// The commit fails with a `400` if another of its requests changes a branch. An older server refuses a commit with it.
+/// A commit that renames a branch fails with a `400` if it makes another change of a branch.
+/// An older server refuses a commit with this request.
 structure RenameBranchRequest {
     /// The name of the branch.
     @required

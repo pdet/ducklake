@@ -159,12 +159,12 @@ of the branch fails with a `501` where no snapshot tag answers for the name.
 
 Branches are reset on the served DuckLake. A client of a catalog at `main` creates, renames and drops branches with
 `ducklake_create_branch`, `ducklake_rename_branch` and `ducklake_drop_branch`. They are changes of its transaction and
-travel in its commit (`create_branch`, `rename_branch`, `drop_branch`), a rename as the only change of a branch in it. A
-client lists the branches with `ducklake_branches` (`GET /v1/branches`) and reads `main`, a snapshot tag or a branch by
-its name wherever it names a version. A client refuses a read by the name of a branch, for a rename the old and the new
-one, in the transaction that creates, renames or drops the branch, until that transaction commits. `rename_branch` names
-the DuckLake that the client is attached to and fails as a merge does if the prefix serves another one by then.
-`create_branch` and `drop_branch` change the DuckLake that the prefix serves.
+travel in its commit (`create_branch`, `rename_branch`, `drop_branch`). A rename is the only change of a branch in its
+transaction. A client lists the branches with `ducklake_branches` (`GET /v1/branches`) and reads `main`, a snapshot tag
+or a branch by its name wherever it names a version. A client refuses a read by the name of a branch in the transaction
+that creates, renames or drops the branch, until that transaction commits. After a rename this holds for the old and the
+new name. `rename_branch` names the DuckLake that the client is attached to and fails as a merge does if the prefix
+serves another one by then. `create_branch` and `drop_branch` change the DuckLake that the prefix serves.
 
 A client of a catalog at `main` merges and rebases a branch with `ducklake_merge_branch` and `ducklake_rebase_branch`.
 The call asks the server for the plan (`POST /v1/branches/merge-plan`), returns its snapshots and fails on a conflict.
@@ -867,7 +867,8 @@ Response: as for [`commit_transaction`](#commit_transaction).
 
 Renames a branch, as `ducklake_rename_branch` does. The branch keeps its id.
 
-The commit fails with a `400` if another of its requests changes a branch. An older server refuses a commit with it.
+A commit that renames a branch fails with a `400` if it makes another change of a branch.
+An older server refuses a commit with this request.
 
 Request:
 
