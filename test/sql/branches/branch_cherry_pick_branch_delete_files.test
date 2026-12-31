@@ -1,0 +1,147 @@
+# name: test/sql/branches/branch_cherry_pick_branch_delete_files.test
+# description: a pick from a branch and its feed leave out the rows of the delete files that it read before, no other
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT i FROM range(8) r(i)
+
+loop i 0 2
+
+statement ok
+DELETE FROM lake.t WHERE i = {i}
+
+endloop
+
+statement ok
+DELETE FROM meta.ducklake_delete_file_visibility
+
+statement ok
+DELETE FROM meta.ducklake_delete_file
+
+# main holds two delete files on its data file, as DuckDB 1.5.1 could leave them
+foreach row 0 1
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, {row}::BIGINT AS pos)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_{row}.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes) SELECT 1000 + {row}, 1, 0, '{TEST_DIR}/{BASE_TEST_NAME}_{row}.parquet',
+    false, 'parquet', num_rows, file_size_bytes
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_{row}.parquet')
+
+endloop
+
+# the branches delete rows while one of the two is listed, as a writer does that reads one
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
+    VALUES (0, 1, 1001, 3, false)
+
+foreach branch dev own target
+
+statement ok
+CALL ducklake_create_branch('lake', '{branch}', version => 3)
+
+endloop
+
+foreach branch early second
+
+statement ok
+CALL ducklake_create_branch('lake', '{branch}', version => 1)
+
+endloop
+
+foreach branch dev own target early second
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+DELETE FROM dev.t WHERE i < 4
+
+statement ok
+DELETE FROM own.t WHERE i = 2
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
+    VALUES (0, 1, 1000, 2, false)
+
+# the delete file of own copied one of the two, so own holds row 0
+statement ok
+DELETE FROM own.t
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 3)), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[2, 3, 4, 5, 6, 7]	[4, 5, 6, 7]
+
+query I
+SELECT list(i ORDER BY i) FROM own.t AT (VERSION => 4)
+----
+[0, 3, 4, 5, 6, 7]
+
+# the snapshot 4 of dev deletes the rows 2 and 3
+query TTIII
+CALL ducklake_cherry_pick('target', 'dev', 4)
+----
+main	t	0	0	2
+
+query I
+SELECT list(i ORDER BY i) FROM target.t
+----
+[4, 5, 6, 7]
+
+# the snapshot 5 of own ends the data file with the six rows that own held then
+query TTIII
+CALL ducklake_cherry_pick('early', 'own', 5)
+----
+main	t	0	0	6
+
+query I
+SELECT list(i ORDER BY i) FROM early.t
+----
+[1, 2]
+
+# both snapshots of own delete the rows that it held ahead of them
+query TTIII
+CALL ducklake_cherry_pick('second', 'own', 4, end_snapshot => 5)
+----
+main	t	0	0	6
+
+query I
+SELECT list(i ORDER BY i) FROM second.t
+----
+[0, 1]
+
+# the change feed leaves out the same rows, row 0 was gone ahead of snapshot 4 and is no change of a range from there
+query II
+SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 4, 4) GROUP BY ALL
+----
+4	[2, 3]
+
+query II
+SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('own', 'main', 't', 5, 5) GROUP BY ALL
+----
+5	[0, 3, 4, 5, 6, 7]
+
+query II
+SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('own', 'main', 't', 4, 5) GROUP BY ALL ORDER BY ALL
+----
+4	[2]
+5	[3, 4, 5, 6, 7]

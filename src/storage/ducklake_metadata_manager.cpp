@@ -6137,10 +6137,6 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	                     GetDeleteFileSelectList("current_delete") + ", " + GetDeleteFileSelectList("previous_delete");
 	// the segments of the add events bound the dated deletes and the rows of inherited files
 	string segment_column = on_branch ? ", begin_segment" : "";
-	// on an equal back dated begin the file of the later segment is the later one
-	string segment_order = on_branch ? ", begin_segment DESC" : "";
-	// the id breaks the tie of an equal segment and begin, as the choice of the current file does
-	string delete_id_order = on_branch ? ", delete_file_id DESC" : "";
 	string delete_file_segments = on_branch ? ", current_delete.begin_segment, previous_delete.begin_segment, "
 	                                          "data.begin_segment, current_delete.partial_max"
 	                                        : "";
@@ -6154,9 +6150,6 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	// Check if we have an inlined deletion table for this table (usually cached, no DB hit)
 	auto inlined_table_name = GetInlinedDeletionTableName(table_id, end_snapshot, include_local_changes, read_chain);
 	bool has_inlined_table = !inlined_table_name.empty();
-
-	// a pick that starts on main can meet delete files an older release filled with the rows of those before them
-	bool dates_copied_rows = read_chain && chain.OwnerOf(start_snapshot.snapshot_id) == 0;
 
 	// a rewrite ends data files without deleting their rows
 	string rewrite_end_filter;
@@ -6174,7 +6167,7 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	// 2. Data files being deleted entirely through setting end_snapshot (full file deletes)
 	// 3. Inlined file deletions stored in the metadata database
 	// For all deletes, we need to obtain any PREVIOUS deletes as well to exclude rows already deleted
-	// the end of a data file is listed once for each delete file that was visible before it
+	// a data file with several previous delete files is listed once for each of them
 	string query;
 
 	// Add CTE for aggregated inlined deletions if the table exists
@@ -6221,17 +6214,10 @@ main_results AS (
 		                       "{SNAPSHOT_ID} OR current_delete.end_snapshot = data.end_snapshot)";
 	}
 
-	// the latest delete file of each data file that began before the snapshot, or all that the view still had then
-	auto previous_delete = [&](const string &comparison, const string &snapshot, bool all_files) {
-		string choice = " DISTINCT ON (data_file_id)";
-		auto tail =
-		    StringUtil::Format("ORDER BY data_file_id ASC%s, begin_snapshot DESC%s", segment_order, delete_id_order);
-		if (all_files) {
-			choice.clear();
-			tail = StringUtil::Format("\tAND (end_snapshot IS NULL OR end_snapshot >= %s)", snapshot);
-		}
+	// every delete file that the view still had at the snapshot
+	auto previous_delete = [&](const string &comparison, const string &snapshot) {
 		return StringUtil::Format(R"(LEFT JOIN LATERAL (
-	SELECT%s
+	SELECT
 		data_file_id,
 		path,
 		path_is_relative,
@@ -6241,11 +6227,18 @@ main_results AS (
 		format%s{FILE_COUNTS}
 	FROM {DELETE_FILES}
 	WHERE table_id = %d AND begin_snapshot %s %s
-	%s
+		AND (end_snapshot IS NULL OR end_snapshot >= %s)
 ) AS previous_delete
 USING (data_file_id))",
-		                          choice, segment_column, table_id.index, comparison, snapshot, tail);
+		                          segment_column, table_id.index, comparison, snapshot, snapshot);
 	};
+	// a branch reads only those of the segment nearest the leaf
+	string nearest_segment;
+	if (on_branch) {
+		nearest_segment =
+		    "\nQUALIFY RANK() OVER (PARTITION BY data.data_file_id ORDER BY previous_delete.begin_segment "
+		    "DESC) = 1";
+	}
 
 	// Main query: partial deletes from delete_file table and full file deletes
 	query += StringUtil::Format(R"(
@@ -6261,7 +6254,7 @@ JOIN (
 	WHERE table_id = %d
 ) AS data
 USING (data_file_id)
-WHERE %s
+WHERE %s%s
 
 UNION ALL
 
@@ -6277,13 +6270,13 @@ SELECT %s, data.end_snapshot, true%s FROM (
 		CAST(NULL AS BIGINT) AS footer_size,
 		CAST(NULL AS VARCHAR) AS encryption_key,
 		CAST(NULL AS VARCHAR) format{NULL_FILE_COUNTS}
-) current_delete
+) current_delete%s
 )",
 	                            select_list, delete_file_segments, segment_column, end_column, current_delete_files,
-	                            previous_delete("<", to_string(start_snapshot.snapshot_id), dates_copied_rows),
-	                            table_id.index, delete_file_in_range, select_list, file_delete_segments, table_id.index,
-	                            start_snapshot.snapshot_id, rewrite_end_filter,
-	                            previous_delete("<=", "data.end_snapshot", true));
+	                            previous_delete("<", to_string(start_snapshot.snapshot_id)), table_id.index,
+	                            delete_file_in_range, nearest_segment, select_list, file_delete_segments,
+	                            table_id.index, start_snapshot.snapshot_id, rewrite_end_filter,
+	                            previous_delete("<=", "data.end_snapshot"), nearest_segment);
 	// the row group count only exists in the metadata of DuckLake 1.1
 	string row_group_count =
 	    transaction.GetCatalog().SupportsV1_1Metadata() ? "row_group_count" : "CAST(NULL AS BIGINT) AS row_group_count";
@@ -6346,6 +6339,8 @@ FROM main_results
 	auto result = Query(end_snapshot, query);
 	result->ThrowIfError("Failed to get table deletion file list from DuckLake: ");
 
+	// a pick that starts on main can meet delete files an older release filled with the rows of those before them
+	bool dates_copied_rows = read_chain && chain.OwnerOf(start_snapshot.snapshot_id) == 0;
 	// Build entries from the unified query result
 	vector<DuckLakeDeleteScanEntry> files;
 	unordered_set<idx_t> files_with_inlined_deletions;

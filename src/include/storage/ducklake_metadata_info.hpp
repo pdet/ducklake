@@ -733,7 +733,7 @@ struct DuckLakeDeleteScanEntry {
 	DataFileIndex file_id;
 	//! Inlined file deletions {row_id -> snapshot_id}
 	unordered_map<idx_t, idx_t> inlined_file_deletions;
-	//! The scans of the other delete files of the data file, a row that several of them name is read once
+	//! The other scans of the data file, a row that several of them name is read once
 	vector<DuckLakeDeleteScanEntry> other_scans;
 };
 

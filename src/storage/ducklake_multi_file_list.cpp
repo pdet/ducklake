@@ -690,6 +690,25 @@ static void MergeDeleteFiles(vector<ENTRY> &entries) {
 	entries.resize(entry_count);
 }
 
+//! The end of a data file also leaves out the rows that its other scans find deleted before the range
+static void MergeFileEnds(vector<DuckLakeDeleteScanEntry> &scans) {
+	unordered_map<idx_t, reference<DuckLakeDeleteScanEntry>> file_ends;
+	for (auto &scan : scans) {
+		if (scan.file_deleted) {
+			file_ends.emplace(scan.file_id.index, scan);
+		}
+	}
+	for (auto &scan : scans) {
+		auto file_end = file_ends.find(scan.file_id.index);
+		if (scan.file_deleted || !scan.file_id.IsValid() || file_end == file_ends.end()) {
+			continue;
+		}
+		auto &other_scans = file_end->second.get().other_scans;
+		other_scans.push_back(scan);
+		other_scans.insert(other_scans.end(), scan.other_scans.begin(), scan.other_scans.end());
+	}
+}
+
 template <class ENTRY>
 static void ApplyLocalFileChanges(DuckLakeTransaction &transaction, TableIndex table_id, vector<ENTRY> &entries) {
 	if (transaction.HasDroppedFiles()) {
@@ -913,6 +932,7 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
 		                                       read_info.include_local_changes, GetProjection(), read_info.chain.get());
 		MergeDeleteFiles(delete_scans);
+		MergeFileEnds(delete_scans);
 		for (auto &file : delete_scans) {
 			DuckLakeFileListEntry file_entry;
 			file_entry.file = file.file;
