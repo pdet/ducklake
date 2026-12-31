@@ -2504,6 +2504,7 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTRen
 	result.Add("branch_name", RESTWriteValue<RESTStringCodec>(writer, value.branch_name));
 	result.Add("branch_id", RESTWriteValue<RESTUInt64Codec>(writer, value.branch_id));
 	result.Add("new_name", RESTWriteValue<RESTStringCodec>(writer, value.new_name));
+	result.Add("ducklake", RESTWriteValue<RESTObjectCodec<RESTDuckLakeReference>>(writer, value.ducklake));
 	return result;
 }
 
@@ -2514,6 +2515,7 @@ RESTRenameBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadValue<RESTStringCodec>(in.Get("branch_name"), result.branch_name);
 	RESTReadValue<RESTUInt64Codec>(in.Get("branch_id"), result.branch_id);
 	RESTReadValue<RESTStringCodec>(in.Get("new_name"), result.new_name);
+	RESTReadValue<RESTObjectCodec<RESTDuckLakeReference>>(in.Get("ducklake"), result.ducklake);
 	return result;
 }
 

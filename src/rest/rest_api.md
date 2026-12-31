@@ -162,7 +162,9 @@ Branches are reset on the served DuckLake. A client of a catalog at `main` creat
 travel in its commit (`create_branch`, `rename_branch`, `drop_branch`), a rename as the only change of a branch in it. A
 client lists the branches with `ducklake_branches` (`GET /v1/branches`) and reads `main`, a snapshot tag or a branch by
 its name wherever it names a version. A client refuses a read by the name of a branch, for a rename the old and the new
-one, in the transaction that creates, renames or drops the branch, until that transaction commits.
+one, in the transaction that creates, renames or drops the branch, until that transaction commits. `rename_branch` names
+the DuckLake that the client is attached to and fails as a merge does if the prefix serves another one by then.
+`create_branch` and `drop_branch` change the DuckLake that the prefix serves.
 
 A client of a catalog at `main` merges and rebases a branch with `ducklake_merge_branch` and `ducklake_rebase_branch`.
 The call asks the server for the plan (`POST /v1/branches/merge-plan`), returns its snapshots and fails on a conflict.
@@ -874,6 +876,7 @@ Request:
 | `branch_name` | `string` | The name of the branch. |
 | `branch_id` | `uint64` | The id of the branch, as `branches` returns it. The commit fails with a `409` if the branch of this id no longer has that name, letter for letter. |
 | `new_name` | `string` | The new name of the branch. The request changes nothing if the branch has this name, letter for letter. The commit fails with a `400` or a `409` if another branch has it. |
+| `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
 

@@ -328,6 +328,10 @@ structure RenameBranchRequest {
     /// The commit fails with a `400` or a `409` if another branch has it.
     @required
     new_name: String
+
+    /// The DuckLake that the client is attached to.
+    @required
+    ducklake: DuckLakeReference
 }
 
 /// Drops a branch, as `ducklake_drop_branch` does.

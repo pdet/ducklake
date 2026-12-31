@@ -1084,6 +1084,7 @@
         "test/sql/rest/rest_branch_rebase.test",
         "test/sql/rest/rest_branch_rename.test",
         "test/sql/rest/rest_branch_rename_requests.test",
+        "test/sql/rest/rest_branch_rename_served_again.test",
         "test/sql/rest/rest_branch_reset_listing.test",
         "test/sql/rest/rest_branch_serve_sqlite.test",
         "test/sql/rest/rest_branch_write.test",

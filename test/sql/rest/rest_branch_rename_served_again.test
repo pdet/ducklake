@@ -1,0 +1,106 @@
+# name: test/sql/rest/rest_branch_rename_served_again.test
+# description: A REST client renames a branch only in the DuckLake that it attached
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+# the server stands in the database of the test, where a statement runs while a commit waits for its retry
+foreach name lake other
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{name}.db' AS {name} (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{name}_files')
+
+statement ok
+CREATE TABLE {name}.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('{name}', 'dev')
+
+endloop
+
+# other holds dev under the same id, and no longer the table that takes the row
+statement ok
+DROP TABLE other.t
+
+statement ok
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+set variable rest_server <variable:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+# other takes the name lake while the commit waits for its retry, its first attempt fails on the row that holder has
+statement ok
+SET GLOBAL ducklake_retry_wait_ms = 4000
+
+statement ok holder
+BEGIN
+
+statement ok holder
+UPDATE __ducklake_metadata_lake.ducklake_branch SET branch_name = branch_name WHERE branch_id = 1
+
+concurrentloop i 0 2
+
+onlyif i=0
+statement ok
+BEGIN
+
+onlyif i=0
+statement ok
+INSERT INTO client.t VALUES (2)
+
+onlyif i=0
+statement ok
+CALL ducklake_rename_branch('client', 'dev', 'next')
+
+onlyif i=0
+statement error
+COMMIT
+----
+The DuckLake REST server serves another DuckLake under "lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
+
+onlyif i=1
+statement ok
+SELECT sleep_ms(2000)
+
+onlyif i=1
+statement ok
+DETACH lake
+
+onlyif i=1
+statement ok
+DETACH other
+
+onlyif i=1
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake
+
+endloop
+
+statement ok holder
+ROLLBACK
+
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('lake')
+----
+[main, dev]
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS lake
+
+query II
+SELECT list(branch_name ORDER BY branch_id), (SELECT list(i) FROM lake.t) FROM ducklake_branches('lake')
+----
+[main, dev]	[1]
+
+statement ok
+DETACH client
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))

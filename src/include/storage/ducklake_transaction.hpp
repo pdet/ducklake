@@ -522,6 +522,8 @@ public:
 	vector<DuckLakeBranchInfo> GetDroppedBranches();
 	//! Whether this transaction resets the branch of the name
 	bool ResetsBranch(const string &name);
+	//! Verifies the DuckLake of a REST client in every attempt of the commit
+	void VerifyDuckLakeOnCommit(std::function<void()> verify);
 
 	//! The catalog of the attached metadata database
 	Catalog &GetMetadataCatalog();

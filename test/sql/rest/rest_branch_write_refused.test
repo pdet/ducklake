@@ -200,9 +200,16 @@ GROUP BY ALL
 ----
 3	501	A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
 
-# a rename answers its own text
+# a rename in the served DuckLake answers its own text
+statement ok rest_db:rest_server_con
+SET VARIABLE ducklake_value = (SELECT json_object('main_schema_uuid', schema_uuid, 'data_path', value)
+    FROM __ducklake_metadata_rest_lake.ducklake_schema, __ducklake_metadata_rest_lake.ducklake_metadata
+    WHERE schema_id = 0 AND key = 'data_path')
+
+set variable ducklake <variable:rest_server_con:ducklake_value>
+
 query II
-FROM raw_commit('{"rename_branch": {"branch_name": "dev", "branch_id": 1, "new_name": "x"}}')
+FROM raw_commit('{"rename_branch": {"branch_name": "dev", "branch_id": 1, "new_name": "x", "ducklake": {ducklake}}}')
 ----
 501	A DuckLake attached at a branch does not support renaming branches yet: rename a branch on an attach of main
 

@@ -1255,6 +1255,7 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 		rename_branch.branch_name = rename.branch.name;
 		rename_branch.branch_id = rename.branch.branch_id;
 		rename_branch.new_name = rename.new_name;
+		rename_branch.ducklake = GetClient().GetDuckLake();
 	}
 	AddReplays<RESTMergeBranchRequest>(flush_transaction, false, requests);
 	AddReplays<RESTRebaseBranchRequest>(flush_transaction, true, requests);

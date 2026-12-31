@@ -639,6 +639,8 @@ public:
 	map<idx_t, DuckLakeBranchMerge> planned_merges;
 	//! Fails when a commit attempt of a server does not read what its REST client planned for
 	std::function<void(const DuckLakeBranchMerge &)> verify_planned_merge;
+	//! Fails when a commit attempt of a server finds another DuckLake than its REST client is attached to
+	std::function<void()> verify_ducklake;
 	//! What the commit attempt read of the branches it merges or rebases
 	vector<DuckLakeBranchMerge> branch_merges;
 	//! The lineage of every branch the commit attempt merges or rebases, by the id of the branch

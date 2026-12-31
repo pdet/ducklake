@@ -1547,6 +1547,8 @@ struct RESTRenameBranchRequest : public RESTCommitRequest {
 	idx_t branch_id = 0;
 	//! The new name of the branch. The request changes nothing if the branch has this name, letter for letter.
 	string new_name;
+	//! The DuckLake that the client is attached to.
+	RESTDuckLakeReference ducklake;
 };
 
 //! The `drop_branch` request of a commit.

@@ -932,6 +932,8 @@ protected:
 private:
 	//! Checks the version, the writable attach at main and the name as the branch binds do, returns the name
 	string VerifyBranchChange(const string &branch_name);
+	//! Fails here and in every attempt of the commit unless the prefix serves the DuckLake of the client
+	void VerifyDuckLake(const RESTDuckLakeReference &ducklake);
 	//! Lists the branch of the request for the commit, which plans its merge or its rebase again
 	template <class T>
 	void ReplayBranch(const T &parameters, bool rebase);
@@ -1530,7 +1532,14 @@ void DuckLakeRESTCommit::CreateBranch(RESTCreateBranchRequest &parameters) {
 	transaction.CreateBranch(name, parameters.snapshot_id);
 }
 
+void DuckLakeRESTCommit::VerifyDuckLake(const RESTDuckLakeReference &ducklake) {
+	VerifyServedDuckLake(request, ducklake);
+	// a retry finds the metadata by name, which another DuckLake can have taken
+	transaction.VerifyDuckLakeOnCommit([this, &ducklake]() { VerifyServedDuckLake(request, ducklake); });
+}
+
 void DuckLakeRESTCommit::RenameBranch(RESTRenameBranchRequest &parameters) {
+	VerifyDuckLake(parameters.ducklake);
 	DuckLakeTableFunctionUtil::RefuseBranchAttach(catalog, "renaming branches", "rename a branch on an attach of main");
 	auto name = VerifyBranchChange(parameters.branch_name);
 	auto new_name = DuckLakeTableFunctionUtil::NameFromInput(Value(parameters.new_name), "New branch");

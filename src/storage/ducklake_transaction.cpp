@@ -2781,6 +2781,10 @@ void DuckLakeTransaction::ResetBranch(const string &name, const BoundAtClause &a
 	}
 }
 
+void DuckLakeTransaction::VerifyDuckLakeOnCommit(std::function<void()> verify) {
+	state->verify_ducklake = std::move(verify);
+}
+
 //! Fails for a version that names no snapshot in the lineage of a branch
 [[noreturn]] static void ThrowNoSnapshotOfBranch(idx_t snapshot_id, const string &branch_name) {
 	throw InvalidInputException("No snapshot found at version %d of branch \"%s\"", snapshot_id, branch_name);

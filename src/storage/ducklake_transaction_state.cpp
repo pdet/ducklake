@@ -6237,6 +6237,9 @@ WHERE idt.schema_version < (
 
 SnapshotAndStats DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformation &changes,
                                                              const DuckLakeCommitContext &context) {
+	if (verify_ducklake) {
+		verify_ducklake();
+	}
 	SnapshotAndStats snapshot_and_stats;
 	// get all changes made to the system after the current snapshot was started
 	auto changes_made = DuckLakeMetadataManager::GetSnapshotAndStatsAndChanges(

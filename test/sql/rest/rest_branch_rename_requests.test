@@ -18,9 +18,21 @@ CALL ducklake_create_branch('{lake}', 'other')
 
 endloop
 
+# the uuid of the schema main and the data path of the DuckLake that is served, as the server returns them
 statement ok
-CREATE MACRO rename_to(name, id, new_name) AS
-    json_object('rename_branch', json_object('branch_name', name, 'branch_id', id, 'new_name', new_name))
+CREATE MACRO served_ducklake() AS (SELECT json_object('main_schema_uuid', schema_uuid, 'data_path', tag.value)
+    FROM (SELECT response->>'$.catalog.schemas[0].schema_uuid' AS schema_uuid
+          FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest?include_catalog=true', '')),
+         (SELECT unnest(from_json(response->'$.tags', '[{"key": "VARCHAR", "value": "VARCHAR"}]')) AS tag
+          FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/metadata', ''))
+    WHERE tag.key = 'data_path')
+
+statement ok
+SET VARIABLE ducklake = served_ducklake()
+
+statement ok
+CREATE MACRO rename_to(name, id, new_name) AS json_object('rename_branch', json_object(
+    'branch_name', name, 'branch_id', id, 'new_name', new_name, 'ducklake', getvariable('ducklake')))
 
 statement ok
 CREATE MACRO raw_commit(server, requests) AS TABLE
@@ -41,11 +53,12 @@ FROM raw_commit('{rest_server}', [rename_to('dev', 1, 'next')])
 statement ok rest_db:rest_server_con
 CALL disable_logging()
 
-# the server issued the statements of ducklake_rename_branch
+# the server issued the statements of ducklake_rename_branch, and two for its DuckLake at the request and in the attempt
 query II rest_db:rest_server_con
-SELECT len(logged_statements('rest_lake')) > 0, logged_statements('rest_lake') = logged_statements('native_lake')
+SELECT list_has_all(logged_statements('rest_lake'), logged_statements('native_lake')),
+    len(logged_statements('rest_lake')) - len(logged_statements('native_lake'))
 ----
-true	true
+true	4
 
 # a rename to the name that the branch has changes nothing
 query II
@@ -53,7 +66,7 @@ FROM raw_commit('{rest_server}', [rename_to('next', 1, 'next')])
 ----
 200	ok
 
-foreach member branch_name branch_id new_name
+foreach member branch_name branch_id new_name ducklake
 
 query II
 SELECT status, message = 'DuckLake REST: missing required field "{member}"'
@@ -74,7 +87,9 @@ SELECT * FROM (FROM raw_commit('{rest_server}', [rename_to('main', 0, 'x')])
     UNION ALL FROM raw_commit('{rest_server}', [rename_to('next', 1, 'x'),
         '{"create_branch": {"branch_name": "y", "snapshot_id": 3}}'::JSON])
     UNION ALL FROM raw_commit('{rest_server}', ['{"drop_branch": {"branch_name": "other", "branch_id": 2}}'::JSON,
-        rename_to('next', 1, 'x')]))
+        rename_to('next', 1, 'x')])
+    UNION ALL FROM raw_commit('{rest_server}', [json_merge_patch(rename_to('next', 1, 'x'),
+        '{"rename_branch": {"ducklake": {"main_schema_uuid": "another"}}}')]))
 ORDER BY ALL
 ----
 400	A branch cannot be named "main"
@@ -84,6 +99,7 @@ ORDER BY ALL
 400	Cannot rename branch "next", a rename is the only branch change of its transaction
 400	Cannot rename branch "other", a rename is the only branch change of its transaction
 400	New branch name cannot be NULL or empty
+400	The DuckLake REST server serves another DuckLake under "rest_lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
 400	The main branch cannot be renamed
 
 # the branch of the id has to have the name of the request, letter for letter
@@ -149,6 +165,9 @@ DETACH rest_lake
 
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_1.1.db' AS rest_lake (READ_ONLY)
+
+statement ok
+SET VARIABLE ducklake = served_ducklake()
 
 query II
 FROM raw_commit('{rest_server}', [rename_to('Next', 1, '')])
