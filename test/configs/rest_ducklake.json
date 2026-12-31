@@ -1064,6 +1064,7 @@
         "test/sql/concurrent/head_read_lost_inlined_table_postgres.test",
         "test/sql/concurrent/head_read_overtaken_postgres.test",
         "test/sql/concurrent/head_read_in_flight_postgres.test",
+        "test/sql/concurrent/branch_merge_into_branch_beside_restore_postgres.test",
         "test/sql/concurrent/commit_beside_restore_postgres.test",
         "test/sql/concurrent/commit_batch_beside_restore_postgres.test",
         "test/sql/concurrent/head_read_read_committed_postgres.test",

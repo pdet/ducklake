@@ -129,9 +129,10 @@ files of kid
 files of dev
 id counter
 
-# the commit batch as it was logged, quotes undoubled and white space folded
+# the commit batch as it was logged without the row locks behind it, quotes undoubled and white space folded
 statement ok
-CREATE MACRO commit_batch() AS (SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g')
+CREATE MACRO commit_batch() AS (SELECT regexp_replace(replace(
+        regexp_replace(query, 'SELECT [^;]* FOR SHARE [^;]*;', '', 'g'), '''''', ''''), '\s+', ' ', 'g')
     FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%merged_branch%')
 
 # the last statement of the batch that names a table

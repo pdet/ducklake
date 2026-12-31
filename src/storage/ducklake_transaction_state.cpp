@@ -2380,6 +2380,13 @@ map<idx_t, idx_t> DuckLakeTransactionState::ChangedBranchHeads() const {
 	for (auto &record : parent_records) {
 		heads.emplace(record.first, record.second.snapshot_id - 1);
 	}
+	for (auto &merge : branch_merges) {
+		auto target_id = merge.branch.parent_id.GetIndex();
+		if (target_id != 0) {
+			// the rows of the merge land above the head of its target
+			heads.emplace(target_id, merge.branch.parent_branch_snapshot.GetIndex() + merge.snapshot_offset);
+		}
+	}
 	for (auto &branch : dropped_branches) {
 		// the key follows the newest snapshot of the branch, or the one it continues from when it holds none
 		auto head = dropped_branch_keys.at(branch.branch_id) - 1;
