@@ -105,7 +105,7 @@ CALL ducklake_revert('lake', 13)
 statement error
 CALL ducklake_cherry_pick('late', 'main', 18)
 ----
-Cannot cherry pick snapshot 18 of branch "main": the attached branch holds it already by snapshot 14, delete the rows that snapshot inserted into table "t" first to cherry pick it again
+Cannot cherry pick snapshot 18 of branch "main": the attached branch can hold it already by snapshot 14
 
 # behind an expiry of the second commit nothing tells which rows the range deleted
 statement ok
