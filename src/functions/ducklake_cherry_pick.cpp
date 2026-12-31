@@ -250,7 +250,7 @@ class DuckLakeCherryPickCheckState : public GlobalSinkState {
 public:
 	//! The row ids of the removed rows
 	roaring::Roaring64Map removed_rows;
-	//! The lowest row id that several of them have
+	//! The lowest row id seen so far that several of them have
 	int64_t shared_row = NumericLimits<int64_t>::Maximum();
 	//! The count of the removed rows
 	idx_t row_count = 0;
@@ -333,7 +333,7 @@ public:
 			gstate.refused_row_held = held[row_idx].GetValue();
 			gstate.refused_row_updated = updated[row_idx].GetValue();
 		}
-		// rows that share a row id meet each other in the joins, their pairs can be more than anyone waits for
+		// rows that share a row id meet each other in the joins, once their pairs are many the rest is not read
 		auto shared = gstate.shared_row != NumericLimits<int64_t>::Maximum();
 		return shared && gstate.row_count > 100000 ? SinkResultType::FINISHED : SinkResultType::NEED_MORE_INPUT;
 	}
