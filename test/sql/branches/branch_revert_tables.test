@@ -142,6 +142,11 @@ CALL ducklake_revert('lake', 4)
 ----
 <REGEX>:.*"main": snapshot 12 has reverted snapshot 4 already for table 1, the option tables can take the others\n
 
+statement error
+CALL ducklake_revert('lake', 4, tables => [1, 2])
+----
+for the named tables, snapshot 12 has reverted snapshot 4 already for table 1, the option tables can take the others
+
 statement ok
 CALL ducklake_revert('lake', 10)
 

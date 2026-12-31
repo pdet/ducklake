@@ -368,12 +368,12 @@ main	d	0	0	1
 statement ok con1
 COMMIT
 
-# in one table the later one ends
+# where two calls share a table the later one ends
 statement ok con1
 BEGIN
 
 statement ok con1
-CALL ducklake_revert('lake', 33, tables => [1])
+CALL ducklake_revert('lake', 33, tables => [1, 2])
 
 statement ok con2
 CALL ducklake_revert('lake', 33, tables => [1])
