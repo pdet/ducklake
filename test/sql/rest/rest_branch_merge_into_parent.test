@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_merge_into_parent.test
-# description: a merge by a REST client of a branch that continues from a branch other than main, as others meet it
+# description: A REST client merges a branch into a branch other than main that other connections use
 # group: [rest]
 
 require json

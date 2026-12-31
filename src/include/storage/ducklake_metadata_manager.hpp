@@ -1195,7 +1195,7 @@ public:
 	static void ReadBranchHead(DuckLakeBranchMerge &merge, QueryResult &result);
 	//! A branch to merge with the newest snapshot it holds
 	DuckLakeBranchMerge LoadBranchMerge(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
-	//! The rebase of a branch or its merge into_branch, empty for main, as the server of a remote catalog plans it
+	//! The merge of a branch into into_branch, main if empty, or its rebase, as the server of a remote catalog plans it
 	virtual DuckLakeBranchMerge LoadReplayPlan(const string &name, bool rebase, const string &into_branch);
 	//! The statement that counts the files of kept commits a merge does not replay, by the next file id at each cap
 	static string UnmergedKeptFilesQuery(const DuckLakeBranchChain &rows, const map<idx_t, idx_t> &next_file_ids);
