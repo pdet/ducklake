@@ -117,12 +117,16 @@ CREATE TABLE lake.r AS SELECT i FROM range(8) r(i)
 statement ok
 INSERT INTO lake.r SELECT i FROM range(8, 16) r(i)
 
-statement ok
-CALL ducklake_create_branch('lake', 'late')
+foreach branch late picks
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}',
-    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+CALL ducklake_create_branch('lake', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
 
 foreach writer lake late
 
@@ -138,7 +142,7 @@ endloop
 statement ok
 UPDATE meta.ducklake_delete_file SET data_file_id = 5 WHERE data_file_id = 6
 
-foreach reader,first lake,9 late,8
+foreach reader,first lake,10 late,8
 
 query II
 SELECT snapshot_id - {first}, i FROM ducklake_table_deletions('{reader}', 'main', 'r', {first} + 1, {first} + 2)
@@ -155,3 +159,18 @@ ORDER BY ALL
 3	3
 
 endloop
+
+query TTIII
+CALL ducklake_cherry_pick('picks', 'late', 10, end_snapshot => 11)
+----
+main	r	0	0	2
+
+query I
+SELECT i FROM picks.r WHERE i < 8 ORDER BY i
+----
+0
+2
+4
+5
+6
+7
