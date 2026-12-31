@@ -3002,7 +3002,7 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayCommittedBranch(
 	}
 	merge.collect_conflicts = collect_conflicts;
 	merge.answers = answers;
-	unique_ptr<DuckLakeCatalogSet> branch_entries;
+	map<idx_t, unique_ptr<DuckLakeCatalogSet>> branch_entries;
 	// the path a read of the plan takes for a file of a table
 	auto stored_path = [&](TableIndex file_table, const string &path, bool path_is_relative) {
 		return DuckLakeTransactionState::StoredFilePath(
@@ -3038,15 +3038,17 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayCommittedBranch(
 		    return DeletedPositions(context, target_head, query, branch_id, data_file_id);
 	    },
 	    [&](TableIndex table_id, const identifier_set_t &macro_names, bool of_branch) {
-		    if (of_branch && !branch_entries) {
+		    auto branch_id = of_branch ? committed.branch_id : target_id;
+		    auto &entries = branch_entries[branch_id];
+		    if (branch_id != 0 && !entries) {
 			    // the schema cache of the attach holds the entries of main alone
-			    auto chain = DuckLakeBranchChain::Resolve(branches, committed.branch_id);
-			    auto branch_head = target_head;
-			    branch_head.snapshot_id = merge.head;
-			    branch_entries = ducklake_catalog.LoadSchemaForSnapshot(*this, branch_head, chain);
+			    auto branch_head = plan_head;
+			    branch_head.snapshot_id = of_branch ? merge.head : plan_head.snapshot_id;
+			    entries = ducklake_catalog.LoadSchemaForSnapshot(*this, branch_head,
+			                                                     DuckLakeBranchChain::Resolve(branches, branch_id));
 		    }
-		    auto table = of_branch ? branch_entries->GetEntryById(table_id)
-		                           : ducklake_catalog.GetEntryById(*this, target_head, table_id);
+		    auto table =
+		        entries ? entries->GetEntryById(table_id) : ducklake_catalog.GetEntryById(*this, target_head, table_id);
 		    return table ? DuckLakeSchemaEntry::DescribeMacroCall(table->Cast<DuckLakeTableEntry>(), macro_names)
 		                 : string();
 	    });
