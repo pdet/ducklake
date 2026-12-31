@@ -1099,7 +1099,7 @@ static string CopyRefusal(const DuckLakePickedInserts &inserts, const DuckLakePi
 		refusal = StringUtil::Format("the attached branch may hold it already by snapshot %d, which was expired",
 		                             snapshot_id);
 	}
-	// behind a delete of the inserted rows the check of the removed rows refuses a commit that removed any
+	// behind a delete of the inserted rows a commit that removed rows too is refused without an answer
 	return only_inserts ? refusal + way_on : refusal;
 }
 
