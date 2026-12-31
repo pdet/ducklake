@@ -924,6 +924,7 @@ protected:
 	void DropBranch(RESTDropBranchRequest &parameters) override;
 	void MergeBranch(RESTMergeBranchRequest &parameters) override;
 	void MergeAndKeepBranch(RESTMergeAndKeepBranchRequest &parameters) override;
+	void MergeIntoBranch(RESTMergeIntoBranchRequest &parameters) override;
 	void RebaseBranch(RESTRebaseBranchRequest &parameters) override;
 	void VerifyCatalog(RESTVerifyCatalogRequest &parameters) override {
 		// the catalog is verified ahead of the changes
@@ -934,7 +935,7 @@ private:
 	string VerifyBranchChange(const string &branch_name);
 	//! Lists the branch of the request for the commit, which plans its merge or its rebase again
 	template <class T>
-	void ReplayBranch(const T &parameters, bool rebase);
+	void ReplayBranch(const T &parameters, bool rebase, idx_t into_branch_id = 0);
 	void RemapNameMap(DuckLakeDataFile &file);
 	//! Deletes inlined rows, which are in the inlined data of any schema version of the table
 	void AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids);
@@ -1536,13 +1537,13 @@ void DuckLakeRESTCommit::DropBranch(RESTDropBranchRequest &parameters) {
 }
 
 template <class T>
-void DuckLakeRESTCommit::ReplayBranch(const T &parameters, bool rebase) {
+void DuckLakeRESTCommit::ReplayBranch(const T &parameters, bool rebase, idx_t into_branch_id) {
 	VerifyServedDuckLake(request, parameters.ducklake);
 	DuckLakeTableFunctionUtil::RefuseReplayOnBranch(catalog, rebase);
 	DuckLakeBranchMerge planned;
 	planned.branch.name = VerifyBranchChange(parameters.branch_name);
 	planned.branch.branch_id = parameters.branch_id;
-	planned.branch.parent_id = parameters.into_branch_id.IsValid() ? parameters.into_branch_id.GetIndex() : 0;
+	planned.branch.parent_id = into_branch_id;
 	planned.rebase = rebase;
 	planned.head = parameters.head_snapshot_id;
 	planned.head_time = parameters.head_snapshot_time;
@@ -1574,10 +1575,14 @@ void DuckLakeRESTCommit::MergeAndKeepBranch(RESTMergeAndKeepBranchRequest &param
 	transaction.KeepMergedBranch();
 }
 
-void DuckLakeRESTCommit::RebaseBranch(RESTRebaseBranchRequest &parameters) {
-	if (parameters.into_branch_id.IsValid()) {
-		throw InvalidInputException("rebase_branch cannot name an into_branch_id, a branch is rebased onto main");
+void DuckLakeRESTCommit::MergeIntoBranch(RESTMergeIntoBranchRequest &parameters) {
+	ReplayBranch(parameters, false, parameters.into_branch_id);
+	if (parameters.keep_branch) {
+		transaction.KeepMergedBranch();
 	}
+}
+
+void DuckLakeRESTCommit::RebaseBranch(RESTRebaseBranchRequest &parameters) {
 	ReplayBranch(parameters, true);
 }
 
@@ -1622,7 +1627,7 @@ void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &param
 		auto type = requests[i]->type;
 		if (type != RESTCommitRequestType::CREATE_BRANCH && type != RESTCommitRequestType::DROP_BRANCH &&
 		    type != RESTCommitRequestType::MERGE_BRANCH && type != RESTCommitRequestType::MERGE_AND_KEEP_BRANCH &&
-		    type != RESTCommitRequestType::REBASE_BRANCH) {
+		    type != RESTCommitRequestType::MERGE_INTO_BRANCH && type != RESTCommitRequestType::REBASE_BRANCH) {
 			// a change of a branch checks the version ahead of this
 			catalog.VerifyWritable();
 		}

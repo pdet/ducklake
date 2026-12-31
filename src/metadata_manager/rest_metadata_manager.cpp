@@ -65,10 +65,6 @@ static void AddReplays(DuckLakeTransaction &transaction, bool rebase, vector<uni
 		replay.branch_id = planned.branch.branch_id;
 		replay.head_snapshot_id = planned.head;
 		replay.head_snapshot_time = planned.head_time;
-		auto target_id = planned.branch.parent_id.GetIndex();
-		if (target_id != 0) {
-			replay.into_branch_id = target_id;
-		}
 		replay.ducklake = transaction.GetCatalog().GetRESTClient().GetDuckLake();
 	}
 }
@@ -1254,8 +1250,14 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 		create_branch.branch_name = branch.name;
 		create_branch.snapshot_id = branch.parent_branch_snapshot.GetIndex();
 	}
-	if (flush_transaction.KeepsMergedBranch()) {
-		// an older server refuses an unknown request but ignores an unknown member
+	auto merges = flush_transaction.GetPlannedReplays(false);
+	// an older server refuses an unknown request but ignores an unknown member
+	if (!merges.empty() && merges[0].branch.parent_id.GetIndex() != 0) {
+		AddReplays<RESTMergeIntoBranchRequest>(flush_transaction, false, requests);
+		auto &merge = requests.back()->Cast<RESTMergeIntoBranchRequest>();
+		merge.into_branch_id = merges[0].branch.parent_id.GetIndex();
+		merge.keep_branch = flush_transaction.KeepsMergedBranch();
+	} else if (flush_transaction.KeepsMergedBranch()) {
 		AddReplays<RESTMergeAndKeepBranchRequest>(flush_transaction, false, requests);
 	} else {
 		AddReplays<RESTMergeBranchRequest>(flush_transaction, false, requests);

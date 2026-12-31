@@ -106,21 +106,29 @@ SET VARIABLE merge = (SELECT json_object('branch_name', 'kid', 'branch_id', 2, '
     FROM plan('kid', 'dev'))
 
 statement ok
-CREATE MACRO merge(request, target_id) AS TABLE
+CREATE MACRO merge(members, prefix := 'lake') AS TABLE
 SELECT status, response->>'$.error.message' AS message
-FROM ducklake_rest_request(getvariable('rest_listen_uri'), 'POST', '/v1/lake/transactions/commit',
-    json_object('requests', [json_object(request,
-        json_merge_patch(getvariable('merge'), json_object('into_branch_id', target_id)))]))
+FROM ducklake_rest_request(getvariable('rest_listen_uri'), 'POST', '/v1/' || prefix || '/transactions/commit',
+    json_object('requests', [json_object('merge_into_branch', json_merge_patch(getvariable('merge'), members))]))
 
-# the id of main, of another branch, of a branch that is gone and the id in a rebase
+# a catalog at a snapshot is read only
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pinned (METADATA_CATALOG 'meta', SNAPSHOT_VERSION 1)
+
+statement ok
+SELECT * FROM ducklake_rest_serve('pinned',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+# the id of main, of another branch and of a branch that is gone, and the merge of another DuckLake
 query II
-SELECT * FROM (FROM merge('merge_branch', 0) UNION ALL FROM merge('merge_branch', 3)
-    UNION ALL FROM merge('merge_and_keep_branch', 9) UNION ALL FROM merge('rebase_branch', 1))
+SELECT * FROM (FROM merge('{"into_branch_id": 0}') UNION ALL FROM merge('{"into_branch_id": 3}')
+    UNION ALL FROM merge('{"into_branch_id": 9}')
+    UNION ALL FROM merge('{"into_branch_id": 1, "ducklake": {"data_path": "another/"}}', prefix := 'pinned'))
 ORDER BY ALL
 ----
 400	Cannot merge branch "kid" into "main", it continues from "dev" and is merged there with into_branch => 'dev'
 400	Cannot merge branch "kid" into "side", it continues from "dev" and is merged there with into_branch => 'dev'
-400	rebase_branch cannot name an into_branch_id, a branch is rebased onto main
+400	The DuckLake REST server serves another DuckLake under "pinned" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
 409	Transaction conflict - attempting to merge branch with name kid - but another transaction has removed the branch it continues from
 
 # dev commits between the call and the COMMIT, the merge lands above that commit

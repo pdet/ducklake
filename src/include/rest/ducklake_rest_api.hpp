@@ -197,6 +197,7 @@ struct RESTCreateBranchRequest;
 struct RESTDropBranchRequest;
 struct RESTMergeBranchRequest;
 struct RESTMergeAndKeepBranchRequest;
+struct RESTMergeIntoBranchRequest;
 struct RESTRebaseBranchRequest;
 struct RESTVerifyCatalogRequest;
 
@@ -359,6 +360,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDropBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTMergeBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTMergeAndKeepBranchRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTMergeIntoBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTRebaseBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTVerifyCatalogRequest &value);
 };
@@ -572,6 +574,8 @@ RESTMergeBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTMergeAndKeepBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
+RESTMergeIntoBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
 RESTRebaseBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTVerifyCatalogRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
@@ -631,6 +635,7 @@ enum class RESTCommitRequestType : uint8_t {
 	DROP_BRANCH,
 	MERGE_BRANCH,
 	MERGE_AND_KEEP_BRANCH,
+	MERGE_INTO_BRANCH,
 	REBASE_BRANCH,
 	VERIFY_CATALOG,
 };
@@ -1231,7 +1236,7 @@ struct RESTPlanBranchMergeRequest {
 };
 
 struct RESTPlanBranchMergeResponse {
-	//! The branch. Its parent is the branch that the merge or the rebase lands on.
+	//! The branch. Its parent is the branch it lands on, at the snapshot that the first snapshot continues from.
 	DuckLakeBranchInfo branch;
 	//! The newest snapshot of the branch, or the one it continues from if it has none of its own.
 	idx_t head_snapshot_id = 0;
@@ -1566,8 +1571,6 @@ struct RESTMergeBranchRequest : public RESTCommitRequest {
 	timestamp_tz_t head_snapshot_time;
 	//! The DuckLake that the client is attached to.
 	RESTDuckLakeReference ducklake;
-	//! The id of the branch to merge into, the parent that `plan_branch_merge` returns. It is `main` if absent.
-	optional_idx into_branch_id;
 };
 
 //! The `merge_and_keep_branch` request of a commit.
@@ -1587,8 +1590,29 @@ struct RESTMergeAndKeepBranchRequest : public RESTCommitRequest {
 	timestamp_tz_t head_snapshot_time;
 	//! The DuckLake that the client is attached to.
 	RESTDuckLakeReference ducklake;
-	//! The id of the branch to merge into, the parent that `plan_branch_merge` returns. It is `main` if absent.
-	optional_idx into_branch_id;
+};
+
+//! The `merge_into_branch` request of a commit.
+struct RESTMergeIntoBranchRequest : public RESTCommitRequest {
+	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::MERGE_INTO_BRANCH;
+
+	RESTMergeIntoBranchRequest() : RESTCommitRequest(TYPE) {
+	}
+
+	//! The name of the branch, as for `merge_branch`.
+	string branch_name;
+	//! The id of the branch, as for `merge_branch`.
+	idx_t branch_id = 0;
+	//! The newest snapshot of the branch, as for `merge_branch`.
+	idx_t head_snapshot_id = 0;
+	//! When that snapshot was committed, as for `merge_branch`.
+	timestamp_tz_t head_snapshot_time;
+	//! The DuckLake that the client is attached to.
+	RESTDuckLakeReference ducklake;
+	//! The id of the branch to merge into, the parent that `plan_branch_merge` returns.
+	idx_t into_branch_id = 0;
+	//! Keep the name of the branch, as `merge_and_keep_branch` does.
+	bool keep_branch = false;
 };
 
 //! The `rebase_branch` request of a commit.
@@ -1608,8 +1632,6 @@ struct RESTRebaseBranchRequest : public RESTCommitRequest {
 	timestamp_tz_t head_snapshot_time;
 	//! The DuckLake that the client is attached to.
 	RESTDuckLakeReference ducklake;
-	//! The id of the branch to merge into, the parent that `plan_branch_merge` returns. It is `main` if absent.
-	optional_idx into_branch_id;
 };
 
 //! The `verify_catalog` request of a commit.
@@ -1685,6 +1707,7 @@ protected:
 	virtual void DropBranch(RESTDropBranchRequest &request) = 0;
 	virtual void MergeBranch(RESTMergeBranchRequest &request) = 0;
 	virtual void MergeAndKeepBranch(RESTMergeAndKeepBranchRequest &request) = 0;
+	virtual void MergeIntoBranch(RESTMergeIntoBranchRequest &request) = 0;
 	virtual void RebaseBranch(RESTRebaseBranchRequest &request) = 0;
 	virtual void VerifyCatalog(RESTVerifyCatalogRequest &request) = 0;
 };

@@ -127,7 +127,7 @@ statement ok rest_db:rest_server_con
 INSERT INTO rest_lake_kid.t VALUES (20)
 
 statement ok
-SET VARIABLE merge = (SELECT json_object('requests', [json_object('merge_branch', json_object('branch_name', 'kid',
+SET VARIABLE merge = (SELECT json_object('requests', [json_object('merge_into_branch', json_object('branch_name', 'kid',
         'branch_id', response->'$.branch.branch_id', 'into_branch_id', response->'$.branch.parent_id',
         'head_snapshot_id', response->'$.head_snapshot_id', 'head_snapshot_time', response->'$.head_snapshot_time',
         'ducklake', '{ducklake}'::JSON))])
