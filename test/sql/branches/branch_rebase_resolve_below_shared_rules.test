@@ -70,7 +70,7 @@ FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
 dev	t	[main, both]	[]	5	8	1	0	1
 late	t	[main]	[]	6	8	1	0	1
 late	t	[main]	[]	6	9	1	0	1
-late	u	[main]	[]	7	10	1	1	0
+late	u	[main, both]	[]	7	10	1	1	0
 
 statement error
 CALL ducklake_rebase_branch('dl', 'dev',
@@ -79,12 +79,16 @@ CALL ducklake_rebase_branch('dl', 'dev',
 ----
 Not implemented Error: Cannot rebase branch "dev" yet, table 1 of branch "late" cannot take both: main holds a delete file added since snapshot 4 on data file 1, which snapshot 6 of the branch deleted from
 
-statement error
-CALL ducklake_rebase_branch('dl', 'dev',
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true,
     resolve_tables => MAP {1: 'main'},
     resolve_branches => MAP {'late': MAP {1: 'main', 2: 'both'}})
+ORDER BY branch_name, source_snapshot
 ----
-Not implemented Error: Cannot rebase branch "dev" yet, table 2 of branch "late" cannot take both: snapshot 10 of main altered it
+5	11	dev	{}	{main=[1]}	NULL
+6	12	late	{}	{main=[1]}	NULL
+7	13	late	{tables_inserted_into=[2]}	{both=[2]}	NULL
 
 query IITTTT
 SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
