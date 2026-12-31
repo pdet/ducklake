@@ -398,7 +398,7 @@ Cannot rebase branch "other" yet, branch "kid" continues from it
 statement error
 CALL ducklake_rebase_branch('dl', 'kid')
 ----
-Cannot rebase branch "kid" yet, it continues from the commits a reset kept and not from main
+Cannot rebase branch "kid" yet, a branch is rebased onto the head of main, on a DuckLake attached at main, and it has to continue from main
 
 # a rebase of another branch leaves the row without a name and the branch that continues from it as they are
 query II
