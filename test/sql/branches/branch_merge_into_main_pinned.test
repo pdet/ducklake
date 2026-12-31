@@ -166,9 +166,9 @@ CALL disable_logging()
 statement ok
 CREATE TEMP TABLE reads_moved AS SELECT * FROM (VALUES
     ('15c070f9e70b3d62', 2), ('24dbdcdb5b204628', 2), ('2adf2de237cb497b', 2), ('2b347710fe78c482', 2),
-    ('2d4b9ef3dccfdb83', 2), ('3acb080399864df8', 2), ('417d362f1fa8829a', 1), ('4324b8b3ee09bdcd', 1),
-    ('5a6a3db89814905a', 1), ('5fa0acea32655c4f', 2), ('6995406b309a8876', 2), ('76b65d82289e52eb', 2),
-    ('802583430acf0549', 2), ('8362432f6219b7c1', 2), ('861a85a2251c6fd3', 1), ('8771308372aae7a3', 1),
+    ('2d4b9ef3dccfdb83', 2), ('387e6518b0c60614', 1), ('3acb080399864df8', 2), ('417d362f1fa8829a', 1),
+    ('4324b8b3ee09bdcd', 1), ('5a6a3db89814905a', 1), ('5fa0acea32655c4f', 2), ('6995406b309a8876', 2),
+    ('76b65d82289e52eb', 2), ('802583430acf0549', 2), ('8362432f6219b7c1', 2), ('861a85a2251c6fd3', 1),
     ('94bf556d69058e41', 2), ('9d7e2b82db8b29d0', 2), ('c61309088c14f421', 2), ('c7909693285750c3', 2),
     ('c7d93a08a3835df1', 2), ('c8814dafdd90afdc', 1), ('de86388491fae716', 1)) pinned(hash, sent)
 
@@ -263,10 +263,9 @@ CALL disable_logging()
 
 statement ok
 CREATE TEMP TABLE reads_unmoved AS SELECT * FROM (VALUES
-    ('0a6163fbae9f1261', 1), ('1eb454c18a77ea74', 1), ('34c09a3fcf5b71fa', 2), ('3f7ef19cb21e8f22', 1),
-    ('4324b8b3ee09bdcd', 1), ('43894e3ba8b1b1de', 2), ('5a6a3db89814905a', 1), ('6d8182fa0d6aedfd', 1),
-    ('76b65d82289e52eb', 2), ('9cb153514b3716f4', 1), ('b18dd7cd52db2a05', 2),
-    ('de86388491fae716', 1)) pinned(hash, sent)
+    ('0a6163fbae9f1261', 1), ('1eb454c18a77ea74', 1), ('34c09a3fcf5b71fa', 2), ('4324b8b3ee09bdcd', 1),
+    ('43894e3ba8b1b1de', 2), ('5a22239f9975a504', 1), ('5a6a3db89814905a', 1), ('6d8182fa0d6aedfd', 1),
+    ('76b65d82289e52eb', 2), ('9cb153514b3716f4', 1), ('b18dd7cd52db2a05', 2), ('de86388491fae716', 1)) pinned(hash, sent)
 
 query TIT
 SELECT hash, r.sent, statement FROM merge_reads() r FULL JOIN reads_unmoved p USING (hash)
