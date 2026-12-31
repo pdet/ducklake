@@ -1,0 +1,69 @@
+# name: test/sql/rest/rest_branch_merge_relay_served_again.test
+# description: A server that relays another one merges a branch only into the DuckLake that it attached
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_port = regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT
+
+# second is another DuckLake with the data path of the first
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_second.db' AS second (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files')
+
+foreach lake rest_lake second
+
+statement ok rest_db:rest_server_con
+CALL {lake}.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE {lake}.t (i INTEGER)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('{lake}', 'dev')
+
+endloop
+
+# a schema version that the relay did not load yet
+statement ok rest_db:rest_server_con
+CREATE TABLE second.more (i INTEGER)
+
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+# the first catalog that the relay loads is the one of the snapshot that this request names
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/tables/1/changes', '{"changes": "insertions",
+    "start_snapshot": {"snapshot_id": 0, "schema_version": 0, "next_catalog_id": 1, "next_file_id": 0},
+    "snapshot": {"snapshot_id": 1, "schema_version": 1, "next_catalog_id": 2, "next_file_id": 0}}')
+----
+200
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('second', prefix := 'rest_lake', port := getvariable('rest_port'))
+
+statement error relay_db:relay_con
+CALL ducklake_merge_branch('relay', 'dev')
+----
+The DuckLake REST server serves another DuckLake under "rest_lake" than the one this client is attached to
+
+query I rest_db:rest_server_con
+SELECT branch_name FROM ducklake_branches('second') ORDER BY ALL
+----
+dev
+main
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+include test/template/rest_teardown.test_template

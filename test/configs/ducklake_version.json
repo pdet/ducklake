@@ -1058,6 +1058,7 @@
         "test/sql/rest/rest_branch_merge_outcome_postgres.test",
         "test/sql/rest/rest_branch_merge_queue.test",
         "test/sql/rest/rest_branch_merge_relay.test",
+        "test/sql/rest/rest_branch_merge_relay_served_again.test",
         "test/sql/rest/rest_branch_merge_requests.test",
         "test/sql/rest/rest_branch_merge_served_again.test",
         "test/sql/rest/rest_branch_names.test",
