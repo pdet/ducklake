@@ -154,6 +154,37 @@ FROM ducklake_branches('rest_lake')
 ----
 [1, 2, 3, 10, 11, 20]	[dev, main]
 
+# the relay hands the list of the conflicts and the answers of a plan and of a merge on
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.t WHERE i = 1
+
+query II
+SELECT response->>'$.conflicts[0].rule', response->>'$.conflicts[0].answers'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/branches/merge-conflicts',
+    '{"branch_name": "dev", "ducklake": {ducklake}}')
+----
+attempting to insert into table with index "1" - but another transaction has deleted from it	["main","both"]
+
+statement ok
+SET VARIABLE merge = (SELECT json_object('requests', [json_object('merge_with_answers', json_object('branch_name', 'dev',
+        'branch_id', response->'$.branch.branch_id', 'head_snapshot_id', response->'$.head_snapshot_id',
+        'head_snapshot_time', response->'$.head_snapshot_time', 'ducklake', '{ducklake}'::JSON,
+        'resolve_tables', '[{"table_id": 1, "answer": "both"}]'::JSON))])
+    FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/branches/merge-plan',
+        '{"branch_name": "dev", "resolve_tables": [{"table_id": 1, "answer": "both"}], "ducklake": {ducklake}}'))
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit', getvariable('merge'))
+----
+200	NULL
+
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake.t), changes
+FROM ducklake_snapshots('rest_lake') ORDER BY snapshot_id DESC LIMIT 1
+----
+[2, 3, 10, 11, 20]	{branches_merged=[dev], tables_resolved_both=[1]}
+
 statement ok relay_db:relay_con
 SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
 
