@@ -1,0 +1,21 @@
+# name: test/sql/transaction/postgres_drop_after_read_read_committed.test
+# description: on Postgres at READ COMMITTED a drop behind a read conflicts with what others committed to the table
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    META_ISOLATION_LEVEL 'READ COMMITTED')
+
+include test/template/transaction_conflicts_drop_after_read.test_template

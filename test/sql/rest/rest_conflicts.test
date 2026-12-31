@@ -46,6 +46,24 @@ COMMIT
 ----
 conflict
 
+# a drop behind a delete conflicts with rows that another client inserted, as the delete alone does
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.t
+
+statement ok con1
+DROP TABLE dl.t
+
+statement ok con2
+INSERT INTO dl.t VALUES (6)
+
+statement error con1
+COMMIT
+----
+attempting to drop table with index "1" - but another transaction has inserted into it
+
 # an insert conflicts with a concurrent drop of the table
 statement ok con1
 BEGIN

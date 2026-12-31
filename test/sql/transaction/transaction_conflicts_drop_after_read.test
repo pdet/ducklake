@@ -1,0 +1,16 @@
+# name: test/sql/transaction/transaction_conflicts_drop_after_read.test
+# description: a transaction that drops what it read of a table conflicts with what others committed to it since
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+include test/template/transaction_conflicts_drop_after_read.test_template

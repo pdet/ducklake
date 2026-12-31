@@ -330,6 +330,7 @@ TableFunction DuckLakeTableEntry::GetScanFunction(ClientContext &context, unique
 	if (!lookup_info.GetAtClause()) {
 		// a scan lists files at its bind and deletes at its start, a pick or a revert of its statement writes between
 		transaction.BindWithoutPick(context, "a scan of a table of the same DuckLake");
+		transaction.MarkTableScanned(GetTableId());
 	}
 	if (!lookup_info.GetAtClause() && transaction.IsRenamed(*this)) {
 		auto local_entry = transaction.GetTransactionLocalEntry(CatalogType::TABLE_ENTRY, GetSchemaId(), name);

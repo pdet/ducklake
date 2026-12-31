@@ -1107,7 +1107,7 @@ void RESTMetadataManager::AddDeletes(const TransactionChangeInformation &transac
 	}
 	for (auto &table_id : transaction.GetTablesDeleteAttempted()) {
 		// deletes from tables created by the transaction cannot conflict with other transactions
-		if (dropped_tables.find(table_id) != dropped_tables.end() || IsTransactionLocal(table_id)) {
+		if (IsTransactionLocal(table_id)) {
 			continue;
 		}
 		auto &request = AddRequest<RESTDeleteDataRequest>(requests);

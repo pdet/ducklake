@@ -1,0 +1,20 @@
+# name: test/sql/transaction/sqlite_wal_drop_after_read.test
+# description: on a SQLite catalog in its WAL journal mode a drop behind a read conflicts with what others committed
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# the SQLite config skips errors about locks, which none of these statements may raise
+set ignore_error_messages
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    META_JOURNAL_MODE 'wal')
+
+include test/template/transaction_conflicts_drop_after_read.test_template

@@ -369,6 +369,10 @@ public:
 	void DropFile(TableIndex table_id, DataFileIndex data_file_id, string path, idx_t row_count, idx_t file_size_bytes);
 	//! Record that a delete predicate was evaluated against a table, even if no rows matched
 	void MarkDeleteAttempted(TableIndex table_id);
+	//! Record that a statement scans the current rows of a table
+	void MarkTableScanned(TableIndex table_id);
+	//! Record the removal of a table or a column, as an attempted delete if a statement scanned the table before
+	void MarkValuesRemoved(TableIndex table_id);
 
 	//! The snapshots the criterion selects that no tag protects, as the transaction sees them
 	vector<DuckLakeSnapshotInfo> ExpirableSnapshots(const DuckLakeSnapshotFilter &filter);

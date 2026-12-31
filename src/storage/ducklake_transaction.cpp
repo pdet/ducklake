@@ -4226,6 +4226,7 @@ void DuckLakeTransaction::DropTable(ClientContext &context, DuckLakeTableEntry &
 	if (!IsTransactionLocal(table_id.index)) {
 		state->renamed_tables.erase(table_id);
 		state->dropped_tables.insert(table_id);
+		MarkValuesRemoved(table_id);
 	}
 }
 
@@ -4268,6 +4269,18 @@ void DuckLakeTransaction::DropFile(TableIndex table_id, DataFileIndex data_file_
 void DuckLakeTransaction::MarkDeleteAttempted(TableIndex table_id) {
 	lock_guard<mutex> guard(delete_attempted_lock);
 	state->tables_delete_attempted.insert(table_id);
+}
+
+void DuckLakeTransaction::MarkTableScanned(TableIndex table_id) {
+	lock_guard<mutex> guard(delete_attempted_lock);
+	state->tables_scanned.insert(table_id);
+}
+
+void DuckLakeTransaction::MarkValuesRemoved(TableIndex table_id) {
+	lock_guard<mutex> guard(delete_attempted_lock);
+	if (state->tables_scanned.find(table_id) != state->tables_scanned.end()) {
+		state->tables_delete_attempted.insert(table_id);
+	}
 }
 
 bool DuckLakeTransaction::HasDroppedFiles() const {
@@ -4430,6 +4443,11 @@ static void HandleRenameOldEntry(DuckLakeCatalogSet &entries, const Identifier &
 void DuckLakeTransaction::AlterEntryInternal(DuckLakeTableEntry &table, unique_ptr<CatalogEntry> new_entry) {
 	auto &new_table = new_entry->Cast<DuckLakeTableEntry>();
 	state->local_changes.SetOutdatedStatsTable(table.GetTableId(), new_table);
+	for (auto &removed_field : table.GetNewFields(new_table)) {
+		if (!table.AddedColumn(removed_field)) {
+			MarkValuesRemoved(table.GetTableId());
+		}
+	}
 	auto &entries = GetOrCreateTransactionLocalEntries(table);
 	entries.CreateEntry(std::move(new_entry));
 	switch (new_table.GetLocalChange().type) {

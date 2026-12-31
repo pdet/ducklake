@@ -234,3 +234,21 @@ statement error con2
 COMMIT
 ----
 attempting to drop schema with name "a" - but another transaction has created an entry in this schema
+
+# dropping a schema conflicts with rows inserted into a table of a nested child that the transaction read
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE ducklake.kept AS FROM ducklake.a.x.n.t
+
+statement ok con1
+DROP SCHEMA ducklake.a CASCADE;
+
+statement ok con2
+INSERT INTO ducklake.a.x.n.t VALUES (1)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to drop table with index .* - but another transaction has inserted into it.*

@@ -492,6 +492,17 @@ void DuckLakeTransactionState::CheckChangeConflicts(const TransactionChangeInfor
 	ConflictCheck(changes.dropped_table_macros, "drop macro",
 	              {{other_changes.dropped_table_macros, "dropped it already"}});
 	checks.schemas();
+	// what a transaction read of a table it dropped misses the changes of others since its snapshot
+	set<TableIndex> dropped_after_scan;
+	std::set_intersection(changes.dropped_tables.begin(), changes.dropped_tables.end(),
+	                      changes.tables_delete_attempted.begin(), changes.tables_delete_attempted.end(),
+	                      std::inserter(dropped_after_scan, dropped_after_scan.end()));
+	ConflictCheck(dropped_after_scan, "drop table",
+	              {{other_changes.inserted_tables, "inserted into it"},
+	               {other_changes.tables_inserted_inlined, "inserted into it"},
+	               {other_changes.tables_deleted_from, "deleted from it"},
+	               {other_changes.tables_deleted_inlined, "deleted from it"},
+	               {other_changes.altered_tables, "altered it"}});
 	for (auto inserted_tables : {&changes.tables_inserted_into, &changes.tables_inserted_inlined}) {
 		ConflictCheck(*inserted_tables, INSERT_RULES, other_changes);
 	}

@@ -88,10 +88,13 @@ struct TransactionChangeInformation {
 		set<TableIndex> result;
 		for (auto tables :
 		     {&altered_tables, &altered_tables_with_schema_version_changes, &tables_set_not_null, &tables_inserted_into,
-		      &tables_deleted_from, &tables_delete_attempted, &tables_inserted_inlined, &tables_deleted_inlined,
-		      &tables_flushed_inlined, &tables_merge_adjacent, &tables_rewrite_delete}) {
+		      &tables_deleted_from, &tables_inserted_inlined, &tables_deleted_inlined, &tables_flushed_inlined,
+		      &tables_merge_adjacent, &tables_rewrite_delete}) {
 			result.insert(tables->begin(), tables->end());
 		}
+		// an attempted delete changes nothing in a table that is dropped
+		std::set_difference(tables_delete_attempted.begin(), tables_delete_attempted.end(), dropped_tables.begin(),
+		                    dropped_tables.end(), std::inserter(result, result.end()));
 		return vector<TableIndex>(result.begin(), result.end());
 	}
 };

@@ -1,0 +1,370 @@
+# Drops what a transaction read of the lake, which the test attaches, while another connection commits
+
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+# a table that is dropped behind a copy conflicts with every change of the table, of files and of inlined rows
+foreach form,copy,limit replaced,s.t,0 swapped,s.t,10 deleted,s.t,0 copied,kept,10 inserted,kept,0 schema,kept,10
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', {limit})
+
+statement ok
+CREATE SCHEMA IF NOT EXISTS lake.s
+
+statement ok
+CREATE OR REPLACE TABLE lake.s.t AS SELECT range::INTEGER AS i FROM range(3)
+
+statement ok
+CREATE OR REPLACE TABLE lake.kept (i INTEGER)
+
+foreach change insert delete update alter none
+
+statement ok con1
+BEGIN
+
+onlyif form,copy,limit=replaced,s.t,0
+statement ok con1
+CREATE OR REPLACE TABLE lake.s.t AS FROM lake.s.t
+
+onlyif form,copy,limit=swapped,s.t,10
+statement ok con1
+CREATE TABLE lake.s.new AS FROM lake.s.t;
+ALTER TABLE lake.s.t RENAME TO old;
+ALTER TABLE lake.s.new RENAME TO t;
+DROP TABLE lake.s.old
+
+onlyif form,copy,limit=deleted,s.t,0
+statement ok con1
+CREATE TABLE lake.s.new AS FROM lake.s.t;
+DELETE FROM lake.s.t;
+ALTER TABLE lake.s.t RENAME TO old;
+ALTER TABLE lake.s.new RENAME TO t;
+DROP TABLE lake.s.old
+
+onlyif form,copy,limit=copied,kept,10
+statement ok con1
+CREATE OR REPLACE TABLE lake.kept AS FROM lake.s.t;
+DROP TABLE lake.s.t
+
+onlyif form,copy,limit=inserted,kept,0
+statement ok con1
+INSERT INTO lake.kept SELECT i FROM lake.s.t;
+DROP TABLE lake.s.t
+
+onlyif form,copy,limit=schema,kept,10
+statement ok con1
+CREATE OR REPLACE TABLE lake.kept AS FROM lake.s.t;
+DROP SCHEMA lake.s CASCADE
+
+onlyif change=insert
+statement ok
+INSERT INTO lake.s.t VALUES (100)
+
+onlyif change=delete
+statement ok
+DELETE FROM lake.s.t WHERE i = 1
+
+onlyif change=update
+statement ok
+UPDATE lake.s.t SET i = 50 WHERE i = 2
+
+onlyif change=alter
+statement ok
+ALTER TABLE lake.s.t ADD COLUMN j INTEGER
+
+onlyif change=insert
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to drop table with index .* - but another transaction has inserted into it.*
+
+onlyif change=delete
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to drop table with index .* - but another transaction has deleted from it.*
+
+onlyif change=update
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to drop table with index .* - but another transaction has inserted into it.*
+
+onlyif change=alter
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to drop table with index .* - but another transaction has altered it.*
+
+endloop
+
+# a transaction that read what the other connection committed keeps it
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM lake.{copy}
+----
+[0, 50, 100]
+
+endloop
+
+# a column or a field that is removed behind a read conflicts with the rows that others wrote, not with their deletes
+foreach removal column field retyped_field
+
+statement ok
+CREATE OR REPLACE TABLE lake.t AS SELECT range::INTEGER AS i, {'a': 1, 'b': 2} AS n FROM range(3)
+
+foreach change insert update delete
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE OR REPLACE TABLE lake.kept AS FROM lake.t
+
+onlyif removal=column
+statement ok con1
+ALTER TABLE lake.t DROP COLUMN n
+
+onlyif removal=field
+statement ok con1
+ALTER TABLE lake.t DROP COLUMN n.a
+
+onlyif removal=retyped_field
+statement ok con1
+ALTER TABLE lake.t ALTER COLUMN n TYPE STRUCT(b INTEGER)
+
+onlyif change=insert
+statement ok
+INSERT INTO lake.t VALUES (100, {'a': 3, 'b': 4})
+
+onlyif change=update
+statement ok
+UPDATE lake.t SET n = {'a': 3, 'b': 4} WHERE i = 1
+
+onlyif change=delete
+statement ok
+DELETE FROM lake.t WHERE i = 2
+
+skipif change=delete
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to delete from table with index .* - but another transaction has inserted into it.*
+
+endloop
+
+statement ok con1
+COMMIT
+
+endloop
+
+# a view, a count and a statement prepared ahead of the transaction read the table too
+statement ok
+CREATE VIEW lake.v AS FROM lake.t
+
+statement ok con1
+PREPARE read_table AS FROM lake.t
+
+foreach read view count prepared
+
+statement ok con1
+BEGIN
+
+onlyif read=view
+statement ok con1
+FROM lake.v
+
+onlyif read=count
+statement ok con1
+SELECT count(*) FROM lake.t
+
+onlyif read=prepared
+statement ok con1
+EXECUTE read_table
+
+statement ok con1
+DROP TABLE lake.t
+
+statement ok
+INSERT INTO lake.t FROM lake.t LIMIT 1
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to drop table with index .* - but another transaction has inserted into it.*
+
+endloop
+
+# without a read of the current rows ahead of it a drop commits beside an INSERT
+foreach form table schema column refreshed version insertions earlier_transaction own_column column_first renamed
+
+statement ok
+CREATE SCHEMA IF NOT EXISTS lake.s
+
+statement ok
+CREATE OR REPLACE TABLE lake.s.t AS SELECT 1 AS i, 'note' AS note
+
+statement ok con1
+SET VARIABLE snapshot = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+onlyif form=earlier_transaction
+statement ok con1
+FROM lake.s.t
+
+statement ok con1
+BEGIN
+
+onlyif form=table
+statement ok con1
+DROP TABLE lake.s.t
+
+onlyif form=schema
+statement ok con1
+DROP SCHEMA lake.s CASCADE
+
+onlyif form=column
+statement ok con1
+ALTER TABLE lake.s.t DROP COLUMN note
+
+onlyif form=refreshed
+statement ok con1
+CREATE OR REPLACE TABLE lake.s.t AS FROM lake.kept
+
+onlyif form=version
+statement ok con1
+CREATE OR REPLACE TABLE lake.s.t AS FROM lake.s.t AT (VERSION => getvariable('snapshot'))
+
+onlyif form=insertions
+statement ok con1
+FROM ducklake_table_insertions('lake', 's', 't', 0, getvariable('snapshot'));
+DROP TABLE lake.s.t
+
+onlyif form=earlier_transaction
+statement ok con1
+DROP TABLE lake.s.t
+
+onlyif form=own_column
+statement ok con1
+ALTER TABLE lake.s.t ADD COLUMN added INTEGER;
+FROM lake.s.t;
+ALTER TABLE lake.s.t DROP COLUMN added
+
+onlyif form=column_first
+statement ok con1
+ALTER TABLE lake.s.t DROP COLUMN note;
+FROM lake.s.t
+
+onlyif form=renamed
+statement ok con1
+CREATE TABLE lake.s.new AS FROM lake.s.t;
+ALTER TABLE lake.s.t RENAME TO old;
+ALTER TABLE lake.s.new RENAME TO t
+
+statement ok
+INSERT INTO lake.s.t VALUES (100, 'inserted')
+
+statement ok con1
+COMMIT
+
+endloop
+
+query I
+SELECT note FROM lake.s.old WHERE i = 100
+----
+inserted
+
+# a replacement commits beside a flush of inlined rows, a merge of files and a checkpoint
+foreach maintenance flush merge checkpoint
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+CREATE OR REPLACE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE OR REPLACE TABLE lake.t AS FROM lake.t
+
+onlyif maintenance=flush
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+onlyif maintenance=merge
+statement ok
+CALL ducklake_merge_adjacent_files('lake')
+
+onlyif maintenance=checkpoint
+statement ok
+CHECKPOINT lake
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3]
+
+endloop
+
+# one statement that replaces the table waits in its scan until the INSERT has committed, the log carries the signals
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+statement ok
+CREATE MACRO wait_for(event) AS (
+    WITH RECURSIVE wait(happened, tick, z) AS (
+        SELECT false, 0, write_log('waits for ' || event)::VARCHAR
+        UNION ALL
+        SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = event), tick + 1, sleep_ms(10)::VARCHAR
+        FROM wait
+        WHERE NOT happened AND tick < 2000
+    )
+    SELECT bool_or(happened) FROM wait)
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CREATE OR REPLACE TABLE lake.t AS FROM lake.t WHERE wait_for('inserted')
+----
+<REGEX>:.*attempting to drop table with index .* - but another transaction has inserted into it.*
+
+onlyif threadid=1
+query I
+SELECT wait_for('waits for inserted')
+----
+true
+
+onlyif threadid=1
+statement ok
+INSERT INTO lake.t VALUES (4)
+
+onlyif threadid=1
+statement ok
+SELECT write_log('inserted')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3, 4]
