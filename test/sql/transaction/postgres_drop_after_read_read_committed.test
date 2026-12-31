@@ -1,5 +1,5 @@
 # name: test/sql/transaction/postgres_drop_after_read_read_committed.test
-# description: on Postgres at READ COMMITTED a drop behind a read conflicts with what others committed to the table
+# description: on Postgres at READ COMMITTED a drop after a read conflicts with what others committed to the table
 # group: [transaction]
 
 require ducklake

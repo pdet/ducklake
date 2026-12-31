@@ -46,7 +46,7 @@ COMMIT
 ----
 conflict
 
-# a drop behind a delete conflicts with rows that another client inserted, as the delete alone does
+# a drop after a delete conflicts with rows that another client inserted, as the delete alone does
 statement ok con1
 BEGIN
 

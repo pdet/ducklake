@@ -481,7 +481,7 @@ void DuckLakeTransactionState::CheckRenameConflicts(const string &kind, const se
 	ConflictCheck(dropped, drop_action.c_str(), {{renamed_by_others, "renamed it"}});
 }
 
-//! The rules for a table the commit dropped behind a read, which did not see what others changed since the snapshot
+//! The rules for a table the commit read and then dropped
 constexpr TableRule DROP_AFTER_READ_RULES[] = {
     {&SnapshotChangeInformation::inserted_tables, "drop table", "inserted into it", "inserted_into_table", false},
     {&SnapshotChangeInformation::tables_inserted_inlined, "drop table", "inserted into it", "inlined_insert", false},

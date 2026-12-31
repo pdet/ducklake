@@ -1,5 +1,5 @@
 # name: test/sql/transaction/sqlite_wal_drop_after_read.test
-# description: on a SQLite catalog in its WAL journal mode a drop behind a read conflicts with what others committed
+# description: on a SQLite catalog in its WAL journal mode a drop after a read conflicts with what others committed
 # group: [transaction]
 
 require ducklake

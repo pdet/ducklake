@@ -85,7 +85,7 @@ struct TransactionChangeInformation {
 		       (admits_flush || tables_flushed_inlined.empty());
 	}
 
-	//! Adds the marks of attempted deletes, the mark of a dropped table says that it was read before the drop
+	//! Adds the marks of attempted deletes, those of dropped tables to the set of their own
 	void AddDeleteAttempts(const set<TableIndex> &tables) {
 		for (auto &table_id : tables) {
 			bool dropped = dropped_tables.find(table_id) != dropped_tables.end();

@@ -147,7 +147,7 @@ t2	2
 t3	2
 t4	1
 
-# a table that is dropped behind a read is not among them
+# a table that is dropped after a read is not among them
 statement ok
 DETACH lk
 
