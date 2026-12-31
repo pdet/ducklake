@@ -6343,6 +6343,7 @@ FROM main_results
 	bool dates_copied_rows = read_chain && chain.OwnerOf(start_snapshot.snapshot_id) == 0;
 	// Build entries from the unified query result
 	vector<DuckLakeDeleteScanEntry> files;
+	unordered_set<idx_t> files_with_previous_deletes;
 	unordered_set<idx_t> files_with_inlined_deletions;
 	vector<idx_t> copied_entries;
 	for (auto &row : *result) {
@@ -6372,6 +6373,11 @@ FROM main_results
 			entry.end_snapshot = chain.SnapshotBound(current_segment, end_snapshot.snapshot_id);
 			if (previous_segment.IsValid()) {
 				entry.previous_delete_snapshot_max = chain.SegmentCap(previous_segment.GetIndex());
+				// where the data file had several delete files, a branch in between can have taken their place first
+				if (current_segment.IsValid() && !files_with_previous_deletes.insert(file_id).second &&
+				    current_segment.GetIndex() > previous_segment.GetIndex() + 1) {
+					copied_entries.push_back(files.size());
+				}
 			}
 			if (!entry.insert_snapshot.IsValid() && data_segment.IsValid() &&
 			    chain.SegmentCap(data_segment.GetIndex()).IsValid()) {

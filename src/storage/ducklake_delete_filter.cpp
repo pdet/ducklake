@@ -322,11 +322,16 @@ void DuckLakeDeleteFilter::AddDeleteFiles(ClientContext &context, const vector<D
 	Initialize(deletes);
 }
 
-//! The deletes of every delete file that is listed for a data file, each row once under its first date
-static DeleteFileScanResult ScanListedDeletes(ClientContext &context, const DuckLakeDeleteScanEntry &delete_scan) {
+//! The scan of a data file and its other scans
+static vector<reference<const DuckLakeDeleteScanEntry>> ScansOfFile(const DuckLakeDeleteScanEntry &delete_scan) {
 	vector<reference<const DuckLakeDeleteScanEntry>> scans {delete_scan};
 	scans.insert(scans.end(), delete_scan.other_scans.begin(), delete_scan.other_scans.end());
+	return scans;
+}
 
+//! The deletes of every delete file that is listed for a data file, each row once under its first date
+static DeleteFileScanResult ScanListedDeletes(ClientContext &context, const DuckLakeDeleteScanEntry &delete_scan) {
+	auto scans = ScansOfFile(delete_scan);
 	auto start_snapshot = delete_scan.start_snapshot.GetIndex();
 	map<idx_t, idx_t> dates;
 	unordered_set<string> read_files;
@@ -415,6 +420,27 @@ static void DateCopiedDeletes(ClientContext &context, const DuckLakeDeleteScanEn
 	}
 }
 
+//! The begin of the delete file that took the place of the previous ones on a branch, the rows it lacks came back
+static optional_idx FindReplacement(const DuckLakeDeleteScanEntry &delete_scan) {
+	optional_idx result;
+	auto &segment_cap = delete_scan.previous_delete_snapshot_max;
+	if (delete_scan.whole_range || !segment_cap.IsValid()) {
+		return result;
+	}
+	auto add_file = [&](idx_t begin_snapshot) {
+		if (begin_snapshot > segment_cap.GetIndex()) {
+			result = result.IsValid() ? MinValue(result.GetIndex(), begin_snapshot) : begin_snapshot;
+		}
+	};
+	for (auto &scan : ScansOfFile(delete_scan)) {
+		add_file(scan.get().snapshot_id.GetIndex());
+		for (auto &earlier : scan.get().earlier_delete_files) {
+			add_file(earlier.begin_snapshot);
+		}
+	}
+	return result;
+}
+
 void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDeleteScanEntry &delete_scan) {
 	// Scanning deletes - we need to scan the opposite (i.e. only the rows that were deleted)
 	// rows_to_scan[i] = true means row i was deleted and should be returned
@@ -424,15 +450,12 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDele
 	auto &position_to_snapshot = delete_data->scan_snapshot_map;
 
 	unordered_set<string> previous_files;
-	auto skip_previous_file = [&](const DuckLakeDeleteScanEntry &scan) {
+	auto skip_previous_file = [&](const DuckLakeDeleteScanEntry &scan, optional_idx replacement) {
 		if (scan.previous_delete_file.path.empty() || !previous_files.insert(scan.previous_delete_file.path).second) {
 			return;
 		}
 		// the previous file names rows deleted before the range, its dates past its writer's cap never applied here
 		auto snapshot_max = scan.previous_delete_snapshot_max;
-		// a delete file of a nearer segment took its place, a row that this one dates later had come back until then
-		bool replaced =
-		    !delete_scan.whole_range && snapshot_max.IsValid() && scan.snapshot_id.GetIndex() > snapshot_max.GetIndex();
 		if (!scan.file_deleted) {
 			// a file that is replaced in place can name rows deleted in the range as well
 			auto last_snapshot = scan.start_snapshot.GetIndex() - 1;
@@ -447,16 +470,18 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDele
 				    scan.previous_delete_file.path, scan.file.path);
 			}
 			auto dated = position_to_snapshot.find(delete_idx);
-			if (replaced && dated != position_to_snapshot.end() && dated->second > scan.snapshot_id.GetIndex()) {
+			if (replacement.IsValid() && dated != position_to_snapshot.end() &&
+			    dated->second > replacement.GetIndex()) {
+				// the row came back in the range and was deleted again
 				continue;
 			}
 			rows_to_scan[delete_idx] = false;
 		}
 	};
 	auto skip_previous_deletes = [&]() {
-		skip_previous_file(delete_scan);
-		for (auto &scan : delete_scan.other_scans) {
-			skip_previous_file(scan);
+		auto replacement = FindReplacement(delete_scan);
+		for (auto &scan : ScansOfFile(delete_scan)) {
+			skip_previous_file(scan, replacement);
 		}
 	};
 

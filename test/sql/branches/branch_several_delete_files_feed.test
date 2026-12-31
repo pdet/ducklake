@@ -217,3 +217,45 @@ SELECT snapshot_id, i FROM ducklake_table_deletions('capped', 'main', 'c', 19, 2
 ----
 19	1
 20	2
+
+# one delete file dates row 1 at the last delete, the other one took it out before
+statement ok
+CREATE TABLE lake.s AS SELECT i FROM range(8) r(i)
+
+statement ok
+INSERT INTO lake.s SELECT i FROM range(8, 16) r(i)
+
+foreach row 0 9
+
+statement ok
+DELETE FROM lake.s WHERE i = {row}
+
+endloop
+
+statement ok
+DELETE FROM lake.s WHERE i IN (1, 2)
+
+statement ok
+UPDATE meta.ducklake_delete_file SET data_file_id = 24 WHERE data_file_id = 25
+
+statement ok
+CALL ducklake_create_branch('lake', 'after')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS after (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta',
+    BRANCH 'after', DATA_INLINING_ROW_LIMIT 0)
+
+foreach reader lake after
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_deletions('{reader}', 'main', 's', 23, 23)
+----
+23	2
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_deletions('{reader}', 'main', 's', 22, 23) ORDER BY ALL
+----
+22	1
+23	2
+
+endloop

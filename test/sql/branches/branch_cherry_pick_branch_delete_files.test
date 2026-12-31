@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_branch_delete_files.test
-# description: a pick from a branch and its feed leave out the rows of the delete files that it read before, no other
+# description: a pick leaves out the rows gone ahead of it, the feed of a branch lists those that came back and went
 # group: [branches]
 
 require ducklake
@@ -193,3 +193,51 @@ SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('own', 'mai
 ----
 4	[2]
 5	[0, 3, 4, 5, 6, 7]
+
+# branches continue from the delete files of part and dev, child deletes the row 0 that part held again
+foreach parent,branch part,child dev,other
+
+statement ok
+CALL ducklake_create_branch('lake', '{branch}', from_branch => '{parent}', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM {branch}.t WHERE i IN (0, 4)
+
+endloop
+
+query II
+SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('child', 'main', 't', 4, 5) GROUP BY ALL
+    ORDER BY ALL
+----
+4	[2]
+5	[0, 4]
+
+query II
+SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('other', 'main', 't', 4, 5) GROUP BY ALL
+    ORDER BY ALL
+----
+4	[2, 3]
+5	[4]
+
+# grand reads the delete file of child, the one of part gave row 0 back ahead of it
+statement ok
+CALL ducklake_create_branch('lake', 'grand', from_branch => 'child')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS grand (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'grand', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM grand.t WHERE i = 5
+
+query II
+SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('grand', 'main', 't', 4, 6) GROUP BY ALL
+    ORDER BY ALL
+----
+4	[2]
+5	[0, 4]
+6	[5]
