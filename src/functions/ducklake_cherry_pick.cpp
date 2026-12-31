@@ -810,7 +810,7 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 	}
 }
 
-//! Adds the tables a commit inserted into and deleted from, fails for a change of another kind and in a range for none
+//! Cuts a commit to the named tables and adds those it changed rows of, fails for another change, in a range for none
 static SnapshotChangeInformation AddPickedTables(DuckLakeTransaction &transaction, DuckLakePickedCommit &commit,
                                                  bool range, set<TableIndex> &inserted_tables,
                                                  set<TableIndex> &deleted_tables) {
@@ -877,9 +877,11 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		}
 	}
 	for (auto &from : versions) {
+		if (!from.at_shared || commit->tables->count(from.table_id) == 0) {
+			continue;
+		}
 		for (auto &to : versions) {
-			if (from.at_shared && to.at_head && from.table_id == to.table_id && from.table_name != to.table_name &&
-			    commit->tables->count(from.table_id) > 0) {
+			if (to.at_head && from.table_id == to.table_id && from.table_name != to.table_name) {
 				auto call = commit->range.empty() ? "it" : "its range to snapshot " + to_string(side.last_snapshot);
 				DuckLakeTransaction::ThrowCannotCherryPick(*commit, call + " renamed table \"" + from.table_name +
 				                                                        "\", which a cherry pick does not take yet");
