@@ -71,11 +71,13 @@ static vector<vector<Value>> RunPickOnServer(ClientContext &context, DuckLakeCat
 		response = catalog.GetRESTClient().CherryPick(request);
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
-		if (error.Type() == ExceptionType::INVALID ||
-		    (error.Type() == ExceptionType::IO && StringUtil::Contains(error.RawMessage(), "DuckLake REST"))) {
+		auto &message = error.RawMessage();
+		bool no_answer = StringUtil::StartsWith(message, "Failed to send DuckLake REST request") ||
+		                 StringUtil::StartsWith(message, "DuckLake REST");
+		if (error.Type() == ExceptionType::INVALID || (error.Type() == ExceptionType::IO && no_answer)) {
 			// the client met no answer, or an error of a gateway, whose type DuckDB does not know
 			throw IOException("It is unknown whether the transaction was committed, the server may still run it: %s",
-			                  error.RawMessage());
+			                  message);
 		}
 		throw;
 	}

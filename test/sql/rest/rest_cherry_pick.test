@@ -267,10 +267,10 @@ SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*:
 statement ok relay_db:relay_con
 DETACH relay
 
-# an error ahead of the commit is told as it is, the data path of this attach holds no files
+# an error ahead of the commit is told as it is, also one that names DuckLake REST, this data path holds no files
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS "it's" (
-    METADATA_CATALOG '__ducklake_metadata_rest_lake', DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_empty',
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_DuckLake REST',
     OVERRIDE_DATA_PATH true)
 
 statement ok rest_db:rest_server_con
