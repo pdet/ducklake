@@ -81,13 +81,13 @@ CALL ducklake_cherry_pick('lake', 'dev', 8)
 ----
 Cannot cherry pick snapshot 8 of branch "dev": several rows of table "t" have the row id 2
 
-# a range names the commit that found the row, where the attached branch holds both rows, one of them or none
+# a range names its first commit, where the attached branch holds both rows, one of them or none
 foreach branch lake one none
 
 statement error
 CALL ducklake_cherry_pick('{branch}', 'dev', 5, end_snapshot => 7)
 ----
-Cannot cherry pick snapshot 6 of branch "dev": several rows of table "t" have the row id 0
+Cannot cherry pick snapshot 5 of branch "dev": several rows of table "t" have the row id 0
 
 endloop
 

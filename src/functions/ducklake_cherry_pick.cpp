@@ -2,6 +2,7 @@
 #include "common/ducklake_types.hpp"
 #include "common/index.hpp"
 #include "storage/ducklake_catalog.hpp"
+#include "storage/ducklake_deletion_vector.hpp"
 #include "storage/ducklake_insert.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
 #include "storage/ducklake_multi_file_list.hpp"
@@ -247,8 +248,10 @@ public:
 
 class DuckLakeCherryPickCheckState : public GlobalSinkState {
 public:
-	//! The row ids of the removed rows, each with the snapshot of the commit that found the row
-	vector<pair<int64_t, idx_t>> removed_rows;
+	//! The row ids of the removed rows
+	roaring::Roaring64Map removed_rows;
+	//! The lowest row id that several of them have
+	int64_t shared_row = NumericLimits<int64_t>::Maximum();
 	//! The count of the removed rows
 	idx_t row_count = 0;
 	//! The lowest row id that a transaction numbered for itself among the removed rows of the first such commit
@@ -313,10 +316,9 @@ public:
 				}
 				continue;
 			}
-			gstate.removed_rows.emplace_back(row_id, snapshot_id);
-			if (!held[row_idx].IsValid()) {
-				// a row of a range that cancels out in one scan alone, another row has its row id
-				gstate.removed_rows.emplace_back(row_id, snapshot_id);
+			// a row of a range that cancels out in one scan alone has its row id with another row
+			if (!gstate.removed_rows.addChecked(static_cast<uint64_t>(row_id)) || !held[row_idx].IsValid()) {
+				gstate.shared_row = MinValue(gstate.shared_row, row_id);
 				continue;
 			}
 			if (held[row_idx].GetValue() && same[row_idx].GetValue()) {
@@ -331,7 +333,9 @@ public:
 			gstate.refused_row_held = held[row_idx].GetValue();
 			gstate.refused_row_updated = updated[row_idx].GetValue();
 		}
-		return SinkResultType::NEED_MORE_INPUT;
+		// rows that share a row id meet each other in the joins, their pairs can be more than anyone waits for
+		auto shared = gstate.shared_row != NumericLimits<int64_t>::Maximum();
+		return shared && gstate.row_count > 100000 ? SinkResultType::FINISHED : SinkResultType::NEED_MORE_INPUT;
 	}
 
 	SinkFinalizeType Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
@@ -344,15 +348,11 @@ public:
 			    StringUtil::Format("row %d of table \"%s\" has a transaction local row id", gstate.local_row.GetIndex(),
 			                       table_name));
 		}
-		std::sort(gstate.removed_rows.begin(), gstate.removed_rows.end());
-		for (idx_t i = 1; i < gstate.removed_rows.size(); i++) {
-			auto &removed = gstate.removed_rows[i - 1];
-			if (removed.first == gstate.removed_rows[i].first) {
-				// the delete takes the rows by their row ids, so it would take each of them
-				DuckLakeTransaction::ThrowCannotCherryPick(
-				    commit->At(removed.second),
-				    StringUtil::Format("several rows of table \"%s\" have the row id %d", table_name, removed.first));
-			}
+		if (gstate.shared_row != NumericLimits<int64_t>::Maximum()) {
+			// the delete takes the rows by their row ids, so it would take each of them
+			DuckLakeTransaction::ThrowCannotCherryPick(
+			    *commit,
+			    StringUtil::Format("several rows of table \"%s\" have the row id %d", table_name, gstate.shared_row));
 		}
 		if (gstate.refused_row.IsValid()) {
 			// a pick names what the commit does to the row, a revert what the commit did to it
