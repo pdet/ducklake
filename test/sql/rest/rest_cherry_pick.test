@@ -145,6 +145,13 @@ SELECT id FROM ducklake_current_snapshot('dl')
 ----
 5
 
+# the answer names the snapshot of the pick and counts the rows of each table
+query IT
+SELECT status, response FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/cherry-picks',
+    '{"branch_name": "dev", "snapshot_id": 6}')
+----
+200	{"snapshot_id":6,"tables":[{"schema_name":"main","table_name":"t","rows_inserted":1,"rows_updated":0,"rows_deleted":0}]}
+
 # a statement that reads the call twice picks once
 query I
 WITH p AS NOT MATERIALIZED (FROM ducklake_cherry_pick('dl', 'dev', 6)) SELECT count(*) FROM (FROM p UNION ALL FROM p)
@@ -169,11 +176,11 @@ It is unknown whether the transaction was committed, its commit was sent and fai
 statement ok rest_db:rest_server_con
 RESET ducklake_debug_commit_reply_error
 
-# each of these three calls landed once, the refused ones never
+# each of these calls landed once, the refused ones never
 query II
 SELECT i, count(*) FROM dl.t WHERE i > 5 GROUP BY i
 ----
-6	3
+6	4
 
 # a client at a branch picks onto that branch
 statement ok
@@ -198,7 +205,7 @@ FROM raw_pick('rest_lake', '{"branch_name": "dev", "snapshot_id": 6, "catalog_to
 query II rest_db:rest_server_con
 SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), (SELECT list(i ORDER BY i) FROM rest_lake.t)
 ----
-[1, 3, 4, 5, 6, 6]	[1, 3, 4, 5, 6, 6, 6]
+[1, 3, 4, 5, 6, 6]	[1, 3, 4, 5, 6, 6, 6, 6]
 
 # a server refuses the pick at a DuckLake that is on another server
 statement ok relay_db:relay_con
