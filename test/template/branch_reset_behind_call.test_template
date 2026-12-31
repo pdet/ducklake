@@ -1,0 +1,94 @@
+# A reset behind a call of its transaction that read the branch, beside the changes of other connections since that call
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+foreach caller lake
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_meta}', BRANCH 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+# dev commits behind the creation that read it first, which a later creation that reads it again does not change
+statement ok con_reset
+BEGIN
+
+statement ok con_reset
+CALL ducklake_create_branch('{caller}', 'backup', from_branch => 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement ok con_reset
+CALL ducklake_create_branch('{caller}', 'later', from_branch => 'dev')
+
+statement ok con_reset
+CALL ducklake_reset_branch('{caller}', 'dev', version => 2)
+
+statement error con_reset
+COMMIT
+----
+attempting to reset branch with name dev - but another transaction has committed snapshot 4 on it
+
+# dev commits behind a dry run that showed two commits
+statement ok con_reset
+BEGIN
+
+query I con_reset
+SELECT count(*) FROM ducklake_merge_branch('{caller}', 'dev', dry_run => true)
+----
+2
+
+statement ok
+INSERT INTO at_dev.t VALUES (12)
+
+statement ok con_reset
+CALL ducklake_reset_branch('{caller}', 'dev', version => 2)
+
+statement error con_reset
+COMMIT
+----
+attempting to reset branch with name dev - but another transaction has committed snapshot 5 on it
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 10, 11, 12]
+
+statement ok
+DETACH at_dev
+
+# another branch takes the name behind the creation that read it
+statement ok con_reset
+BEGIN
+
+statement ok con_reset
+CALL ducklake_create_branch('{caller}', 'backup', from_branch => 'dev', version => 2)
+
+statement ok
+CALL ducklake_drop_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 2)
+
+statement ok con_reset
+CALL ducklake_reset_branch('{caller}', 'dev', version => 1)
+
+statement error con_reset
+COMMIT
+----
+attempting to reset branch with name dev - but another transaction has dropped it already
+
+statement ok
+CALL ducklake_drop_branch('lake', 'dev')
+
+endloop

@@ -406,6 +406,12 @@ struct DuckLakeBranchInfo {
 	bool parent_named = false;
 };
 
+//! The newest snapshot of a branch as a call of a transaction read it
+struct DuckLakeBranchHead {
+	idx_t branch_id = 0;
+	idx_t snapshot_id = 0;
+};
+
 //! The inlined tables a commit clears for the branches it deletes, and the inlined data tables it drops
 struct DuckLakeInlinedTables {
 	vector<Identifier> payloads;

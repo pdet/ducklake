@@ -2587,7 +2587,6 @@ void DuckLakeTransaction::CreateBranch(const string &name, const string &from_br
 	if (!named) {
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", from_branch);
 	}
-	auto chain = DuckLakeBranchChain::Resolve(branches, named->branch_id);
 	// refuses a source whose row is gone or holds another name
 	auto check_source_row = [&](const vector<DuckLakeBranchInfo> &rows) {
 		auto row = DuckLakeBranchChain::FindBranch(rows, named->branch_id);
@@ -2595,10 +2594,10 @@ void DuckLakeTransaction::CreateBranch(const string &name, const string &from_br
 			throw InvalidInputException("A branch with the name \"%s\" does not exist", from_branch);
 		}
 	};
-	unique_ptr<DuckLakeSnapshot> head;
-	unique_ptr<DuckLakeSnapshot> fork;
+	DuckLakeBranchHead head;
+	DuckLakeSnapshot fork;
 	try {
-		fork = FindBranchSnapshot(chain, named->name, at_clause, "branch from", head);
+		fork = ReadBranchSnapshot(branches, *named, at_clause, "branch from", head);
 	} catch (InvalidInputException &) {
 		// a refusal rests on rows read behind the listing, a source that is gone or lost its name is told first
 		check_source_row(GetMetadataManager().LoadBranches());
@@ -2608,7 +2607,7 @@ void DuckLakeTransaction::CreateBranch(const string &name, const string &from_br
 	auto rows_now = GetMetadataManager().LoadBranches();
 	check_source_row(rows_now);
 	// the commit ends the creation once its parent lost the name it holds now
-	QueueNewBranch(name, fork->branch_id, fork->snapshot_id, rows_now);
+	QueueNewBranch(name, fork.branch_id, fork.snapshot_id, rows_now);
 }
 
 const DuckLakeBranchInfo &DuckLakeTransaction::LoadNamedBranch(const string &name,
@@ -2755,23 +2754,36 @@ unique_ptr<DuckLakeSnapshot> DuckLakeTransaction::FindBranchSnapshot(const DuckL
 	return target;
 }
 
+DuckLakeSnapshot DuckLakeTransaction::ReadBranchSnapshot(const vector<DuckLakeBranchInfo> &branches,
+                                                         const DuckLakeBranchInfo &branch,
+                                                         optional_ptr<const BoundAtClause> at_clause,
+                                                         const char *action, DuckLakeBranchHead &head) {
+	auto chain = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
+	unique_ptr<DuckLakeSnapshot> newest;
+	auto result = *FindBranchSnapshot(chain, branch.name, at_clause, action, newest);
+	head = branch_reads.emplace(branch.name, DuckLakeBranchHead {branch.branch_id, newest->snapshot_id}).first->second;
+	return result;
+}
+
 void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
                                                const DuckLakeBranchInfo &committed, const BoundAtClause &at_clause,
                                                optional_idx expected_snapshot_id) {
-	auto chain = DuckLakeBranchChain::Resolve(branches, committed.branch_id);
-	unique_ptr<DuckLakeSnapshot> head;
-	auto target = FindBranchSnapshot(chain, committed.name, &at_clause, "reset to", head);
-	if (target->snapshot_id == head->snapshot_id) {
-		throw InvalidInputException("Branch \"%s\" is at snapshot %d already", committed.name, target->snapshot_id);
+	DuckLakeBranchHead head;
+	auto target = ReadBranchSnapshot(branches, committed, &at_clause, "reset to", head);
+	if (target.snapshot_id == head.snapshot_id) {
+		throw InvalidInputException("Branch \"%s\" is at snapshot %d already", committed.name, target.snapshot_id);
 	}
-	if (expected_snapshot_id.IsValid() && expected_snapshot_id.GetIndex() != head->snapshot_id) {
+	if (expected_snapshot_id.IsValid() && expected_snapshot_id.GetIndex() != head.snapshot_id) {
 		throw InvalidInputException("Branch \"%s\" is at snapshot %d, not the expected snapshot %d", committed.name,
-		                            head->snapshot_id, expected_snapshot_id.GetIndex());
+		                            head.snapshot_id, expected_snapshot_id.GetIndex());
 	}
 	// the new row continues from the branch that owns the snapshot, the commit retires or drops the row of the name
-	QueueNewBranch(committed.name, target->branch_id, target->snapshot_id, branches);
-	state->reset_branch_heads[committed.branch_id] = head->snapshot_id;
-	state->dropped_branches.push_back(committed);
+	QueueNewBranch(committed.name, target.branch_id, target.snapshot_id, branches);
+	state->reset_branch_heads[head.branch_id] = head;
+	auto dropped = committed;
+	// the commit ends when another branch took the name since the first call that read it
+	dropped.branch_id = head.branch_id;
+	state->dropped_branches.push_back(std::move(dropped));
 }
 
 vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &name, bool dry_run, bool changes_made) {
@@ -2917,6 +2929,7 @@ DuckLakeBranchMerge DuckLakeTransaction::PlanReplay(const vector<DuckLakeBranchI
                                                     idx_t newest_snapshot_id, bool dry_run, bool changes_made) {
 	auto verb = merge.Verb();
 	auto &committed = merge.branch;
+	branch_reads.emplace(committed.name, DuckLakeBranchHead {committed.branch_id, merge.head});
 	if (target_head.snapshot_id != newest_snapshot_id) {
 		// the file reads of the plan have no bound at an older snapshot
 		throw InvalidInputException("Cannot %s branch \"%s\" on a DuckLake attached at snapshot %d, a %s is "

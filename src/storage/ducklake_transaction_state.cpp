@@ -2113,7 +2113,8 @@ map<idx_t, idx_t> DuckLakeTransactionState::DroppedBranchKeys(const DuckLakeComm
 			deleted_holds_snapshot = true;
 		}
 		auto reset_head = reset_branch_heads.find(dropped.branch_id);
-		if (branch_holds_snapshot && reset_head != reset_branch_heads.end() && head.GetIndex() != reset_head->second) {
+		if (branch_holds_snapshot && reset_head != reset_branch_heads.end() &&
+		    head.GetIndex() != reset_head->second.snapshot_id) {
 			// a reset removes the commits its call read and no commit that landed behind them
 			auto conflict = StringUtil::Format("committed snapshot %d on it", head.GetIndex());
 			ThrowNameConflict(dropped.name, "reset branch", conflict.c_str());
