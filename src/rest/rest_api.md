@@ -111,13 +111,14 @@ and an older server the name alone, and a client that named a branch does not co
 names no branch connects to a catalog at `main` only. A branch that no catalog is served at is read through a catalog at
 `main` by its name, as long as its head is a snapshot of `main`.
 
-A catalog at a branch differs from a catalog at `main` in this. It takes commits that add data files, add delete files
-or end data files, and a client at a branch is writable. Such a client inlines nothing, it writes every row and every
-deletion to a file. A commit fails with a `400` unless its `verify_catalog` names the catalog. It starts from the
-fork of the branch or from a snapshot of the branch and fails with a `400` when it names an older snapshot, and its
-conflicts are those with the later commits of the branch. A schema change, an option and the creation or the drop of a
-branch fail with a `501`, every other change fails the commit with a `409`, and `compact`, which a client at a branch
-does not send, fails with a `501`. The files of a served branch are merged and rewritten and its inlined rows are
+A catalog at a branch differs from a catalog at `main` in this. A client at a branch inlines nothing, it writes every
+row and every deletion to a file. A commit fails with a `400` unless its `verify_catalog` names the catalog. It starts
+from the fork of the branch or from a snapshot of the branch and fails with a `400` when it names an older snapshot, and
+its conflicts are those with the later commits of the branch and, by `next_column_id`, with a later commit of `main` or
+of another branch that numbers a column of the same table. A type change that rewrites file statistics, a change of an
+option and the creation or the drop of a branch fail with a `501`, rows and deletions that the server would inline in a
+table that existed before the commit fail with a `409`, and `compact`, which a client at a branch does not send, fails
+with a `501`. The files of a served branch are merged and rewritten and its inlined rows are
 flushed by running the maintenance functions on an attachment at the branch of the DuckLake that the server serves. A
 catalog at a branch that is attached read only fails every commit with a `400`: one at a snapshot, one with `READ_ONLY`,
 or one whose metadata catalog reads at READ COMMITTED. `snapshots/latest` and `snapshots/at` return no statistics and
