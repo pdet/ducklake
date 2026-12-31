@@ -37,7 +37,6 @@
         "test/sql/branches/branch_merge_failed_listing.test",
         "test/sql/branches/branch_merge_inlined_rows_left.test",
         "test/sql/branches/branch_merge_failed_read.test",
-        "test/sql/branches/branch_merge_into_parent_failed_listing.test",
         "test/sql/branches/branch_merge_resolve_both_two_reads.test",
         "test/sql/branches/branch_revert_failed_read.test",
         "test/sql/branches/branch_revert_range_failed_read.test"
