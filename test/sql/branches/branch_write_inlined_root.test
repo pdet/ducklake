@@ -132,3 +132,9 @@ query I
 FROM dl.t
 ----
 1
+
+# a branch without a parent is changed on an attach of main
+statement error
+CALL ducklake_drop_branch('island', 'island')
+----
+The branch "island" that DuckLake "island" is attached at cannot be dropped: call the function on an attach of main

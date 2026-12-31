@@ -29,7 +29,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 statement error
 CALL ducklake_reset_branch('dev', 'dev', version => 2)
 ----
-The branch "dev" that DuckLake "dev" is attached at cannot be reset: call the function on an attach of another branch
+The branch "dev" that DuckLake "dev" is attached at cannot be reset: call the function on an attach of main
 
 # dev commits its snapshots 5 and 6, a file of t and a delete file on the file of d
 statement ok

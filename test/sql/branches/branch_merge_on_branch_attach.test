@@ -1,0 +1,265 @@
+# name: test/sql/branches/branch_merge_on_branch_attach.test
+# description: an attach of a branch merges other branches into its branch and into one another
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# young is made before dev holds a commit of its own, so it continues from snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('at_dev', 'young')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+# kid and kid2 continue from dev and low from kid
+statement ok
+CALL ducklake_create_branch('at_dev', 'kid')
+
+statement ok
+CALL ducklake_create_branch('at_dev', 'kid2')
+
+foreach name kid kid2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+DELETE FROM at_kid.t WHERE i = 1
+
+statement ok
+CALL ducklake_create_branch('at_kid', 'low')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE at_low.made WITH (parquet_compression = 'zstd') AS SELECT 7 AS k
+
+statement ok
+CREATE TABLE at_kid2.own AS SELECT 5 AS k
+
+query IIIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot, (SELECT id FROM at_dev.last_committed_snapshot())
+FROM ducklake_branches('at_dev') WHERE branch_id > 0 ORDER BY branch_id
+----
+1	dev	0	2	5
+2	young	0	2	5
+3	kid	1	3	5
+4	kid2	1	4	5
+5	low	3	4	5
+
+# low lands on kid, dev keeps its rows and its newest snapshot
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict
+FROM ducklake_merge_branch('at_dev', 'low', into_branch => 'kid')
+----
+5	6	{tables_created=[main.made], tables_inserted_into=[2]}	NULL
+
+query III
+SELECT list(i ORDER BY i), (SELECT id FROM at_dev.last_committed_snapshot()),
+    (SELECT count(*) FROM duckdb_tables() WHERE database_name = 'at_dev') FROM at_dev.t
+----
+[1, 2, 10]	5	1
+
+# a branch that continues from main is merged on an attach of main
+foreach call 'young' 'young',into_branch=>'dev' 'young',into_branch=>'MAIN' 'young',into_branch=>'nobody'
+
+statement error
+CALL ducklake_merge_branch('at_dev', {call})
+----
+Cannot merge branch "young" on a DuckLake attached at branch "dev", it continues from "main" and lands there: call the function on an attach of main
+
+endloop
+
+# the call that names no branch expects that of the attach
+statement error
+CALL ducklake_merge_branch('at_kid2', 'kid')
+----
+Cannot merge branch "kid" into "kid2", it continues from "dev" and is merged there with into_branch => 'dev'
+
+statement error
+CALL ducklake_merge_branch('at_dev', 'kid', into_branch => 'MAIN')
+----
+Cannot merge branch "kid" into "main", it continues from "dev" and is merged there with into_branch => 'dev'
+
+foreach call 'dev' 'DEV',into_branch=>'main' 'dev',keep_branch=>true
+
+statement error
+CALL ducklake_merge_branch('at_dev', {call})
+----
+The branch "dev" that DuckLake "at_dev" is attached at cannot be merged: call the function on an attach of main
+
+endloop
+
+# a read only attach answers a dry run at the head of dev alone
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_head (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 5)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('at_head', 'kid', dry_run => true)
+----
+4	6
+5	7
+6	8
+
+statement error
+CALL ducklake_merge_branch('at_head', 'kid')
+----
+read-only
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_three (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 3)
+
+statement error
+SELECT snapshot FROM ducklake_merge_branch('at_three', 'kid', dry_run => true)
+----
+Cannot merge branch "kid" on a DuckLake attached at snapshot 3, a merge is planned on an attach at the head of branch "dev", snapshot 5
+
+# the merge needs a transaction of its own
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('at_dev', 'kid')
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+statement error
+COMMIT
+----
+Cannot merge branch "kid", a branch is merged in a transaction of its own
+
+# kid lands on dev, which reads its rows, its table and its newest snapshot
+query III
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('at_dev', 'kid')
+----
+4	6	NULL
+5	7	NULL
+6	8	NULL
+
+query IIII
+SELECT list(i ORDER BY i), (SELECT k FROM at_dev.made), (SELECT id FROM at_dev.current_snapshot()),
+    (SELECT id FROM at_dev.last_committed_snapshot()) FROM at_dev.t
+----
+[2, 10]	7	8	8
+
+# the attach that merged writes the table under the option that it was created with
+statement ok
+INSERT INTO at_dev.made VALUES (8)
+
+query II
+SELECT count(*), list(DISTINCT compression)
+FROM parquet_metadata('{DATA_PATH}/{BASE_TEST_NAME}_files/main/made/*.parquet')
+----
+2	[ZSTD]
+
+# kid2 lands behind it and its name goes to a new branch, dev reads neither of the two before the commit
+statement ok
+BEGIN
+
+statement ok
+CALL at_dev.set_commit_message('ann', 'merges kid2')
+
+query II
+SELECT source_snapshot, snapshot
+FROM ducklake_merge_branch('at_dev', 'kid2', into_branch => 'DEV', keep_branch => true)
+----
+5	10
+
+query II
+SELECT id, (SELECT id FROM at_dev.last_committed_snapshot()) FROM at_dev.current_snapshot()
+----
+9	9
+
+statement ok
+COMMIT
+
+query IIII
+SELECT list(k ORDER BY k), (SELECT list(k ORDER BY k) FROM at_dev.made), (SELECT id FROM at_dev.current_snapshot()),
+    (SELECT id FROM at_dev.last_committed_snapshot()) FROM at_dev.own
+----
+[5]	[7, 8]	11	11
+
+query IIII
+SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('at_dev') WHERE branch_id > 0
+ORDER BY branch_id
+----
+1	dev	0	2
+2	young	0	2
+6	kid2	1	10
+
+# the message of the merge stands on the snapshot of main and on the one that made the new branch
+query TIT
+SELECT 'dev', snapshot_id, author FROM ducklake_snapshots('at_dev') WHERE snapshot_id > 9 UNION ALL
+SELECT 'main', count(*), min(author) FROM ducklake_snapshots('dl') WHERE author IS NOT NULL ORDER BY ALL
+----
+dev	10	NULL
+dev	11	ann
+main	1	ann
+
+# last holds no commit, its creation on main and one more leave the snapshots 12 and 14 on dev
+statement ok
+CALL ducklake_create_branch('dl', 'last', from_branch => 'dev')
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('at_dev', 'last', keep_branch => true)
+----
+0
+
+query II
+SELECT id, (SELECT id FROM at_dev.last_committed_snapshot()) FROM at_dev.current_snapshot()
+----
+13	13
+
+statement ok
+CALL ducklake_create_branch('dl', 'more', from_branch => 'dev')
+
+# a merge that leaves nothing on dev leaves the answer of its attach
+query I
+SELECT count(*) FROM ducklake_merge_branch('at_dev', 'last')
+----
+0
+
+query II
+SELECT id, (SELECT id FROM at_dev.last_committed_snapshot()) FROM at_dev.current_snapshot()
+----
+14	13
+
+# main reads what it read and lists the merges
+query II
+SELECT list(i ORDER BY i),
+    (SELECT count(*) FROM ducklake_snapshots('dl') WHERE map_contains(changes, 'branches_merged')) FROM dl.t
+----
+[1, 2]	5
+
+include test/template/branch_write_invariants.test_template

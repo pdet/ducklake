@@ -1,0 +1,197 @@
+# name: test/sql/branches/branch_merge_on_branch_attach_refusals.test
+# description: refused merges on an attach of a branch and the calls that their texts lead to
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev continues from snapshot 2 of main, kid from snapshot 3 of dev and low from snapshot 5 of kid
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'DEV', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('at_dev', 'kid')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO at_kid.t VALUES (20)
+
+# a flush of dev leaves the inlined row of kid, a flush of kid writes it into a file
+statement ok
+CALL ducklake_flush_inlined_data('at_dev')
+
+statement error
+CALL ducklake_merge_branch('at_dev', 'kid')
+----
+Cannot merge branch "kid" yet, it holds inlined rows
+
+statement ok
+CALL ducklake_flush_inlined_data('at_kid')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('at_dev', 'KID', into_branch => 'dev', dry_run => true)
+----
+4	5
+5	6
+
+# a delete without a match counts as a change of dev beside the merge
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM at_dev.t WHERE i = 99
+
+statement ok
+CALL ducklake_merge_branch('at_dev', 'kid')
+
+statement error
+COMMIT
+----
+does not support changing branches together with other changes of the same transaction yet
+
+# a flush of dev behind the merge is refused where it is called
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('at_dev', 'kid')
+
+statement error
+CALL ducklake_flush_inlined_data('at_dev')
+----
+does not support flushing inlined data together with other reads or changes of the same transaction yet
+
+statement ok
+ROLLBACK
+
+# the answers of a merge are answers to conflicts with main
+statement error
+CALL ducklake_merge_branch('at_dev', 'kid', resolve_tables => MAP {1: 'main'})
+----
+Cannot merge branch "kid" yet, its conflicts are listed and resolved only for a branch that continues from main
+
+# low continues from a commit of kid that a reset takes back, its merge brings that commit to dev
+statement ok
+CALL ducklake_create_branch('at_kid', 'low')
+
+statement ok
+DETACH at_kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_low.t VALUES (30)
+
+statement error
+CALL ducklake_merge_branch('at_dev', 'low')
+----
+Cannot merge branch "low" into "DEV", it continues from "kid" and is merged there with into_branch => 'kid'
+
+statement ok
+CALL ducklake_reset_branch('at_dev', 'kid', version => 3)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('at_dev', 'low')
+----
+4	6
+5	7
+6	8
+
+query I
+SELECT list(i ORDER BY i) FROM at_dev.t
+----
+[1, 10, 20, 30]
+
+# late continues from a commit of dev that a reset takes back, its merge lands on main
+statement ok
+CALL ducklake_create_branch('at_dev', 'late')
+
+statement ok
+CALL ducklake_drop_branch('at_dev', 'kid')
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 2)
+
+statement error
+CALL ducklake_merge_branch('at_dev', 'late')
+----
+The branch "DEV" that DuckLake "at_dev" is attached at was reset: detach and attach it again
+
+statement ok
+DETACH at_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'LATE', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+CALL ducklake_merge_branch('at_late', 'late')
+----
+The branch "LATE" that DuckLake "at_late" is attached at cannot be merged: call the function on an attach of main
+
+foreach call 'late' 'late',into_branch=>'dev' 'late',into_branch=>'main'
+
+statement error
+CALL ducklake_merge_branch('at_dev', {call})
+----
+Cannot merge branch "late" on a DuckLake attached at branch "dev", it continues from "main" through the commits a reset kept and lands there with them: call the function on an attach of main
+
+endloop
+
+# rows by hand, isle has no parent and bay continues from one without a name and a parent
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (20, 'isle', NULL, NULL), (21, NULL, NULL, NULL), (22, 'bay', 21, 2)
+
+foreach branch isle bay
+
+statement error
+CALL ducklake_merge_branch('at_dev', '{branch}')
+----
+end at no branch with a name
+
+endloop
+
+# the merge carries the snapshots 3 to 8 of dev to main, whose newest snapshot is 10
+query III
+SELECT min(source_snapshot), max(source_snapshot), list(DISTINCT snapshot - source_snapshot)
+FROM ducklake_merge_branch('dl', 'late')
+----
+3	8	[8]
+
+query II
+SELECT list(i ORDER BY i), (SELECT list(i ORDER BY i) FROM at_dev.t) FROM dl.t
+----
+[1, 10, 20, 30]	[1]
+
+include test/template/branch_write_invariants.test_template

@@ -83,16 +83,11 @@ SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_br
 ----
 4	5
 
-# a merge is called on an attach of main, the attach of the branch it lands on and the attach of kid refuse it
-statement error
-SELECT source_snapshot FROM ducklake_merge_branch('at_dev', 'kid', into_branch => 'dev')
-----
-A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
-
+# no attach merges the branch it stands at
 statement error
 SELECT source_snapshot FROM ducklake_merge_branch('at_kid', 'kid', into_branch => 'dev', dry_run => true)
 ----
-A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
+The branch "kid" that DuckLake "at_kid" is attached at cannot be merged: call the function on an attach of branch "dev"
 
 # a read only attach of main refuses the call
 statement ok

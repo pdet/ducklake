@@ -1,0 +1,98 @@
+# name: test/sql/branches/postgres_branch_merge_on_branch_attach_read_committed.test
+# description: an attach of a branch at READ COMMITTED plans a merge into its branch and makes none
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+# a lake in Postgres and its twin in a DuckDB file, built by the same statements
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pg (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_pg', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DATA_PATH}/{BASE_TEST_NAME}_twin.db' AS twin (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_twin', METADATA_SCHEMA 'public', DATA_INLINING_ROW_LIMIT 0)
+
+foreach lake pg twin
+
+statement ok
+CREATE TABLE {lake}.t (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('{lake}', 'dev')
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_pg (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev_pg', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DATA_PATH}/{BASE_TEST_NAME}_twin.db' AS dev_twin (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_twin', METADATA_SCHEMA 'public', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# kid continues from the commit of dev and commits its own
+foreach lake pg twin
+
+statement ok
+CREATE TABLE dev_{lake}.u (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dev_{lake}', 'kid')
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid_pg (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev_pg', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO kid_pg.t VALUES (1)
+
+# the attach that names the level is read only
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_rc (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev')
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dev_rc', 'kid', dry_run => true)
+----
+3	4	NULL
+
+statement error
+CALL ducklake_merge_branch('dev_rc', 'kid')
+----
+Cannot write to "dev_rc", which is attached in read-only mode
+
+# the lake in Postgres replaces the metadata catalog of dev_twin at that level, which leaves the attach writable
+statement ok
+DETACH twin
+
+statement ok
+ATTACH OR REPLACE '{DUCKLAKE_CONNECTION}' AS meta_twin (ISOLATION_LEVEL 'READ COMMITTED')
+
+statement error
+CALL ducklake_merge_branch('dev_twin', 'kid')
+----
+A DuckLake attached at a branch does not support writes while its metadata catalog reads at READ COMMITTED yet
+
+# kid stands and dev holds no commit of it
+query II
+SELECT list(branch_name ORDER BY branch_id), (SELECT count(*) FROM dev_pg.t) FROM ducklake_branches('pg')
+----
+[main, dev, kid]	0
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dev_pg', 'kid')
+----
+3	4

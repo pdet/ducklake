@@ -131,14 +131,14 @@ include test/template/branch_lake_state.test_template
 statement error
 CALL ducklake_drop_branch('dev', 'dev')
 ----
-The branch "dev" that DuckLake "dev" is attached at cannot be dropped: call the function on an attach of another branch
+The branch "dev" that DuckLake "dev" is attached at cannot be dropped: call the function on an attach of main
 
 include test/template/branch_lake_state.test_template
 
 statement error
 CALL ducklake_reset_branch('dev', 'dev', version => 1)
 ----
-The branch "dev" that DuckLake "dev" is attached at cannot be reset: call the function on an attach of another branch
+The branch "dev" that DuckLake "dev" is attached at cannot be reset: call the function on an attach of main
 
 include test/template/branch_lake_state.test_template
 

@@ -182,7 +182,7 @@ Cannot merge branch "dev", a branch is merged in a transaction of its own
 statement ok
 ROLLBACK
 
-# a branch is merged on an attach of main
+# the branch of the attach is not merged through it
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
@@ -190,7 +190,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TES
 statement error
 SELECT * FROM ducklake_merge_branch('dev', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
 ----
-A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
+The branch "dev" that DuckLake "dev" is attached at cannot be merged: call the function on an attach of main
 
 # a word that is no answer is refused before the attach is looked at
 statement error
