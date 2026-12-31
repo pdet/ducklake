@@ -156,12 +156,12 @@ of the branch fails with a `501` where no snapshot tag answers for the name.
 
 A client of a catalog at `main` creates, resets and drops branches with `ducklake_create_branch`,
 `ducklake_reset_branch` and `ducklake_drop_branch`. They are changes of its transaction and travel in its commit
-(`create_branch`, or `create_branch_from` for one from another branch than `main`, `reset_branch`, `drop_branch`).
+(`create_branch`, or `create_branch_from` for one from a branch other than `main`, `reset_branch`, `drop_branch`).
 A client lists the branches with `ducklake_branches` (`GET /v1/branches`) and reads `main`, a snapshot tag or a branch
 by its name wherever it names a version. A client refuses a read by the name of a branch in the transaction that
 creates, resets or drops the branch, until that transaction commits.
 
-A reset and a creation from another branch than `main` ask the server for the newest snapshot of the branch and for the
+A reset and a creation from a branch other than `main` ask the server for the newest snapshot of the branch and for the
 snapshot that the call names (`GET /v1/branches/{branch_id}/snapshot`), and the call fails as on the served DuckLake. A
 reset carries the newest snapshot of the branch that its transaction read first, be it for the reset, for a creation
 from the branch or for the plan of a merge or a rebase. The commit fails with a `409` if the branch has another newest

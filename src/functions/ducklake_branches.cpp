@@ -33,7 +33,7 @@ static DuckLakeCatalog &GetBranchChangeCatalog(ClientContext &context, TableFunc
 				                              option.first.GetIdentifierName());
 			}
 		}
-		// the server checks the version of the DuckLake at the commit, which is behind the read of the call
+		// the server checks the version at the commit, a call that reads a branch checks it ahead of its read
 		if (reads_branch && !catalog.SupportsBranching()) {
 			ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
 		}
