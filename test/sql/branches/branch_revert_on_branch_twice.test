@@ -363,6 +363,19 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS child (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'child', DATA_INLINING_ROW_LIMIT 0)
 
+# the DELETE of another commit of the range that found no row in f is not listed
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO child.h VALUES (11)
+
+statement ok
+DELETE FROM child.f WHERE i = 99
+
+statement ok
+COMMIT
+
 # main inserts the row of g in 44, parent deletes it in 45 and fills h in 46
 query TTIII
 SELECT * FROM ducklake_revert('child', 44, end_snapshot => 46) ORDER BY table_name
@@ -371,15 +384,15 @@ main	g	0	0	0
 main	h	0	0	1
 
 query TTIII
-CALL ducklake_cherry_pick('parent', 'child', 47)
+CALL ducklake_cherry_pick('parent', 'child', 47, end_snapshot => 48)
 ----
-main	h	0	0	1
+main	h	1	0	1
 
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes JOIN meta.ducklake_branch USING (branch_id)
 WHERE branch_name = 'parent' AND snapshot_id = 48
 ----
-deleted_from_table:8,delete_attempted_on_table:7,reverted_snapshot:44,reverted_snapshot:45,reverted_snapshot:46
+inserted_into_table:8,deleted_from_table:8,delete_attempted_on_table:7,reverted_snapshot:44,reverted_snapshot:45,reverted_snapshot:46
 
 statement ok
 DETACH child
