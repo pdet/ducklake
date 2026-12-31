@@ -1,0 +1,111 @@
+# name: test/sql/branches/branch_revert_on_branch_end_snapshot_old_releases.test
+# description: a range over the fork of a branch asks the compactions of main for the commits of main alone
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.4.4, snapshot 9 compacts r and 10 flushes f
+unzip data/old_ducklake/compacted_behind_deletes.db.gz {TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the stored files are read where they are
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}.db' AS old
+
+foreach kind data delete
+
+statement ok
+UPDATE old.ducklake_{kind}_file AS file SET path_is_relative = false,
+    path = 'data/old_ducklake/compacted_behind_deletes/main/' || tbl.table_name || '/' || file.path
+FROM old.ducklake_table AS tbl WHERE tbl.table_id = file.table_id
+
+endloop
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
+
+foreach name,version first,2 over,4 late,8
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => {version})
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS {name} (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH '{name}')
+
+endloop
+
+# 4 of main deleted a row of k, 5 of over deletes one of r in a file that main compacted
+statement ok
+DELETE FROM over.r WHERE i = 1
+
+query TTIII rowsort
+CALL ducklake_revert('over', 4, end_snapshot => 5)
+----
+main	k	1	0	0
+main	r	1	0	0
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM over.k), (SELECT list(i ORDER BY i) FROM over.r)
+----
+[1, 2, 3, 4]	[1, 3, 4]
+
+# 2 of main deleted a row of r itself
+statement ok
+DELETE FROM first.r WHERE i = 3
+
+statement error
+CALL ducklake_revert('first', 2, end_snapshot => 3)
+----
+snapshot 2 of branch "first": the rows its range changed are no longer known, since snapshot 9 of main compacted table "r" with
+
+# 8 of main inlined a row of f, which a flush can have dropped, 9 of late deletes a row of k
+statement ok
+DELETE FROM late.k WHERE i = 1
+
+statement error
+CALL ducklake_revert('late', 8, end_snapshot => 9)
+----
+snapshot 8 of branch "late": a flush by DuckDB 1.4 or older can have dropped inlined rows of table "f" that it changed
+
+# with a mark of a later release behind it the range lands beside a compaction of k alone
+foreach snapshot,changes 5,inline_flush:1 10,compacted_table:2
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = '{changes}' WHERE snapshot_id = {snapshot} AND branch_id = 0
+
+endloop
+
+statement ok
+BEGIN
+
+query TTIII rowsort
+CALL ducklake_revert('late', 8, end_snapshot => 9)
+----
+main	f	0	0	1
+main	k	1	0	0
+
+statement ok
+ROLLBACK
+
+# beside one of f it does not, also behind 7 that changed rows of k alone
+foreach snapshot,changes 7,inserted_into_table:2 10,compacted_table:3
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = '{changes}' WHERE snapshot_id = {snapshot} AND branch_id = 0
+
+endloop
+
+foreach start 7 8
+
+statement error
+CALL ducklake_revert('late', {start}, end_snapshot => 9)
+----
+<REGEX>:.*snapshot [78] of branch "late": the rows its range changed are no longer known, since snapshot 10 of main compacted table "f" with.*
+
+endloop

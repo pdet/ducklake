@@ -2046,6 +2046,7 @@
         "test/sql/branches/branch_revert_on_branch_alter.test",
         "test/sql/branches/branch_revert_on_branch_beside_target.test",
         "test/sql/branches/branch_revert_on_branch_end_snapshot.test",
+        "test/sql/branches/branch_revert_on_branch_end_snapshot_twice.test",
         "test/sql/branches/branch_revert_on_branch_inlined.test",
         "test/sql/branches/branch_revert_on_branch_kinds.test",
         "test/sql/branches/branch_revert_on_branch_lineage.test",
