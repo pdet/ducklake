@@ -117,9 +117,9 @@ SELECT k FROM tgt.u ORDER BY k
 11
 12
 
-# a range of reverts passes over it too, one call undoes the merge
+# a range of reverts passes over it too, one call undoes what the merge brought
 query TTIII
-CALL ducklake_revert('lake', 7, end_snapshot => 10)
+CALL ducklake_revert('lake', 7, end_snapshot => 9)
 ----
 main	u	0	0	3
 
@@ -137,6 +137,6 @@ SELECT count(*) FROM lake.u
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
 ----
-11	deleted_from_table:2,reverted_snapshot:7,reverted_snapshot:8,reverted_snapshot:9,reverted_snapshot:10
+11	deleted_from_table:2,reverted_snapshot:7,reverted_snapshot:8,reverted_snapshot:9
 
 include test/template/branch_write_invariants.test_template
