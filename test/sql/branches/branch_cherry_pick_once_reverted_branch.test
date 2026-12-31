@@ -229,13 +229,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 6)
 ----
 Cannot cherry pick snapshot 6 of branch "dev": it brings back rows that snapshot 5 deleted from table "t", which the attached branch still holds, delete them first to cherry pick it
 
-# snapshot 29 of main updates the row that snapshot 27 brought back and brings the deleted row back once more
-statement ok
-DELETE FROM lake.t WHERE i = 1
-
-statement ok
-CALL ducklake_revert('lake', 26)
-
+# snapshot 27 of main updates the row of dev that it holds by snapshot 25 and brings back the one that it held before
 statement ok
 CALL ducklake_create_branch('lake', 'last')
 
@@ -246,25 +240,25 @@ statement ok
 BEGIN
 
 statement ok
-UPDATE lake.t SET i = 2 WHERE i = 1
+UPDATE lake.t SET i = 2 WHERE i = 10
 
 statement ok
-CALL ducklake_revert('lake', 26)
+CALL ducklake_revert('lake', 12)
 
 statement ok
 COMMIT
 
 statement error
-CALL ducklake_cherry_pick('last', 'main', 29)
+CALL ducklake_cherry_pick('last', 'main', 27)
 ----
-Cannot cherry pick snapshot 29 of branch "main": the attached branch can hold it already by snapshot 27
+Cannot cherry pick snapshot 27 of branch "main": the attached branch can hold it already by snapshot 25
 
-# snapshot 5 of side holds a revert of snapshot 15, which the open transaction takes back as well
+# snapshot 5 of side holds the row that snapshot 16 brought back, the open transaction brings it back as well
 statement ok
 BEGIN
 
 statement ok
-CALL ducklake_revert('lake', 15)
+CALL ducklake_revert('lake', 24)
 
 statement error
 CALL ducklake_cherry_pick('lake', 'side', 5)
@@ -274,7 +268,7 @@ Cannot cherry pick snapshot 5 of branch "side": this transaction inserted its ro
 statement ok
 ROLLBACK
 
-# snapshot 9 of dev stands for a revert of the delete by its snapshot 8, main picks it and brings its row back as 32
+# snapshot 9 of dev stands for a revert of the delete by its snapshot 8, main picks it and brings its row back as 30
 statement ok
 INSERT INTO dev.t VALUES (12)
 
@@ -295,12 +289,12 @@ statement ok
 DELETE FROM lake.t WHERE i = 12
 
 statement ok
-CALL ducklake_revert('lake', 31)
+CALL ducklake_revert('lake', 29)
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 7)
 ----
-Cannot cherry pick snapshot 7 of branch "dev": the attached branch holds it already by snapshot 32, delete the rows that snapshot inserted into table "t" first to cherry pick it again
+Cannot cherry pick snapshot 7 of branch "dev": the attached branch holds it already by snapshot 30, delete the rows that snapshot inserted into table "t" first to cherry pick it again
 
 # behind a flush of main late can delete its row of u as well, then it takes the revert
 statement ok

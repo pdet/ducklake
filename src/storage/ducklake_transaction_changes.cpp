@@ -35,7 +35,8 @@ enum class ChangeType {
 	CREATED_BRANCH,
 	DROPPED_BRANCH,
 	MERGED_BRANCH,
-	EXPIRED_SNAPSHOT
+	EXPIRED_SNAPSHOT,
+	REVERTED_SNAPSHOT
 };
 
 constexpr StringUtil::EnumStringLiteral CHANGE_TYPE_NAMES[] = {
@@ -69,7 +70,8 @@ constexpr StringUtil::EnumStringLiteral CHANGE_TYPE_NAMES[] = {
     {static_cast<uint32_t>(ChangeType::CREATED_BRANCH), "created_branch"},
     {static_cast<uint32_t>(ChangeType::DROPPED_BRANCH), "dropped_branch"},
     {static_cast<uint32_t>(ChangeType::MERGED_BRANCH), "merged_branch"},
-    {static_cast<uint32_t>(ChangeType::EXPIRED_SNAPSHOT), "expired_snapshot"}};
+    {static_cast<uint32_t>(ChangeType::EXPIRED_SNAPSHOT), "expired_snapshot"},
+    {static_cast<uint32_t>(ChangeType::REVERTED_SNAPSHOT), "reverted_snapshot"}};
 
 //! A change that names a table or view by its id, with the set that collects it
 struct TableChange {
@@ -187,7 +189,7 @@ bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, 
 		    !StringUtil::StartsWith(entry, "altered_table:") &&
 		    !StringUtil::StartsWith(entry, "resolved_prefer_commit:") &&
 		    !StringUtil::StartsWith(entry, "resolved_prefer_attached:") &&
-		    !StringUtil::StartsWith(entry, "resolved_both:") &&
+		    !StringUtil::StartsWith(entry, "resolved_both:") && !StringUtil::StartsWith(entry, "reverted_snapshot:") &&
 		    !(inlined_rows &&
 		      (StringUtil::StartsWith(entry, "inlined_insert:") || StringUtil::StartsWith(entry, "inlined_delete:")))) {
 			return true;
@@ -256,6 +258,9 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 		}
 		case ChangeType::EXPIRED_SNAPSHOT:
 			result.expired_snapshots.insert(StringUtil::ToUnsigned(entry.change_value));
+			break;
+		case ChangeType::REVERTED_SNAPSHOT:
+			result.reverted_snapshots.insert(StringUtil::ToUnsigned(entry.change_value));
 			break;
 		default: {
 			TableIndex table_id(StringUtil::ToUnsigned(entry.change_value));
