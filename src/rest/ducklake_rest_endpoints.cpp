@@ -1268,16 +1268,23 @@ void DuckLakeRESTCommit::AddInlinedDeletes(DuckLakeTableEntry &table, const set<
 				return;
 			}
 			// an update can leave an ended version of a row in the payload of an older schema version
+			auto source = metadata_manager.InlinedRowSource(inlined_table.table_name, inlined_table.branch_id);
+			auto live = StringUtil::Format("{SNAPSHOT_ID} >= %s AND ({SNAPSHOT_ID} < %s OR %s IS NULL)",
+			                               SQLIdentifier::ToString(col_names.begin_snapshot),
+			                               SQLIdentifier::ToString(col_names.end_snapshot),
+			                               SQLIdentifier::ToString(col_names.end_snapshot));
+			if (catalog.OnBranch()) {
+				// a branch deletes the versions that its scan shows, also those that it inherits
+				source = "{METADATA_CATALOG}." + inlined_table.table_name;
+				live = DuckLakeMetadataManager::RowVisibility(
+				    catalog.AttachedChain(), "inlined_data",
+				    DuckLakeMetadataManager::InlinedRowKind(inlined_table.table_name, col_names), "{SNAPSHOT_ID}");
+			}
 			auto result = metadata_manager.Query(
 			    transaction.GetSnapshot(),
-			    StringUtil::Format("SELECT %s FROM %s inlined_data WHERE %s IN (%s) AND {SNAPSHOT_ID} >= %s AND "
-			                       "({SNAPSHOT_ID} < %s OR %s IS NULL)",
-			                       SQLIdentifier::ToString(col_names.row_id),
-			                       metadata_manager.InlinedRowSource(inlined_table.table_name, inlined_table.branch_id),
-			                       SQLIdentifier::ToString(col_names.row_id), StringUtil::Join(batch, ", "),
-			                       SQLIdentifier::ToString(col_names.begin_snapshot),
-			                       SQLIdentifier::ToString(col_names.end_snapshot),
-			                       SQLIdentifier::ToString(col_names.end_snapshot)));
+			    StringUtil::Format("SELECT %s FROM %s inlined_data WHERE %s IN (%s) AND %s",
+			                       SQLIdentifier::ToString(col_names.row_id), source,
+			                       SQLIdentifier::ToString(col_names.row_id), StringUtil::Join(batch, ", "), live));
 			result->ThrowIfError("Failed to find the inlined rows to delete: ");
 			for (auto &row : *result) {
 				deleted_row_ids.insert(row.GetValue<idx_t>(0));
