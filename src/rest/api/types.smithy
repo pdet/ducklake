@@ -934,6 +934,37 @@ structure NameMap {
     columns: NameMapColumnList = []
 }
 
+/// A snapshot tag of the DuckLake.
+@cppClass("DuckLakeSnapshotTagInfo")
+structure SnapshotTag {
+    /// The name of the tag.
+    @required
+    @cppMember("name")
+    tag_name: String
+
+    /// The id of the snapshot that the tag names.
+    @required
+    snapshot_id: UInt64
+
+    /// The id of the branch that committed that snapshot, `0` for `main`.
+    @required
+    snapshot_branch_id: UInt64
+
+    /// When that snapshot was committed, absent if the catalog does not read it.
+    snapshot_time: Timestamp
+
+    /// The snapshot that created the tag, or changed it last.
+    @required
+    created_snapshot_id: UInt64
+
+    /// The id of the branch that committed that snapshot, `0` for `main`.
+    @required
+    created_branch_id: UInt64
+
+    /// When the tag expires, absent if it does not.
+    expires_at: Timestamp
+}
+
 /// A snapshot, with its commit information.
 @cppClass("DuckLakeSnapshotInfo")
 structure SnapshotInfo {
@@ -1270,6 +1301,10 @@ list SchemaSettingList {
 
 list SnapshotInfoList {
     member: SnapshotInfo
+}
+
+list SnapshotTagList {
+    member: SnapshotTag
 }
 
 list SortFieldList {

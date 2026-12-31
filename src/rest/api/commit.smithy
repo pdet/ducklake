@@ -299,6 +299,51 @@ structure DeleteDataRequest {
     delete_attempted: Boolean = false
 }
 
+/// Creates a snapshot tag, as `ducklake_create_tag` does.
+///
+/// A tag that moves to another snapshot or gets another expiry time is dropped and created again in one commit.
+structure CreateTagRequest {
+    /// The name of the tag.
+    /// The commit fails with a `409` if another transaction created a tag of the name since the snapshot of the commit.
+    @required
+    tag_name: String
+
+    /// The snapshot that the tag names.
+    /// The commit fails with a `409` if the snapshot is gone.
+    @required
+    snapshot_id: UInt64
+
+    /// When the tag expires, absent if it does not.
+    /// The client refuses a time that has passed, the server takes it.
+    @cppType("Value")
+    expires_at: Timestamp
+
+    /// The DuckLake that the client is attached to.
+    @required
+    ducklake: DuckLakeReference
+}
+
+/// Drops a snapshot tag, as `ducklake_drop_tag` does.
+///
+/// The commit fails with a `409` if the name no longer names the tag that `tags` returned.
+structure DropTagRequest {
+    /// The name of the tag.
+    @required
+    tag_name: String
+
+    /// The `created_snapshot_id` of the tag.
+    @required
+    created_snapshot_id: UInt64
+
+    /// The `created_branch_id` of the tag.
+    @required
+    created_branch_id: UInt64
+
+    /// The DuckLake that the client is attached to.
+    @required
+    ducklake: DuckLakeReference
+}
+
 /// Creates a branch that continues from a snapshot of `main`, as `ducklake_create_branch` does. The branch gets its
 /// id when the transaction commits.
 structure CreateBranchRequest {

@@ -111,8 +111,8 @@ and an older server the name alone, and a client that named a branch does not co
 names no branch connects to a catalog at `main` only. A branch that no catalog is served at is read through a catalog at
 `main` by its name, as long as its head is a snapshot of `main`.
 
-A catalog at a branch differs from a catalog at `main` in this. It takes commits that add data files, add delete files
-or end data files, and a client at a branch is writable. Such a client inlines nothing, it writes every row and every
+A catalog at a branch differs from a catalog at `main` in this. It takes commits that add or end data files, add delete
+files or change tags, and a client at a branch is writable. Such a client inlines nothing, it writes every row and every
 deletion to a file. A commit fails with a `400` unless its `verify_catalog` names the catalog. It starts from the
 fork of the branch or from a snapshot of the branch and fails with a `400` when it names an older snapshot, and its
 conflicts are those with the later commits of the branch. A schema change, an option and the creation, the drop, the
@@ -172,6 +172,24 @@ path has the same text and any copy that a commit finds in a retry are not told 
 if the branch has the same newest snapshot there. A DuckLake that is attached again with another spelling of its data
 path counts as another one. Behind the commit the prefix of the branch fails as described above, also for a client that
 attaches again: it is stopped, and a rebased branch is attached and served again.
+
+### Snapshot tags
+
+A client lists the snapshot tags with `ducklake_tags` (`GET /v1/tags`) and changes them with `ducklake_create_tag`,
+`ducklake_replace_tag`, `ducklake_drop_tag` and `ducklake_set_tag_expiry`. They are changes of its transaction and
+travel in its commit (`create_tag`, `drop_tag`): a tag that gets another snapshot or another expiry time is dropped and
+created again. The first of these calls in a transaction reads the newest tags of the server. The later ones and a read
+by the name of a listed tag use that list. A `drop_tag` names the tag that the client read by the snapshot and the
+branch that created it, so the commit fails with a `409` if another transaction dropped or changed that tag since, as
+it does if a tagged snapshot is gone. Both changes name the DuckLake that the client is attached to, as a merge does,
+and fail with a `400` if the prefix serves another one by then, or with a `409` if the commit finds another one in a
+retry. The client compares an expiry time with the start of its transaction, the server does not compare it again.
+
+A catalog at a branch lists the tags that the branch reads, and takes tags of the snapshots that it reads. The list
+carries the `catalog_token` as a read of a snapshot does, and fails for a client at `main` as well if the prefix serves
+a branch by then. A client refuses a read by the name of a branch in the transaction that drops the snapshot tag of
+that name, until that transaction commits. An older server lists no tags, and a client refuses the five functions
+there.
 
 ### Commit scheduling
 
@@ -423,6 +441,30 @@ Request: no body.
 
 Response: [`SnapshotData`](#snapshotdata).
 
+### `get_snapshot_tags`
+
+Returns the snapshot tags of the DuckLake.
+
+The list is the one of `ducklake_tags` on the DuckLake that the server serves. A catalog at a branch lists the tags
+that the branch reads. A DuckLake before 2.0 has no tags and answers an empty list. The request reads the newest
+tags, and a client keeps the first list for the rest of its transaction.
+
+`GET /v1/tags`
+
+Parameters in the URL (the other fields of the request are the JSON body):
+
+| Parameter | In | Type | Description |
+|-----------|----|------|-------------|
+| `catalog_token` | query | `string` | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. |
+
+Request: no body.
+
+Response:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `tags` | list of [`SnapshotTag`](#snapshottag) | The tags, in the order in which they were created or changed last. |
+
 ### `list_branches`
 
 Returns the branches of the DuckLake.
@@ -644,6 +686,7 @@ Clients send the deletes of committed data first, then the catalog changes in th
 then the branches that the transaction drops and the branches that it creates, and then the inserted data in the
 format of the tables at the end of the transaction. This order matters: e.g. a `SET NOT NULL` that follows a delete
 of the `NULL` rows only succeeds after the delete. A client at a branch sends `verify_catalog` ahead of them.
+The snapshot tags stand behind the catalog changes, the dropped ones ahead of the created ones.
 
 Requests refer to existing entries by their ids, so they act on the entry that the client saw, whatever other
 transactions did to its name since.
@@ -838,6 +881,40 @@ Request:
 | `file_row_deletes` | list of [`FileRowDeletes`](#filerowdeletes) (default `[]`) | Deletes of rows of data files that are inlined in the catalog. |
 | `dropped_files` | list of [`DroppedFile`](#droppedfile) (default `[]`) | Data files that are deleted entirely. |
 | `delete_attempted` | `bool` (default `false`) | Whether a delete was evaluated against the table, even if it did not delete any rows. This makes the commit conflict with concurrent inserts. |
+
+Response: as for [`commit_transaction`](#commit_transaction).
+
+### `create_tag`
+
+Creates a snapshot tag, as `ducklake_create_tag` does.
+
+A tag that moves to another snapshot or gets another expiry time is dropped and created again in one commit.
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `tag_name` | `string` | The name of the tag. The commit fails with a `409` if another transaction created a tag of the name since the snapshot of the commit. |
+| `snapshot_id` | `uint64` | The snapshot that the tag names. The commit fails with a `409` if the snapshot is gone. |
+| `expires_at` | `timestamp` (optional) | When the tag expires, absent if it does not. The client refuses a time that has passed, the server takes it. |
+| `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
+
+Response: as for [`commit_transaction`](#commit_transaction).
+
+### `drop_tag`
+
+Drops a snapshot tag, as `ducklake_drop_tag` does.
+
+The commit fails with a `409` if the name no longer names the tag that `tags` returned.
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `tag_name` | `string` | The name of the tag. |
+| `created_snapshot_id` | `uint64` | The `created_snapshot_id` of the tag. |
+| `created_branch_id` | `uint64` | The `created_branch_id` of the tag. |
+| `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
 
@@ -1821,6 +1898,20 @@ have been expired since the client loaded them. Without `snapshot` and `snapshot
 | `snapshot` | [`Snapshot`](#snapshot) (optional) | The snapshot, as returned by `snapshots/latest` and `snapshots/at`. |
 | `snapshot_id` | `uint64` (optional) | The id of the snapshot. |
 | `catalog_token` | `string` (optional) | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. A commit to a branch names it in a `verify_catalog` request. |
+
+### `SnapshotTag`
+
+A snapshot tag of the DuckLake.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `tag_name` | `string` | The name of the tag. |
+| `snapshot_id` | `uint64` | The id of the snapshot that the tag names. |
+| `snapshot_branch_id` | `uint64` | The id of the branch that committed that snapshot, `0` for `main`. |
+| `snapshot_time` | `timestamp` (optional) | When that snapshot was committed, absent if the catalog does not read it. |
+| `created_snapshot_id` | `uint64` | The snapshot that created the tag, or changed it last. |
+| `created_branch_id` | `uint64` | The id of the branch that committed that snapshot, `0` for `main`. |
+| `expires_at` | `timestamp` (optional) | When the tag expires, absent if it does not. |
 
 ### `SortDirection`
 

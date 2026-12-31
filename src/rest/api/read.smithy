@@ -103,6 +103,28 @@ operation GetSnapshotAt {
     output: SnapshotData
 }
 
+/// Returns the snapshot tags of the DuckLake.
+///
+/// The list is the one of `ducklake_tags` on the DuckLake that the server serves. A catalog at a branch lists the tags
+/// that the branch reads. A DuckLake before 2.0 has no tags and answers an empty list. The request reads the newest
+/// tags, and a client keeps the first list for the rest of its transaction.
+@http(method: "GET", uri: "/v1/tags")
+@readonly
+operation GetSnapshotTags {
+    input := {
+        /// The `catalog_token` that `config` returned, absent for `main`.
+        /// The request fails with a `400` if another DuckLake or branch is served under the prefix by now.
+        @httpQuery("catalog_token")
+        catalog_token: String
+    }
+
+    output := {
+        /// The tags, in the order in which they were created or changed last.
+        @required
+        tags: SnapshotTagList
+    }
+}
+
 /// What a request for a snapshot returns besides the snapshot.
 @mixin
 structure SnapshotIncludes {

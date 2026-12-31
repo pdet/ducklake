@@ -319,8 +319,10 @@ struct RESTDoubleCodec : public RESTCodec<RESTDoubleCodec> {
 //! Timestamps with time zone, as strings
 struct RESTTimestampCodec : public RESTCodec<RESTTimestampCodec> {
 	static JSONMutableValue Write(JSONWriter &writer, timestamp_tz_t value);
+	static JSONMutableValue Write(JSONWriter &writer, const Value &value);
 	static JSONMutableValue Write(JSONWriter &writer, const string &value);
 	static void Read(RESTJsonIn in, timestamp_tz_t &result);
+	static void Read(RESTJsonIn in, Value &result);
 	//! Timestamps that are kept as strings are validated
 	static void Read(RESTJsonIn in, string &result);
 };

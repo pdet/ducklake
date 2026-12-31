@@ -5238,6 +5238,9 @@ WHERE idt.schema_version < (
 
 SnapshotAndStats DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformation &changes,
                                                              const DuckLakeCommitContext &context) {
+	if (verify_ducklake) {
+		verify_ducklake();
+	}
 	SnapshotAndStats snapshot_and_stats;
 	// get all changes made to the system after the current snapshot was started
 	auto changes_made = DuckLakeMetadataManager::GetSnapshotAndStatsAndChanges(
@@ -5245,6 +5248,8 @@ SnapshotAndStats DuckLakeTransactionState::CheckForConflicts(const TransactionCh
 	    context.SupportsFileVisibilityEvents(), context.commit_chain);
 	// parse changes made by other transactions
 	auto other_changes = SnapshotChangeInformation::ParseChangesMade(changes_made.changes_made);
+	// the tags that a REST client read and lost conflict also where no commit since its snapshot dropped them
+	other_changes.dropped_snapshot_tags.insert(missing_snapshot_tags.begin(), missing_snapshot_tags.end());
 
 	// now check for conflicts
 	CheckForConflicts(changes, other_changes, context);

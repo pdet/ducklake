@@ -265,6 +265,15 @@ RESTSnapshotData DuckLakeRESTEndpoints::GetSnapshotAt(DuckLakeRESTRequest &reque
 	return result;
 }
 
+RESTGetSnapshotTagsResponse DuckLakeRESTEndpoints::GetSnapshotTags(DuckLakeRESTRequest &request,
+                                                                   const RESTGetSnapshotTagsRequest &parameters) {
+	// a client of main has no token, the prefix can serve a branch by now
+	request.VerifyCatalogToken(parameters.catalog_token);
+	RESTGetSnapshotTagsResponse result;
+	result.tags = request.transaction->GetSnapshotTags();
+	return result;
+}
+
 //! The value of a field in rows that were written before the field existed
 static string MissingFieldExpression(const DuckLakeFieldId &field) {
 	auto initial_default = field.GetInitialDefault();
@@ -918,6 +927,8 @@ protected:
 	void InsertRows(RESTInsertRowsRequest &parameters) override;
 	void InsertFiles(RESTInsertFilesRequest &parameters) override;
 	void DeleteData(RESTDeleteDataRequest &parameters) override;
+	void CreateTag(RESTCreateTagRequest &parameters) override;
+	void DropTag(RESTDropTagRequest &parameters) override;
 	void CreateBranch(RESTCreateBranchRequest &parameters) override;
 	void DropBranch(RESTDropBranchRequest &parameters) override;
 	void MergeBranch(RESTMergeBranchRequest &parameters) override;
@@ -929,6 +940,8 @@ protected:
 private:
 	//! Checks the version, the writable attach at main and the name as the branch binds do, returns the name
 	string VerifyBranchChange(const string &branch_name);
+	//! Fails here and in every attempt of the commit unless the prefix serves the DuckLake of the client
+	void VerifyDuckLake(const RESTDuckLakeReference &ducklake);
 	//! Lists the branch of the request for the commit, which plans its merge or its rebase again
 	template <class T>
 	void ReplayBranch(const T &parameters, bool rebase);
@@ -1514,6 +1527,35 @@ void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
 	transaction.AppendFiles(table.GetTableId(), std::move(parameters.files));
 }
 
+static void VerifySupportsSnapshotTags(DuckLakeCatalog &catalog) {
+	if (!catalog.SupportsSnapshotTags()) {
+		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "snapshot tags");
+	}
+}
+
+void DuckLakeRESTCommit::CreateTag(RESTCreateTagRequest &parameters) {
+	VerifyDuckLake(parameters.ducklake);
+	VerifySupportsSnapshotTags(catalog);
+	Value tag_name(parameters.tag_name);
+	auto name = DuckLakeTableFunctionUtil::NameFromInput(tag_name, "Tag");
+	DuckLakeTableFunctionUtil::RefuseSnapshotIdName(tag_name, "snapshot tag");
+	if (!parameters.expires_at.IsNull()) {
+		DuckLakeTableFunctionUtil::CheckTimestampOption("expires_at", parameters.expires_at);
+	}
+	transaction.CreateSnapshotTag(name, parameters.snapshot_id, parameters.expires_at);
+}
+
+void DuckLakeRESTCommit::DropTag(RESTDropTagRequest &parameters) {
+	VerifyDuckLake(parameters.ducklake);
+	VerifySupportsSnapshotTags(catalog);
+	DuckLakeSnapshotTagInfo read_tag;
+	read_tag.name = std::move(parameters.tag_name);
+	read_tag.snapshot_id = DConstants::INVALID_INDEX;
+	read_tag.created_snapshot_id = parameters.created_snapshot_id;
+	read_tag.created_branch_id = parameters.created_branch_id;
+	transaction.DropSnapshotTag(read_tag);
+}
+
 string DuckLakeRESTCommit::VerifyBranchChange(const string &branch_name) {
 	VerifySupportsBranches(request);
 	catalog.VerifyWritable();
@@ -1525,6 +1567,12 @@ void DuckLakeRESTCommit::CreateBranch(RESTCreateBranchRequest &parameters) {
 	auto name = VerifyBranchChange(parameters.branch_name);
 	DuckLakeTableFunctionUtil::RefuseSnapshotIdName(Value(name), "branch");
 	transaction.CreateBranch(name, parameters.snapshot_id);
+}
+
+void DuckLakeRESTCommit::VerifyDuckLake(const RESTDuckLakeReference &ducklake) {
+	VerifyServedDuckLake(request, ducklake);
+	// a retry finds the metadata by name, which another DuckLake can have taken
+	transaction.VerifyDuckLakeOnCommit([this, &ducklake]() { VerifyServedDuckLake(request, ducklake); });
 }
 
 void DuckLakeRESTCommit::DropBranch(RESTDropBranchRequest &parameters) {

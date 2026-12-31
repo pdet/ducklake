@@ -120,12 +120,20 @@ JSONMutableValue RESTTimestampCodec::Write(JSONWriter &writer, timestamp_tz_t va
 	return writer.CreateString(Value::TIMESTAMPTZ(value).ToString());
 }
 
+JSONMutableValue RESTTimestampCodec::Write(JSONWriter &writer, const Value &value) {
+	return Write(writer, value.GetValue<timestamp_tz_t>());
+}
+
 JSONMutableValue RESTTimestampCodec::Write(JSONWriter &writer, const string &value) {
 	return writer.CreateString(value);
 }
 
 void RESTTimestampCodec::Read(RESTJsonIn in, timestamp_tz_t &result) {
 	result = Value(in.Str()).DefaultCastAs(LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
+}
+
+void RESTTimestampCodec::Read(RESTJsonIn in, Value &result) {
+	result = Value::TIMESTAMPTZ(Get<timestamp_tz_t>(in));
 }
 
 void RESTTimestampCodec::Read(RESTJsonIn in, string &result) {

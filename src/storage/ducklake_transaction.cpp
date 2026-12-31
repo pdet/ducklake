@@ -2370,6 +2370,14 @@ void DuckLakeTransaction::SetCommitMessage(const DuckLakeSnapshotCommit &option)
 	state->commit_info = option;
 }
 
+const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &DuckLakeTransaction::GetNewSnapshotTags() const {
+	return state->new_snapshot_tags;
+}
+
+const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &DuckLakeTransaction::GetDroppedSnapshotTags() const {
+	return state->dropped_snapshot_tags;
+}
+
 string DuckLakeTransaction::FindSnapshotTag(const string &name) {
 	if (state->new_snapshot_tags.find(name) != state->new_snapshot_tags.end()) {
 		return name;
@@ -2377,6 +2385,10 @@ string DuckLakeTransaction::FindSnapshotTag(const string &name) {
 	auto tags = GetMetadataManager().GetSnapshotTags();
 	VerifyAttachedBranchRow();
 	auto committed = FindCommittedSnapshotTag(name, tags);
+	if (committed && FilesOwnedByClient() && committed->created_snapshot_id.GetIndex() > GetSnapshot().snapshot_id) {
+		// the commit finds the conflict with a tag that is newer than the snapshot of its REST client
+		return string();
+	}
 	return committed ? committed->name : string();
 }
 
@@ -2428,7 +2440,10 @@ void DuckLakeTransaction::CreateSnapshotTag(const string &name, idx_t snapshot_i
 	if (!FindSnapshotTag(name).empty() || state->expired_snapshot_tags.count(name)) {
 		throw InvalidInputException("A snapshot tag with the name \"%s\" already exists", name);
 	}
-	CheckSnapshotTagExpiry(name, expires_at);
+	if (!FilesOwnedByClient()) {
+		// a REST client compared the time with the start of its own transaction
+		CheckSnapshotTagExpiry(name, expires_at);
+	}
 	CheckNotExpiredInTransaction(snapshot_id, "tag");
 	DuckLakeSnapshotTagInfo tag;
 	tag.name = name;
@@ -2515,6 +2530,18 @@ void DuckLakeTransaction::SetSnapshotTagExpiry(const string &name, const Value &
 	auto changed = tag;
 	changed.expires_at = expires_at;
 	ChangeSnapshotTag(tag, std::move(changed));
+}
+
+void DuckLakeTransaction::DropSnapshotTag(const DuckLakeSnapshotTagInfo &read_tag) {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	auto tags = GetMetadataManager().GetSnapshotTags();
+	auto committed = FindCommittedSnapshotTag(read_tag.name, tags);
+	if (!committed || committed->created_snapshot_id != read_tag.created_snapshot_id ||
+	    committed->created_branch_id != read_tag.created_branch_id) {
+		state->missing_snapshot_tags.insert(read_tag.name);
+		committed = read_tag;
+	}
+	state->dropped_snapshot_tags[committed->name] = *committed;
 }
 
 void DuckLakeTransaction::DropSnapshotTag(const string &name) {
@@ -2710,6 +2737,10 @@ void DuckLakeTransaction::ResetBranch(const string &name, const BoundAtClause &a
 		DuckLakeTransactionState::CheckResetBranchRow(GetMetadataManager().LoadBranches(), committed);
 		throw;
 	}
+}
+
+void DuckLakeTransaction::VerifyDuckLakeOnCommit(std::function<void()> verify) {
+	state->verify_ducklake = std::move(verify);
 }
 
 //! Fails for a version that names no snapshot in the lineage of a branch
@@ -3732,8 +3763,8 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 	if (!pending && !tag_gone && !branch_gone) {
 		return optional_idx();
 	}
-	if (metadata_manager->IsRemote()) {
-		// a REST catalog changes no tags and cannot list them, the name is a branch of this transaction
+	if (metadata_manager->IsRemote() && (pending || branch_gone)) {
+		// a REST server reads the name of a branch by the committed rows alone
 		throw NotImplementedException("A DuckLake REST catalog does not read branch \"%s\" by its name in the "
 		                              "transaction that creates or drops it: commit first",
 		                              name);

@@ -1,0 +1,172 @@
+# name: test/sql/rest/rest_snapshot_tag_requests.test
+# description: Commits by hand create and drop snapshot tags as the tag functions do, a drop takes the tag it names alone
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+include test/template/rest_branch_function_statements.test_template
+
+# the uuid of the schema main and the data path of the served DuckLake, as the server returns them
+statement ok
+SET VARIABLE ducklake_value = (SELECT json_object('main_schema_uuid', schema_uuid, 'data_path', tag.value)
+    FROM (SELECT response->>'$.catalog.schemas[0].schema_uuid' AS schema_uuid
+          FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest?include_catalog=true', '')),
+         (SELECT unnest(from_json(response->'$.tags', '[{"key": "VARCHAR", "value": "VARCHAR"}]')) AS tag
+          FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/metadata', ''))
+    WHERE tag.key = 'data_path')
+
+set variable ducklake <variable:ducklake_value>
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_tag('native_lake', 'v1', version => 2)
+
+query II
+SELECT status, response->'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_tag": {"tag_name": "v1", "snapshot_id": 2, "ducklake": {ducklake}}}]}')
+----
+200	4
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server commits with the statements of ducklake_create_tag
+query II rest_db:rest_server_con
+SELECT len(written), written = list_filter(logged_statements('native_lake'), lambda query: query LIKE '%INSERT INTO%')
+FROM (SELECT list_filter(logged_statements('rest_lake'), lambda query: query LIKE '%INSERT INTO%') AS written)
+----
+1	true
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# the list returns the row of the tag, a member without a value is absent
+query I
+SELECT response::VARCHAR LIKE '{"tags":[{"tag_name":"v1","snapshot_id":2,"snapshot_branch_id":0,"snapshot_time":"%+00",' ||
+    '"created_snapshot_id":4,"created_branch_id":0}]}'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/tags', '')
+----
+true
+
+# a drop by another birth than that of the tag of now does not take it, alone and ahead of a creation of its name
+foreach born "created_snapshot_id":3,"created_branch_id":0 "created_snapshot_id":4,"created_branch_id":1
+
+query II
+SELECT status, response->>'$.error.message' LIKE '%attempting to drop tag with name v1 - but another transaction has dropped it already'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"drop_tag": {"tag_name": "v1", {born}, "ducklake": {ducklake}}}]}')
+----
+409	true
+
+query II
+SELECT status, response->>'$.error.message' LIKE '%attempting to create tag with name v1 - but another transaction has dropped a tag with this name'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"drop_tag": {"tag_name": "v1", {born}, "ducklake": {ducklake}}},
+    {"create_tag": {"tag_name": "v1", "snapshot_id": 1, "ducklake": {ducklake}}}]}')
+----
+409	true
+
+endloop
+
+# a creation for a snapshot that is gone, and one of a name that another transaction took since the snapshot of the commit
+query II
+SELECT status, response->>'$.error.message' LIKE '%attempting to create tag v2 for snapshot 9 - but another transaction has expired the snapshot'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_tag": {"tag_name": "v2", "snapshot_id": 9, "ducklake": {ducklake}}}]}')
+----
+409	true
+
+query II
+SELECT status, response->>'$.error.message' LIKE '%attempting to create tag with name V1 - but another transaction has created a tag with this name already'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"snapshot_id": 3, "requests": [{"create_tag": {"tag_name": "V1", "snapshot_id": 1, "ducklake": {ducklake}}}]}')
+----
+409	true
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_tag('native_lake', 'v1')
+
+query II
+SELECT status, response->'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"drop_tag": {"tag_name": "v1", "created_snapshot_id": 4, "created_branch_id": 0,
+    "ducklake": {ducklake}}}]}')
+----
+200	5
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server commits with the statements of ducklake_drop_tag
+query II rest_db:rest_server_con
+SELECT len(written), written = list_filter(logged_statements('native_lake'), lambda query: query LIKE '%INSERT INTO%')
+FROM (SELECT list_filter(logged_statements('rest_lake'), lambda query: query LIKE '%INSERT INTO%') AS written)
+----
+1	true
+
+query II rest_db:rest_server_con
+SELECT snapshot_id, changes FROM ducklake_snapshots('rest_lake') WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	{tags_created=[v1]}
+5	{tags_dropped=[v1]}
+
+# a creation and a drop by hand, their members replace those of the requests
+statement ok
+CREATE MACRO change(request, members, prefix := 'rest_lake') AS TABLE
+SELECT status, response->>'$.error.message' AS message
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/' || prefix || '/transactions/commit', json_object('requests',
+    [json_object(request, json_merge_patch('{"tag_name": "x", "ducklake": {ducklake}}', members))]))
+
+# the server takes an expiry time that has passed, the client compared it with the start of its transaction
+query III
+SELECT status, message, count(*)
+FROM (FROM change('create_tag', '{"snapshot_id": 2, "expires_at": "infinity"}')
+    UNION ALL FROM change('create_tag', '{"snapshot_id": 2, "expires_at": "2020-01-01 00:00:00+00"}')
+    UNION ALL FROM change('create_tag', '{"snapshot_id": 2, "ducklake": {"data_path": "another/"}}')
+    UNION ALL FROM change('drop_tag', '{"created_snapshot_id": 4, "created_branch_id": 0,
+        "ducklake": {"data_path": "another/"}}'))
+GROUP BY ALL ORDER BY ALL
+----
+200	NULL	1
+400	The DuckLake REST server serves another DuckLake under "rest_lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again	2
+400	The expires_at option must be a finite timestamp in the year 1 or later, not 'infinity'	1
+
+# a DuckLake before 2.0 lists no tags and takes none
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_old.db' AS old_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_old_files',
+    DUCKLAKE_VERSION '1.1')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('old_lake',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE old_ducklake_value = (SELECT json_object('main_schema_uuid', schema_uuid, 'data_path', value)
+    FROM __ducklake_metadata_old_lake.ducklake_schema, __ducklake_metadata_old_lake.ducklake_metadata
+    WHERE key = 'data_path')
+
+set variable old_ducklake <variable:rest_server_con:old_ducklake_value>
+
+query II
+SELECT status, response FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/old_lake/tags', '')
+----
+200	{"tags":[]}
+
+query III
+SELECT status, message, count(*)
+FROM (FROM change('create_tag', '{"snapshot_id": 0, "ducklake": {old_ducklake}}', prefix := 'old_lake')
+    UNION ALL FROM change('drop_tag', '{"created_snapshot_id": 0, "created_branch_id": 0,
+        "ducklake": {old_ducklake}}', prefix := 'old_lake'))
+GROUP BY ALL
+----
+400	DuckLake 1.1 does not support snapshot tags - attach with AUTOMATIC_MIGRATION set to TRUE to migrate the catalog to a newer version	2
+
+include test/template/rest_teardown.test_template

@@ -171,6 +171,8 @@ struct RESTConfigResponse;
 struct RESTGetLatestSnapshotRequest;
 struct RESTGetMetadataRequest;
 struct RESTGetSnapshotAtRequest;
+struct RESTGetSnapshotTagsRequest;
+struct RESTGetSnapshotTagsResponse;
 struct RESTListBranchesRequest;
 struct RESTListBranchesResponse;
 struct RESTListSnapshotsRequest;
@@ -193,6 +195,8 @@ struct RESTSetOptionRequest;
 struct RESTInsertRowsRequest;
 struct RESTInsertFilesRequest;
 struct RESTDeleteDataRequest;
+struct RESTCreateTagRequest;
+struct RESTDropTagRequest;
 struct RESTCreateBranchRequest;
 struct RESTDropBranchRequest;
 struct RESTMergeBranchRequest;
@@ -320,6 +324,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeSnapshot &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTSnapshotData &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeSnapshotInfo &value);
+	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeSnapshotTagInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeSortFieldInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeSortInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeTableInfo &value);
@@ -332,6 +337,8 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTGetLatestSnapshotRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTGetMetadataRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTGetSnapshotAtRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTGetSnapshotTagsRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTGetSnapshotTagsResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListBranchesRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListBranchesResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListSnapshotsRequest &value);
@@ -354,6 +361,8 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTInsertRowsRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTInsertFilesRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDeleteDataRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTCreateTagRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTDropTagRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCreateBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDropBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTMergeBranchRequest &value);
@@ -494,6 +503,8 @@ RESTSnapshotData DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeSnapshotInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
+DuckLakeSnapshotTagInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
 DuckLakeSortFieldInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeSortInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
@@ -517,6 +528,10 @@ template <>
 RESTGetMetadataRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTGetSnapshotAtRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTGetSnapshotTagsRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTGetSnapshotTagsResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTListBranchesRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -561,6 +576,10 @@ template <>
 RESTInsertFilesRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTDeleteDataRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTCreateTagRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTDropTagRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTCreateBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -623,6 +642,8 @@ enum class RESTCommitRequestType : uint8_t {
 	INSERT_ROWS,
 	INSERT_FILES,
 	DELETE_DATA,
+	CREATE_TAG,
+	DROP_TAG,
 	CREATE_BRANCH,
 	DROP_BRANCH,
 	MERGE_BRANCH,
@@ -1187,6 +1208,16 @@ struct RESTGetSnapshotAtRequest : public RESTSnapshotIncludes {
 	optional_idx newest_snapshot_id;
 };
 
+struct RESTGetSnapshotTagsRequest {
+	//! The `catalog_token` that `config` returned, absent for `main`.
+	string catalog_token;
+};
+
+struct RESTGetSnapshotTagsResponse {
+	//! The tags, in the order in which they were created or changed last.
+	vector<DuckLakeSnapshotTagInfo> tags;
+};
+
 struct RESTListBranchesRequest {};
 
 struct RESTListBranchesResponse {
@@ -1516,6 +1547,40 @@ struct RESTDeleteDataRequest : public RESTCommitRequest {
 	bool delete_attempted = false;
 };
 
+//! The `create_tag` request of a commit.
+struct RESTCreateTagRequest : public RESTCommitRequest {
+	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::CREATE_TAG;
+
+	RESTCreateTagRequest() : RESTCommitRequest(TYPE) {
+	}
+
+	//! The name of the tag.
+	string tag_name;
+	//! The snapshot that the tag names.
+	idx_t snapshot_id = 0;
+	//! When the tag expires, absent if it does not.
+	Value expires_at;
+	//! The DuckLake that the client is attached to.
+	RESTDuckLakeReference ducklake;
+};
+
+//! The `drop_tag` request of a commit.
+struct RESTDropTagRequest : public RESTCommitRequest {
+	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::DROP_TAG;
+
+	RESTDropTagRequest() : RESTCommitRequest(TYPE) {
+	}
+
+	//! The name of the tag.
+	string tag_name;
+	//! The `created_snapshot_id` of the tag.
+	idx_t created_snapshot_id = 0;
+	//! The `created_branch_id` of the tag.
+	idx_t created_branch_id = 0;
+	//! The DuckLake that the client is attached to.
+	RESTDuckLakeReference ducklake;
+};
+
 //! The `create_branch` request of a commit.
 struct RESTCreateBranchRequest : public RESTCommitRequest {
 	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::CREATE_BRANCH;
@@ -1605,6 +1670,9 @@ struct DuckLakeRESTEndpoints {
 	static DuckLakeMetadata GetMetadata(DuckLakeRESTRequest &request, const RESTGetMetadataRequest &parameters);
 	//! Returns the snapshot of an `AT` clause together with (optionally) the catalog and the table statistics of that
 	static RESTSnapshotData GetSnapshotAt(DuckLakeRESTRequest &request, const RESTGetSnapshotAtRequest &parameters);
+	//! Returns the snapshot tags of the DuckLake.
+	static RESTGetSnapshotTagsResponse GetSnapshotTags(DuckLakeRESTRequest &request,
+	                                                   const RESTGetSnapshotTagsRequest &parameters);
 	//! Returns the branches of the DuckLake.
 	static RESTListBranchesResponse ListBranches(DuckLakeRESTRequest &request,
 	                                             const RESTListBranchesRequest &parameters);
@@ -1649,6 +1717,8 @@ protected:
 	virtual void InsertRows(RESTInsertRowsRequest &request) = 0;
 	virtual void InsertFiles(RESTInsertFilesRequest &request) = 0;
 	virtual void DeleteData(RESTDeleteDataRequest &request) = 0;
+	virtual void CreateTag(RESTCreateTagRequest &request) = 0;
+	virtual void DropTag(RESTDropTagRequest &request) = 0;
 	virtual void CreateBranch(RESTCreateBranchRequest &request) = 0;
 	virtual void DropBranch(RESTDropBranchRequest &request) = 0;
 	virtual void MergeBranch(RESTMergeBranchRequest &request) = 0;
@@ -1723,6 +1793,8 @@ public:
 	DuckLakeMetadata GetMetadata(const RESTGetMetadataRequest &request);
 	//! Returns the snapshot of an `AT` clause together with (optionally) the catalog and the table statistics of that
 	RESTSnapshotData GetSnapshotAt(const RESTGetSnapshotAtRequest &request);
+	//! Returns the snapshot tags of the DuckLake.
+	RESTGetSnapshotTagsResponse GetSnapshotTags(const RESTGetSnapshotTagsRequest &request);
 	//! Returns the branches of the DuckLake.
 	RESTListBranchesResponse ListBranches(const RESTListBranchesRequest &request);
 	//! Returns the snapshots, optionally filtered.

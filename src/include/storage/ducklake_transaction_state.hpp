@@ -604,6 +604,8 @@ public:
 	case_insensitive_map_t<DuckLakeSnapshotTagInfo> new_snapshot_tags;
 	//! The committed snapshot tags this transaction drops, by their stored name
 	case_insensitive_map_t<DuckLakeSnapshotTagInfo> dropped_snapshot_tags;
+	//! The dropped tags that a REST client read and that are gone or replaced since
+	case_insensitive_set_t missing_snapshot_tags;
 	//! The committed snapshot tags past their expiry time that an expiry in the statements of this transaction drops
 	case_insensitive_map_t<DuckLakeSnapshotTagInfo> expired_snapshot_tags;
 	//! The branches this transaction creates in the order of their creation, each without an id until the commit
@@ -620,6 +622,8 @@ public:
 	map<idx_t, DuckLakeBranchMerge> planned_merges;
 	//! Fails when a commit attempt of a server does not read what its REST client planned for
 	std::function<void(const DuckLakeBranchMerge &)> verify_planned_merge;
+	//! Fails when a commit attempt of a server finds another DuckLake than its REST client is attached to
+	std::function<void()> verify_ducklake;
 	//! What the commit attempt read of the branches it merges or rebases
 	vector<DuckLakeBranchMerge> branch_merges;
 	//! The lineage of every branch the commit attempt merges or rebases, by the id of the branch

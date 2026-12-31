@@ -455,10 +455,16 @@ public:
 
 	void CreateSnapshotTag(const string &name, idx_t snapshot_id, const Value &expires_at);
 	void DropSnapshotTag(const string &name);
+	//! Drops the tag that a REST client read, the commit fails when its name names another tag or none by now
+	void DropSnapshotTag(const DuckLakeSnapshotTagInfo &read_tag);
 	//! Moves a live tag to the snapshot, when it names the expected snapshot if one is given
 	void ReplaceSnapshotTag(const string &name, idx_t snapshot_id, optional_idx expected_snapshot_id);
 	//! Gives a live tag another expiry time, NULL when it does not expire
 	void SetSnapshotTagExpiry(const string &name, const Value &expires_at);
+	//! The tags this transaction creates, by name
+	const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &GetNewSnapshotTags() const;
+	//! The committed tags this transaction drops, by their stored name
+	const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &GetDroppedSnapshotTags() const;
 	//! The live snapshot tags, with the changes of this transaction
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags();
 	//! Creates a branch that continues from the snapshot of the attached branch
@@ -513,6 +519,8 @@ public:
 	vector<DuckLakeBranchInfo> GetDroppedBranches();
 	//! Whether this transaction resets the branch of the name
 	bool ResetsBranch(const string &name);
+	//! Verifies the DuckLake of a REST client in every attempt of the commit
+	void VerifyDuckLakeOnCommit(std::function<void()> verify);
 
 	//! The catalog of the attached metadata database
 	Catalog &GetMetadataCatalog();
