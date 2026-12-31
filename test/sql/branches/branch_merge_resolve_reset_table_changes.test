@@ -89,7 +89,7 @@ SELECT table_id, branch_change, answers, left_out_snapshots FROM ducklake_merge_
 ----
 1	altered_table	[main]	3
 4	created_table	[main]	2
-1	inserted_into_table	[main]	3
+1	inserted_into_table	[main, both]	3
 2	dropped_table	[main]	1
 
 query IITTT

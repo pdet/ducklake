@@ -107,9 +107,9 @@ query TITTTI
 SELECT unit, table_id, table_name, answers, tables_in_same_snapshots, left_out_snapshots
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-table	2	first	[main]	[4, 5, 8, 10]	4
-table	3	second	[main]	[1, 7, 11]	2
-table	6	third	[main]	[12]	1
+table	2	first	[main, both]	[4, 5, 8, 10]	4
+table	3	second	[main, both]	[1, 7, 11]	2
+table	6	third	[main, both]	[12]	1
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'main', 8: 'main'})

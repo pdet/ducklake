@@ -90,8 +90,8 @@ query TITTTT
 SELECT unit, table_id, branch_change, main_change, answers, tables_in_same_snapshots
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-table	1	inserted_into_table	altered_table	[main]	[]
-table	1	deleted_from_table	altered_table	[main]	[]
+table	1	inserted_into_table	altered_table	[main, both]	[]
+table	1	deleted_from_table	altered_table	[main, both]	[]
 
 # none of the names lands with a commit of which the rows are left out
 query IITTT
@@ -111,8 +111,8 @@ NULL
 query TITT
 SELECT unit, table_id, branch_change, answers FROM ducklake_merge_conflicts('dl', 'other')
 ----
-table	1	inserted_into_table	[main]
-table	1	deleted_from_table	[main]
+table	1	inserted_into_table	[main, both]
+table	1	deleted_from_table	[main, both]
 
 # where main has the names too, their conflicts stand at the table
 statement ok
@@ -138,8 +138,8 @@ table	1	t	created_schema	[main]
 table	1	t	created_table	[main]
 table	1	t	created_table_macro	[main]
 table	1	t	created_view	[main]
-table	1	t	deleted_from_table	[main]
-table	1	t	inserted_into_table	[main]
+table	1	t	deleted_from_table	[main, both]
+table	1	t	inserted_into_table	[main, both]
 
 query TTT
 SELECT map_keys(changes), conflict, resolved

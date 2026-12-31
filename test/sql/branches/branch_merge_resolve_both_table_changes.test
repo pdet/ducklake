@@ -99,7 +99,7 @@ SELECT table_id, table_name, branch_change, main_change, answers FROM ducklake_m
 3	strict	altered_table	inserted_into_table	[main]
 4	altered	altered_table	altered_table	[main]
 3	strict	deleted_from_table	inserted_into_table	[main, both]
-4	altered	deleted_from_table	altered_table	[main]
+4	altered	deleted_from_table	altered_table	[main, both]
 4	altered	deleted_from_table	inserted_into_table	[main, both]
 5	plain	deleted_from_table	inserted_into_table	[main, both]
 6	dropped	deleted_from_table	inserted_into_table	[main, both]
