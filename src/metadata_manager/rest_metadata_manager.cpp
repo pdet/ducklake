@@ -1035,14 +1035,7 @@ void RESTMetadataManager::OnEntryChanged(CatalogEntry &entry) {
 	auto &table = entry.Cast<DuckLakeTableEntry>();
 	auto &last_request = *catalog_requests.back();
 	if (last_request.type == RESTAlterRequest::TYPE) {
-		auto &request = last_request.Cast<RESTAlterRequest>();
-		request.next_column_id = transaction.NumberedFrom(table);
-		if (request.alter->type == RESTChangeColumnType::TYPE) {
-			// the server knows neither the catalog name nor the user-defined types of the client
-			auto &change = request.alter->Cast<RESTChangeColumnType>();
-			auto column = make_uniq<ColumnRefExpression>(StringsToIdentifiers(change.column_path));
-			change.expression = CastExpression(change.column_type, std::move(column)).ToString();
-		}
+		last_request.Cast<RESTAlterRequest>().next_column_id = transaction.NumberedFrom(table);
 	}
 	auto partition_data = table.GetPartitionData();
 	if (!partition_data || !DuckLakeTransaction::IsTransactionLocal(partition_data->partition_id)) {

@@ -2,6 +2,8 @@
 
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/comment_on_column_info.hpp"
 #include "duckdb/parser/parser.hpp"
@@ -162,9 +164,9 @@ unique_ptr<RESTAlteration> DuckLakeRESTCatalogChanges::WriteAlter(ClientContext 
 			auto result = make_uniq<RESTChangeColumnType>();
 			result->column_path = IdentifiersToStrings(change.column_path);
 			result->column_type = change.target_type;
-			if (change.expression) {
-				result->expression = change.expression->ToString();
-			}
+			// the server knows neither the catalog name nor the user-defined types of the client
+			auto column = make_uniq<ColumnRefExpression>(change.column_path);
+			result->expression = CastExpression(change.target_type, std::move(column)).ToString();
 			return std::move(result);
 		}
 		case AlterTableType::SET_DEFAULT: {
