@@ -16,6 +16,7 @@
 namespace duckdb {
 class DuckLakeFieldData;
 class DuckLakeMetadataManager;
+struct DuckLakeDeleteMap;
 struct DuckLakeFunctionInfo;
 struct DuckLakeInlinedColNames;
 
@@ -43,6 +44,10 @@ public:
 
 	void AddVirtualColumn(column_t virtual_column_id) override;
 
+	//! Leave out the rows that the transaction deleted
+	void SetDeletedRows(const DuckLakeInlinedDataDeletes &deletes);
+	//! Tell the delete that the scan feeds which rows its row numbers stand for
+	void SetDeleteMap(shared_ptr<DuckLakeDeleteMap> delete_map);
 	//! Scan rows read before instead of querying the inlined table
 	void SetCommittedRows(shared_ptr<DuckLakeCommittedInlinedRows> rows);
 
@@ -59,11 +64,18 @@ private:
 	bool TryEvaluateExpression(ClientContext &context, idx_t virtual_col_idx, Vector &input_vector,
 	                           const LogicalType &input_type, Vector &output_vector);
 
+	//! Whether the scan emits the row number at this position of its columns
+	bool IsRowNumber(const ColumnIndex &column_id) const;
+	//! Give the rows that share a row id row numbers of their own, which the scan emits
+	void NumberRows(ClientContext &context, vector<DuckLakeNumberedInlinedRow> &rows);
+
 	mutex lock;
 	DuckLakeFunctionInfo &read_info;
 	Identifier table_name;
 	shared_ptr<DuckLakeInlinedData> data;
 	shared_ptr<DuckLakeCommittedInlinedRows> committed_rows;
+	set<DuckLakeInlinedRowVersion> deleted_rows;
+	shared_ptr<DuckLakeDeleteMap> delete_map;
 	bool initialized_scan = false;
 	vector<InlinedVirtualColumn> virtual_columns;
 	int64_t file_row_number = 0;

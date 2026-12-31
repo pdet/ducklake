@@ -102,6 +102,15 @@ struct DuckLakeDeleteMap {
 
 	DuckLakeFileListExtendedEntry GetExtendedFileInfo(const string &filename);
 
+	void AddInlinedRows(const string &filename, vector<DuckLakeNumberedInlinedRow> rows) {
+		lock_guard<mutex> guard(lock);
+		inlined_rows_map[filename].push_back(std::move(rows));
+	}
+
+	//! The inlined rows that the scans gave these row numbers
+	set<DuckLakeInlinedRowVersion> GetInlinedRows(const DuckLakeTableEntry &table, const string &filename,
+	                                              const set<idx_t> &row_numbers);
+
 	optional_ptr<DuckLakeDeleteData> GetDeleteData(const string &filename) {
 		lock_guard<mutex> guard(lock);
 		auto entry = delete_data_map.find(filename);
@@ -150,6 +159,7 @@ struct DuckLakeDeleteMap {
 private:
 	mutex lock;
 	unordered_map<string, DuckLakeFileListExtendedEntry> file_map;
+	unordered_map<string, vector<vector<DuckLakeNumberedInlinedRow>>> inlined_rows_map;
 	unordered_map<string, shared_ptr<DuckLakeDeleteData>> delete_data_map;
 	unordered_map<string, DuckLakeScannedDeletes> scanned_deletes_map;
 };

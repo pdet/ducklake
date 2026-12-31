@@ -46,7 +46,7 @@ public:
 
 	idx_t Filter(row_t start_row_index, idx_t count, SelectionVector &result_sel) override;
 	void Initialize(ClientContext &context, const DuckLakeFileData &delete_file);
-	void Initialize(const DuckLakeInlinedDataDeletes &inlined_deletes);
+	void Initialize(const set<idx_t> &inlined_file_deletions);
 	void Initialize(ClientContext &context, const DuckLakeDeleteScanEntry &delete_scan);
 	void SetSnapshotFilter(idx_t snapshot_filter);
 

@@ -1,0 +1,17 @@
+# name: test/sql/data_inlining/inlined_rows_sharing_row_id.test
+# description: read, change and delete inlined rows one by one where several have the same row id
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+include test/sql/data_inlining/inlined_rows_sharing_row_id.test_template

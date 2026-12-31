@@ -285,8 +285,11 @@ structure DeleteDataRequest {
     delete_files: DeleteFileList = []
 
     /// The row ids of the inlined rows that are deleted.
-    @cppType("set<idx_t>")
     inlined_row_ids: UInt64List = []
+
+    /// The snapshots that wrote these rows, in the same order. Rows that share the row id and the snapshot are deleted
+    /// together. Without snapshots each row id has to name a single row.
+    inlined_row_snapshots: UInt64List = []
 
     /// Deletes of rows of data files that are inlined in the catalog.
     file_row_deletes: FileRowDeletesList = []

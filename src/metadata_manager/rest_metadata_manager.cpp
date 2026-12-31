@@ -1084,7 +1084,10 @@ void RESTMetadataManager::AddDeletes(const TransactionChangeInformation &transac
 			}
 		}
 		for (auto &inlined_entry : changes.new_inlined_data_deletes) {
-			request.inlined_row_ids.insert(inlined_entry.second->rows.begin(), inlined_entry.second->rows.end());
+			for (auto &row : inlined_entry.second->rows) {
+				request.inlined_row_ids.push_back(static_cast<idx_t>(row.first));
+				request.inlined_row_snapshots.push_back(NumericCast<idx_t>(row.second));
+			}
 		}
 		if (changes.new_inlined_file_deletes) {
 			for (auto &file_entry : changes.new_inlined_file_deletes->file_deletes) {

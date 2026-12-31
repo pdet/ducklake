@@ -1,0 +1,38 @@
+# name: test/sql/data_inlining/inlined_rows_sharing_row_id_and_snapshot.test
+# description: change inlined rows that one commit of an older version wrote with one row id
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE ducklake.orders (id INTEGER, status VARCHAR)
+
+statement ok
+INSERT INTO ducklake.orders VALUES (1, 'new'), (2, 'new'), (3, 'new')
+
+statement ok
+CREATE TABLE ducklake.flushed (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.flushed VALUES (1), (2), (3)
+
+statement ok
+UPDATE meta.ducklake_inlined_data_1_1 SET _ducklake_row_id = 7
+
+statement ok
+UPDATE meta.ducklake_inlined_data_2_2 SET _ducklake_row_id = 7
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'flushed')
+
+include test/sql/data_inlining/inlined_rows_sharing_row_id_and_snapshot.test_template

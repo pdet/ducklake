@@ -7193,11 +7193,19 @@ string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_tab
 	string filter;
 	auto local_deletes = transaction.GetInlinedDeletes(table.GetTableId(), inlined_table_name);
 	if (local_deletes && !local_deletes->rows.empty()) {
-		// rows deleted by this transaction are not flushed, passing the ids as one string keeps planning cheap
-		filter = StringUtil::Format(" WHERE NOT (%s IN (SELECT CAST(unnest(string_split(ids, ',')) AS BIGINT) FROM "
-		                            "(SELECT %s AS ids)) AND (%s IS NULL OR %s > {SNAPSHOT_ID}))",
-		                            col_names.row_id, SQLString(GenerateIDList(local_deletes->rows, ",")),
-		                            col_names.end_snapshot, col_names.end_snapshot);
+		// rows deleted by this transaction are not flushed, passing them as two strings keeps planning cheap
+		vector<string> row_ids;
+		vector<string> snapshots;
+		for (auto &row : local_deletes->rows) {
+			row_ids.push_back(to_string(row.first));
+			snapshots.push_back(to_string(row.second));
+		}
+		filter = StringUtil::Format(
+		    " WHERE NOT ((%s, %s) IN (SELECT CAST(unnest(string_split(ids, ',')) AS BIGINT), "
+		    "CAST(unnest(string_split(snapshots, ',')) AS BIGINT) FROM "
+		    "(SELECT %s AS ids, %s AS snapshots)) AND (%s IS NULL OR %s > {SNAPSHOT_ID}))",
+		    col_names.row_id, col_names.begin_snapshot, SQLString(StringUtil::Join(row_ids, ",")),
+		    SQLString(StringUtil::Join(snapshots, ",")), col_names.end_snapshot, col_names.end_snapshot);
 	}
 	auto source = InlinedRowSource(inlined_table_name, branch_id);
 	if (!has_casts && filter.empty()) {
@@ -7971,27 +7979,20 @@ string DuckLakeMetadataManager::FormatInlinedDataInsert(const Identifier &inline
 	return InsertValuesSql(SQLIdentifier::ToString(inlined_table_name), tuples);
 }
 
-//! Ends the latest version each deleted row id has on the branch of the commit before it, with no companion probe since
-//! the callers list a row id for the payload that holds its live version
+//! Ends the listed versions on the branch of the commit, the callers list live versions of the payload table
 static string EndDeletedInlinedRows(const DuckLakeMetadataManager::RowVisibilityKind &kind,
                                     const DuckLakeInlinedColNames &col_names) {
 	auto payload = DuckLakeMetadataManager::RowTableName(kind);
 	return StringUtil::Format(R"(INSERT INTO {METADATA_CATALOG}.ducklake_%s_visibility
     (branch_id, %s, row_branch_id, row_snapshot, end_snapshot)
-SELECT {BRANCH_ID}, %s, t.%s, t.%s, {SNAPSHOT_ID}
+SELECT DISTINCT {BRANCH_ID}, %s, t.%s, t.%s, {SNAPSHOT_ID}
 FROM {METADATA_CATALOG}.%s t
-JOIN (
-    SELECT v.%s AS live_row_id, MAX(v.%s) AS live_snapshot
-    FROM {METADATA_CATALOG}.%s v
-    WHERE v.%s IN (SELECT deleted_row_id FROM deleted_row_list) AND v.%s = {BRANCH_ID} AND v.%s < {SNAPSHOT_ID}
-    GROUP BY v.%s
-) live ON live.live_row_id = t.%s AND live.live_snapshot = t.%s
+JOIN deleted_row_list ON deleted_row_list.deleted_row_id = t.%s AND deleted_row_list.deleted_snapshot = t.%s
 WHERE t.%s = {BRANCH_ID};
 )",
 	                          kind.kind, StringUtil::Join(kind.key_columns, ", "), KeyValues(kind, "t"),
 	                          kind.branch_column, kind.begin_column, payload, col_names.row_id, kind.begin_column,
-	                          payload, col_names.row_id, kind.branch_column, kind.begin_column, col_names.row_id,
-	                          col_names.row_id, kind.begin_column, kind.branch_column);
+	                          kind.branch_column);
 }
 
 string DuckLakeMetadataManager::WriteNewInlinedDeletes(const vector<DuckLakeDeletedInlinedDataInfo> &new_deletes,
@@ -8001,26 +8002,26 @@ string DuckLakeMetadataManager::WriteNewInlinedDeletes(const vector<DuckLakeDele
 		return batch_queries;
 	}
 	for (auto &entry : new_deletes) {
-		// get a list of all deleted row-ids for this table
-		vector<string> row_ids;
-		row_ids.reserve(entry.deleted_row_ids.size());
-		for (auto &deleted_id : entry.deleted_row_ids) {
-			row_ids.push_back(StringUtil::Format("(%d)", deleted_id));
+		// get a list of all deleted rows for this table
+		vector<string> rows;
+		rows.reserve(entry.deleted_rows.size());
+		for (auto &deleted_row : entry.deleted_rows) {
+			rows.push_back(StringUtil::Format("(%d, %d)", deleted_row.first, deleted_row.second));
 		}
-		batch_queries += ChunkValuesStatements(row_ids, [&](const string &row_id_list) {
-			auto deleted_rows =
-			    StringUtil::Format("\nWITH deleted_row_list(deleted_row_id) AS (\nVALUES %s\n)\n", row_id_list);
+		batch_queries += ChunkValuesStatements(rows, [&](const string &row_list) {
+			auto deleted_rows = StringUtil::Format(
+			    "\nWITH deleted_row_list(deleted_row_id, deleted_snapshot) AS (\nVALUES %s\n)\n", row_list);
 			if (row_visibility) {
 				return deleted_rows + EndDeletedInlinedRows(InlinedRowKind(entry.table_name, col_names), col_names);
 			}
-			// the live version of each row id ends in place
+			// the listed versions end in place
 			return deleted_rows + StringUtil::Format(R"(UPDATE {METADATA_CATALOG}.%s
 SET %s = {SNAPSHOT_ID}
 FROM deleted_row_list
-WHERE %s=deleted_row_id AND %s IS NULL AND %s != {SNAPSHOT_ID};
+WHERE %s=deleted_row_list.deleted_row_id AND %s=deleted_row_list.deleted_snapshot AND %s IS NULL;
 )",
 			                                         entry.table_name, col_names.end_snapshot, col_names.row_id,
-			                                         col_names.end_snapshot, col_names.begin_snapshot);
+			                                         col_names.begin_snapshot, col_names.end_snapshot);
 		});
 	}
 	return batch_queries;

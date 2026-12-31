@@ -874,7 +874,7 @@ private:
 	string VerifyBranchChange(const string &branch_name);
 	void RemapNameMap(DuckLakeDataFile &file);
 	//! Deletes inlined rows, which are in the inlined data of any schema version of the table
-	void AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids);
+	void AddInlinedDeletes(DuckLakeTableEntry &table, const RESTDeleteDataRequest &parameters);
 	//! Maps the id of a partitioning that the client set to the id of the partitioning of the table
 	void RegisterPartition(DuckLakeTableEntry &table, optional_idx client_partition_id);
 	//! Files written for a partitioning that the transaction set refer to the partitioning of the client
@@ -1253,12 +1253,24 @@ bool DuckLakeRESTCommit::NextRequestReplaces(const RESTEntryName &name) {
 	return create.macro.macro_name == name.name && GetSchemaPath(create.schema_id) == name.schema_path;
 }
 
-void DuckLakeRESTCommit::AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids) {
+void DuckLakeRESTCommit::AddInlinedDeletes(DuckLakeTableEntry &table, const RESTDeleteDataRequest &parameters) {
+	auto &row_ids = parameters.inlined_row_ids;
+	auto &snapshots = parameters.inlined_row_snapshots;
+	if (!snapshots.empty() && snapshots.size() != row_ids.size()) {
+		throw InvalidInputException("delete_data names the snapshots of %llu inlined rows and the row ids of %llu",
+		                            snapshots.size(), row_ids.size());
+	}
+	// without snapshots each row id has to name a single row
+	set<DuckLakeInlinedRowVersion> requested_rows;
+	for (idx_t i = 0; i < row_ids.size(); i++) {
+		requested_rows.emplace(static_cast<int64_t>(row_ids[i]), snapshots.empty() ? 0 : snapshots[i]);
+	}
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto col_names = metadata_manager.InlinedColNames();
-	set<idx_t> found_row_ids;
+	idx_t found_count = 0;
+	set<int64_t> found_row_ids;
 	for (auto &inlined_table : table.GetInlinedDataTables(transaction, transaction.GetSnapshot(), false)) {
-		set<idx_t> deleted_row_ids;
+		set<DuckLakeInlinedRowVersion> deleted_rows;
 		vector<string> batch;
 		auto flush_batch = [&]() {
 			if (batch.empty()) {
@@ -1267,31 +1279,40 @@ void DuckLakeRESTCommit::AddInlinedDeletes(DuckLakeTableEntry &table, const set<
 			// an update can leave an ended version of a row in the payload of an older schema version
 			auto result = metadata_manager.Query(
 			    transaction.GetSnapshot(),
-			    StringUtil::Format("SELECT %s FROM %s inlined_data WHERE %s IN (%s) AND {SNAPSHOT_ID} >= %s AND "
-			                       "({SNAPSHOT_ID} < %s OR %s IS NULL)",
-			                       SQLIdentifier::ToString(col_names.row_id),
-			                       metadata_manager.InlinedRowSource(inlined_table.table_name, inlined_table.branch_id),
-			                       SQLIdentifier::ToString(col_names.row_id), StringUtil::Join(batch, ", "),
-			                       SQLIdentifier::ToString(col_names.begin_snapshot),
-			                       SQLIdentifier::ToString(col_names.end_snapshot),
-			                       SQLIdentifier::ToString(col_names.end_snapshot)));
+			    StringUtil::Format(
+			        "SELECT %s, %s FROM %s inlined_data WHERE %s IN (%s) AND {SNAPSHOT_ID} >= %s AND "
+			        "({SNAPSHOT_ID} < %s OR %s IS NULL)",
+			        SQLIdentifier::ToString(col_names.row_id), SQLIdentifier::ToString(col_names.begin_snapshot),
+			        metadata_manager.InlinedRowSource(inlined_table.table_name, inlined_table.branch_id),
+			        SQLIdentifier::ToString(col_names.row_id), StringUtil::Join(batch, ", "),
+			        SQLIdentifier::ToString(col_names.begin_snapshot), SQLIdentifier::ToString(col_names.end_snapshot),
+			        SQLIdentifier::ToString(col_names.end_snapshot)));
 			result->ThrowIfError("Failed to find the inlined rows to delete: ");
 			for (auto &row : *result) {
-				deleted_row_ids.insert(row.GetValue<idx_t>(0));
+				DuckLakeInlinedRowVersion version(row.GetValue<int64_t>(0), row.GetValue<int64_t>(1));
+				if (snapshots.empty() && !found_row_ids.insert(version.first).second) {
+					throw InvalidInputException(
+					    "Several inlined rows of table \"%s\" share row id %lld, delete_data has "
+					    "to name their snapshots",
+					    table.name.GetIdentifierName(), version.first);
+				}
+				if (snapshots.empty() || requested_rows.find(version) != requested_rows.end()) {
+					deleted_rows.insert(version);
+				}
 			}
 			batch.clear();
 		};
-		for (auto row_id : row_ids) {
-			batch.push_back(to_string(row_id));
+		for (auto &row : requested_rows) {
+			batch.push_back(to_string(row.first));
 			if (batch.size() >= 1000) {
 				flush_batch();
 			}
 		}
 		flush_batch();
-		found_row_ids.insert(deleted_row_ids.begin(), deleted_row_ids.end());
-		transaction.AddNewInlinedDeletes(table.GetTableId(), inlined_table.table_name, std::move(deleted_row_ids));
+		found_count += deleted_rows.size();
+		transaction.AddNewInlinedDeletes(table.GetTableId(), inlined_table.table_name, std::move(deleted_rows));
 	}
-	if (found_row_ids.size() != row_ids.size()) {
+	if (found_count != requested_rows.size()) {
 		// every requested row has to be an inlined row at the snapshot of the transaction
 		throw TransactionException("Transaction conflict - attempting to delete from table with index \"%d\""
 		                           " - but another transaction has flushed or deleted its inlined rows",
@@ -1353,7 +1374,7 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 		transaction.AddDeletes(context, table_id, std::move(parameters.delete_files));
 	}
 	if (!parameters.inlined_row_ids.empty()) {
-		AddInlinedDeletes(table, parameters.inlined_row_ids);
+		AddInlinedDeletes(table, parameters);
 	}
 	for (auto &deletes : parameters.file_row_deletes) {
 		transaction.AddNewInlinedFileDeletes(table_id, deletes.data_file_id, std::move(deletes.row_ids));

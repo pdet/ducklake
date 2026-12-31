@@ -322,6 +322,10 @@ void DuckLakeServerSideCommit::ReadStagedInlinedData() {
 		}
 	}
 
+	for (auto &entry : staged_inlined_row_ids) {
+		DuckLakeInlinedData::ReplaceRepeatedRowIds(entry.second);
+	}
+
 	auto stats_result = ScanStagedTable(DuckLakeStagedTableType::INLINED_COLUMN_STATS);
 	// staged tables from older clients lack the min_is_exact/max_is_exact columns
 	bool has_exactness = DuckLakeMetadataManager::ResultHasColumn(*stats_result, "min_is_exact");
@@ -355,17 +359,60 @@ void DuckLakeServerSideCommit::ReadStagedInlinedData() {
 	}
 }
 
+//! Refuses a staged name that is not named like an inlined data table of main, by its form alone, and looks nothing up
+static void VerifyStagedInlinedTableName(const Identifier &inlined_table_name) {
+	// a staged name is checked as a registration of main for the table it carries
+	TableIndex table_id(DuckLakeMetadataManager::InlinedTableId(inlined_table_name));
+	DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id, 0);
+}
+
 void DuckLakeServerSideCommit::ReadStagedInlinedDeletes() {
 	auto result = ScanStagedTable(DuckLakeStagedTableType::INLINED_DELETE);
+	// staged tables from older clients lack the deleted_snapshot column
+	bool has_snapshots = DuckLakeMetadataManager::ResultHasColumn(*result, "deleted_snapshot");
 
-	map<pair<TableIndex, Identifier>, set<idx_t>> grouped;
+	map<pair<TableIndex, Identifier>, set<DuckLakeInlinedRowVersion>> grouped;
+	map<pair<TableIndex, Identifier>, vector<string>> undated_row_ids;
 	for (auto &row : *result) {
-		grouped[{TableIndex(AsIdx(row, 0)), row.GetValue<Identifier>(1)}].insert(AsIdx(row, 2));
+		auto key = make_pair(TableIndex(AsIdx(row, 0)), row.GetValue<Identifier>(1));
+		if (has_snapshots) {
+			grouped[key].emplace(row.GetValue<int64_t>(2), row.GetValue<int64_t>(3));
+		} else {
+			undated_row_ids[key].push_back(row.GetValue<string>(2));
+		}
+	}
+	for (auto &entry : undated_row_ids) {
+		grouped[entry.first] = LiveInlinedRows(entry.first.second, entry.second);
 	}
 	for (auto &entry : grouped) {
 		auto &key = entry.first;
 		state->local_changes.AddNewInlinedDeletes(key.first, key.second, std::move(entry.second));
 	}
+}
+
+set<DuckLakeInlinedRowVersion> DuckLakeServerSideCommit::LiveInlinedRows(const Identifier &inlined_table_name,
+                                                                         const vector<string> &row_ids) {
+	VerifyStagedInlinedTableName(inlined_table_name);
+	bool row_visibility = SupportsRowVisibility(catalog_version);
+	DuckLakeInlinedColNames col_names(SupportsV1_1Metadata(catalog_version), row_visibility);
+	auto rows = RunQuery(
+	    StringUtil::Format("SELECT %s, %s FROM %s inlined_data WHERE %s IN (%s) AND %s IS NULL", col_names.row_id,
+	                       col_names.begin_snapshot,
+	                       DuckLakeMetadataManager::InlinedRowSource(inlined_table_name, col_names, row_visibility, 0),
+	                       col_names.row_id, StringUtil::Join(row_ids, ", "), col_names.end_snapshot),
+	    "read the snapshots of deleted inlined rows");
+	set<DuckLakeInlinedRowVersion> result;
+	set<int64_t> found_row_ids;
+	for (auto &row : *rows) {
+		auto row_id = row.GetValue<int64_t>(0);
+		if (!found_row_ids.insert(row_id).second) {
+			throw NotImplementedException("Several inlined rows share row id %lld, the client is too old to tell them "
+			                              "apart: call ducklake_flush_inlined_data first",
+			                              row_id);
+		}
+		result.emplace(row_id, row.GetValue<int64_t>(1));
+	}
+	return result;
 }
 
 void DuckLakeServerSideCommit::ReadStagedInlinedFileDeletes() {
@@ -648,13 +695,6 @@ string DuckLakeServerSideCommit::BuildInlinedDataInserts(const vector<DuckLakeIn
 		    cells_per_row, SupportsRowVisibility(catalog_version), 0);
 	}
 	return batch;
-}
-
-//! Refuses a staged name that is not named like an inlined data table of main, by its form alone, and looks nothing up
-static void VerifyStagedInlinedTableName(const Identifier &inlined_table_name) {
-	// a staged name is checked as a registration of main for the table it carries
-	TableIndex table_id(DuckLakeMetadataManager::InlinedTableId(inlined_table_name));
-	DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id, 0);
 }
 
 DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_snapshot_id,

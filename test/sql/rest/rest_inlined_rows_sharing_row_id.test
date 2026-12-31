@@ -1,0 +1,129 @@
+# name: test/sql/rest/rest_inlined_rows_sharing_row_id.test
+# description: a REST client changes and deletes inlined rows one by one where several have the same row id
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.orders (id INTEGER, status VARCHAR)
+
+statement ok
+INSERT INTO dl.orders VALUES (1, 'new'), (2, 'new'), (3, 'new')
+
+statement ok
+INSERT INTO dl.orders VALUES (101, 'new'), (102, 'new'), (103, 'new')
+
+# the rows of both inserts have the row ids 0 to 2, as older versions of DuckLake could leave them
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_inlined_data_1_1 SET _ducklake_row_id = _ducklake_row_id - 3
+WHERE _ducklake_row_id > 2
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dl.orders
+----
+6	3
+
+query I
+DELETE FROM dl.orders WHERE id = 1
+----
+1
+
+query I
+UPDATE dl.orders SET status = 'paid' WHERE id IN (2, 102)
+----
+2
+
+query III
+SELECT id, status, count(*) OVER (PARTITION BY rowid) FROM dl.orders ORDER BY id
+----
+2	paid	1
+3	new	2
+101	new	1
+102	paid	1
+103	new	2
+
+query II
+SELECT id, status FROM dl.orders ORDER BY id DESC LIMIT 1
+----
+103	new
+
+# a request that names row ids alone does not say which of the rows with row id 2 is deleted
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"delete_data": {"table_id": 1, "inlined_row_ids": [2]}}]}')
+----
+400	Several inlined rows of table "orders" share row id 2, delete_data has to name their snapshots
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"delete_data": {"table_id": 1, "inlined_row_ids": [0, 2], "inlined_row_snapshots": [3]}}]}')
+----
+400	delete_data names the snapshots of 1 inlined rows and the row ids of 2
+
+# the insert of snapshot 1 wrote no row
+query II
+SELECT status, response->>'$.error.message' LIKE '%flushed or deleted its inlined rows%' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"delete_data": {"table_id": 1, "inlined_row_ids": [2], "inlined_row_snapshots": [1]}}]}')
+----
+409	true
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"delete_data": {"table_id": 1, "inlined_row_ids": [2], "inlined_row_snapshots": [2]}}]}')
+----
+200
+
+# a row id that one row has needs no snapshot
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"delete_data": {"table_id": 1, "inlined_row_ids": [0]}}]}')
+----
+200
+
+query II
+SELECT id, status FROM dl.orders ORDER BY id
+----
+2	paid
+102	paid
+103	new
+
+# two rows of one insert have one row id
+statement ok
+INSERT INTO dl.orders VALUES (201, 'new'), (202, 'new')
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_inlined_data_1_1 SET _ducklake_row_id = 50 WHERE id > 200
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"delete_data": {"table_id": 1, "inlined_row_ids": [50]}}]}')
+----
+400	Several inlined rows of table "orders" share row id 50, delete_data has to name their snapshots
+
+statement error
+DELETE FROM dl.orders WHERE id = 201
+----
+<REGEX>:Not implemented Error.*inlined rows of table "orders" that share row id 50 .*call ducklake_flush_inlined_data first.*
+
+query I
+DELETE FROM dl.orders WHERE id > 200
+----
+2
+
+query I
+SELECT count(*) FROM dl.orders
+----
+3
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

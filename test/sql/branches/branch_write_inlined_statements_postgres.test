@@ -238,8 +238,8 @@ CALL disable_logging()
 query II
 SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 VALUES (3, 7, 41, 1)'),
        min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 VALUES (3, 7, 41, 1)')
-           < min(position) FILTER (WHERE statement LIKE 'WITH deleted_row_list(deleted_row_id) AS ( VALUES (3) ) %'
-                                   AND statement LIKE '%end_snapshot) SELECT 1, 1, t._ducklake_row_id, %')
+           < min(position) FILTER (WHERE statement LIKE 'WITH deleted_row_list(deleted_row_id, deleted_snapshot) AS ( VALUES (3, 4) ) %'
+                                   AND statement LIKE '%end_snapshot) SELECT DISTINCT 1, 1, t._ducklake_row_id, %')
 FROM batch_statements('dev', 3)
 ----
 1	true

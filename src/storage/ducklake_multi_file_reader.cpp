@@ -392,6 +392,7 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 	if (file_entry.data_type == DuckLakeDataType::INLINED_DATA) {
 		// the reader of a committed inlined table is created without its columns
 		reader.columns = global_state.inlined_table_columns[file_idx - file_list.GetInlinedDataFileStart()];
+		reader.Cast<DuckLakeInlinedDataReader>().SetDeleteMap(delete_map);
 	}
 	if (file_entry.inlined_rows) {
 		reader.Cast<DuckLakeInlinedDataReader>().SetCommittedRows(file_entry.inlined_rows);
@@ -412,9 +413,7 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 			        : nullptr;
 			// the flush source query already excludes these rows
 			if (inlined_deletes && read_info.scan_type != DuckLakeScanType::SCAN_FOR_FLUSH) {
-				auto delete_filter = make_uniq<DuckLakeDeleteFilter>();
-				delete_filter->Initialize(*inlined_deletes);
-				reader.deletion_filter = std::move(delete_filter);
+				reader.Cast<DuckLakeInlinedDataReader>().SetDeletedRows(*inlined_deletes);
 			}
 		} else if (!file_entry.delete_file.path.empty() || !file_entry.inlined_file_deletions.empty()) {
 			auto delete_filter = make_uniq<DuckLakeDeleteFilter>();
@@ -447,9 +446,7 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 			}
 			// Apply inlined file deletions (stored in metadata database instead of delete file)
 			if (!file_entry.inlined_file_deletions.empty()) {
-				DuckLakeInlinedDataDeletes inlined_deletes;
-				inlined_deletes.rows = file_entry.inlined_file_deletions;
-				delete_filter->Initialize(inlined_deletes);
+				delete_filter->Initialize(file_entry.inlined_file_deletions);
 			}
 			if (read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS) {
 				// only the deletes of the snapshot that inserted the rows

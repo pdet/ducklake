@@ -202,7 +202,7 @@ struct DuckLakeInlinedDataInfo {
 struct DuckLakeDeletedInlinedDataInfo {
 	TableIndex table_id;
 	Identifier table_name;
-	vector<idx_t> deleted_row_ids;
+	vector<DuckLakeInlinedRowVersion> deleted_rows;
 };
 
 //! An end of another branch on a row of a flushed file, keyed by the file id the commit allocated

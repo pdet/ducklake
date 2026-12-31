@@ -1,0 +1,79 @@
+# name: test/sql/data_inlining/inlined_rows_sharing_row_id_and_snapshot.test_template
+# description: change inlined rows that one commit of an older version wrote with one row id
+# group: [data_inlining]
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM ducklake.orders
+----
+3	1
+
+query II
+SELECT id, status FROM ducklake.orders ORDER BY id DESC LIMIT 1
+----
+3	new
+
+# nothing tells one of them apart from the others in the metadata
+statement error
+DELETE FROM ducklake.orders WHERE id = 2
+----
+<REGEX>:Not implemented Error.*inlined rows of table "orders" that share row id 7 .*call ducklake_flush_inlined_data first.*
+
+statement error
+UPDATE ducklake.orders SET status = 'paid' WHERE id = 2
+----
+<REGEX>:Not implemented Error.*inlined rows of table "orders" that share row id 7 .*call ducklake_flush_inlined_data first.*
+
+query II
+SELECT count(*), sum(id) FROM ducklake.orders
+----
+3	6
+
+# one statement can change all of them
+statement ok
+BEGIN
+
+query I
+DELETE FROM ducklake.orders
+----
+3
+
+query I
+SELECT count(*) FROM ducklake.orders
+----
+0
+
+statement ok
+ROLLBACK
+
+query I
+UPDATE ducklake.orders SET status = 'paid'
+----
+3
+
+query III
+SELECT count(*), sum(id), count(DISTINCT rowid) FROM ducklake.orders WHERE status = 'paid'
+----
+3	6	3
+
+query I
+DELETE FROM ducklake.orders WHERE id = 2
+----
+1
+
+query II
+SELECT id, status FROM ducklake.orders ORDER BY id
+----
+1	paid
+3	paid
+
+# a flush keeps each of them, and tells them apart by their place in the file
+query I
+DELETE FROM ducklake.flushed WHERE id = 2
+----
+1
+
+query I
+SELECT id FROM ducklake.flushed ORDER BY id
+----
+1
+3

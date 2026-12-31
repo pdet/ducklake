@@ -2658,7 +2658,7 @@ DuckLakeTransactionState::GetNewInlinedDeletes(DuckLakeCommitState &commit_state
 			info.table_id = table_id;
 			info.table_name = delete_entry.first;
 			auto &rows = delete_entry.second->rows;
-			info.deleted_row_ids.assign(rows.begin(), rows.end());
+			info.deleted_rows.assign(rows.begin(), rows.end());
 			result.push_back(std::move(info));
 		}
 	}

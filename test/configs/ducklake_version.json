@@ -160,6 +160,8 @@
       "paths": [
         "test/sql/data_inlining/inlining_reserved_column_names.test",
         "test/sql/alter/issue_944.test",
+        "test/sql/data_inlining/inlined_rows_sharing_row_id_and_snapshot.test",
+        "test/sql/rest/rest_inlined_rows_sharing_row_id.test",
         "test/sql/migration/inlined_column_rename.test",
         "test/sql/migration/inlined_column_rename_conflict.test",
         "test/sql/migration/inlined_column_rename_partial.test",

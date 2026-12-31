@@ -57,7 +57,7 @@ static const StagedTableDef STAGED_TABLES[] = {
     {DuckLakeStagedTableType::INLINED_COLUMN_STATS, "ducklake_staged_inlined_column_stats",
      "table_id BIGINT, column_id BIGINT, " STAGED_STAT_COLUMNS},
     {DuckLakeStagedTableType::INLINED_DELETE, "ducklake_staged_inlined_delete",
-     "table_id BIGINT, inlined_table_name VARCHAR, deleted_row_id BIGINT"},
+     "table_id BIGINT, inlined_table_name VARCHAR, deleted_row_id BIGINT, deleted_snapshot BIGINT"},
     {DuckLakeStagedTableType::INLINED_FILE_DELETE, "ducklake_staged_inlined_file_delete",
      "table_id BIGINT, file_id BIGINT, deleted_row_id BIGINT"},
     {DuckLakeStagedTableType::DROPPED_FILE, "ducklake_staged_dropped_file", "path VARCHAR, data_file_id BIGINT"},
@@ -266,9 +266,9 @@ static void StageInlinedDeletes(StagedRows &staged, const LocalTableChanges &loc
 		auto &table_changes = entry.second;
 		for (auto &deletes_entry : table_changes.new_inlined_data_deletes) {
 			auto inlined_table_name = SQLString(deletes_entry.first.GetIdentifierName());
-			for (auto &row_id : deletes_entry.second->rows) {
-				staged[DuckLakeStagedTableType::INLINED_DELETE].push_back(
-				    StringUtil::Format("(%llu, %s, %llu)", table_id.index, inlined_table_name, row_id));
+			for (auto &row : deletes_entry.second->rows) {
+				staged[DuckLakeStagedTableType::INLINED_DELETE].push_back(StringUtil::Format(
+				    "(%llu, %s, %lld, %lld)", table_id.index, inlined_table_name, row.first, row.second));
 			}
 		}
 		if (!table_changes.new_inlined_file_deletes) {

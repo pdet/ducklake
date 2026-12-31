@@ -64,4 +64,16 @@ void DuckLakeInlinedData::MergeRowIds(const DuckLakeInlinedData &new_data, idx_t
 	}
 }
 
+void DuckLakeInlinedData::ReplaceRepeatedRowIds(vector<int64_t> &row_ids) {
+	unordered_map<int64_t, idx_t> row_counts;
+	for (auto &row_id : row_ids) {
+		row_counts[row_id]++;
+	}
+	for (auto &row_id : row_ids) {
+		if (row_counts[row_id] > 1) {
+			row_id = NumericCast<int64_t>(DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START);
+		}
+	}
+}
+
 } // namespace duckdb

@@ -766,6 +766,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 				                             [&](const MultiFileColumnDefinition &col) {
 					                             auto field_id = IntegerValue::Get(col.identifier);
 					                             return field_id != MultiFileReader::ROW_ID_FIELD_ID &&
+					                                    field_id != MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID &&
 					                                    scan_field_ids->count(field_id) == 0;
 				                             }),
 				              columns.end());

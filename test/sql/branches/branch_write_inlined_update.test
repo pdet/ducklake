@@ -199,13 +199,13 @@ FROM (SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inline
 ----
 true
 
-# the end names the version the update replaced and the branch in its three places
+# the end names the version the update replaced and the branch in both places
 query I
 SELECT count(*) FROM batch_statements('dev', 2)
-WHERE statement LIKE 'WITH deleted_row_list(deleted_row_id) AS ( VALUES (20) ) INSERT INTO %'
-  AND statement LIKE '%end_snapshot) SELECT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
-  AND statement LIKE '%t._ducklake_begin_snapshot, 4 FROM %ducklake_inlined_data_1_2_1 t JOIN ( SELECT %'
-  AND statement LIKE '%AND v._ducklake_branch_id = 1 AND v._ducklake_begin_snapshot < 4 GROUP BY %'
+WHERE statement LIKE 'WITH deleted_row_list(deleted_row_id, deleted_snapshot) AS ( VALUES (20, 3) ) INSERT INTO %'
+  AND statement LIKE '%end_snapshot) SELECT DISTINCT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
+  AND statement LIKE '%t._ducklake_begin_snapshot, 4 FROM %ducklake_inlined_data_1_2_1 t JOIN deleted_row_list ON %'
+  AND statement LIKE '%deleted_row_id = t."_ducklake_row_id" AND deleted_row_list.deleted_snapshot = t._ducklake_begin_snapshot %'
   AND statement LIKE '%WHERE t._ducklake_branch_id = 1'
 ----
 1

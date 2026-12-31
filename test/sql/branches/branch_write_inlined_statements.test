@@ -269,15 +269,14 @@ FROM batch_statements('dev', 2) WHERE statement LIKE '%ducklake_%' ORDER BY posi
 ----
 true
 
-# the end statement names the table of dev and the branch in its three places
+# the end statement names the table of dev, the deleted version and the branch in both places
 query I
 SELECT count(*) FROM batch_statements('dev', 2)
-WHERE statement LIKE 'WITH deleted_row_list(deleted_row_id) AS ( VALUES (3) ) INSERT INTO %'
+WHERE statement LIKE 'WITH deleted_row_list(deleted_row_id, deleted_snapshot) AS ( VALUES (3, 3) ) INSERT INTO %'
   AND statement LIKE '%ducklake_inlined_data_visibility (branch_id, table_id, row_id, row_branch_id, row_snapshot, %'
-  AND statement LIKE '%end_snapshot) SELECT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
-  AND statement LIKE '%t._ducklake_begin_snapshot, 4 FROM %ducklake_inlined_data_1_2_1 t JOIN ( SELECT %'
-  AND statement LIKE '%FROM %ducklake_inlined_data_1_2_1 v WHERE %'
-  AND statement LIKE '%AND v._ducklake_branch_id = 1 AND v._ducklake_begin_snapshot < 4 GROUP BY %'
+  AND statement LIKE '%end_snapshot) SELECT DISTINCT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
+  AND statement LIKE '%t._ducklake_begin_snapshot, 4 FROM %ducklake_inlined_data_1_2_1 t JOIN deleted_row_list ON %'
+  AND statement LIKE '%deleted_row_id = t."_ducklake_row_id" AND deleted_row_list.deleted_snapshot = t._ducklake_begin_snapshot %'
   AND statement LIKE '%WHERE t._ducklake_branch_id = 1'
 ----
 1
@@ -398,15 +397,14 @@ WHERE statement LIKE 'UPDATE %ducklake_table_stats SET next_row_id=CAST(CASE WHE
 ----
 1
 
-# the end statement names the table of dev and the branch in its three places
+# the end statement names the table of dev, the deleted version and the branch in both places
 query I
 SELECT count(*) FROM batch_statements('dev0', 2)
-WHERE statement LIKE 'WITH deleted_row_list(deleted_row_id) AS ( VALUES (4) ) INSERT INTO %'
+WHERE statement LIKE 'WITH deleted_row_list(deleted_row_id, deleted_snapshot) AS ( VALUES (4, 3) ) INSERT INTO %'
   AND statement LIKE '%ducklake_inlined_data_visibility (branch_id, table_id, row_id, row_branch_id, row_snapshot, %'
-  AND statement LIKE '%end_snapshot) SELECT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
-  AND statement LIKE '%t._ducklake_begin_snapshot, 5 FROM %ducklake_inlined_data_1_2_1 t JOIN ( SELECT %'
-  AND statement LIKE '%FROM %ducklake_inlined_data_1_2_1 v WHERE %'
-  AND statement LIKE '%AND v._ducklake_branch_id = 1 AND v._ducklake_begin_snapshot < 5 GROUP BY %'
+  AND statement LIKE '%end_snapshot) SELECT DISTINCT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
+  AND statement LIKE '%t._ducklake_begin_snapshot, 5 FROM %ducklake_inlined_data_1_2_1 t JOIN deleted_row_list ON %'
+  AND statement LIKE '%deleted_row_id = t."_ducklake_row_id" AND deleted_row_list.deleted_snapshot = t._ducklake_begin_snapshot %'
   AND statement LIKE '%WHERE t._ducklake_branch_id = 1'
 ----
 1
@@ -620,13 +618,13 @@ FROM (SELECT row_number() OVER (ORDER BY position) AS position, statement
 ----
 1	2
 
-# the commit numbered no row, its batch holds no stats statement, the end names the branch in its three places
+# the commit numbered no row, its batch holds no stats statement, the end names the version and the branch in both places
 query III
 SELECT count(*) FILTER (WHERE statement LIKE '%ducklake_table_stats%' OR statement LIKE '%ducklake_table_column_stats%'
                         OR statement LIKE '%record_count%' OR statement LIKE '%file_size_bytes%'),
-       count(*) FILTER (WHERE statement LIKE 'WITH deleted_row_list(deleted_row_id) AS ( VALUES (5) ) INSERT INTO %'
-                        AND statement LIKE '%end_snapshot) SELECT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
-                        AND statement LIKE '%AND v._ducklake_branch_id = 1 AND v._ducklake_begin_snapshot < 7 GROUP %'
+       count(*) FILTER (WHERE statement LIKE 'WITH deleted_row_list(deleted_row_id, deleted_snapshot) AS ( VALUES (5, 3) ) INSERT INTO %'
+                        AND statement LIKE '%end_snapshot) SELECT DISTINCT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
+                        AND statement LIKE '%AND deleted_row_list.deleted_snapshot = t._ducklake_begin_snapshot WHERE %'
                         AND statement LIKE '%WHERE t._ducklake_branch_id = 1'),
        count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot_changes (snapshot_id, %'
                         AND statement LIKE '%VALUES (7, %inlined_insert:1,inlined_delete:1%, NULL, NULL, NULL, 1)%')

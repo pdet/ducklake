@@ -169,7 +169,8 @@ public:
 	void AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files);
 	void AppendDeleteFiles(TableIndex table_id, const string &data_file_path, vector<DuckLakeDeleteFile> files);
 	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> new_data);
-	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
+	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name,
+	                          set<DuckLakeInlinedRowVersion> new_deletes);
 	void DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table, set<idx_t> new_deletes);
 	void SetOutdatedStatsTable(TableIndex table_id, DuckLakeTableEntry &table);
 	//! Recompute the inlined column stats that deletes left outdated
@@ -182,6 +183,8 @@ public:
 	void AddFieldsToLocalFiles(TableIndex table_id, const DuckLakeTableEntry &table, const set<FieldIndex> &fields);
 	optional_ptr<DuckLakeInlinedDataDeletes> GetInlinedDeletes(TableIndex table_id, const Identifier &table_name) const;
 	void AddNewInlinedFileDeletes(TableIndex table_id, idx_t file_id, set<idx_t> new_deletes);
+	//! Drop the preserved row ids that several inlined rows of the transaction have
+	void ReplaceRepeatedRowIds();
 	//! Returns false without adding it when one of its source files is already compacted
 	bool AddCompaction(TableIndex table_id, DuckLakeCompactionEntry entry);
 	set<DataFileIndex> GetCompactedFiles(TableIndex table_id) const;
@@ -349,7 +352,8 @@ public:
 	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> collection);
 	void SetRequiresNewInlinedTable(bool requires_new);
 	bool GetRequiresNewInlinedTable() const;
-	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
+	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name,
+	                          set<DuckLakeInlinedRowVersion> new_deletes);
 	void DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table, set<idx_t> new_deletes);
 	void AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id, const LogicalType &new_column_type,
 	                                 FieldIndex new_field_index, const Value &default_value = Value());

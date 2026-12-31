@@ -1,0 +1,207 @@
+# name: test/sql/data_inlining/inlined_rows_sharing_row_id.test_template
+# description: read, change and delete inlined rows one by one where several have the same row id
+# group: [data_inlining]
+
+# the rows of two files have the row ids 0 to 19 both, as older versions of DuckLake could leave them
+statement ok
+CREATE TABLE ducklake.orders (id INTEGER, status VARCHAR)
+
+statement ok
+INSERT INTO ducklake.orders SELECT i, 'new' FROM range(20) t(i)
+
+statement ok
+INSERT INTO ducklake.orders SELECT 100 + i, 'new' FROM range(20) t(i)
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM ducklake.orders
+----
+40	20
+
+# one statement inlines both rows with row id 1, each of them gets a new row id
+statement ok
+UPDATE ducklake.orders SET status = 'paid' WHERE id IN (1, 101)
+
+query III
+SELECT count(*), count(DISTINCT rowid), count(*) FILTER (rowid = 1) FROM ducklake.orders WHERE status = 'paid'
+----
+2	2	0
+
+query I
+DELETE FROM ducklake.orders WHERE id = 1
+----
+1
+
+query II
+SELECT id, status FROM ducklake.orders WHERE id IN (1, 101)
+----
+101	paid
+
+# two commits inline the two rows with row id 2
+statement ok
+UPDATE ducklake.orders SET status = 'sent 2' WHERE id = 2
+
+statement ok
+UPDATE ducklake.orders SET status = 'sent 102' WHERE id = 102
+
+query III
+SELECT rowid, id, status FROM ducklake.orders WHERE status LIKE 'sent%' ORDER BY id
+----
+2	2	sent 2
+2	102	sent 102
+
+query II
+SELECT id, status FROM ducklake.orders ORDER BY status DESC LIMIT 1
+----
+2	sent 2
+
+# the subquery reads the table a second time
+query I
+UPDATE ducklake.orders SET status = 'back' WHERE id = (SELECT min(id) FROM ducklake.orders WHERE rowid = 2)
+----
+1
+
+query II
+SELECT id, status FROM ducklake.orders WHERE id IN (2, 102) ORDER BY id
+----
+2	back
+102	sent 102
+
+# one statement changes both of them
+query I
+UPDATE ducklake.orders SET status = status || '!' WHERE id IN (2, 102)
+----
+2
+
+query II
+SELECT id, status FROM ducklake.orders WHERE id IN (2, 102) ORDER BY id
+----
+2	back!
+102	sent 102!
+
+# two commits inline the two rows with row id 3, a merge changes both
+statement ok
+UPDATE ducklake.orders SET status = 'paid' WHERE id = 3
+
+statement ok
+UPDATE ducklake.orders SET status = 'paid' WHERE id = 103
+
+query I
+MERGE INTO ducklake.orders USING (VALUES (3, 'back'), (103, 'sent')) news(id, status) ON orders.id = news.id
+WHEN MATCHED THEN UPDATE SET status = news.status
+----
+2
+
+query II
+SELECT id, status FROM ducklake.orders WHERE id IN (3, 103) ORDER BY id
+----
+3	back
+103	sent
+
+# a transaction reads what it deleted and changed, and leaves both out of its flush
+statement ok
+UPDATE ducklake.orders SET status = 'paid' WHERE id IN (4, 5)
+
+statement ok
+UPDATE ducklake.orders SET status = 'paid' WHERE id IN (104, 105)
+
+statement ok
+BEGIN
+
+query I
+DELETE FROM ducklake.orders WHERE id = 4
+----
+1
+
+query I
+UPDATE ducklake.orders SET status = 'late' WHERE id = 5
+----
+1
+
+query I
+SELECT count(*) FROM ducklake.orders
+----
+38
+
+query II
+SELECT rowid, id FROM ducklake.orders WHERE id IN (4, 5, 104, 105) ORDER BY id
+----
+5	5
+4	104
+5	105
+
+query I
+SELECT count(rowid) FROM ducklake.orders
+----
+38
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+statement ok
+COMMIT
+
+query III
+SELECT count(*), sum(id), string_agg(id || ' ' || status, ', ' ORDER BY id) FILTER (status <> 'new') FROM ducklake.orders
+----
+38	2375	2 back!, 3 back, 5 late, 101 paid, 102 sent 102!, 103 sent, 104 paid, 105 paid
+
+# the insertions of the two commits that inline the two rows with row id 6
+statement ok
+UPDATE ducklake.orders SET status = 'paid' WHERE id = 6
+
+statement ok
+UPDATE ducklake.orders SET status = 'sent' WHERE id = 106
+
+statement ok
+SET VARIABLE last_snapshot = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+query III
+SELECT rowid, id, status
+FROM ducklake_table_insertions('ducklake', 'main', 'orders', getvariable('last_snapshot') - 1, getvariable('last_snapshot'))
+ORDER BY status DESC
+LIMIT 1
+----
+6	106	sent
+
+# the changes of one statement hold each version of the two rows with row id 7 once
+statement ok
+UPDATE ducklake.orders SET status = 'paid' WHERE id IN (7, 107)
+
+statement ok
+SET VARIABLE last_snapshot = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+query III
+SELECT change_type, id, status
+FROM ducklake_table_changes('ducklake', 'main', 'orders', getvariable('last_snapshot'), getvariable('last_snapshot'))
+ORDER BY ALL
+----
+delete	7	new
+delete	107	new
+insert	7	paid
+insert	107	paid
+
+# columns with the names that the deletion has in the metadata statements
+statement ok
+CREATE TABLE ducklake.deletions (deleted_row_id INTEGER, deleted_snapshot INTEGER)
+
+statement ok
+INSERT INTO ducklake.deletions VALUES (1, 1), (2, 2), (3, 3)
+
+query I
+UPDATE ducklake.deletions SET deleted_snapshot = 20 WHERE deleted_row_id = 2
+----
+1
+
+query I
+DELETE FROM ducklake.deletions WHERE deleted_row_id = 1
+----
+1
+
+query II
+FROM ducklake.deletions ORDER BY deleted_row_id
+----
+2	20
+3	3

@@ -1,0 +1,78 @@
+# name: test/sql/quack/server_side_commit_inlined_delete_row_ids.test
+# description: The server-side commit of a client that stages inlined deletes without snapshots and repeated row ids
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3), (4)
+
+statement ok
+UPDATE lake.t SET i = 20 WHERE i = 2
+
+statement ok
+CREATE TABLE lake.updated (i INTEGER)
+
+# the staging table of the older client, whose update gives two rows the row id 7
+query I
+CALL quack_query_by_name('meta', '
+DROP TABLE ducklake_staged_inlined_delete;
+CREATE TEMPORARY TABLE ducklake_staged_inlined_delete (table_id BIGINT, inlined_table_name VARCHAR, deleted_row_id BIGINT);
+TRUNCATE ducklake_staged_commit;
+TRUNCATE ducklake_staged_inlined_data;
+TRUNCATE ducklake_staged_inlined_row;
+TRUNCATE ducklake_staged_inlined_column_stats;
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
+INSERT INTO ducklake_staged_inlined_delete VALUES (1, ''ducklake_inlined_data_1_1'', 0), (1, ''ducklake_inlined_data_1_1'', 1);
+INSERT INTO ducklake_staged_inlined_data VALUES (2, true);
+INSERT INTO ducklake_staged_inlined_row VALUES (2, 0, 7, ''(70)''), (2, 1, 7, ''(71)'');
+SELECT count(*) FROM ducklake_commit(''main'', 1)')
+----
+1
+
+query I
+SELECT i FROM lake.t ORDER BY i
+----
+3
+4
+
+query III
+SELECT count(*), count(DISTINCT rowid), count(*) FILTER (rowid = 7) FROM lake.updated
+----
+2	2	0
+
+# a row id that several rows share does not say which of them is deleted
+statement ok
+UPDATE meta.ducklake_inlined_data_1_1 SET _ducklake_row_id = 3 WHERE _ducklake_row_id = 2
+
+statement error
+CALL quack_query_by_name('meta', '
+TRUNCATE ducklake_staged_commit;
+TRUNCATE ducklake_staged_inlined_data;
+TRUNCATE ducklake_staged_inlined_row;
+TRUNCATE ducklake_staged_inlined_delete;
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
+INSERT INTO ducklake_staged_inlined_delete VALUES (1, ''ducklake_inlined_data_1_1'', 3);
+SELECT count(*) FROM ducklake_commit(''main'', 1)')
+----
+Several inlined rows share row id 3, the client is too old to tell them apart: call ducklake_flush_inlined_data first
+
+query I
+SELECT i FROM lake.t ORDER BY i
+----
+3
+4

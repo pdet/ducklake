@@ -615,7 +615,7 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 		} else {
 			// deletes from inlined data are not written to a file but pushed directly into the metadata manager
 			transaction.AddNewInlinedDeletes(table.GetTableId(), Identifier(data_file_info.file.path),
-			                                 std::move(sorted_deletes));
+			                                 delete_map->GetInlinedRows(table, filename, sorted_deletes));
 		}
 		return;
 	}
@@ -757,6 +757,33 @@ string DuckLakeDelete::GetName() const {
 InsertionOrderPreservingMap<string> DuckLakeDelete::ParamsToString() const {
 	InsertionOrderPreservingMap<string> result;
 	result["Table Name"] = table.name.GetIdentifierName();
+	return result;
+}
+
+set<DuckLakeInlinedRowVersion> DuckLakeDeleteMap::GetInlinedRows(const DuckLakeTableEntry &table,
+                                                                 const string &filename,
+                                                                 const set<idx_t> &row_numbers) {
+	lock_guard<mutex> guard(lock);
+	set<DuckLakeInlinedRowVersion> result;
+	set<DuckLakeInlinedRowVersion> kept_rows;
+	for (auto &scanned_rows : inlined_rows_map[filename]) {
+		for (auto &row : scanned_rows) {
+			if (row_numbers.find(row.row_number) != row_numbers.end()) {
+				result.insert(row.version);
+			} else if (row.row_number != static_cast<idx_t>(row.version.first)) {
+				kept_rows.insert(row.version);
+			}
+		}
+	}
+	for (auto &row : result) {
+		if (kept_rows.find(row) != kept_rows.end()) {
+			// nothing in the catalog tells these rows apart
+			throw NotImplementedException(
+			    "Cannot delete or update some of the inlined rows of table \"%s\" that share row id %lld and were "
+			    "written by snapshot %lld: call ducklake_flush_inlined_data first, which writes them to a file",
+			    table.name.GetIdentifierName(), row.first, row.second);
+		}
+	}
 	return result;
 }
 

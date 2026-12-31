@@ -794,6 +794,7 @@ Request:
 | `table_id` | `int64` | The table. |
 | `delete_files` | list of [`DeleteFile`](#deletefile) (default `[]`) | Delete files written by the client. |
 | `inlined_row_ids` | list of `uint64` (default `[]`) | The row ids of the inlined rows that are deleted. |
+| `inlined_row_snapshots` | list of `uint64` (default `[]`) | The snapshots that wrote these rows, in the same order. Rows that share the row id and the snapshot are deleted together. Without snapshots each row id has to name a single row. |
 | `file_row_deletes` | list of [`FileRowDeletes`](#filerowdeletes) (default `[]`) | Deletes of rows of data files that are inlined in the catalog. |
 | `dropped_files` | list of [`DroppedFile`](#droppedfile) (default `[]`) | Data files that are deleted entirely. |
 | `delete_attempted` | `bool` (default `false`) | Whether a delete was evaluated against the table, even if it did not delete any rows. This makes the commit conflict with concurrent inserts. |

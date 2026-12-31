@@ -52,6 +52,8 @@ private:
 	void ReadStagedInlinedData();
 	//! Read staged inlined row deletes grouped by table.
 	void ReadStagedInlinedDeletes();
+	//! The live rows with these row ids, for a client that stages the row ids of its deletes alone
+	set<DuckLakeInlinedRowVersion> LiveInlinedRows(const Identifier &inlined_table_name, const vector<string> &row_ids);
 	//! Read staged inlined file-level deletes grouped by table.
 	void ReadStagedInlinedFileDeletes();
 	//! Read staged delete files not attached to data files.

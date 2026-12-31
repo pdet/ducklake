@@ -1454,7 +1454,9 @@ struct RESTDeleteDataRequest : public RESTCommitRequest {
 	//! Delete files written by the client.
 	vector<DuckLakeDeleteFile> delete_files;
 	//! The row ids of the inlined rows that are deleted.
-	set<idx_t> inlined_row_ids;
+	vector<idx_t> inlined_row_ids;
+	//! The snapshots that wrote these rows, in the same order. Rows that share the row id and the snapshot are deleted
+	vector<idx_t> inlined_row_snapshots;
 	//! Deletes of rows of data files that are inlined in the catalog.
 	vector<RESTFileRowDeletes> file_row_deletes;
 	//! Data files that are deleted entirely.

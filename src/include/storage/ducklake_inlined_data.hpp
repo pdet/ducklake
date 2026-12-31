@@ -27,6 +27,8 @@ struct DuckLakeInlinedData {
 
 	//! A collection for rows that a transaction keeps, they outlive the connection that writes them
 	static unique_ptr<ColumnDataCollection> CreateCollection(ClientContext &context, vector<LogicalType> types);
+	//! Drop the preserved row ids that repeat, the commit numbers these rows like inserted ones
+	static void ReplaceRepeatedRowIds(vector<int64_t> &row_ids);
 	//! Row count of the inlined collection.
 	idx_t Count() const;
 	bool HasPreservedRowIds() const;
@@ -34,6 +36,15 @@ struct DuckLakeInlinedData {
 	int64_t GetOutputRowId(idx_t position) const;
 	//! Merge preserved row_ids from update inlining
 	void MergeRowIds(const DuckLakeInlinedData &new_data, idx_t new_data_count);
+};
+
+//! The row id of an inlined row and the snapshot that wrote it, older versions can have given rows one row id
+using DuckLakeInlinedRowVersion = pair<int64_t, int64_t>;
+
+//! An inlined row and its row number in a scan, which is its row id unless other rows of the scan share that
+struct DuckLakeNumberedInlinedRow {
+	idx_t row_number;
+	DuckLakeInlinedRowVersion version;
 };
 
 //! The committed rows of an inlined table, read before the file list of a scan
@@ -44,7 +55,7 @@ struct DuckLakeCommittedInlinedRows {
 };
 
 struct DuckLakeInlinedDataDeletes {
-	set<idx_t> rows;
+	set<DuckLakeInlinedRowVersion> rows;
 };
 
 //! Stores inlined file deletions for a table

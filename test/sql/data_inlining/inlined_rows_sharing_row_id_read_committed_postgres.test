@@ -1,0 +1,21 @@
+# name: test/sql/data_inlining/inlined_rows_sharing_row_id_read_committed_postgres.test
+# description: on Postgres at READ COMMITTED read, change and delete inlined rows where several have the same row id
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta',
+    META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+include test/sql/data_inlining/inlined_rows_sharing_row_id.test_template

@@ -36,7 +36,7 @@ CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_delete_file(table_id BIGINT
 CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_inlined_data(table_id BIGINT, has_preserved_row_ids BOOLEAN);
 CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_inlined_row(table_id BIGINT, row_order BIGINT, preserved_row_id BIGINT, value_literals VARCHAR);
 CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_inlined_column_stats(table_id BIGINT, column_id BIGINT, column_size_bytes BIGINT, has_num_values BOOLEAN, num_values BIGINT, has_null_count BOOLEAN, null_count BIGINT, has_min BOOLEAN, min_value VARCHAR, has_max BOOLEAN, max_value VARCHAR, has_contains_nan BOOLEAN, contains_nan BOOLEAN, any_valid BOOLEAN, extra_stats VARCHAR, min_is_exact BOOLEAN, max_is_exact BOOLEAN);
-CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_inlined_delete(table_id BIGINT, inlined_table_name VARCHAR, deleted_row_id BIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_inlined_delete(table_id BIGINT, inlined_table_name VARCHAR, deleted_row_id BIGINT, deleted_snapshot BIGINT);
 CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_inlined_file_delete(table_id BIGINT, file_id BIGINT, deleted_row_id BIGINT);
 CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_dropped_file(path VARCHAR, data_file_id BIGINT);
 CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_tables_deleted_from(table_id BIGINT);
@@ -71,7 +71,7 @@ statement error
 CALL quack_query_by_name('__ducklake_metadata_lake', '
 INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
 FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
-INSERT INTO ducklake_staged_inlined_delete VALUES (1, ''ducklake_inlined_data_1_1_7'', 0);
+INSERT INTO ducklake_staged_inlined_delete VALUES (1, ''ducklake_inlined_data_1_1_7'', 0, 2);
 INSERT INTO ducklake_staged_tables_deleted_from VALUES (1);
 SELECT * FROM ducklake_commit(''main'', 1)')
 ----
@@ -133,7 +133,7 @@ TRUNCATE ducklake_staged_commit;
 TRUNCATE ducklake_staged_flushed_inlined;
 INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
 FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
-INSERT INTO ducklake_staged_inlined_delete VALUES (1, ''ducklake_inlined_data_1_1'', 0);
+INSERT INTO ducklake_staged_inlined_delete VALUES (1, ''ducklake_inlined_data_1_1'', 0, 2);
 INSERT INTO ducklake_staged_tables_deleted_from VALUES (1);
 SELECT committed_snapshot_id, committed_schema_version, had_flushes FROM ducklake_commit(''main'', 1)')
 ----
@@ -155,8 +155,8 @@ TRUNCATE ducklake_staged_inlined_delete;
 TRUNCATE ducklake_staged_tables_deleted_from;
 INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
 FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
-INSERT INTO ducklake_staged_inlined_delete VALUES (1, ''ducklake_inlined_data_1_1'', 1);
-INSERT INTO ducklake_staged_inlined_delete VALUES (2, ''ducklake_inlined_data_1_1_7'', 0);
+INSERT INTO ducklake_staged_inlined_delete VALUES (1, ''ducklake_inlined_data_1_1'', 1, 2);
+INSERT INTO ducklake_staged_inlined_delete VALUES (2, ''ducklake_inlined_data_1_1_7'', 0, 2);
 INSERT INTO ducklake_staged_tables_deleted_from VALUES (1), (2);
 SELECT * FROM ducklake_commit(''main'', 1)')
 ----

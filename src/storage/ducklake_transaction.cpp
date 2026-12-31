@@ -318,7 +318,7 @@ void LocalTableChanges::AppendInlinedData(ClientContext &context, TableIndex tab
 }
 
 void LocalTableChanges::AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name,
-                                             set<idx_t> new_deletes) {
+                                             set<DuckLakeInlinedRowVersion> new_deletes) {
 	lock_guard<mutex> guard(lock);
 	auto &table_changes = changes[table_id];
 	auto &table_deletes = table_changes.new_inlined_data_deletes;
@@ -404,6 +404,15 @@ void LocalTableChanges::RecomputeOutdatedStats(ClientContext &context) {
 		auto &table = *inlined_data->outdated_stats_table;
 		CastInlinedData(context, *inlined_data, table.GetColumns().GetColumnTypes());
 		DuckLakeInlineData::RecomputeColumnStats(table, *inlined_data);
+	}
+}
+
+void LocalTableChanges::ReplaceRepeatedRowIds() {
+	lock_guard<mutex> guard(lock);
+	for (auto &entry : changes) {
+		if (entry.second.new_inlined_data) {
+			DuckLakeInlinedData::ReplaceRepeatedRowIds(entry.second.new_inlined_data->row_ids);
+		}
 	}
 }
 
@@ -1694,6 +1703,7 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 		                            replayed_branches[0].name, verb);
 	}
 	state->local_changes.RecomputeOutdatedStats(context);
+	state->local_changes.ReplaceRepeatedRowIds();
 	auto retry_config = DuckLakeRetryConfig::FromContext(context);
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
@@ -3850,7 +3860,7 @@ bool DuckLakeTransaction::GetRequiresNewInlinedTable() const {
 }
 
 void DuckLakeTransaction::AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name,
-                                               set<idx_t> new_deletes) {
+                                               set<DuckLakeInlinedRowVersion> new_deletes) {
 	if (new_deletes.empty()) {
 		// LCOV_EXCL_START
 		return;

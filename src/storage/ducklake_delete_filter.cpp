@@ -255,14 +255,14 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeFile
 	delete_data->snapshot_ids = std::move(scan_result.snapshot_ids);
 }
 
-void DuckLakeDeleteFilter::Initialize(const DuckLakeInlinedDataDeletes &inlined_deletes) {
+void DuckLakeDeleteFilter::Initialize(const set<idx_t> &inlined_file_deletions) {
 	D_ASSERT(std::is_sorted(delete_data->deleted_rows.begin(), delete_data->deleted_rows.end()));
 
 	// Fast path: existing delete data has no per-row snapshot tracking.
 	if (delete_data->snapshot_ids.empty()) {
 		auto mid_idx = delete_data->deleted_rows.size();
-		delete_data->deleted_rows.insert(delete_data->deleted_rows.end(), inlined_deletes.rows.begin(),
-		                                 inlined_deletes.rows.end());
+		delete_data->deleted_rows.insert(delete_data->deleted_rows.end(), inlined_file_deletions.begin(),
+		                                 inlined_file_deletions.end());
 		std::inplace_merge(delete_data->deleted_rows.begin(), delete_data->deleted_rows.begin() + mid_idx,
 		                   delete_data->deleted_rows.end());
 		// a row can be deleted in both stores
@@ -272,7 +272,7 @@ void DuckLakeDeleteFilter::Initialize(const DuckLakeInlinedDataDeletes &inlined_
 	}
 
 	// Merge existing deletes with inlined deletes.
-	const idx_t merged_size = delete_data->deleted_rows.size() + inlined_deletes.rows.size();
+	const idx_t merged_size = delete_data->deleted_rows.size() + inlined_file_deletions.size();
 	vector<idx_t> merged_rows;
 	vector<idx_t> merged_snapshot_ids;
 	merged_rows.reserve(merged_size);
@@ -280,9 +280,9 @@ void DuckLakeDeleteFilter::Initialize(const DuckLakeInlinedDataDeletes &inlined_
 
 	auto lhs_row_it = delete_data->deleted_rows.begin();
 	auto lhs_snapshot_it = delete_data->snapshot_ids.begin();
-	auto rhs_row_it = inlined_deletes.rows.begin();
-	while (lhs_row_it != delete_data->deleted_rows.end() || rhs_row_it != inlined_deletes.rows.end()) {
-		if (rhs_row_it == inlined_deletes.rows.end() ||
+	auto rhs_row_it = inlined_file_deletions.begin();
+	while (lhs_row_it != delete_data->deleted_rows.end() || rhs_row_it != inlined_file_deletions.end()) {
+		if (rhs_row_it == inlined_file_deletions.end() ||
 		    (lhs_row_it != delete_data->deleted_rows.end() && *lhs_row_it < *rhs_row_it)) {
 			merged_rows.push_back(*lhs_row_it);
 			merged_snapshot_ids.push_back(*lhs_snapshot_it);

@@ -2384,6 +2384,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTDel
 	result.Add("delete_files",
 	           RESTWriteValue<RESTListCodec<RESTObjectCodec<DuckLakeDeleteFile>>>(writer, value.delete_files));
 	result.Add("inlined_row_ids", RESTWriteValue<RESTListCodec<RESTUInt64Codec>>(writer, value.inlined_row_ids));
+	result.Add("inlined_row_snapshots",
+	           RESTWriteValue<RESTListCodec<RESTUInt64Codec>>(writer, value.inlined_row_snapshots));
 	result.Add("file_row_deletes",
 	           RESTWriteValue<RESTListCodec<RESTObjectCodec<RESTFileRowDeletes>>>(writer, value.file_row_deletes));
 	result.Add("dropped_files",
@@ -2399,6 +2401,7 @@ RESTDeleteDataRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadValue<RESTInt64Codec>(in.Get("table_id"), result.table_id);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeDeleteFile>>>(in, "delete_files", result.delete_files);
 	RESTReadOptional<RESTListCodec<RESTUInt64Codec>>(in, "inlined_row_ids", result.inlined_row_ids);
+	RESTReadOptional<RESTListCodec<RESTUInt64Codec>>(in, "inlined_row_snapshots", result.inlined_row_snapshots);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<RESTFileRowDeletes>>>(in, "file_row_deletes",
 	                                                                     result.file_row_deletes);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<RESTDroppedFile>>>(in, "dropped_files", result.dropped_files);

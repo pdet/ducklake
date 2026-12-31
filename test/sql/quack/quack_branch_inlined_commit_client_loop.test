@@ -207,11 +207,10 @@ query I
 SELECT count(*) FROM statements('dev')
 WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'
   AND query LIKE '%next_file_id, branch_id) VALUES (4, %, 2, 2, 2, 1);%'
-  AND query LIKE '%WITH deleted_row_list(deleted_row_id) AS ( VALUES (3) ) INSERT INTO %'
-  AND query LIKE '%end_snapshot) SELECT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
-  AND query LIKE '%t._ducklake_begin_snapshot, 4 FROM %ducklake_inlined_data_1_2_1 t JOIN ( SELECT %'
-  AND query LIKE '%FROM %ducklake_inlined_data_1_2_1 v WHERE %'
-  AND query LIKE '%AND v._ducklake_branch_id = 1 AND v._ducklake_begin_snapshot < 4 GROUP BY %'
+  AND query LIKE '%WITH deleted_row_list(deleted_row_id, deleted_snapshot) AS ( VALUES (3, 3) ) INSERT INTO %'
+  AND query LIKE '%end_snapshot) SELECT DISTINCT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
+  AND query LIKE '%t._ducklake_begin_snapshot, 4 FROM %ducklake_inlined_data_1_2_1 t JOIN deleted_row_list ON %'
+  AND query LIKE '%deleted_row_id = t."_ducklake_row_id" AND deleted_row_list.deleted_snapshot = t._ducklake_begin_snapshot %'
   AND query LIKE '%WHERE t._ducklake_branch_id = 1; INSERT INTO %ducklake_snapshot_changes %'
   AND query LIKE '%commit_extra_info, branch_id) VALUES (4, %inlined_delete:1%, NULL, NULL, NULL, 1)%'
 ----
@@ -291,11 +290,11 @@ SELECT count(*) FROM statements('dl') WHERE query LIKE '%ducklake_commit(%'
 ----
 1
 
-# the server ended the row in one statement, which names branch 0 in its three places and the table of main
+# the server ended the row in one statement, which names branch 0 in both places and the table of main
 query II
 SELECT * FROM quack_query_by_name('meta', 'SELECT count(*),
-    count(*) FILTER (WHERE message LIKE ''%SELECT 0, 1, t.%'' AND message LIKE ''%ducklake_inlined_data_1_1 t%''
-                     AND message LIKE ''%AND v._ducklake_branch_id = 0 AND %''
+    count(*) FILTER (WHERE message LIKE ''%SELECT DISTINCT 0, 1, t.%'' AND message LIKE ''%ducklake_inlined_data_1_1 t%''
+                     AND message LIKE ''%AND deleted_row_list.deleted_snapshot = t._ducklake_begin_snapshot%''
                      AND message LIKE ''%WHERE t._ducklake_branch_id = 0;%'')
     FROM duckdb_logs WHERE type = ''QueryLog'' AND message LIKE ''%deleted_row_list%''')
 ----
@@ -402,8 +401,8 @@ query II
 SELECT count(*) FILTER (WHERE query LIKE '%next_file_id, branch_id) VALUES (6, %, 2, 2, 4, 1);%UPDATE %'
                         AND query LIKE '%next_catalog_id = 2 AND next_file_id = 3 THEN ''2'' ELSE %, next_file_id = 4;%'
                         AND query LIKE '%next_file_id = 4;%INSERT INTO %_inlined_data_1_2_1 VALUES (4, 6, 420, 1);%'
-                        AND query LIKE '%(4, 6, 420, 1);%WITH deleted_row_list(deleted_row_id) AS ( VALUES (4) ) %'
-                        AND query LIKE '%end_snapshot) SELECT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
+                        AND query LIKE '%(4, 6, 420, 1);%WITH deleted_row_list(deleted_row_id, deleted_snapshot) AS ( VALUES (4, 3) ) %'
+                        AND query LIKE '%end_snapshot) SELECT DISTINCT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
                         AND query LIKE '%VALUES (6, %inlined_insert:1,inlined_delete:1%, NULL, NULL, NULL, 1)%'),
        count(*) FILTER (WHERE query LIKE '%ducklake_table_stats%' OR query LIKE '%ducklake_table_column_stats%')
 FROM statements('dev') WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'

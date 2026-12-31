@@ -5,6 +5,7 @@
 #include "storage/ducklake_metadata_manager.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
+#include "storage/ducklake_delete.hpp"
 #include "storage/ducklake_delete_filter.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/sql_identifier.hpp"
@@ -21,6 +22,16 @@ DuckLakeInlinedDataReader::DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_
                                                      vector<MultiFileColumnDefinition> columns_p)
     : BaseFileReader(info), read_info(read_info), data(std::move(data_p)) {
 	columns = std::move(columns_p);
+}
+
+void DuckLakeInlinedDataReader::SetDeletedRows(const DuckLakeInlinedDataDeletes &deletes) {
+	deleted_rows = deletes.rows;
+	// the scan sets the positions of the deleted rows once it has read them
+	deletion_filter = make_uniq<DuckLakeDeleteFilter>();
+}
+
+void DuckLakeInlinedDataReader::SetDeleteMap(shared_ptr<DuckLakeDeleteMap> delete_map_p) {
+	delete_map = std::move(delete_map_p);
 }
 
 void DuckLakeInlinedDataReader::SetCommittedRows(shared_ptr<DuckLakeCommittedInlinedRows> rows) {
@@ -147,6 +158,77 @@ bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, Global
 	return true;
 }
 
+bool DuckLakeInlinedDataReader::IsRowNumber(const ColumnIndex &column_id) const {
+	auto &identifier = columns[column_id.GetPrimaryIndex()].identifier;
+	return !identifier.IsNull() && identifier.type().id() == LogicalTypeId::INTEGER &&
+	       IntegerValue::Get(identifier) == MultiFileReader::ORDINAL_FIELD_ID;
+}
+
+//! The rows of a scan whose last two columns are their versions
+static vector<DuckLakeNumberedInlinedRow> ReadVersions(ColumnDataCollection &data) {
+	vector<DuckLakeNumberedInlinedRow> rows;
+	rows.reserve(data.Count());
+	for (auto &chunk : data.Chunks()) {
+		auto row_ids = FlatVector::GetData<int64_t>(chunk.data[chunk.ColumnCount() - 2]);
+		auto snapshots = FlatVector::GetData<int64_t>(chunk.data[chunk.ColumnCount() - 1]);
+		for (idx_t r = 0; r < chunk.size(); r++) {
+			rows.push_back({static_cast<idx_t>(row_ids[r]), {row_ids[r], snapshots[r]}});
+		}
+	}
+	return rows;
+}
+
+void DuckLakeInlinedDataReader::NumberRows(ClientContext &context, vector<DuckLakeNumberedInlinedRow> &rows) {
+	auto repeats = [](const DuckLakeNumberedInlinedRow &left, const DuckLakeNumberedInlinedRow &right) {
+		return left.version.first >= right.version.first;
+	};
+	if (std::adjacent_find(rows.begin(), rows.end(), repeats) == rows.end()) {
+		return;
+	}
+	vector<reference<DuckLakeNumberedInlinedRow>> sorted_rows(rows.begin(), rows.end());
+	std::stable_sort(sorted_rows.begin(), sorted_rows.end(),
+	                 [](const DuckLakeNumberedInlinedRow &left, const DuckLakeNumberedInlinedRow &right) {
+		                 return left.version < right.version;
+	                 });
+	unordered_set<idx_t> shared_row_numbers;
+	for (idx_t begin = 0; begin < sorted_rows.size();) {
+		auto end = begin + 1;
+		while (end < sorted_rows.size() &&
+		       sorted_rows[end].get().version.first == sorted_rows[begin].get().version.first) {
+			end++;
+		}
+		for (idx_t i = begin; end - begin > 1 && i < end; i++) {
+			// a number above all row ids that the version alone decides, another scan can miss flushed rows beside it
+			auto &row = sorted_rows[i].get();
+			row.row_number = CombineHash(Hash(row.version.first), Hash(row.version.second)) >> 2 | idx_t(1) << 62;
+			while (!shared_row_numbers.insert(row.row_number).second) {
+				row.row_number++;
+			}
+		}
+		begin = end;
+	}
+	if (shared_row_numbers.empty()) {
+		return;
+	}
+	auto numbered_data = make_uniq<ColumnDataCollection>(context, data->data->Types());
+	idx_t position = 0;
+	for (auto &chunk : data->data->Chunks()) {
+		Vector row_numbers(LogicalType::BIGINT, chunk.size());
+		auto row_number_data = FlatVector::GetDataMutable<int64_t>(row_numbers);
+		for (idx_t r = 0; r < chunk.size(); r++) {
+			row_number_data[r] = static_cast<int64_t>(rows[position++].row_number);
+		}
+		FlatVector::SetSize(row_numbers, chunk.size());
+		for (idx_t c = 0; c < column_indexes.size(); c++) {
+			if (IsRowNumber(column_indexes[c])) {
+				chunk.data[c].Reference(row_numbers);
+			}
+		}
+		numbered_data->Append(chunk);
+	}
+	data->data = std::move(numbered_data);
+}
+
 void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableFunctionState &gstate,
                                             LocalTableFunctionState &lstate) {
 	if (!data) {
@@ -164,17 +246,20 @@ void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableF
 			columns_to_read.push_back(std::move(column));
 			expected_types.push_back(std::move(type));
 		}
-		if (deletion_filter) {
-			// we have a deletion filter - the deletions are on row-ids, not on ordinals
-			// we need to transform from row-ids to ordinals by scanning the ACTUAL row-ids and doing the mapping
-			// set-up the scan to emit the row-id column, but to ignore it in the final result
+		bool emits_row_numbers = std::any_of(column_indexes.begin(), column_indexes.end(),
+		                                     [&](const ColumnIndex &column_id) { return IsRowNumber(column_id); });
+		bool reads_versions = emits_row_numbers || !deleted_rows.empty();
+		if (reads_versions) {
+			// set-up the scan to emit the version of each row, but to ignore it in the final result
 			for (idx_t i = 0; i < columns_to_read.size(); i++) {
 				scan_column_ids.push_back(i);
 				virtual_columns.push_back(InlinedVirtualColumn::NONE);
 			}
-			columns_to_read.push_back(SQLIdentifier::ToString(col_names.row_id));
-			expected_types.push_back(LogicalType::BIGINT);
-			virtual_columns.emplace_back(InlinedVirtualColumn::COLUMN_EMPTY);
+			for (auto &version_column : {col_names.row_id, col_names.begin_snapshot}) {
+				columns_to_read.push_back(SQLIdentifier::ToString(version_column));
+				expected_types.push_back(LogicalType::BIGINT);
+				virtual_columns.emplace_back(InlinedVirtualColumn::COLUMN_EMPTY);
+			}
 		}
 		if (columns_to_read.empty()) {
 			// COUNT(*) - read row_id but don't emit
@@ -224,25 +309,20 @@ void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableF
 			auto scan_types = data->data->Types();
 			scan_chunk.Initialize(context, scan_types);
 		}
-		if (deletion_filter) {
-			// map the deleted row-ids to the deleted ordinals to obtain the correct deleted rows
-			auto &filter = static_cast<DuckLakeDeleteFilter &>(*deletion_filter);
-			vector<idx_t> deleted_ordinals;
-			auto &deleted_row_ids = filter.delete_data->deleted_rows;
-			idx_t ordinal_position = 0;
-			for (auto &chunk : data->data->Chunks()) {
-				auto &row_id_vector = chunk.data.back();
-				auto row_id_data = FlatVector::GetData<int64_t>(row_id_vector);
-				for (idx_t r = 0; r < chunk.size(); r++) {
-					// the rows of a REST catalog are not in row id order
-					auto row_id = NumericCast<idx_t>(row_id_data[r]);
-					if (std::binary_search(deleted_row_ids.begin(), deleted_row_ids.end(), row_id)) {
-						deleted_ordinals.push_back(ordinal_position);
-					}
-					ordinal_position++;
+		if (reads_versions) {
+			auto rows = ReadVersions(*data->data);
+			// map the deleted versions to the deleted ordinals to obtain the correct deleted rows
+			for (idx_t i = 0; !deleted_rows.empty() && i < rows.size(); i++) {
+				if (deleted_rows.find(rows[i].version) != deleted_rows.end()) {
+					static_cast<DuckLakeDeleteFilter &>(*deletion_filter).delete_data->deleted_rows.push_back(i);
 				}
 			}
-			filter.delete_data->deleted_rows = std::move(deleted_ordinals);
+			if (emits_row_numbers) {
+				NumberRows(context, rows);
+			}
+			if (emits_row_numbers && delete_map) {
+				delete_map->AddInlinedRows(GetFileName(), std::move(rows));
+			}
 		}
 		data->data->InitializeScan(state);
 	} else {
