@@ -45,6 +45,22 @@ idx_t DuckLakeCommitState::TakeCatalogId() {
 	return commit_snapshot.next_catalog_id++;
 }
 
+idx_t DuckLakeCommitState::TakePartitionId() {
+	EnsureIdCounter();
+	if (!read_partition_ids) {
+		auto result = query_metadata(DuckLakeMetadataManager::LargestPartitionIdSql());
+		result->ThrowIfError("Failed to read the largest partition id from DuckLake: ");
+		for (auto &row : *result) {
+			if (!row.IsNull(0)) {
+				commit_snapshot.next_catalog_id =
+				    MaxValue<idx_t>(commit_snapshot.next_catalog_id, row.GetValue<idx_t>(0) + 1);
+			}
+		}
+		read_partition_ids = true;
+	}
+	return TakeCatalogId();
+}
+
 idx_t DuckLakeCommitState::TakeFileId() {
 	EnsureIdCounter();
 	took_file_id = true;
@@ -6541,6 +6557,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			RewriteMergedFiles(context, commit_snapshot);
 			DuckLakeCommitState commit_state(commit_snapshot);
 			commit_state.supports_row_visibility = context.SupportsRowVisibility();
+			commit_state.query_metadata = context.query_metadata;
 			if (context.SupportsBranching()) {
 				// the ids of a 2.0 catalog come from the id counter row every branch shares
 				commit_state.id_counter_reader = context.query_metadata;

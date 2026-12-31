@@ -1,0 +1,122 @@
+# name: test/sql/compaction/compaction_spec_without_columns.test
+# description: files with a partition id and no partition values are merged and rewritten like files without partitions
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/compaction_spec_without_columns', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach hive true false
+
+foreach table merged rewritten checked
+
+statement ok
+CREATE TABLE lake.{table}_{hive} (i INTEGER)
+
+statement ok
+CALL lake.set_option('hive_file_pattern', {hive}, table_name => '{table}_{hive}')
+
+statement ok
+INSERT INTO lake.{table}_{hive} VALUES (1), (2)
+
+statement ok
+INSERT INTO lake.{table}_{hive} VALUES (3), (4)
+
+endloop
+
+endloop
+
+include test/template/hand_batch.test_template
+
+# iceberg_to_ducklake of DuckDB 1.4 writes such a spec for each table without partitions and its id into the files
+statement ok
+{batch_begin}
+INSERT INTO {batch_tables}ducklake_partition_info (partition_id, table_id, begin_snapshot)
+SELECT table_id, table_id, begin_snapshot FROM {batch_tables}ducklake_table;
+UPDATE {batch_tables}ducklake_data_file SET partition_id = table_id;
+{batch_end}
+
+foreach hive true false
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('lake', 'merged_{hive}')
+----
+2	1
+
+statement ok
+DELETE FROM lake.rewritten_{hive} WHERE i = 1
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('lake', 'rewritten_{hive}', delete_threshold => 0)
+----
+1	1
+
+endloop
+
+statement ok
+CHECKPOINT lake
+
+foreach hive true false
+
+query II
+SELECT count(DISTINCT filename), list(i ORDER BY i) FROM lake.checked_{hive}
+----
+1	[1, 2, 3, 4]
+
+endloop
+
+# a file written while two tables had specs with one id has the values of both, by hand one value more
+statement ok
+CREATE TABLE lake.shared (i INTEGER)
+
+statement ok
+ALTER TABLE lake.shared SET PARTITIONED BY (bucket(4, i))
+
+statement ok
+INSERT INTO lake.shared VALUES (0)
+
+statement ok
+INSERT INTO lake.shared VALUES (1)
+
+statement ok
+{batch_begin}
+INSERT INTO {batch_tables}ducklake_file_partition_value
+SELECT data_file_id, table_id, 1, partition_value FROM {batch_tables}ducklake_file_partition_value;
+{batch_end}
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('lake', 'shared')
+----
+2	1
+
+# the files of a spec with columns can lack their values as well
+statement ok
+CREATE TABLE lake.keyed (i INTEGER)
+
+statement ok
+ALTER TABLE lake.keyed SET PARTITIONED BY (bucket(4, i))
+
+statement ok
+INSERT INTO lake.keyed VALUES (0), (3)
+
+statement ok
+{batch_begin}
+DELETE FROM {batch_tables}ducklake_file_partition_value;
+{batch_end}
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('lake', 'keyed')
+----
+2	1
+
+query I
+SELECT i FROM lake.keyed WHERE i = 3
+----
+3

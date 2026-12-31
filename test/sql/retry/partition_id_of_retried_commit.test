@@ -1,0 +1,50 @@
+# name: test/sql/retry/partition_id_of_retried_commit.test
+# description: a new partition spec gets an id above the ids that another writer numbered on its own behind a retried commit
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/partition_id_of_retried_commit', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.old (i INTEGER)
+
+statement ok
+ALTER TABLE lake.old SET PARTITIONED BY (i)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+include test/template/hand_batch.test_template
+
+# by hand the spec of old has an id that the counter has not reached
+statement ok
+{batch_begin}
+UPDATE {batch_tables}ducklake_partition_info SET partition_id = 10;
+UPDATE {batch_tables}ducklake_partition_column SET partition_id = 10;
+{batch_end}
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE lake.t SET PARTITIONED BY (i)
+
+# this commit fails the first attempt of the other one and leaves the counter where it was
+statement ok con2
+CREATE TABLE lake.unrelated (i INTEGER)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(partition_id ORDER BY partition_id) FROM meta.ducklake_partition_info
+----
+[10, 11]

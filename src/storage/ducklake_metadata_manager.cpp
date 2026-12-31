@@ -1369,6 +1369,10 @@ string DuckLakeMetadataManager::ReadIdCounterSql() {
 	return "SELECT next_catalog_id, next_file_id FROM {METADATA_CATALOG}.ducklake_id_counter;";
 }
 
+string DuckLakeMetadataManager::LargestPartitionIdSql() {
+	return "SELECT MAX(partition_id) FROM {METADATA_CATALOG}.ducklake_partition_info;";
+}
+
 DuckLakeIdCounter DuckLakeMetadataManager::ParseIdCounter(QueryResult &result) {
 	result.ThrowIfError("Failed to read the id counter from DuckLake: ");
 	DuckLakeIdCounter id_counter;
@@ -4557,7 +4561,7 @@ WHERE  %s
 	result = query_executor(snapshot, StringUtil::Format(R"(
 SELECT partition_id, part.table_id, partition_key_index, column_id, transform
 FROM {METADATA_CATALOG}.ducklake_partition_info part
-JOIN {METADATA_CATALOG}.ducklake_partition_column part_col USING (partition_id)
+JOIN {METADATA_CATALOG}.ducklake_partition_column part_col USING (partition_id, table_id)
 WHERE %s
 ORDER BY part.table_id ASC, partition_id ASC, partition_key_index ASC
 )",
@@ -6973,8 +6977,10 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 		new_entry.file.mapping_id = ReadMappingId(row, col_idx);
 		new_entry.schema_version = row.GetValue<idx_t>(col_idx++);
 		new_entry.max_partial_file_snapshot = OptIdx(row, col_idx++);
-		new_entry.file.partition_id = OptIdx(row, col_idx++);
+		auto partition_id = OptIdx(row, col_idx++);
 		if (!row.IsNull(col_idx)) {
+			// a file without partition values counts as one without partitions
+			new_entry.file.partition_id = partition_id;
 			auto list_val = row.GetValue<Value>(col_idx);
 			for (auto &entry : ListValue::GetChildren(list_val)) {
 				new_entry.file.partition_values.push_back(entry);

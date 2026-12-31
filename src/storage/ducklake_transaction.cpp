@@ -1431,7 +1431,7 @@ DuckLakePartitionInfo DuckLakeTransaction::GetNewPartitionKey(DuckLakeCommitStat
 	auto local_partition_id = partition_data->local_partition_id.IsValid()
 	                              ? partition_data->local_partition_id.GetIndex()
 	                              : partition_data->partition_id;
-	auto partition_id = commit_state.TakeCatalogId();
+	auto partition_id = commit_state.TakePartitionId();
 	partition_key.id = partition_id;
 	partition_data->partition_id = partition_id;
 	for (auto &field : partition_data->fields) {

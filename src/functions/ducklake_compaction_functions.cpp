@@ -703,7 +703,8 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 		auto &table_path = table.DataPath();
 		auto separator = catalog.PathSeparator(table_path);
 		auto partition_table = ResolvePartitionSpecTable(table, source_files[0], partition_id.GetIndex());
-		if (partition_table) {
+		// a file written while two tables had specs with one id has the values of both
+		if (partition_table && partition_table->GetPartitionData()->fields.size() == partition_values.size()) {
 			data_path = DuckLakePartitionUtils::BuildHivePartitionPath(*partition_table, partition_values, separator);
 		} else {
 			// no schema version has the spec, as when it was set and reset in one transaction

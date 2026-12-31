@@ -88,15 +88,20 @@ struct DuckLakeCommitState {
 	ducklake_entry_oids_t new_entry_oids;
 	//! The existing tables that get a new inlined data table in this commit
 	set<TableIndex> replaced_inlined_tables;
+	//! Runs a query on the metadata catalog
+	std::function<unique_ptr<QueryResult>(string)> query_metadata;
 	//! Set on a catalog that has the id counter row
 	std::function<unique_ptr<QueryResult>(string)> id_counter_reader;
 	bool read_id_counter = false;
 	DuckLakeIdCounter id_counter_read;
 	bool took_file_id = false;
+	bool read_partition_ids = false;
 
 	//! Reads the id counter row at the first id a commit attempt takes
 	void EnsureIdCounter();
 	idx_t TakeCatalogId();
+	//! Takes a catalog id above the ids of all partition specs, which other writers can number on their own
+	idx_t TakePartitionId();
 	idx_t TakeFileId();
 
 	void AddNewEntry(const CatalogEntry &entry, idx_t id) {

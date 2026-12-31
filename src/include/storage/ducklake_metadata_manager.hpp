@@ -1122,6 +1122,8 @@ public:
 	//! The table whose one row holds the catalog id and file id counters
 	static string GetIdCounterTableStatement();
 	static string ReadIdCounterSql();
+	//! Reads the largest id of the partition specs of all tables and snapshots, NULL without a spec
+	static string LargestPartitionIdSql();
 	//! A table that does not hold one row with both counters is corrupt
 	static DuckLakeIdCounter ParseIdCounter(QueryResult &result);
 	//! Fails with the text of an id counter table that does not hold one row

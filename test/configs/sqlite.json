@@ -475,6 +475,7 @@
         "test/sql/branches/branch_write_two_branches.test",
         "test/sql/branches/branch_write_main_maintenance_frame.test",
         "test/sql/branches/branch_merge_reset_concurrent.test",
+        "test/sql/retry/partition_id_of_retried_commit.test",
         "test/sql/retry/retry_conflict_read_shapes.test",
         "test/sql/transaction/commit_lists_inlined_deletion_tables_once.test",
         "test/sql/branches/branch_merge_reset_concurrent_commit.test",
