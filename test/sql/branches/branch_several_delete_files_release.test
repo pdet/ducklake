@@ -86,15 +86,31 @@ DETACH rewritten
 # the change feed lists a row that both delete files of a data file name once
 unzip data/old_ducklake/shared_deletions.db.gz {TEST_DIR}/{BASE_TEST_NAME}_shared.db
 
+# the files of the fixture are read where they are, new files go to the test directory
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_shared.db' AS shared (DATA_PATH 'data/old_ducklake/shared_deletions/',
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_shared.db' AS raw
+
+foreach kind data delete
+
+statement ok
+UPDATE raw.ducklake_{kind}_file AS file
+SET path = 'data/old_ducklake/shared_deletions/main/' || tbl.table_name || '/' || file.path, path_is_relative = false
+FROM raw.ducklake_table AS tbl WHERE tbl.table_id = file.table_id
+
+endloop
+
+statement ok
+DETACH raw
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_shared.db' AS shared (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_shared/',
     OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE, METADATA_CATALOG 'meta_shared')
 
 statement ok
 CALL ducklake_create_branch('shared', 'dev')
 
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_shared.db' AS dev (DATA_PATH 'data/old_ducklake/shared_deletions/',
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_shared.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_shared/',
     OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta_shared', BRANCH 'dev')
 
 foreach reader shared dev
@@ -130,3 +146,8 @@ FROM ducklake_table_deletions('dev', 'main', 'most', 11, 18) GROUP BY ALL ORDER 
 11	10	50	59
 13	15	60	74
 18	5	95	99
+
+query I
+SELECT count(*) FROM glob('data/old_ducklake/shared_deletions/main/*/*')
+----
+9
