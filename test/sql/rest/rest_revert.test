@@ -28,6 +28,11 @@ COMMIT;
 statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS dl
 
+query I
+SELECT json_serialize_plan('CALL ducklake_revert(''dl'', 3)')->>'error_message'
+----
+A revert cannot be copied
+
 query TTIII
 CALL ducklake_revert('dl', 3)
 ----

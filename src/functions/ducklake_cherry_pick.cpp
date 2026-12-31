@@ -61,7 +61,7 @@ static vector<LogicalType> CherryPickStepTypes() {
 	    commit, StringUtil::Format("its range to snapshot %d changed no rows", commit.Last().snapshot.snapshot_id));
 }
 
-//! Lets the server of a REST catalog run and commit the pick, returns its rows
+//! Lets the server of a REST catalog run and commit the pick or the revert, returns its rows
 static vector<vector<Value>> RunPickOnServer(ClientContext &context, DuckLakeCatalog &catalog, bool revert,
                                              const RESTCherryPickRequest &request) {
 	// an interrupt cannot take back what the server commits
@@ -117,7 +117,7 @@ public:
 
 	DuckLakeCatalog &catalog;
 	DuckLakePickedCommit commit;
-	//! The pick of a REST catalog, which has no steps of its own
+	//! The call of a REST catalog, which has no steps of its own
 	RESTCherryPickRequest request;
 
 public:
@@ -279,7 +279,7 @@ public:
 	void Serialize(Serializer &serializer) const override {
 		if (catalog.IsREST()) {
 			// a common table expression that is read twice is then computed once instead of copied
-			throw NotImplementedException("A cherry pick cannot be copied");
+			throw NotImplementedException("A %s cannot be copied", commit->Operation());
 		}
 		LogicalExtensionOperator::Serialize(serializer);
 	}
