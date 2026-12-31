@@ -174,7 +174,7 @@ if the branch has the same newest snapshot there. A DuckLake that is attached ag
 path counts as another one. Behind the commit the prefix of the branch fails as described above, also for a client that
 attaches again: it is stopped, and a rebased or a kept branch is attached and served again. A merge with the option
 `keep_branch` travels as `merge_and_keep_branch`. A merge into a branch other than `main` travels as
-`merge_into_branch`, which holds the id of that branch and fails with a `409` if the branch was reset by then. An older
+`merge_into_branch`, which holds the id of that branch and fails with a `409` if that branch was reset by then. An older
 server refuses both.
 
 ### Commit scheduling

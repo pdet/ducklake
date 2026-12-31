@@ -2863,7 +2863,7 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayBranch(const string &name, bool c
 			throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 		}
 		CheckNotReplayed(merge.branch, rebase);
-		// a plan of an earlier call or of an older server can land on another branch than this call names
+		// a plan of an earlier call or of an older server can land on a branch that this call does not name
 		DuckLakeBranchInfo target;
 		target.branch_id = merge.branch.parent_id.GetIndex();
 		target.name = merge.target_name;
