@@ -168,6 +168,17 @@ SELECT error(table_name) FROM ducklake_cherry_pick('dl', 'dev', 6)
 ----
 Invalid Input Error: t
 
+# a filter query that runs beside the pick reads the lake of the client as the statement found it
+statement ok
+COPY (SELECT range AS x FROM range(200)) TO '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet'
+
+query II
+SELECT rows_inserted, (SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM dl.t'}]))
+FROM ducklake_cherry_pick('dl', 'dev', 6)
+----
+1	7
+
 # the server does not know whether its commit was carried out
 statement ok rest_db:rest_server_con
 SET ducklake_debug_commit_reply_error = 'the reply was lost'
@@ -184,7 +195,7 @@ RESET ducklake_debug_commit_reply_error
 query II
 SELECT i, count(*) FROM dl.t WHERE i > 5 GROUP BY i
 ----
-6	4
+6	5
 
 # a client at a branch picks onto that branch
 statement ok
@@ -209,7 +220,7 @@ FROM raw_pick('rest_lake', '{"branch_name": "dev", "snapshot_id": 6, "catalog_to
 query II rest_db:rest_server_con
 SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), (SELECT list(i ORDER BY i) FROM rest_lake.t)
 ----
-[1, 3, 4, 5, 6, 6]	[1, 3, 4, 5, 6, 6, 6, 6]
+[1, 3, 4, 5, 6, 6]	[1, 3, 4, 5, 6, 6, 6, 6, 6]
 
 # a server refuses the pick at a DuckLake that is on another server
 statement ok relay_db:relay_con

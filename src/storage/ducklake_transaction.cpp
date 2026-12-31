@@ -3098,8 +3098,8 @@ bool DuckLakeTransaction::QueryPlannedPick() {
 
 void DuckLakeTransaction::BindWithoutPick(ClientContext &context, const string &function_name) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	if (context.transaction.GetActiveQuery() != MAXIMUM_QUERY_ID && state->pick_query.client.lock().get() != &context &&
-	    IsRunningQuery(state->pick_query)) {
+	if (!ducklake_catalog.IsREST() && context.transaction.GetActiveQuery() != MAXIMUM_QUERY_ID &&
+	    state->pick_query.client.lock().get() != &context && IsRunningQuery(state->pick_query)) {
 		// behind the plan of the pick a query of another client may run its call, a client that describes runs none
 		ThrowPickBeside<InvalidInputException>(function_name);
 	}
