@@ -2312,21 +2312,30 @@ string DuckLakeMetadataManager::MovedSnapshotsQuery(const set<idx_t> &old_branch
 }
 
 string DuckLakeMetadataManager::NamedSnapshotsQuery(const set<string> &names) {
-	// a revert names its commit behind a minus
-	vector<string> filters {"c.changes_made LIKE '%:-%'"};
+	bool names_revert = false;
+	map<idx_t, set<idx_t>> snapshots;
 	for (auto &name : names) {
 		if (StringUtil::StartsWith(name, "-")) {
-			// the rows that a revert brought back can have the names of every snapshot that inserted
-			filters.push_back("c.changes_made LIKE '%insert%'");
+			names_revert = true;
 			continue;
 		}
-		auto branch_id = StringUtil::ToUnsigned(name);
 		auto snapshot_id = StringUtil::ToUnsigned(name.substr(name.find('.') + 1));
-		// a list that holds a longer name is passed over where it is parsed
+		snapshots[StringUtil::ToUnsigned(name)].insert(snapshot_id);
+	}
+	// a revert names its commit behind a minus
+	vector<string> filters {"c.changes_made LIKE '%:-%'"};
+	if (names_revert) {
+		// the rows that a revert brought back can have the names of every snapshot that inserted
+		filters.push_back("c.changes_made LIKE '%insert%'");
+	}
+	for (auto &branch : snapshots) {
+		auto snapshot_ids = GenerateIDList(branch.second);
+		// a list that holds another name of the branch is passed over where it is parsed
+		auto name = branch.second.size() == 1 ? snapshot_ids : string();
 		filters.push_back(StringUtil::Format(
-		    "(c.branch_id = %llu AND c.snapshot_id = %llu) OR (m.old_branch_id = %llu AND m.old_snapshot_id = %llu) OR "
-		    "c.changes_made LIKE '%%:%llu.%llu%%'",
-		    branch_id, snapshot_id, branch_id, snapshot_id, branch_id, snapshot_id));
+		    "(c.branch_id = %llu AND c.snapshot_id IN (%s)) OR (m.old_branch_id = %llu AND m.old_snapshot_id IN (%s)) "
+		    "OR c.changes_made LIKE '%%:%llu.%s%%'",
+		    branch.first, snapshot_ids, branch.first, snapshot_ids, branch.first, name));
 	}
 	return StringUtil::Format(
 	    "SELECT c.branch_id, c.snapshot_id, COALESCE(c.changes_made, ''), m.old_branch_id, m.old_snapshot_id, "

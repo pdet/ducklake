@@ -140,7 +140,7 @@ query IIT
 SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
 WHERE contains(changes_made, ':-') ORDER BY ALL
 ----
-0	8	inserted_into_table:2,inserted_into_table:2:-0.6
+0	8	inserted_into_table:2,inserted_into_table:2:-0.6,reverted_snapshot:6
 2	5	inserted_into_table:2,inserted_into_table:2:0.8,inserted_into_table:2:-0.6
 
 # dev inserts into both tables as its 4, main picks that without the row of t as 9 and side picks 9 as its 6
@@ -256,9 +256,13 @@ SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'c
 16	18	NULL
 17	19	snapshot 8 of main - attempting to insert into table with index "2" - but another transaction has made this change, which the branch cherry picked
 
-# main reverts 6 a second time as 17, copy holds the first revert of it
+# snapshot 17 of main stands for a second revert of 6, copy holds the first revert of it
 statement ok
-CALL ducklake_revert('lake', 6)
+INSERT INTO lake.t VALUES (10)
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',inserted_into_table:2:-0.6'
+WHERE branch_id = 0 AND snapshot_id = 17
 
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'copy', dry_run => true)

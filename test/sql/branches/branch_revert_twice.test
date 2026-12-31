@@ -166,11 +166,11 @@ WHERE snapshot_id > 10 ORDER BY snapshot_id
 ----
 11	deleted_from,reverted_snapshot:2
 12	inserted_into,deleted_from,reverted_snapshot:3
-13	inserted_into,reverted_snapshot:4
+13	inserted_into,inserted_into:-0.4,reverted_snapshot:4
 14	deleted_from,reverted_snapshot:13
-15	inserted_into,reverted_snapshot:4
+15	inserted_into,inserted_into:-0.4,reverted_snapshot:4
 16	deleted_from,reverted_snapshot:15
-17	inserted_into,reverted_snapshot:14
+17	inserted_into,inserted_into:-0.14,reverted_snapshot:14
 
 # a transaction meets its own reverts first
 statement ok
@@ -210,7 +210,7 @@ query IT
 SELECT snapshot_id, regexp_replace(changes_made, '_table:\d+', '', 'g') FROM meta.ducklake_snapshot_changes
 WHERE snapshot_id > 17 ORDER BY snapshot_id
 ----
-18	inserted_into,deleted_from,reverted_snapshot:5,reverted_snapshot:6
+18	inserted_into,deleted_from,inserted_into:-0.6,reverted_snapshot:5,reverted_snapshot:6
 
 query IITIIT
 SELECT snapshot_id, rowid, change_type, i, a, v FROM lake.table_changes('tt', 18, 18) ORDER BY ALL
