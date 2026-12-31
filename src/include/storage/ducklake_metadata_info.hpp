@@ -253,6 +253,8 @@ struct DuckLakePartitionInfo {
 	vector<DuckLakePartitionFieldInfo> fields;
 	//! Replaces the current spec even if it has the same fields
 	bool replaces_equal_spec = false;
+	//! Whether another spec of the table has the same id
+	bool has_reused_id = false;
 	bool operator==(const DuckLakePartitionInfo &new_partition) const {
 		return table_id == new_partition.table_id && fields == new_partition.fields;
 	}

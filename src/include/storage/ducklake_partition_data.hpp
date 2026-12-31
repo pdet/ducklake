@@ -58,6 +58,8 @@ struct DuckLakePartition {
 	//! that attempt, so on retry the data-file remap must key off the original transaction-local id.
 	optional_idx local_partition_id;
 	vector<DuckLakePartitionField> fields;
+	//! Whether another spec of the table has the same id, so its files cannot be told apart
+	bool has_reused_id = false;
 };
 
 struct DuckLakePartitionUtils {

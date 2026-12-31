@@ -1,0 +1,85 @@
+# name: test/sql/partitioning/files_of_two_partition_specs.test
+# description: a filter on a partition column finds the files of a spec whose id another spec has as well
+# group: [partitioning]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/files_of_two_partition_specs', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# days is table 1, buckets is table 3, altered is table 5 with the specs 6 and 7
+statement ok
+CREATE TABLE lake.days (d DATE)
+
+statement ok
+ALTER TABLE lake.days SET PARTITIONED BY (d)
+
+statement ok
+INSERT INTO lake.days VALUES (DATE '2022-03-01'), (DATE '2022-03-02')
+
+statement ok
+CREATE TABLE lake.buckets (b INTEGER)
+
+statement ok
+ALTER TABLE lake.buckets SET PARTITIONED BY (bucket(4, b))
+
+statement ok
+INSERT INTO lake.buckets VALUES (3), (4)
+
+statement ok
+CREATE TABLE lake.altered (b INTEGER, i INTEGER)
+
+statement ok
+ALTER TABLE lake.altered SET PARTITIONED BY (bucket(8, b))
+
+statement ok
+INSERT INTO lake.altered VALUES (4, 1), (5, 2)
+
+statement ok
+ALTER TABLE lake.altered SET PARTITIONED BY (bucket(4, b), i)
+
+include test/template/hand_batch.test_template
+
+# by hand the files of days and buckets hold the value of another spec as well, ahead of their own
+# both specs of altered have the id 6, the lookup of the files by an identity key needs a catalog with many files
+statement ok
+{batch_begin}
+UPDATE {batch_tables}ducklake_file_partition_value SET partition_key_index = 1 WHERE table_id < 5;
+INSERT INTO {batch_tables}ducklake_file_partition_value
+SELECT data_file_id, table_id, 0, '2022' FROM {batch_tables}ducklake_file_partition_value WHERE table_id < 5;
+UPDATE {batch_tables}ducklake_partition_info SET partition_id = 6 WHERE partition_id = 7;
+UPDATE {batch_tables}ducklake_partition_column SET partition_id = 6 WHERE partition_id = 7;
+UPDATE {batch_tables}ducklake_snapshot SET next_file_id = 50000;
+{batch_end}
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/files_of_two_partition_specs', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT d FROM lake.days WHERE d = DATE '2022-03-02'
+----
+2022-03-02
+
+query I
+SELECT b FROM lake.buckets WHERE b = 3
+----
+3
+
+query I
+SELECT b FROM lake.altered WHERE b = 4
+----
+4
+
+query I
+SELECT i FROM lake.altered WHERE i = 2
+----
+2

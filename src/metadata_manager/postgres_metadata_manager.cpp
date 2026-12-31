@@ -738,7 +738,7 @@ bool PostgresMetadataManager::MaterializeStatsCTEs() const {
 	return true;
 }
 
-bool PostgresMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t partition_id,
+bool PostgresMetadataManager::SelectPartitionFiles(TableIndex table_id, const DuckLakePartition &partition,
                                                    const vector<PartitionKeyFilter> &keys, DuckLakeSnapshot snapshot,
                                                    const string &metadata_table_prefix, PartitionFiles &files) {
 	if (MetadataCatalogIsReadCommitted()) {
@@ -769,15 +769,19 @@ SELECT data_file_id, TRUE AS check_stats FROM %s.ducklake_data_file
 WHERE table_id = %d AND (partition_id < %d OR partition_id > %d OR partition_id IS NULL)
 UNION ALL
 SELECT data_file_id, TRUE FROM %s.ducklake_file_partition_value
+WHERE table_id = %d AND partition_key_index = %d
+UNION ALL
+SELECT data_file_id, TRUE FROM %s.ducklake_file_partition_value
 WHERE table_id = %d AND (%s) AND EXISTS (SELECT 1 FROM %s.ducklake_column_mapping WHERE table_id = %d)
 UNION ALL
 SELECT data_file_id, FALSE FROM (
 %s
 ) matching_files
 ) partition_files LIMIT %d)",
-	                                       metadata_table_prefix, table_id.index, partition_id, partition_id,
-	                                       metadata_table_prefix, table_id.index, path_text, metadata_table_prefix,
-	                                       table_id.index, matching_files, max_files + 1);
+	                                       metadata_table_prefix, table_id.index, partition.partition_id,
+	                                       partition.partition_id, metadata_table_prefix, table_id.index,
+	                                       partition.fields.size(), metadata_table_prefix, table_id.index, path_text,
+	                                       metadata_table_prefix, table_id.index, matching_files, max_files + 1);
 	auto result = Query(PostgresQuery(remote_query));
 	result->ThrowIfError("Failed to get the files of a partition from DuckLake: ");
 	idx_t row_count = 0;

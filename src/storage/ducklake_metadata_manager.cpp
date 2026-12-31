@@ -4559,8 +4559,11 @@ WHERE  %s
 
 	// load partition information
 	result = query_executor(snapshot, StringUtil::Format(R"(
-SELECT partition_id, part.table_id, partition_key_index, column_id, transform
-FROM {METADATA_CATALOG}.ducklake_partition_info part
+SELECT partition_id, part.table_id, partition_key_index, column_id, transform, spec_count > 1
+FROM (
+	SELECT *, COUNT(*) OVER (PARTITION BY partition_id, table_id) AS spec_count
+	FROM {METADATA_CATALOG}.ducklake_partition_info
+) part
 JOIN {METADATA_CATALOG}.ducklake_partition_column part_col USING (partition_id, table_id)
 WHERE %s
 ORDER BY part.table_id ASC, partition_id ASC, partition_key_index ASC
@@ -4576,6 +4579,7 @@ ORDER BY part.table_id ASC, partition_id ASC, partition_key_index ASC
 			DuckLakePartitionInfo partition_info;
 			partition_info.id = partition_id;
 			partition_info.table_id = table_id;
+			partition_info.has_reused_id = row.GetValue<bool>(5);
 			partitions.push_back(std::move(partition_info));
 		}
 		auto &partition_entry = partitions.back();
@@ -5600,7 +5604,8 @@ string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableE
                                                                   const string &partition_value_table) {
 	auto partition_data = table.GetPartitionData();
 	// a transaction-local spec has no committed files written with it, so there is nothing to prune
-	if (!partition_data || DuckLakeTransaction::IsTransactionLocal(partition_data->partition_id)) {
+	if (!partition_data || partition_data->has_reused_id ||
+	    DuckLakeTransaction::IsTransactionLocal(partition_data->partition_id)) {
 		return string();
 	}
 	// folding the constants does not depend on the settings of the connection, so the metadata connection is used
@@ -5644,10 +5649,13 @@ string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableE
 		}
 
 		auto in_list = StringUtil::Join(bucket_values, bucket_values.size(), ", ", SQLString::ToString);
+		// a file with a value beyond the keys of the spec holds the values of another spec as well
 		string clause =
 		    StringUtil::Format("data.data_file_id IN (SELECT data_file_id FROM %s "
-		                       "WHERE table_id = %d AND partition_key_index = %d AND partition_value IN (%s))",
-		                       partition_value_table, table_id.index, field.partition_key_index, in_list);
+		                       "WHERE table_id = %d AND partition_key_index = %d AND partition_value IN (%s) "
+		                       "OR table_id = %d AND partition_key_index = %d)",
+		                       partition_value_table, table_id.index, field.partition_key_index, in_list,
+		                       table_id.index, partition_data->fields.size());
 
 		if (!result.empty()) {
 			result += " AND ";
@@ -5830,7 +5838,8 @@ PartitionFiles DuckLakeMetadataManager::FindPartitionFiles(DuckLakeTableEntry &t
 	PartitionFiles files;
 	auto partition_data = table.GetPartitionData();
 	// a transaction-local spec has no committed files written with it, so there is nothing to find
-	if (!partition_data || DuckLakeTransaction::IsTransactionLocal(partition_data->partition_id) ||
+	if (!partition_data || partition_data->has_reused_id ||
+	    DuckLakeTransaction::IsTransactionLocal(partition_data->partition_id) ||
 	    snapshot.next_file_id < MIN_FILES_FOR_PARTITION_LOOKUP) {
 		return files;
 	}
@@ -5858,8 +5867,8 @@ PartitionFiles DuckLakeMetadataManager::FindPartitionFiles(DuckLakeTableEntry &t
 			settled_columns.insert(entry->first);
 		}
 	}
-	if (!keys.empty() && SelectPartitionFiles(table.GetTableId(), partition_data->partition_id, keys, snapshot,
-	                                          metadata_table_prefix, files)) {
+	if (!keys.empty() &&
+	    SelectPartitionFiles(table.GetTableId(), *partition_data, keys, snapshot, metadata_table_prefix, files)) {
 		files.settled_columns = std::move(settled_columns);
 	}
 	return files;
@@ -5869,7 +5878,7 @@ string DuckLakeMetadataManager::FileIdList(const set<idx_t> &file_ids) {
 	return GenerateIDList(file_ids);
 }
 
-bool DuckLakeMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t partition_id,
+bool DuckLakeMetadataManager::SelectPartitionFiles(TableIndex table_id, const DuckLakePartition &partition,
                                                    const vector<PartitionKeyFilter> &keys, DuckLakeSnapshot,
                                                    const string &metadata_table_prefix, PartitionFiles &files) {
 	// DuckDB compares a row with every value of a list inside an OR, a subquery looks it up in a hash table
@@ -5891,12 +5900,16 @@ bool DuckLakeMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t pa
 		                                 values, key.path_text, has_imports);
 		path_text += StringUtil::Format(" WHEN %d THEN %s", key.partition_key_index, key.path_text);
 	}
-	// partition values are only comparable for files written with the current partition spec
+	// partition values are only comparable for files written with the current partition spec alone
 	files.cte = StringUtil::Format(
 	    R"(partition_files AS (
   SELECT data_file_id, TRUE AS check_stats
   FROM %s.ducklake_data_file
   WHERE table_id = %d AND partition_id IS DISTINCT FROM %d
+  UNION ALL
+  SELECT data_file_id, TRUE
+  FROM %s.ducklake_file_partition_value
+  WHERE table_id = %d AND partition_key_index = %d
   UNION ALL
   SELECT data_file_id, BOOL_OR(CASE partition_key_index%s END)
   FROM %s.ducklake_file_partition_value
@@ -5904,8 +5917,8 @@ bool DuckLakeMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t pa
   GROUP BY data_file_id
   HAVING COUNT(*) >= %d
 ))",
-	    metadata_table_prefix, table_id.index, partition_id, path_text, metadata_table_prefix, table_id.index,
-	    key_filter, keys.size());
+	    metadata_table_prefix, table_id.index, partition.partition_id, metadata_table_prefix, table_id.index,
+	    partition.fields.size(), path_text, metadata_table_prefix, table_id.index, key_filter, keys.size());
 	files.file_ids = "SELECT data_file_id FROM partition_files";
 	files.unsettled_file_ids = "SELECT data_file_id FROM partition_files WHERE check_stats";
 	return true;

@@ -1625,9 +1625,9 @@ protected:
 	//! The ids of files as a list
 	static string FileIdList(const set<idx_t> &file_ids);
 	//! Select the files that match every key, false to list the files without the partition values
-	virtual bool SelectPartitionFiles(TableIndex table_id, idx_t partition_id, const vector<PartitionKeyFilter> &keys,
-	                                  DuckLakeSnapshot snapshot, const string &metadata_table_prefix,
-	                                  PartitionFiles &files);
+	virtual bool SelectPartitionFiles(TableIndex table_id, const DuckLakePartition &partition,
+	                                  const vector<PartitionKeyFilter> &keys, DuckLakeSnapshot snapshot,
+	                                  const string &metadata_table_prefix, PartitionFiles &files);
 	//! Emit the condition for a single-column filter, registering the stats its CTE must project
 	string GenerateColumnFilterCondition(const ColumnFilterInfo &column_filter, FilterSQLResult &result,
 	                                     bool &complete);

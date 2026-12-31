@@ -1078,6 +1078,7 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 		}
 		auto partition = make_uniq<DuckLakePartition>();
 		partition->partition_id = entry.id.GetIndex();
+		partition->has_reused_id = entry.has_reused_id;
 		for (auto &field : entry.fields) {
 			DuckLakePartitionField partition_field;
 			partition_field.partition_key_index = field.partition_key_index;
