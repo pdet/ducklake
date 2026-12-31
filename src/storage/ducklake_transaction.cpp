@@ -2643,13 +2643,13 @@ void DuckLakeTransaction::RefuseBesideBranchRename(const char *action, const str
 	}
 }
 
-void DuckLakeTransaction::RenameBranch(const string &name, const string &new_name) {
+void DuckLakeTransaction::RenameBranch(const string &name, const string &new_name, optional_idx expected_branch_id) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	RefuseBesideBranchRename("rename", name,
 	                         !state->new_branches.empty() || !state->dropped_branches.empty() ||
 	                             !state->merged_branches.empty() || !state->rebased_branches.empty());
 	vector<DuckLakeBranchInfo> branches;
-	auto &committed = LoadCommittedBranch(name, "renamed", branches);
+	auto &committed = LoadCommittedBranch(name, "renamed", branches, expected_branch_id, "rename branch");
 	if (StringUtil::CIEquals(new_name, "main")) {
 		throw InvalidInputException("A branch cannot be named \"main\"");
 	}
@@ -2662,6 +2662,11 @@ void DuckLakeTransaction::RenameBranch(const string &name, const string &new_nam
 	}
 	// the answer kept for the stored name is dropped, a read by the new name lists the branches again
 	committed_branch_names.erase(committed.name);
+	if (GetMetadataManager().IsRemote()) {
+		// a cached read by either name would answer a version of another type that compares equal
+		ForgetSnapshotName(committed.name);
+		ForgetSnapshotName(new_name);
+	}
 	state->renamed_branches.push_back({committed, new_name});
 }
 
@@ -2677,7 +2682,8 @@ const DuckLakeBranchInfo &DuckLakeTransaction::LoadNamedBranch(const string &nam
 
 const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string &name, const char *change,
                                                                    vector<DuckLakeBranchInfo> &branches,
-                                                                   optional_idx expected_branch_id) {
+                                                                   optional_idx expected_branch_id,
+                                                                   const char *action) {
 	if (StringUtil::CIEquals(name, "main")) {
 		throw InvalidInputException("The main branch cannot be %s", change);
 	}
@@ -2687,11 +2693,11 @@ const DuckLakeBranchInfo &DuckLakeTransaction::LoadCommittedBranch(const string 
 		auto listed = DuckLakeBranchChain::FindBranch(branches, expected_branch_id.GetIndex());
 		if (listed) {
 			// a rename conflict is reported ahead of a drop conflict
-			DuckLakeTransactionState::CheckBranchNotRenamed(*listed, name, "drop branch");
+			DuckLakeTransactionState::CheckBranchNotRenamed(*listed, name, action);
 		}
 	}
 	if (expected_branch_id.IsValid() && (!committed || committed->branch_id != expected_branch_id.GetIndex())) {
-		DuckLakeTransactionState::ThrowNameConflict(name, "drop branch", "dropped it already");
+		DuckLakeTransactionState::ThrowNameConflict(name, action, "dropped it already");
 	}
 	if (!committed) {
 		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
@@ -3498,6 +3504,10 @@ const vector<DuckLakeBranchInfo> &DuckLakeTransaction::GetNewBranches() const {
 	return state->new_branches;
 }
 
+const vector<DuckLakeBranchRename> &DuckLakeTransaction::GetRenamedBranches() const {
+	return state->renamed_branches;
+}
+
 vector<DuckLakeBranchInfo> DuckLakeTransaction::GetDroppedBranches() {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	return state->dropped_branches;
@@ -4024,8 +4034,8 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 	if (metadata_manager->IsRemote()) {
 		// a REST catalog changes no tags and cannot list them, the name is a branch of this transaction
 		throw NotImplementedException("A DuckLake REST catalog does not read branch \"%s\" by its name in the "
-		                              "transaction that creates or drops it: commit first",
-		                              name);
+		                              "transaction that %s it: commit first",
+		                              name, state->renamed_branches.empty() ? "creates or drops" : "renames");
 	}
 	// a live tag answers first, what this transaction dropped under the name gives way to the other kind
 	optional_idx resolved;

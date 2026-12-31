@@ -48,9 +48,10 @@ use ducklake.rest.codegen#wireType
             `-2` the second one, etc. A request that creates an entry sets its `placeholder_id`.
 
             Clients send the deletes of committed data first, then the catalog changes in the order in which they were made,
-            then the branches that the transaction drops and the branches that it creates, and then the inserted data in the
-            format of the tables at the end of the transaction. This order matters: e.g. a `SET NOT NULL` that follows a delete
-            of the `NULL` rows only succeeds after the delete. A client at a branch sends `verify_catalog` ahead of them.
+            then the branches that the transaction drops and the branches that it creates, or the branch that it renames, and
+            then the inserted data in the format of the tables at the end of the transaction. This order matters: e.g. a
+            `SET NOT NULL` that follows a delete of the `NULL` rows only succeeds after the delete. A client at a branch sends
+            `verify_catalog` ahead of them.
 
             Requests refer to existing entries by their ids, so they act on the entry that the client saw, whatever other
             transactions did to its name since.
@@ -96,6 +97,7 @@ union CommitRequest {
     insert_files: InsertFilesRequest
     delete_data: DeleteDataRequest
     create_branch: CreateBranchRequest
+    rename_branch: RenameBranchRequest
     drop_branch: DropBranchRequest
     merge_branch: ReplayBranchRequest
     rebase_branch: ReplayBranchRequest

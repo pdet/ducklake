@@ -194,6 +194,7 @@ struct RESTInsertRowsRequest;
 struct RESTInsertFilesRequest;
 struct RESTDeleteDataRequest;
 struct RESTCreateBranchRequest;
+struct RESTRenameBranchRequest;
 struct RESTDropBranchRequest;
 struct RESTMergeBranchRequest;
 struct RESTRebaseBranchRequest;
@@ -355,6 +356,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTInsertFilesRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDeleteDataRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCreateBranchRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTRenameBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDropBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTMergeBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTRebaseBranchRequest &value);
@@ -564,6 +566,8 @@ RESTDeleteDataRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTCreateBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
+RESTRenameBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
 RESTDropBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTMergeBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
@@ -624,6 +628,7 @@ enum class RESTCommitRequestType : uint8_t {
 	INSERT_FILES,
 	DELETE_DATA,
 	CREATE_BRANCH,
+	RENAME_BRANCH,
 	DROP_BRANCH,
 	MERGE_BRANCH,
 	REBASE_BRANCH,
@@ -1529,6 +1534,21 @@ struct RESTCreateBranchRequest : public RESTCommitRequest {
 	idx_t snapshot_id = 0;
 };
 
+//! The `rename_branch` request of a commit.
+struct RESTRenameBranchRequest : public RESTCommitRequest {
+	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::RENAME_BRANCH;
+
+	RESTRenameBranchRequest() : RESTCommitRequest(TYPE) {
+	}
+
+	//! The name of the branch.
+	string branch_name;
+	//! The id of the branch, as `branches` returns it.
+	idx_t branch_id = 0;
+	//! The new name of the branch. The request changes nothing if the branch has this name, letter for letter.
+	string new_name;
+};
+
 //! The `drop_branch` request of a commit.
 struct RESTDropBranchRequest : public RESTCommitRequest {
 	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::DROP_BRANCH;
@@ -1650,6 +1670,7 @@ protected:
 	virtual void InsertFiles(RESTInsertFilesRequest &request) = 0;
 	virtual void DeleteData(RESTDeleteDataRequest &request) = 0;
 	virtual void CreateBranch(RESTCreateBranchRequest &request) = 0;
+	virtual void RenameBranch(RESTRenameBranchRequest &request) = 0;
 	virtual void DropBranch(RESTDropBranchRequest &request) = 0;
 	virtual void MergeBranch(RESTMergeBranchRequest &request) = 0;
 	virtual void RebaseBranch(RESTRebaseBranchRequest &request) = 0;

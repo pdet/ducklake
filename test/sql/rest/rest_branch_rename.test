@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_rename.test
-# description: A REST client cannot rename a branch, a rename on the server shows in its reads, drops and served prefix
+# description: A REST client renames a branch, a rename on the server shows in its reads, drops and served prefix
 # group: [rest]
 
 require json
@@ -19,16 +19,84 @@ INSERT INTO rest_lake.t VALUES (43)
 statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS client
 
-# branches are renamed on the server, the refusal is raised when the call is bound and ahead of the check of a name
-statement error
-CALL ducklake_rename_branch('client', 'dev', 'feature')
+# a rename is a change of the transaction of the client, its listing shows the new name ahead of the commit
+foreach read_name dev FEATURE
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('client', 'DEV', 'feature')
+
+query IIII
+FROM ducklake_branches('client')
 ----
-DuckLake REST catalogs do not support branches
+0	main	NULL	NULL
+1	feature	0	1
+
+# a read by either name is refused in that transaction
+statement error
+SELECT * FROM client.t AT (VERSION => '{read_name}')
+----
+by its name in the transaction that renames it: commit first
+
+statement ok
+ROLLBACK
+
+endloop
+
+# an insert and a rename are one snapshot of main, what was rolled back left none
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('client', 'DEV', 'feature')
+
+statement ok
+INSERT INTO client.t VALUES (44)
+
+statement ok
+COMMIT
+
+# a rename can change the case alone, one to the name that the branch has writes no snapshot
+statement ok
+CALL ducklake_rename_branch('client', 'feature', 'Dev')
+
+statement ok
+CALL ducklake_rename_branch('client', 'Dev', 'dev')
+
+statement ok
+CALL ducklake_rename_branch('client', 'DEV', 'dev')
+
+query III
+SELECT snapshot_id, changes['branches_renamed'], cardinality(changes)
+FROM ducklake_snapshots('client') WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	[dev -> feature]	2
+5	[feature -> Dev]	1
+6	[Dev -> dev]	1
+
+# the statements answer the texts of a direct attach
+statement error
+CALL ducklake_rename_branch('client', 'dev', NULL)
+----
+New branch name cannot be NULL or empty
 
 statement error
-DESCRIBE SELECT * FROM ducklake_rename_branch('client', 'dev', NULL)
+CALL ducklake_rename_branch('client', 'feature', 'x')
 ----
-DuckLake REST catalogs do not support branches
+A branch with the name "feature" does not exist
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS read_only_client (READ_ONLY)
+
+statement error
+CALL ducklake_rename_branch('read_only_client', 'dev', 'x')
+----
+Cannot write to "read_only_client", which is attached in read-only mode
+
+statement ok
+DETACH read_only_client
 
 # a transaction of the client holds its snapshot and reads the branch by its name
 statement ok
@@ -37,7 +105,7 @@ BEGIN
 query II
 SELECT (SELECT list(i ORDER BY i) FROM client.t), (SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'dev'))
 ----
-[42, 43]	[42]
+[42, 43, 44]	[42]
 
 statement ok rest_db:rest_server_con
 CALL ducklake_rename_branch('rest_lake', 'dev', 'feature')
@@ -79,7 +147,7 @@ SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'feature')
 query II
 SELECT snapshot_id, changes FROM ducklake_snapshots('client') ORDER BY snapshot_id DESC LIMIT 1
 ----
-4	{branches_renamed=[dev -> feature]}
+7	{branches_renamed=[dev -> feature]}
 
 # the request answers the row with its id and its fork under the new name
 query II
@@ -159,6 +227,120 @@ SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('rest_lake')
 ----
 [main]
 
+# the server changes the case of the name between the call of a rename and its commit
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'work')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('client', 'work', 'x')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_rename_branch('rest_lake', 'work', 'Work')
+
+statement error
+COMMIT
+----
+Transaction conflict - attempting to rename branch with name work - but another transaction has renamed it
+
+# another branch takes the new name
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('client', 'work', 'x')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'X', from_branch => 'Work')
+
+statement error
+COMMIT
+----
+A branch with the name "x" already exists
+
+# a reset moves the name to another branch, X still continues from the one that the client listed
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('client', 'work', 'y')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_reset_branch('rest_lake', 'Work', version => 1)
+
+statement error
+COMMIT
+----
+Transaction conflict - attempting to rename branch with name Work - but another transaction has dropped it already
+
+# the branch is dropped
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rename_branch('client', 'x', 'y')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'X')
+
+statement error
+COMMIT
+----
+Transaction conflict - attempting to rename branch with name X - but another transaction has dropped it already
+
+query I rest_db:rest_server_con
+SELECT list(branch_name ORDER BY branch_name) FROM ducklake_branches('rest_lake')
+----
+[Work, main]
+
+# the value true reads the branch of that name and compares equal to the version 1, a rename forgets its old name
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'true')
+
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => true)
+----
+[42, 43, 44]
+
+statement ok
+CALL ducklake_rename_branch('client', 'true', 'x')
+
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 1)
+----
+[42]
+
+statement ok
+ROLLBACK
+
+# and its new name, which the server took from the branch that the transaction read
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => true)
+----
+[42, 43, 44]
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'true')
+
+statement ok
+CALL ducklake_rename_branch('client', 'work', 'true')
+
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 1)
+----
+[42]
+
+statement ok
+ROLLBACK
+
 # a branch is served under a prefix of its own, a client attaches at it and the server renames the branch
 statement ok rest_db:rest_server_con
 CALL ducklake_create_branch('rest_lake', 'dev')
@@ -207,7 +389,7 @@ INSERT INTO dev_client.t SELECT max(i) + 1 FROM dev_client.t
 query I rest_db:rest_server_con
 SELECT list(i ORDER BY i) FROM rest_lake_dev.t
 ----
-[42, 43, 44]
+[42, 43, 44, 45]
 
 # a dropped branch answers its own text to a config that names no branch as well
 statement ok rest_db:rest_server_con

@@ -311,6 +311,25 @@ structure CreateBranchRequest {
     snapshot_id: UInt64
 }
 
+/// Renames a branch, as `ducklake_rename_branch` does. The branch keeps its id.
+///
+/// The commit fails with a `400` if another of its requests changes a branch. An older server refuses a commit with it.
+structure RenameBranchRequest {
+    /// The name of the branch.
+    @required
+    branch_name: String
+
+    /// The id of the branch, as `branches` returns it.
+    /// The commit fails with a `409` if the branch of this id no longer has that name, letter for letter.
+    @required
+    branch_id: UInt64
+
+    /// The new name of the branch. The request changes nothing if the branch has this name, letter for letter.
+    /// The commit fails with a `400` or a `409` if another branch has it.
+    @required
+    new_name: String
+}
+
 /// Drops a branch, as `ducklake_drop_branch` does.
 structure DropBranchRequest {
     /// The name of the branch.

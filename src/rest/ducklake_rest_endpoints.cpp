@@ -921,6 +921,7 @@ protected:
 	void InsertFiles(RESTInsertFilesRequest &parameters) override;
 	void DeleteData(RESTDeleteDataRequest &parameters) override;
 	void CreateBranch(RESTCreateBranchRequest &parameters) override;
+	void RenameBranch(RESTRenameBranchRequest &parameters) override;
 	void DropBranch(RESTDropBranchRequest &parameters) override;
 	void MergeBranch(RESTMergeBranchRequest &parameters) override;
 	void RebaseBranch(RESTRebaseBranchRequest &parameters) override;
@@ -1529,6 +1530,14 @@ void DuckLakeRESTCommit::CreateBranch(RESTCreateBranchRequest &parameters) {
 	transaction.CreateBranch(name, parameters.snapshot_id);
 }
 
+void DuckLakeRESTCommit::RenameBranch(RESTRenameBranchRequest &parameters) {
+	DuckLakeTableFunctionUtil::RefuseBranchAttach(catalog, "renaming branches", "rename a branch on an attach of main");
+	auto name = VerifyBranchChange(parameters.branch_name);
+	auto new_name = DuckLakeTableFunctionUtil::NameFromInput(Value(parameters.new_name), "New branch");
+	DuckLakeTableFunctionUtil::RefuseSnapshotIdName(Value(new_name), "branch");
+	transaction.RenameBranch(name, new_name, parameters.branch_id);
+}
+
 void DuckLakeRESTCommit::DropBranch(RESTDropBranchRequest &parameters) {
 	auto name = VerifyBranchChange(parameters.branch_name);
 	transaction.DropBranch(name, parameters.branch_id);
@@ -1611,7 +1620,8 @@ void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &param
 		}
 		auto type = requests[i]->type;
 		if (type != RESTCommitRequestType::CREATE_BRANCH && type != RESTCommitRequestType::DROP_BRANCH &&
-		    type != RESTCommitRequestType::MERGE_BRANCH && type != RESTCommitRequestType::REBASE_BRANCH) {
+		    type != RESTCommitRequestType::RENAME_BRANCH && type != RESTCommitRequestType::MERGE_BRANCH &&
+		    type != RESTCommitRequestType::REBASE_BRANCH) {
 			// a change of a branch checks the version ahead of this
 			catalog.VerifyWritable();
 		}

@@ -1,0 +1,158 @@
+# name: test/sql/rest/rest_branch_rename_requests.test
+# description: A commit by hand renames a branch as the branch function does and is refused what the function refuses
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+include test/template/rest_branch_function_statements.test_template
+
+foreach lake rest_lake native_lake
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('{lake}', 'dev')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('{lake}', 'other')
+
+endloop
+
+statement ok
+CREATE MACRO rename_to(name, id, new_name) AS
+    json_object('rename_branch', json_object('branch_name', name, 'branch_id', id, 'new_name', new_name))
+
+statement ok
+CREATE MACRO raw_commit(server, requests) AS TABLE
+SELECT status, coalesce(regexp_extract(response->>'$.error.message', '[^\n]*$'), 'ok') AS message
+FROM ducklake_rest_request(server, 'POST', '/v1/transactions/commit', json_object('requests', requests))
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_rename_branch('native_lake', 'dev', 'next')
+
+query II
+FROM raw_commit('{rest_server}', [rename_to('dev', 1, 'next')])
+----
+200	ok
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server issued the statements of ducklake_rename_branch
+query II rest_db:rest_server_con
+SELECT len(logged_statements('rest_lake')) > 0, logged_statements('rest_lake') = logged_statements('native_lake')
+----
+true	true
+
+# a rename to the name that the branch has changes nothing
+query II
+FROM raw_commit('{rest_server}', [rename_to('next', 1, 'next')])
+----
+200	ok
+
+foreach member branch_name branch_id new_name
+
+query II
+SELECT status, message = 'DuckLake REST: missing required field "{member}"'
+FROM raw_commit('{rest_server}', [json_merge_patch(rename_to('next', 1, 'x'), '{"rename_branch": {"{member}": null}}')])
+----
+400	true
+
+endloop
+
+# the names are checked as the function checks them, a rename is the only change of a branch in its commit
+query II
+SELECT * FROM (FROM raw_commit('{rest_server}', [rename_to('main', 0, 'x')])
+    UNION ALL FROM raw_commit('{rest_server}', [rename_to('next', 1, 'main')])
+    UNION ALL FROM raw_commit('{rest_server}', [rename_to('next', 1, '')])
+    UNION ALL FROM raw_commit('{rest_server}', [rename_to('next', 1, '42')])
+    UNION ALL FROM raw_commit('{rest_server}', [rename_to('next', 1, 'OTHER')])
+    UNION ALL FROM raw_commit('{rest_server}', [rename_to('next', 1, 'x'), rename_to('other', 2, 'y')])
+    UNION ALL FROM raw_commit('{rest_server}', [rename_to('next', 1, 'x'),
+        '{"create_branch": {"branch_name": "y", "snapshot_id": 3}}'::JSON])
+    UNION ALL FROM raw_commit('{rest_server}', ['{"drop_branch": {"branch_name": "other", "branch_id": 2}}'::JSON,
+        rename_to('next', 1, 'x')]))
+ORDER BY ALL
+----
+400	A branch cannot be named "main"
+400	A branch cannot be named like a snapshot id, got "42"
+400	A branch with the name "OTHER" already exists
+400	Cannot create branch "y", a rename is the only branch change of its transaction
+400	Cannot rename branch "next", a rename is the only branch change of its transaction
+400	Cannot rename branch "other", a rename is the only branch change of its transaction
+400	New branch name cannot be NULL or empty
+400	The main branch cannot be renamed
+
+# the branch of the id has to have the name of the request, letter for letter
+query II
+SELECT * FROM (FROM raw_commit('{rest_server}', [rename_to('next', 9, 'x')])
+    UNION ALL FROM raw_commit('{rest_server}', [rename_to('next', 2, 'x')])
+    UNION ALL FROM raw_commit('{rest_server}', [rename_to('NEXT', 1, 'x')]))
+ORDER BY ALL
+----
+409	Transaction conflict - attempting to rename branch with name NEXT - but another transaction has renamed it
+409	Transaction conflict - attempting to rename branch with name next - but another transaction has dropped it already
+409	Transaction conflict - attempting to rename branch with name next - but another transaction has renamed it
+
+# the lake of a relay is a client of this server, its commit passes the rename on
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+query II
+FROM raw_commit('{relay_server}', [rename_to('next', 1, 'Next')])
+----
+200	ok
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+# no refused commit and no rename to the same name left a snapshot
+query II rest_db:rest_server_con
+SELECT (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('rest_lake')),
+    list(changes['branches_renamed'] ORDER BY snapshot_id)
+FROM ducklake_snapshots('rest_lake') WHERE snapshot_id > 5
+----
+[main, Next, other]	[[dev -> next], [next -> Next]]
+
+# a lake attached read only and one before 2.0 answer their texts ahead of the check of the names
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (READ_ONLY)
+
+query II
+FROM raw_commit('{rest_server}', [rename_to('Next', 1, '')])
+----
+400	Cannot write to "rest_lake", which is attached in read-only mode
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_1.1.db' AS rest_lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_1.1_files', DUCKLAKE_VERSION '1.1')
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_1.1.db' AS rest_lake (READ_ONLY)
+
+query II
+FROM raw_commit('{rest_server}', [rename_to('Next', 1, '')])
+----
+400	DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE to migrate the catalog to a newer version
+
+include test/template/rest_teardown.test_template

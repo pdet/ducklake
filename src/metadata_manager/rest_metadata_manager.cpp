@@ -1250,6 +1250,12 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 		create_branch.branch_name = branch.name;
 		create_branch.snapshot_id = branch.parent_branch_snapshot.GetIndex();
 	}
+	for (auto &rename : flush_transaction.GetRenamedBranches()) {
+		auto &rename_branch = AddRequest<RESTRenameBranchRequest>(requests);
+		rename_branch.branch_name = rename.branch.name;
+		rename_branch.branch_id = rename.branch.branch_id;
+		rename_branch.new_name = rename.new_name;
+	}
 	AddReplays<RESTMergeBranchRequest>(flush_transaction, false, requests);
 	AddReplays<RESTRebaseBranchRequest>(flush_transaction, true, requests);
 	// inserts go last, they are in the format of the tables at the end of the transaction

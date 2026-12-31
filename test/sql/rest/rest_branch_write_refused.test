@@ -96,11 +96,11 @@ CALL ducklake_cherry_pick('dev', 'dev', 3)
 ----
 DuckLake REST catalogs do not support branches
 
-# so does a rename of the branch that the client is attached at
+# a rename of the branch that the client is attached at answers the text of a direct attach
 statement error
 CALL ducklake_rename_branch('dev', 'dev', 'other')
 ----
-DuckLake REST catalogs do not support branches
+A DuckLake attached at a branch does not support renaming branches yet: rename a branch on an attach of main
 
 # a merge and a rebase of a branch are refused with the words of an attach at a branch
 statement error
@@ -199,6 +199,12 @@ FROM (FROM raw_commit('{"create_branch": {"branch_name": "x", "snapshot_id": 2}}
 GROUP BY ALL
 ----
 3	501	A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+
+# a rename answers its own text
+query II
+FROM raw_commit('{"rename_branch": {"branch_name": "dev", "branch_id": 1, "new_name": "x"}}')
+----
+501	A DuckLake attached at a branch does not support renaming branches yet: rename a branch on an attach of main
 
 # a row of a file that is deleted inline is refused by the commit
 query II

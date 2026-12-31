@@ -2499,6 +2499,24 @@ RESTCreateBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTRenameBranchRequest &value) {
+	auto result = writer.CreateObject();
+	result.Add("branch_name", RESTWriteValue<RESTStringCodec>(writer, value.branch_name));
+	result.Add("branch_id", RESTWriteValue<RESTUInt64Codec>(writer, value.branch_id));
+	result.Add("new_name", RESTWriteValue<RESTStringCodec>(writer, value.new_name));
+	return result;
+}
+
+template <>
+RESTRenameBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "RenameBranchRequest");
+	RESTRenameBranchRequest result;
+	RESTReadValue<RESTStringCodec>(in.Get("branch_name"), result.branch_name);
+	RESTReadValue<RESTUInt64Codec>(in.Get("branch_id"), result.branch_id);
+	RESTReadValue<RESTStringCodec>(in.Get("new_name"), result.new_name);
+	return result;
+}
+
 JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTDropBranchRequest &value) {
 	auto result = writer.CreateObject();
 	result.Add("branch_name", RESTWriteValue<RESTStringCodec>(writer, value.branch_name));
@@ -2610,6 +2628,9 @@ optional_idx RESTCommitRequest::TypeFromPath(const string &path) {
 	if (path == "create_branch") {
 		return static_cast<idx_t>(RESTCommitRequestType::CREATE_BRANCH);
 	}
+	if (path == "rename_branch") {
+		return static_cast<idx_t>(RESTCommitRequestType::RENAME_BRANCH);
+	}
 	if (path == "drop_branch") {
 		return static_cast<idx_t>(RESTCommitRequestType::DROP_BRANCH);
 	}
@@ -2650,6 +2671,8 @@ static unique_ptr<RESTCommitRequest> ReadCommitRequest(RESTCommitRequestType typ
 		return make_uniq<RESTDeleteDataRequest>(DuckLakeRESTSerializer::Read<RESTDeleteDataRequest>(parameters));
 	case RESTCommitRequestType::CREATE_BRANCH:
 		return make_uniq<RESTCreateBranchRequest>(DuckLakeRESTSerializer::Read<RESTCreateBranchRequest>(parameters));
+	case RESTCommitRequestType::RENAME_BRANCH:
+		return make_uniq<RESTRenameBranchRequest>(DuckLakeRESTSerializer::Read<RESTRenameBranchRequest>(parameters));
 	case RESTCommitRequestType::DROP_BRANCH:
 		return make_uniq<RESTDropBranchRequest>(DuckLakeRESTSerializer::Read<RESTDropBranchRequest>(parameters));
 	case RESTCommitRequestType::MERGE_BRANCH:
@@ -2699,6 +2722,9 @@ JSONMutableValue RESTCommitRequestCodec::Write(JSONWriter &writer, const RESTCom
 		break;
 	case RESTCommitRequestType::CREATE_BRANCH:
 		result.Add("create_branch", DuckLakeRESTSerializer::Write(writer, value.Cast<RESTCreateBranchRequest>()));
+		break;
+	case RESTCommitRequestType::RENAME_BRANCH:
+		result.Add("rename_branch", DuckLakeRESTSerializer::Write(writer, value.Cast<RESTRenameBranchRequest>()));
 		break;
 	case RESTCommitRequestType::DROP_BRANCH:
 		result.Add("drop_branch", DuckLakeRESTSerializer::Write(writer, value.Cast<RESTDropBranchRequest>()));
@@ -2766,6 +2792,9 @@ void DuckLakeRESTCommitHandler::Apply(RESTCommitRequest &request) {
 		break;
 	case RESTCommitRequestType::CREATE_BRANCH:
 		CreateBranch(request.Cast<RESTCreateBranchRequest>());
+		break;
+	case RESTCommitRequestType::RENAME_BRANCH:
+		RenameBranch(request.Cast<RESTRenameBranchRequest>());
 		break;
 	case RESTCommitRequestType::DROP_BRANCH:
 		DropBranch(request.Cast<RESTDropBranchRequest>());

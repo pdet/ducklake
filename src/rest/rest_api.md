@@ -115,8 +115,8 @@ A catalog at a branch differs from a catalog at `main` in this. It takes commits
 or end data files, and a client at a branch is writable. Such a client inlines nothing, it writes every row and every
 deletion to a file. A commit fails with a `400` unless its `verify_catalog` names the catalog. It starts from the
 fork of the branch or from a snapshot of the branch and fails with a `400` when it names an older snapshot, and its
-conflicts are those with the later commits of the branch. A schema change, an option and the creation, the drop, the
-merge or the rebase of a branch fail with a `501`, every other change fails the commit with a `409`, and `compact`,
+conflicts are those with the later commits of the branch. A schema change, an option and the creation, rename, drop,
+merge or rebase of a branch fail with a `501`, every other change fails the commit with a `409`, and `compact`,
 which a client at a branch does not send, fails with a `501`. The files of a served branch are merged and rewritten and
 its inlined rows are flushed by running the maintenance functions on an attachment at the branch of the DuckLake that
 the server serves. A catalog at a branch that is attached read only fails every commit with a `400`: one at a snapshot,
@@ -157,11 +157,12 @@ A rebase ends its branch as a reset does and the rebased branch is another branc
 and a commit under the prefix fail as behind a reset, with a `400` in place of an answer, and `snapshots/at` by the name
 of the branch fails with a `501` where no snapshot tag answers for the name.
 
-Branches are renamed and reset on the served DuckLake. A client of a catalog at `main` creates and drops branches with
-`ducklake_create_branch` and `ducklake_drop_branch`. They are changes of its transaction and travel in its commit
-(`create_branch`, `drop_branch`). A client lists the branches with `ducklake_branches` (`GET /v1/branches`) and reads
-`main`, a snapshot tag or a branch by its name wherever it names a version. A client refuses a read by the name of a
-branch in the transaction that creates or drops the branch, until that transaction commits.
+Branches are reset on the served DuckLake. A client of a catalog at `main` creates, renames and drops branches with
+`ducklake_create_branch`, `ducklake_rename_branch` and `ducklake_drop_branch`. They are changes of its transaction and
+travel in its commit (`create_branch`, `rename_branch`, `drop_branch`), a rename as the only change of a branch in it. A
+client lists the branches with `ducklake_branches` (`GET /v1/branches`) and reads `main`, a snapshot tag or a branch by
+its name wherever it names a version. A client refuses a read by the name of a branch, for a rename the old and the new
+one, in the transaction that creates, renames or drops the branch, until that transaction commits.
 
 A client of a catalog at `main` merges and rebases a branch with `ducklake_merge_branch` and `ducklake_rebase_branch`.
 The call asks the server for the plan (`POST /v1/branches/merge-plan`), returns its snapshots and fails on a conflict.
@@ -645,9 +646,10 @@ through negative placeholder ids: `-1` is the first entry (schema, table, view, 
 `-2` the second one, etc. A request that creates an entry sets its `placeholder_id`.
 
 Clients send the deletes of committed data first, then the catalog changes in the order in which they were made,
-then the branches that the transaction drops and the branches that it creates, and then the inserted data in the
-format of the tables at the end of the transaction. This order matters: e.g. a `SET NOT NULL` that follows a delete
-of the `NULL` rows only succeeds after the delete. A client at a branch sends `verify_catalog` ahead of them.
+then the branches that the transaction drops and the branches that it creates, or the branch that it renames, and
+then the inserted data in the format of the tables at the end of the transaction. This order matters: e.g. a
+`SET NOT NULL` that follows a delete of the `NULL` rows only succeeds after the delete. A client at a branch sends
+`verify_catalog` ahead of them.
 
 Requests refer to existing entries by their ids, so they act on the entry that the client saw, whatever other
 transactions did to its name since.
@@ -856,6 +858,22 @@ Request:
 |-------|------|-------------|
 | `branch_name` | `string` | The name of the branch. |
 | `snapshot_id` | `uint64` | The snapshot that the branch continues from. |
+
+Response: as for [`commit_transaction`](#commit_transaction).
+
+### `rename_branch`
+
+Renames a branch, as `ducklake_rename_branch` does. The branch keeps its id.
+
+The commit fails with a `400` if another of its requests changes a branch. An older server refuses a commit with it.
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branch_name` | `string` | The name of the branch. |
+| `branch_id` | `uint64` | The id of the branch, as `branches` returns it. The commit fails with a `409` if the branch of this id no longer has that name, letter for letter. |
+| `new_name` | `string` | The new name of the branch. The request changes nothing if the branch has this name, letter for letter. The commit fails with a `400` or a `409` if another branch has it. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
 

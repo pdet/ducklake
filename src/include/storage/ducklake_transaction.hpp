@@ -466,7 +466,7 @@ public:
 	//! Creates a branch that continues from the snapshot an AT clause names in the chain of a branch, or from its head
 	void CreateBranch(const string &name, const string &from_branch, optional_ptr<const BoundAtClause> at_clause);
 	//! Renames the committed branch of the name unless it is main or another branch holds the new name
-	void RenameBranch(const string &name, const string &new_name);
+	void RenameBranch(const string &name, const string &new_name, optional_idx expected_branch_id = optional_idx());
 	//! Drops the branch of the name unless it is main, a named branch continues from it or this transaction reset it
 	void DropBranch(const string &name, optional_idx expected_branch_id = optional_idx());
 	//! Moves the name of a branch to a new branch at the snapshot of the AT clause in its lineage, at the expected head
@@ -516,6 +516,8 @@ public:
 	[[noreturn]] static void ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason);
 	//! The branches this transaction creates in the order of their creation
 	const vector<DuckLakeBranchInfo> &GetNewBranches() const;
+	//! The committed branches this transaction renames, each with its new name
+	const vector<DuckLakeBranchRename> &GetRenamedBranches() const;
 	//! The committed branches this transaction drops or resets
 	vector<DuckLakeBranchInfo> GetDroppedBranches();
 	//! Whether this transaction resets the branch of the name
@@ -657,7 +659,8 @@ private:
 	//! Loads the branches, returns the committed one of a drop, reset or rename, fails for main, an unknown name or id
 	const DuckLakeBranchInfo &LoadCommittedBranch(const string &name, const char *change,
 	                                              vector<DuckLakeBranchInfo> &branches,
-	                                              optional_idx expected_branch_id = optional_idx());
+	                                              optional_idx expected_branch_id = optional_idx(),
+	                                              const char *action = "drop branch");
 	//! Reads the head and the target of a listed branch over its chain and queues its reset, or refuses it
 	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
 	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
