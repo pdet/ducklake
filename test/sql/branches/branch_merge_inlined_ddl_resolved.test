@@ -14,7 +14,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 3)
 
-# t is table 1, u is table 2, each with a data file and an inlined row
+# t is table 1 with a data file and an inlined row, u is table 2 with a data file
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
