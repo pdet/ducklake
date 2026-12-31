@@ -186,7 +186,8 @@ path has the same text and any copy that a commit finds in a retry are not told 
 if the branch has the same newest snapshot there. A DuckLake that is attached again with another spelling of its data
 path counts as another one. Behind the commit the prefix of the branch fails as described above. A client attaches again
 at the address of `main` with the name of the rebased branch. A prefix that was served by hand is stopped, and a rebased
-branch is attached and served again.
+branch is attached and served again. A branch that continues from another branch is merged into it on the served
+DuckLake, with the option `into_branch`, which a client is refused.
 
 ### Commit scheduling
 
