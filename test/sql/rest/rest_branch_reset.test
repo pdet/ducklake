@@ -70,7 +70,7 @@ statement ok
 CALL ducklake_create_branch('{lake}', 'inherited', from_branch => 'dev', version => 1)
 
 statement ok
-CALL ducklake_create_branch('{lake}', 'today', from_branch => 'head', timestamp => now())
+CALL ducklake_create_branch('{lake}', 'true', from_branch => 'head', timestamp => now())
 
 query IIII
 FROM ducklake_branches('{lake}')
@@ -81,7 +81,7 @@ FROM ducklake_branches('{lake}')
 3	head	1	4
 4	own	1	3
 5	inherited	0	1
-6	today	1	4
+6	true	1	4
 
 # a call fails with the text of a direct attach
 statement error
@@ -150,7 +150,7 @@ statement ok
 CALL ducklake_create_branch('{lake}', 'below', from_branch => 'own')
 
 statement ok
-CALL ducklake_reset_branch('{lake}', 'today', version => 2)
+CALL ducklake_reset_branch('{lake}', 'true', version => 2)
 
 statement ok
 CALL ducklake_create_branch('{lake}', 'last', version => 1)
@@ -173,7 +173,7 @@ FROM ducklake_branches('{lake}')
 4	own	1	3
 7	dev	1	3
 8	below	1	3
-9	today	0	2
+9	true	0	2
 10	last	0	1
 11	head	0	1
 
@@ -181,7 +181,7 @@ query II
 SELECT changes['branches_created'], changes['branches_dropped']
 FROM ducklake_snapshots('{lake}') ORDER BY snapshot_id DESC LIMIT 1
 ----
-[below, head, last, today]	[head, inherited, today]
+[below, head, last, true]	[head, inherited, true]
 
 query I
 SELECT list(i ORDER BY i) FROM {lake}.t
@@ -195,17 +195,23 @@ statement ok
 BEGIN
 
 query I
-SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'today')
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => true)
 ----
 [1, 2]
 
 statement ok
-CALL ducklake_reset_branch('dl', 'today', version => 1)
+CALL ducklake_reset_branch('dl', 'true', version => 1)
+
+# the version 1 compares equal to the value true and reads its own snapshot
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 1)
+----
+[1]
 
 statement error
-SELECT * FROM dl.t AT (VERSION => 'today')
+SELECT * FROM dl.t AT (VERSION => true)
 ----
-Not implemented Error: A DuckLake REST catalog does not read branch "today" by its name in the transaction that resets it: commit first
+Not implemented Error: A DuckLake REST catalog does not read branch "true" by its name in the transaction that resets it: commit first
 
 statement ok
 ROLLBACK
