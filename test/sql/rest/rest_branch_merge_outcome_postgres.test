@@ -89,6 +89,27 @@ SELECT list(i ORDER BY i), (SELECT list(branch_name) FROM ducklake_branches('cli
 ----
 [3, 10]	[main]
 
+# nothing proves a merge that keeps its branch either, the new branch is there
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+SET ducklake_debug_commit_reply_error = 'connection_lost'
+
+statement error
+CALL ducklake_merge_branch('client', 'dev', keep_branch => true)
+----
+It is unknown whether the transaction was committed
+
+statement ok
+RESET ducklake_debug_commit_reply_error
+
+query IIII
+FROM ducklake_branches('client')
+----
+0	main	NULL	NULL
+4	dev	0	9
+
 statement ok
 DETACH client
 
