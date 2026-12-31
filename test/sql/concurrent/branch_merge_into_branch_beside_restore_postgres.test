@@ -1,0 +1,155 @@
+# name: test/sql/concurrent/branch_merge_into_branch_beside_restore_postgres.test
+# description: A merge into another branch does not commit on a Postgres catalog that lost the head of that branch
+# group: [concurrent]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+foreach committed false true
+
+foreach name merge_restored merge_restored_removed merge_restored_replaced merge_restored_all merge_restored_tools
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS {name} CASCADE')
+
+endloop
+
+onlyif committed=false
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'merge_restored', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+onlyif committed=true
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'merge_restored', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0,
+    META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA merge_restored_tools')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE PROCEDURE merge_restored_tools.keep(target TEXT)
+LANGUAGE plpgsql AS $p$
+DECLARE
+    name TEXT;
+BEGIN
+    EXECUTE format(''CREATE SCHEMA %I'', target);
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = ''merge_restored'' LOOP
+        EXECUTE format(''CREATE TABLE %I.%I AS TABLE merge_restored.%I'', target, name, name);
+    END LOOP;
+END $p$')
+
+# changes only the rows that differ from the kept state
+statement ok
+CALL postgres_execute('pg', 'CREATE PROCEDURE merge_restored_tools.put_back(source TEXT)
+LANGUAGE plpgsql AS $p$
+DECLARE
+    name TEXT;
+BEGIN
+    FOR name IN SELECT tablename FROM pg_tables WHERE schemaname = source LOOP
+        EXECUTE format(''DELETE FROM merge_restored.%I r WHERE r::TEXT NOT IN (SELECT k::TEXT FROM %I.%I k)'',
+            name, source, name);
+        EXECUTE format(''INSERT INTO merge_restored.%I SELECT * FROM %I.%I k
+            WHERE k::TEXT NOT IN (SELECT r::TEXT FROM merge_restored.%I r)'', name, source, name, name);
+    END LOOP;
+END $p$')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_SCHEMA 'merge_restored', METADATA_CATALOG 'meta_dev',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (METADATA_SCHEMA 'merge_restored', METADATA_CATALOG 'meta_kid',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM kid.t WHERE i = 10
+
+# the head of dev is a commit that the backup does not hold, or another one than there
+statement ok
+CALL postgres_execute('pg', 'CALL merge_restored_tools.keep(''merge_restored_removed'')')
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+CALL postgres_execute('pg', 'CALL merge_restored_tools.keep(''merge_restored_replaced'')')
+
+statement ok
+CALL postgres_execute('pg', 'CALL merge_restored_tools.put_back(''merge_restored_removed'')')
+
+statement ok
+INSERT INTO dev.u VALUES (30)
+
+statement ok
+CALL postgres_execute('pg', 'CALL merge_restored_tools.keep(''merge_restored_all'')')
+
+foreach state removed replaced
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+
+statement ok
+CALL postgres_execute('pg', 'CALL merge_restored_tools.put_back(''merge_restored_{state}'')')
+
+# without the lost commit the merge lands on the restored branch, another commit in its place is a conflict
+onlyif state=removed
+statement ok con1
+COMMIT
+
+onlyif state=replaced
+statement error con1
+COMMIT
+----
+meets snapshot 5 of branch "dev"
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dev.t) = CASE WHEN '{state}' = 'removed' THEN [1] ELSE [1, 10, 11] END,
+    list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+----
+true	[3, 4, 5]
+
+statement ok
+CALL postgres_execute('pg', 'CALL merge_restored_tools.put_back(''merge_restored_all'')')
+
+endloop
+
+foreach name kid dev dl
+
+statement ok
+DETACH {name}
+
+endloop
+
+endloop
