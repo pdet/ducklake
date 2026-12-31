@@ -69,7 +69,7 @@ statement ok
 FROM on_server(hold_reads('ducklake_data_file'))
 
 statement ok
-FROM on_server(arm_read(7))
+FROM on_server(arm_read(13))
 
 concurrentloop threadid 0 2
 
