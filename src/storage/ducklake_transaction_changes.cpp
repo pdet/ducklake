@@ -36,7 +36,8 @@ enum class ChangeType {
 	RESOLVED_BOTH,
 	RESOLVED_PREFER_MAIN,
 	RESOLVED_PREFER_BRANCH,
-	EXPIRED_SNAPSHOT
+	EXPIRED_SNAPSHOT,
+	REVERTED_SNAPSHOT
 };
 
 constexpr StringUtil::EnumStringLiteral CHANGE_TYPE_NAMES[] = {
@@ -71,7 +72,8 @@ constexpr StringUtil::EnumStringLiteral CHANGE_TYPE_NAMES[] = {
     {static_cast<uint32_t>(ChangeType::RESOLVED_BOTH), "resolved_both"},
     {static_cast<uint32_t>(ChangeType::RESOLVED_PREFER_MAIN), "resolved_prefer_main"},
     {static_cast<uint32_t>(ChangeType::RESOLVED_PREFER_BRANCH), "resolved_prefer_branch"},
-    {static_cast<uint32_t>(ChangeType::EXPIRED_SNAPSHOT), "expired_snapshot"}};
+    {static_cast<uint32_t>(ChangeType::EXPIRED_SNAPSHOT), "expired_snapshot"},
+    {static_cast<uint32_t>(ChangeType::REVERTED_SNAPSHOT), "reverted_snapshot"}};
 
 //! A change that names a table or view by its id, with the set that collects it
 struct TableChange {
@@ -179,7 +181,7 @@ vector<ParsedChange> ParseChangesList(const string &changes_made) {
 
 } // namespace
 
-bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, string &entry) {
+bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, bool inlined_rows, string &entry) {
 	// an entry ends at an unquoted comma, its kind is compared by name since a newer build can have written others
 	idx_t pos = 0;
 	while (pos < changes_made.size()) {
@@ -187,7 +189,10 @@ bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, 
 		if (!StringUtil::StartsWith(entry, "inserted_into_table:") &&
 		    !StringUtil::StartsWith(entry, "deleted_from_table:") &&
 		    !StringUtil::StartsWith(entry, "delete_attempted_on_table:") &&
-		    !StringUtil::StartsWith(entry, "resolved_prefer_branch:")) {
+		    !StringUtil::StartsWith(entry, "resolved_prefer_branch:") &&
+		    !StringUtil::StartsWith(entry, "reverted_snapshot:") &&
+		    !(inlined_rows &&
+		      (StringUtil::StartsWith(entry, "inlined_insert:") || StringUtil::StartsWith(entry, "inlined_delete:")))) {
 			return true;
 		}
 		pos++;
@@ -254,6 +259,9 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 		}
 		case ChangeType::EXPIRED_SNAPSHOT:
 			result.expired_snapshots.insert(StringUtil::ToUnsigned(entry.change_value));
+			break;
+		case ChangeType::REVERTED_SNAPSHOT:
+			result.reverted_snapshots.insert(StringUtil::ToUnsigned(entry.change_value));
 			break;
 		default:
 			ChangedTables(result, entry.change_type).insert(TableIndex(StringUtil::ToUnsigned(entry.change_value)));
