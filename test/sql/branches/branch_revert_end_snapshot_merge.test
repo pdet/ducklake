@@ -142,12 +142,19 @@ ORDER BY snapshot_id
 21	deleted_from_table:2
 22	merged_branch:"side"
 
-# no range crosses that copy, the undo is a revert on each side of it, the later side first, in one transaction
-statement error
+# a range passes over that copy
+statement ok
+BEGIN
+
+query TTIII
 CALL ducklake_revert('lake', 19, end_snapshot => 21)
 ----
-Cannot revert snapshot 20 of branch "main": its change list is empty
+main	u	1	0	1
 
+statement ok
+ROLLBACK
+
+# a revert on each side of it, the later side first, is one snapshot in one transaction
 statement ok
 BEGIN
 
@@ -164,7 +171,6 @@ main	u	0	0	1
 statement ok
 COMMIT
 
-# it is one snapshot
 query TI
 SELECT (SELECT list(i ORDER BY i) FROM lake.u), (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
 ----
