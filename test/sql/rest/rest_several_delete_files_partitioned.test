@@ -50,7 +50,7 @@ SELECT count(*) FROM dl.p WHERE part = 1 AND id BETWEEN 20 AND 99
 ----
 80
 
-# a delete of every row ends the data files, the rows that the delete files had deleted before are not deleted again
+# a delete of every row takes the rows that the delete files left, those deleted before are not deleted again
 statement ok
 DELETE FROM dl.p
 

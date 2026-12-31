@@ -568,7 +568,7 @@ void DuckLakeDelete::FlushDeleteWithSnapshots(
 	// set the delete file as overwriting existing deletes
 	delete_file.overwrites_existing_delete = true;
 
-	// a data file with several delete files stays as on main, the change feed reads one of a file that ends
+	// a data file with several delete files stays, as on main
 	if (scanned_deletes.other_deletes.empty() &&
 	    TryDropFullyDeletedFile(context, transaction, delete_file, data_file_info, deletes.Count())) {
 		return;

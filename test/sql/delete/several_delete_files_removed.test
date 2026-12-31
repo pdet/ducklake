@@ -77,7 +77,7 @@ SELECT count(*), count(DISTINCT id) FROM ducklake_table_deletions('lake', 'main'
 ----
 200	200
 
-# a delete of every row ends the data files
+# a delete of every row takes the rows that the two delete files left
 statement ok
 DELETE FROM lake.u
 

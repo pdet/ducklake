@@ -912,15 +912,6 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 		delete_scans =
 		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
 		                                       read_info.include_local_changes, GetProjection(), read_info.chain.get());
-		auto range_start = read_info.start_snapshot->snapshot_id;
-		if (range_start > 0 && metadata_manager.ReadChain(read_info.chain.get()).OwnerOf(range_start) == 0) {
-			// the files before a listed delete file take out only the rows they date ahead of the range
-			for (auto &scan : delete_scans) {
-				if (!scan.file_deleted) {
-					scan.previous_delete_snapshot_max = range_start - 1;
-				}
-			}
-		}
 		MergeDeleteFiles(delete_scans);
 		for (auto &file : delete_scans) {
 			DuckLakeFileListEntry file_entry;
