@@ -26,9 +26,9 @@
 #include "duckdb/planner/operator/logical_extension_operator.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
-#include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_set_operation.hpp"
 
 namespace duckdb {
 
@@ -248,7 +248,7 @@ public:
 class DuckLakeCherryPickCheckState : public GlobalSinkState {
 public:
 	//! The row ids of the removed rows, each with the snapshot of the commit that found the row
-	vector<pair<idx_t, idx_t>> removed_rows;
+	vector<pair<int64_t, idx_t>> removed_rows;
 	//! The count of the removed rows
 	idx_t row_count = 0;
 	//! The lowest row id that a transaction numbered for itself among the rows the first such commit removed
@@ -303,9 +303,9 @@ public:
 		// and the snapshot of the commit that found it
 		auto snapshot_ids = chunk.data[4].Values<int64_t>();
 		for (idx_t row_idx = 0; row_idx < chunk.size(); row_idx++) {
-			auto row_id = NumericCast<idx_t>(row_ids[row_idx].GetValue());
+			auto row_id = row_ids[row_idx].GetValue();
 			auto snapshot_id = NumericCast<idx_t>(snapshot_ids[row_idx].GetValue());
-			if (DuckLakeConstants::IsTransactionLocalRowId(row_ids[row_idx].GetValue())) {
+			if (DuckLakeConstants::IsTransactionLocalRowId(row_id)) {
 				if (DuckLakeCherryPickCheckState::IsFirst(snapshot_id, row_id, gstate.local_snapshot,
 				                                          gstate.local_row)) {
 					gstate.local_row = row_id;
@@ -358,8 +358,9 @@ public:
 			DuckLakeTransaction::ThrowCannotCherryPick(
 			    commit->At(gstate.refused_snapshot),
 			    StringUtil::Format("it %s row %d of table \"%s\", which the attached branch %s",
-			                       gstate.refused_row_updated ? "updates" : "deletes", gstate.refused_row.GetIndex(),
-			                       table_name, gstate.refused_row_held ? "holds with other values" : "does not hold"));
+			                       gstate.refused_row_updated ? "updates" : "deletes",
+			                       static_cast<int64_t>(gstate.refused_row.GetIndex()), table_name,
+			                       gstate.refused_row_held ? "holds with other values" : "does not hold"));
 		}
 		return SinkFinalizeType::READY;
 	}
@@ -599,7 +600,7 @@ static unique_ptr<LogicalOperator> ScanPickedChanges(ClientContext &context, Bin
 	    context, binder, transaction, commit, table,
 	    removed ? DuckLakeScanType::SCAN_INSERTIONS : DuckLakeScanType::SCAN_DELETIONS, false, virtual_columns);
 	auto other = ColumnRefs(*other_rows);
-	if (removed) {
+	if (removed || cancelled) {
 		// rows of several commits can share a row id a transaction numbered for itself, the check refuses its removal
 		auto first_local_row_id = make_uniq<BoundConstantExpression>(
 		    Value::BIGINT(NumericCast<int64_t>(DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START)));
@@ -624,20 +625,20 @@ static unique_ptr<LogicalOperator> ScanPickedChanges(ClientContext &context, Bin
 	return std::move(result);
 }
 
-//! Whether DuckDB 1.3 or 1.4 created the DuckLake, those releases could give one row id to several rows of a table
+//! Whether DuckDB 1.3, 1.4 or 1.5 created the DuckLake, those releases could give one row id to several rows of a table
 static bool RowIdsCanRepeat(const DuckLakeCatalog &catalog) {
-	static const unordered_set<string> CREATED_BY {"DuckDB 71c5c07cdd", "DuckDB 2063dda3e6", "DuckDB 0b83e5d2f6",
-	                                               "DuckDB b8a06e4a22", "DuckDB b390a7c376", "DuckDB 68d7555f68",
-	                                               "DuckDB d1dc88f950", "DuckDB 6ddac802ff", "DuckDB f31be57c18"};
+	static const unordered_set<string> CREATED_BY {
+	    "DuckDB 71c5c07cdd", "DuckDB 2063dda3e6", "DuckDB 0b83e5d2f6", "DuckDB b8a06e4a22",
+	    "DuckDB b390a7c376", "DuckDB 68d7555f68", "DuckDB d1dc88f950", "DuckDB 6ddac802ff",
+	    "DuckDB f31be57c18", "DuckDB 3a3967aa81", "DuckDB 7dbb2e646f", "DuckDB 8a5851971f",
+	    "DuckDB 14eca11bd9", "DuckDB 08e34c447b", "DuckDB d8cdaa33fd", "DuckDB 069cc9f9b5"};
 	return CREATED_BY.count(catalog.GetConfigOption<string>("created_by", {}, "")) > 0;
 }
 
-//! Adds a verdict to the check for each row of a range that cancels out in one scan more often than in the other one
+//! Adds a verdict for each row of a range that cancels out in one scan more often than in the other one
 static void AddCancelledRows(ClientContext &context, Binder &binder, DuckLakeTransaction &transaction,
                              const DuckLakePickedCommit &commit, DuckLakeTableEntry &table,
-                             DuckLakeLogicalCherryPickCheck &check) {
-	auto verdict_columns = check.expressions.size();
-	auto verdicts = std::move(check.children);
+                             vector<unique_ptr<LogicalOperator>> &verdicts) {
 	for (auto scan_type : {DuckLakeScanType::SCAN_INSERTIONS, DuckLakeScanType::SCAN_DELETIONS}) {
 		auto other_scan_type = scan_type == DuckLakeScanType::SCAN_INSERTIONS ? DuckLakeScanType::SCAN_DELETIONS
 		                                                                      : DuckLakeScanType::SCAN_INSERTIONS;
@@ -658,8 +659,6 @@ static void AddCancelledRows(ClientContext &context, Binder &binder, DuckLakeTra
 		verdicts.push_back(make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(verdict)));
 		verdicts.back()->children.push_back(std::move(unpaired));
 	}
-	check.children.clear();
-	check.SetChild(binder.UnionOperators(std::move(verdicts), verdict_columns));
 }
 
 static unique_ptr<Expression> IsNotNull(unique_ptr<Expression> child) {
@@ -711,15 +710,17 @@ static unique_ptr<LogicalOperator> PlanPickedCheck(ClientContext &context, Binde
 		verdict.push_back(
 		    make_uniq<BoundConstantExpression>(Value::BIGINT(NumericCast<int64_t>(commit->snapshot.snapshot_id))));
 	}
-	auto verdicts = make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(verdict));
-	verdicts->children.push_back(std::move(rows));
-	auto check =
-	    make_uniq<DuckLakeLogicalCherryPickCheck>(binder.GenerateTableIndex(), commit, table.name.GetIdentifierName());
-	check->SetChild(std::move(verdicts));
+	auto verdict_columns = verdict.size();
+	vector<unique_ptr<LogicalOperator>> verdicts;
+	verdicts.push_back(make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(verdict)));
+	verdicts.back()->children.push_back(std::move(rows));
 	if (range && table_inserted_into && RowIdsCanRepeat(transaction.GetCatalog())) {
 		// the net change of a range tells rows by their row ids, so two rows that share one can cancel each other out
-		AddCancelledRows(context, binder, transaction, *commit, table, *check);
+		AddCancelledRows(context, binder, transaction, *commit, table, verdicts);
 	}
+	auto check =
+	    make_uniq<DuckLakeLogicalCherryPickCheck>(binder.GenerateTableIndex(), commit, table.name.GetIdentifierName());
+	check->SetChild(binder.UnionOperators(std::move(verdicts), verdict_columns));
 	return std::move(check);
 }
 

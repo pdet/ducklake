@@ -27,7 +27,7 @@ endloop
 statement ok
 INSERT INTO lake.t VALUES (100)
 
-# an UPDATE of DuckDB 1.4.0 to 1.4.2 could give the rows of two files the same row ids
+# a MERGE INTO of DuckDB 1.4.0 to 1.4.2 could give the rows of two files the same row ids
 statement ok
 UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE data_file_id = 1
 
@@ -42,10 +42,10 @@ SELECT snapshot_id, rowid, i FROM lake.t ORDER BY ALL
 3	2	9
 4	6	100
 
-foreach branch dev other
+foreach branch,version dev,4 other,4 one,2 none,1
 
 statement ok
-CALL ducklake_create_branch('lake', '{branch}', version => 4)
+CALL ducklake_create_branch('lake', '{branch}', version => {version})
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -53,42 +53,46 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BAS
 
 endloop
 
-# the snapshots 5 to 8 of dev delete one row of two, update one of two, delete both and delete the last one
+# 5 of dev deletes the last row, 6 one of two rows for two row ids, 7 updates the others and 8 deletes both of a third
 statement ok
-DELETE FROM dev.t WHERE i = 7 AND snapshot_id = 3
+DELETE FROM dev.t WHERE i = 100
 
 statement ok
-UPDATE dev.t SET i = 80 WHERE i = 8 AND snapshot_id = 2
+DELETE FROM dev.t WHERE i IN (7, 8) AND snapshot_id = 3
+
+statement ok
+UPDATE dev.t SET i = i + 70 WHERE i IN (7, 8)
 
 statement ok
 DELETE FROM dev.t WHERE i = 9
 
-statement ok
-DELETE FROM dev.t WHERE i = 100
-
-statement error
-CALL ducklake_cherry_pick('lake', 'dev', 5)
-----
-Cannot cherry pick snapshot 5 of branch "dev": several rows of table "t" have the row id 0
-
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 6)
 ----
-Cannot cherry pick snapshot 6 of branch "dev": several rows of table "t" have the row id 1
+Cannot cherry pick snapshot 6 of branch "dev": several rows of table "t" have the row id 0
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 7)
 ----
-Cannot cherry pick snapshot 7 of branch "dev": several rows of table "t" have the row id 2
+Cannot cherry pick snapshot 7 of branch "dev": several rows of table "t" have the row id 0
 
-# a range names the commit that found the row
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', 6, end_snapshot => 8)
+CALL ducklake_cherry_pick('lake', 'dev', 8)
 ----
-Cannot cherry pick snapshot 6 of branch "dev": several rows of table "t" have the row id 1
+Cannot cherry pick snapshot 8 of branch "dev": several rows of table "t" have the row id 2
+
+# a range names the commit that found the row, where the attached branch holds both rows, one of them or none
+foreach branch lake one none
+
+statement error
+CALL ducklake_cherry_pick('{branch}', 'dev', 5, end_snapshot => 7)
+----
+Cannot cherry pick snapshot 6 of branch "dev": several rows of table "t" have the row id 0
+
+endloop
 
 query TTIII
-CALL ducklake_cherry_pick('lake', 'dev', 8)
+CALL ducklake_cherry_pick('lake', 'dev', 5)
 ----
 main	t	0	0	1
 
@@ -99,27 +103,27 @@ SELECT i, count(*) FROM lake.t GROUP BY ALL ORDER BY ALL
 8	2
 9	2
 
-# main deletes the row of 2 that dev holds alone and other beside its double
+# main deletes the row of 2 that one holds alone and other beside its double
 statement ok
 DELETE FROM lake.t WHERE i = 7 AND snapshot_id = 2
 
 query I
 SELECT max(snapshot_id) FROM ducklake_snapshots('lake')
 ----
-8
+10
 
 statement error
-CALL ducklake_cherry_pick('other', 'main', 8)
+CALL ducklake_cherry_pick('other', 'main', 10)
 ----
-Cannot cherry pick snapshot 8 of branch "main": several rows of table "t" have the row id 0
+Cannot cherry pick snapshot 10 of branch "main": several rows of table "t" have the row id 0
 
 query TTIII
-CALL ducklake_cherry_pick('dev', 'main', 8)
+CALL ducklake_cherry_pick('one', 'main', 10)
 ----
 main	t	0	0	1
 
 query II
-SELECT i, count(*) FROM dev.t GROUP BY ALL ORDER BY ALL
+SELECT i, count(*) FROM one.t GROUP BY ALL ORDER BY ALL
 ----
 8	1
-80	1
+9	1
