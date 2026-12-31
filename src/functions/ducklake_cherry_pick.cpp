@@ -495,11 +495,12 @@ static DuckLakeTableEntry &GetPickedTable(DuckLakeTransaction &transaction, cons
 static void CheckNotCompacted(const DuckLakePickedCommit &commit, const DuckLakeTableEntry &table) {
 	auto compaction = commit.compacted_tables.find(table.GetTableId());
 	if (compaction != commit.compacted_tables.end()) {
+		auto changed_by = commit.range.empty() ? "it" : "its range";
 		DuckLakeTransaction::ThrowCannotCherryPick(
 		    commit,
-		    StringUtil::Format("the rows it changed are no longer known, since snapshot %d compacted table \"%s\" with "
+		    StringUtil::Format("the rows %s changed are no longer known, since snapshot %d compacted table \"%s\" with "
 		                       "DuckDB 1.4 or older",
-		                       compaction->second, table.name.GetIdentifierName()));
+		                       changed_by, compaction->second, table.name.GetIdentifierName()));
 	}
 }
 
@@ -678,7 +679,7 @@ static unique_ptr<LogicalOperator> ScanPickedChanges(ClientContext &context, Bin
 	    context, binder, transaction, commit, table,
 	    removed ? DuckLakeScanType::SCAN_INSERTIONS : DuckLakeScanType::SCAN_DELETIONS, false, virtual_columns);
 	auto other = ColumnRefs(*other_rows);
-	if (removed) {
+	if (scan_type == RemovedScan(commit)) {
 		// rows of several commits can share a row id a transaction numbered for itself, the check refuses its removal
 		auto first_local_row_id = make_uniq<BoundConstantExpression>(
 		    Value::BIGINT(NumericCast<int64_t>(DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START)));
@@ -1022,12 +1023,15 @@ static SnapshotChangeInformation GetPickedChanges(const DuckLakePickedCommit &co
 		DuckLakeTransaction::ThrowCannotCherryPick(commit, "its change list is empty");
 	}
 	string other_change;
-	if (SnapshotChangeInformation::FindChangeNotPicked(commit.changes_made, true, other_change)) {
+	if (SnapshotChangeInformation::FindChangeNotPicked(commit.changes_made, true, !commit.revert || !range,
+	                                                   other_change)) {
 		string reason = "only inserts, updates and deletes of rows are picked, and renamed columns, NOT NULL, "
 		                "defaults and comments of tables";
 		if (commit.revert && StringUtil::StartsWith(other_change, "dropped_table:")) {
 			reason = StringUtil::Format("CREATE TABLE .. AS FROM .. AT (VERSION => %d) writes its rows again",
 			                            commit.snapshot.snapshot_id - 1);
+		} else if (commit.revert && range) {
+			reason = "only inserts, updates and deletes of rows are reverted in a range";
 		} else if (commit.revert) {
 			reason = "only inserts, updates and deletes of rows, renamed columns, NOT NULL, defaults and comments of "
 			         "tables are reverted";
@@ -1044,7 +1048,7 @@ static void AddPickedTables(DuckLakeTransaction &transaction, const DuckLakePick
                             set<TableIndex> &tables_inserted_inlined, set<TableIndex> &deleted_tables) {
 	string other_change;
 	if (transaction.GetMetadataManager().CommitsEachStatement() &&
-	    SnapshotChangeInformation::FindChangeNotPicked(commit.changes_made, false, other_change)) {
+	    SnapshotChangeInformation::FindChangeNotPicked(commit.changes_made, false, true, other_change)) {
 		// a flush between two reads of the call moves the inlined rows of the commit
 		DuckLakeTransaction::ThrowCannotCherryPick(
 		    commit, StringUtil::Format("it holds the change %s, a commit with inlined rows is not %s on this "
@@ -1089,6 +1093,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	for (idx_t i = 0; i < range_changes.size(); i++) {
 		AddPickedTables(transaction, commit->range[i], range_changes[i], inserted_tables, tables_inserted_inlined,
 		                deleted_tables);
+		changes.tables_deleted_inlined.merge(range_changes[i].tables_deleted_inlined);
 	}
 	// a revert removes the rows the commit inserted and writes the rows it deleted
 	auto &written_tables = commit->revert ? deleted_tables : inserted_tables;
@@ -1144,7 +1149,6 @@ static unique_ptr<LogicalOperator> BindPick(ClientContext &context, TableFunctio
 	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(snapshot);
 	auto snapshot_id = snapshot.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
-	// a revert undoes one commit, its signature takes no end
 	auto end_snapshot_id = DuckLakeTableFunctionUtil::GetSnapshotIdOption(input, "end_snapshot");
 	if (end_snapshot_id.IsValid() && end_snapshot_id.GetIndex() < snapshot_id) {
 		throw BinderException("The end_snapshot option must not be less than snapshot_id.");
@@ -1218,6 +1222,8 @@ DuckLakeRevertFunction::DuckLakeRevertFunction()
                         .AddPositionalOnly("snapshot_id", LogicalType::BIGINT),
                     nullptr, nullptr, nullptr) {
 	bind_operator = RevertBind;
+	GetSignature().WithTypedKwargs("options",
+	                               [&](TypedKwargs &options) { options.Add("end_snapshot", LogicalType::BIGINT); });
 }
 
 } // namespace duckdb
