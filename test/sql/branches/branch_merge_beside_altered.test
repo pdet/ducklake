@@ -1,0 +1,98 @@
+# name: test/sql/branches/branch_merge_beside_altered.test
+# description: a merge into a branch keeps the rows of a table that main altered between the creation of the two branches
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables have the ids 1 and 2
+statement ok
+CREATE TABLE dl.widened AS SELECT 1 AS i, 0::FLOAT AS f
+
+statement ok
+CREATE TABLE dl.strict AS SELECT 1 AS i, 0::FLOAT AS f
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_one.widened VALUES (2, 0.1), (3, 0.3)
+
+statement ok
+INSERT INTO at_one.strict VALUES (2, NULL)
+
+statement ok
+DETACH at_one
+
+statement ok
+ALTER TABLE dl.widened ALTER COLUMN f TYPE DOUBLE
+
+statement ok
+ALTER TABLE dl.strict ALTER COLUMN f SET NOT NULL
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+# a file of one holds a NULL in the column that main set NOT NULL
+query TTTII
+SELECT table_name, main_change, answers, first_source_snapshot, main_snapshot
+FROM ducklake_merge_conflicts('dl', 'one', into_branch => 'two') ORDER BY ALL
+----
+strict	altered_table	[main]	4	5
+widened	altered_table	[main, both]	3	4
+
+statement error
+CALL ducklake_merge_branch('dl', 'one', into_branch => 'two', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+Cannot merge branch "one", table 2 cannot take both: branch "two" set column "f" NOT NULL since snapshot 2, and data file 3 of the branch may hold a NULL in it
+
+query IITTTT
+SELECT source_snapshot, snapshot, branch_name, changes, resolved, conflict
+FROM ducklake_merge_branch('dl', 'one', into_branch => 'two', resolve_tables => MAP {1: 'both', 2: 'main'})
+ORDER BY branch_name, source_snapshot
+----
+3	6	one	{tables_inserted_into=[1]}	{both=[1]}	NULL
+4	7	one	{}	{main=[2]}	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+# a FLOAT widened to DOUBLE lies above the text of its bound
+query TTTT
+SELECT (SELECT list(i ORDER BY i) FROM at_two.widened WHERE f > 0.3::DOUBLE),
+    (SELECT list(i ORDER BY i) FROM at_two.widened), (SELECT typeof(max(f)) FROM at_two.widened),
+    (SELECT list(i ORDER BY i) FROM at_two.strict)
+----
+[3]	[1, 2, 3]	DOUBLE	[1]
+
+statement ok
+DETACH at_two
+
+include test/template/branch_write_invariants.test_template
+
+include test/template/branch_stored_files.test_template
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'two') ORDER BY source_snapshot
+----
+6	8	NULL
+7	9	NULL
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.widened WHERE f > 0.3::DOUBLE), (SELECT list(i ORDER BY i) FROM dl.widened)
+----
+[3]	[1, 2, 3]
