@@ -1193,6 +1193,7 @@
         "test/sql/branches/branch_bare_inheritance.test",
         "test/sql/branches/branch_catalog_rows.test",
         "test/sql/branches/branch_chain_corrupt.test",
+        "test/sql/branches/branch_change_on_branch_attach.test",
         "test/sql/branches/branch_checkpoint.test",
         "test/sql/branches/branch_checkpoint_after_move.test",
         "test/sql/branches/branch_checkpoint_open_writer.test",

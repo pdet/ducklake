@@ -243,47 +243,26 @@ ALTER TABLE dev.t RESET (parquet_compression)
 
 include test/template/branch_lake_state.test_template
 
-# creating and dropping branches, the refusal answers ahead of the checks of the name and of the options
+# a creation from a version the branch does not hold
 statement error
-CALL ducklake_create_branch('dev', 'child')
+CALL ducklake_create_branch('dev', 'child', version => 99)
 ----
-A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+No snapshot found at version 99
 
 include test/template/branch_lake_state.test_template
 
-statement error
-CALL ducklake_create_branch('dev', NULL, version => 1, timestamp => now())
-----
-A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
-
-include test/template/branch_lake_state.test_template
-
+# the attached branch is not dropped or reset through its own attach
 statement error
 CALL ducklake_drop_branch('dev', 'dev')
 ----
-A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+The branch "dev" that DuckLake "dev" is attached at cannot be dropped: call the function on an attach of another branch
 
 include test/template/branch_lake_state.test_template
 
-statement error
-CALL ducklake_drop_branch('dev', NULL)
-----
-A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
-
-include test/template/branch_lake_state.test_template
-
-# resetting a branch, the refusal answers ahead of the checks of the name and of the options
 statement error
 CALL ducklake_reset_branch('dev', 'dev', version => 1)
 ----
-A DuckLake attached at a branch does not support resetting branches yet: reset a branch on an attach of main
-
-include test/template/branch_lake_state.test_template
-
-statement error
-CALL ducklake_reset_branch('dev', NULL)
-----
-A DuckLake attached at a branch does not support resetting branches yet: reset a branch on an attach of main
+The branch "dev" that DuckLake "dev" is attached at cannot be reset: call the function on an attach of another branch
 
 include test/template/branch_lake_state.test_template
 
@@ -302,14 +281,14 @@ A DuckLake attached at a branch does not support rebasing branches yet: rebase b
 
 include test/template/branch_lake_state.test_template
 
-# also in a transaction that cannot write
+# a transaction that cannot write creates no branch
 statement ok
 BEGIN TRANSACTION READ ONLY
 
 statement error
 CALL ducklake_create_branch('dev', 'child')
 ----
-A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+Cannot write to database "dev"
 
 statement ok
 ROLLBACK
@@ -441,6 +420,23 @@ A DuckLake attached at a branch does not support flushing inlined data together 
 
 statement ok
 ROLLBACK
+
+include test/template/branch_lake_state.test_template
+
+# a branch change behind the flush of its transaction is refused as well, since it commits on main
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+CALL ducklake_create_branch('dev', 'child')
+
+statement error
+COMMIT
+----
+A DuckLake attached at a branch does not support changing branches together with other changes of the same transaction yet: change branches in a transaction of their own
 
 include test/template/branch_lake_state.test_template
 
@@ -678,7 +674,7 @@ include test/template/branch_lake_state.test_template
 query II
 SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
 ----
-59	1
+57	1
 
 # a refused statement leaves the attach writable, the commit message lands in the changes row of the branch
 statement ok

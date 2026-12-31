@@ -655,9 +655,11 @@ DuckLakeCommitOutcome PostgresMetadataManager::ReadCommitOutcome(const DuckLakeS
                                                                  const vector<string> &created_files) {
 	string key = "snapshot_id";
 	auto key_value = to_string(commit_snapshot.snapshot_id);
+	string lineage_filter;
 	if (transaction.GetCatalog().SupportsBranching()) {
 		key += ", branch_id";
 		key_value += ", " + to_string(commit_snapshot.branch_id);
+		lineage_filter = " AND branch_id = " + to_string(commit_snapshot.branch_id);
 	}
 	// a commit that the server still runs holds its key, so the insert waits for its end and is undone before the read
 	// the transaction leaves nothing behind, so its own commit does not wait for a standby
@@ -685,7 +687,7 @@ SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE 
         FROM (SELECT path, mapping_id FROM {METADATA_CATALOG}.ducklake_data_file
               UNION ALL SELECT path, NULL FROM {METADATA_CATALOG}.ducklake_delete_file) files
         WHERE %s))",
-	                                      commit_snapshot.snapshot_id, AttachedSnapshotFilter(), is_created_file);
+	                                      commit_snapshot.snapshot_id, lineage_filter, is_created_file);
 	auto schema = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName());
 	SubstituteCatalogPlaceholders(wait_for_commit, schema);
 	SubstituteCatalogPlaceholders(read_commit, schema);
@@ -720,13 +722,11 @@ string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain
 	return PostgresQuery(remote_query);
 }
 
-string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot,
-                                                                   bool include_exactness) const {
+string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot, bool include_exactness,
+                                                                   const DuckLakeBranchChain &chain) const {
 	// one statement reads the latest snapshot and the table stats from the same state at any isolation level
-	auto &catalog = transaction.GetCatalog();
-	auto remote_query =
-	    SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(),
-	                                    catalog.AttachedChain().Predicate(""), catalog.AttachedBranchId());
+	auto remote_query = SnapshotAndStatsAndChangesQuery(include_exactness, transaction.GetCatalog().SupportsBranching(),
+	                                                    chain.Predicate(""), chain.BranchId());
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	SubstituteSnapshotPlaceholders(snapshot, remote_query);

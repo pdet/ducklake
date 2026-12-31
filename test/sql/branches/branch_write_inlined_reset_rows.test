@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_inlined_reset_rows.test
-# description: behind a reset a branch attach is refused on the inlined rows of the retired row and on a reset it calls
+# description: behind a reset a branch attach is refused on the inlined rows of the retired row
 # group: [branches]
 
 require ducklake
@@ -130,14 +130,9 @@ DELETE FROM dev.t WHERE i = 1
 ----
 flush them with ducklake_flush_inlined_data on an attach of the branch that inlined them while that branch has a name
 
-# side continues from snapshot 3 of main, its reset through the attach of dev is refused where it is called
+# side continues from snapshot 3 of main
 statement ok
 CALL ducklake_create_branch('dl', 'side')
-
-statement error
-CALL ducklake_reset_branch('dev', 'side', version => 2)
-----
-A DuckLake attached at a branch does not support resetting branches yet: reset a branch on an attach of main
 
 # nothing of the refused statements landed, the head of the name is the reset snapshot
 query I
