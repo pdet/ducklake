@@ -1,0 +1,242 @@
+# name: test/sql/rest/rest_branch_merge_keep_branch.test
+# description: A REST client keeps the branch that it merges, its name goes to a new branch at the snapshot of the merge
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+# the server stands in the database of the test, where a statement runs while a commit waits
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT unnest([1, 2, 3]) AS i
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+statement ok
+SET VARIABLE rest_port = regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_listen_uri') AS client
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE dev_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dev', port := getvariable('rest_port')))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('dev_listen_uri') AS at_dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the client loads the branch that the merge replaces
+statement ok
+FROM client.t AT (VERSION => 'dev')
+
+statement ok
+INSERT INTO at_dev.t VALUES (10)
+
+# the option is checked as on a direct attach and changes nothing in a dry run
+statement error
+CALL ducklake_merge_branch('client', 'dev', keep_branch => NULL)
+----
+The keep_branch option must be a non-null boolean
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('client', 'dev', keep_branch => true, dry_run => true)
+----
+2	3
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('client', 'DEV', keep_branch => true)
+----
+2	3
+
+query IIII
+FROM ducklake_branches('client')
+----
+0	main	NULL	NULL
+2	dev	0	4
+
+query II
+SELECT snapshot_id, changes FROM ducklake_snapshots('client') WHERE snapshot_id > 2 ORDER BY snapshot_id
+----
+3	{tables_inserted_into=[1]}
+4	{branches_created=[dev], branches_merged=[dev]}
+
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'dev')
+----
+[1, 2, 3, 10]
+
+# the prefix of the branch fails behind the merge, the new branch is attached and served again
+statement error
+FROM at_dev.t
+----
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
+
+foreach catalog at_dev dev
+
+statement ok
+DETACH {catalog}
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SELECT * FROM ducklake_rest_serve('dev', port := getvariable('rest_port'))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('dev_listen_uri') AS at_dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (11)
+
+query II
+SELECT list(i ORDER BY i), (SELECT max(snapshot_id) FROM ducklake_snapshots('at_dev')) FROM at_dev.t
+----
+[1, 2, 3, 10, 11]	5
+
+# the merge of the branch as a client sends it, with the uuid of the schema main and the data path of the DuckLake
+statement ok
+SET VARIABLE schema_uuid = (SELECT schema_uuid FROM meta.ducklake_schema WHERE schema_id = 0)
+
+statement ok
+SET VARIABLE ducklake = (SELECT json_object('main_schema_uuid', getvariable('schema_uuid'), 'data_path', data_path)
+    FROM ducklake_settings('lake'))
+
+statement ok
+SET VARIABLE merge = (SELECT json_object('branch_name', 'dev', 'branch_id', 2, 'head_snapshot_id', 5,
+        'head_snapshot_time', response->'$.head_snapshot_time', 'ducklake', getvariable('ducklake'))
+    FROM ducklake_rest_request(getvariable('rest_listen_uri'), 'POST', '/v1/lake/branches/merge-plan',
+        json_object('branch_name', 'dev', 'ducklake', getvariable('ducklake'))))
+
+statement ok
+CREATE MACRO keep(members, prefix := 'lake', behind := []::JSON[]) AS TABLE
+SELECT status, regexp_extract(response->>'$.error.message', '[^\n]*$') AS message
+FROM ducklake_rest_request(getvariable('rest_listen_uri'), 'POST', '/v1/' || prefix || '/transactions/commit',
+    json_object('requests', list_prepend(json_object('merge_and_keep_branch',
+        json_merge_patch(getvariable('merge'), members)), behind)))
+
+# a catalog at a snapshot is read only
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS pinned (METADATA_CATALOG 'meta', SNAPSHOT_VERSION 4)
+
+statement ok
+SELECT * FROM ducklake_rest_serve('pinned', port := getvariable('rest_port'))
+
+query II
+SELECT * FROM (FROM keep('{}', behind := [json_object('merge_and_keep_branch', getvariable('merge'))])
+    UNION ALL FROM keep('{}', behind := ['{"create_branch": {"branch_name": "fresh", "snapshot_id": 4}}'::JSON])
+    UNION ALL FROM keep('{"branch_id": 1}')
+    UNION ALL FROM keep('{"head_snapshot_id": 4}')
+    UNION ALL FROM keep('{"head_snapshot_time": "2001-01-01 00:00:00+00"}')
+    UNION ALL FROM keep('{"ducklake": {"data_path": "another/"}}', prefix := 'pinned'))
+ORDER BY ALL
+----
+400	Cannot merge branch "dev", a branch is merged in a transaction of its own
+400	The DuckLake REST server serves another DuckLake under "pinned" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
+409	Failed to commit: Cannot merge branch "dev", a branch is merged in a transaction of its own
+409	Transaction conflict - attempting to merge branch with name dev - but another transaction has dropped, merged, rebased or reset it already
+409	Transaction conflict - attempting to merge branch with name dev - but another transaction has moved its head from snapshot 4 to 5 since the call: call it again
+409	Transaction conflict - attempting to merge branch with name dev - but another transaction has replaced its newest snapshot 5 since the call: call it again
+
+# the option ends with its transaction, be it rolled back or refused at its COMMIT
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('client', 'dev', keep_branch => true)
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('client', 'dev', keep_branch => true)
+
+statement ok other_client
+INSERT INTO at_dev.t VALUES (12)
+
+statement error
+COMMIT
+----
+Transaction conflict - attempting to merge branch with name dev - but another transaction has moved its head from snapshot 5 to 6 since the call: call it again
+
+statement ok
+CALL ducklake_merge_branch('client', 'dev')
+
+query III
+SELECT list(i ORDER BY i), (SELECT list(branch_name) FROM ducklake_branches('client')),
+    (SELECT max(snapshot_id) FROM ducklake_snapshots('client'))
+FROM client.t
+----
+[1, 2, 3, 10, 11, 12]	[main]	7
+
+# main commits between two attempts of the merge, the first one fails on the row that the other transaction holds
+statement ok
+CALL ducklake_create_branch('client', 'dev')
+
+statement ok
+SET GLOBAL ducklake_retry_wait_ms = 2000
+
+concurrentloop i 0 2
+
+onlyif i=0
+statement ok
+SELECT sleep_ms(200)
+
+onlyif i=0
+statement ok
+CALL ducklake_merge_branch('client', 'dev', keep_branch => true)
+
+onlyif i=1
+statement ok
+BEGIN
+
+onlyif i=1
+statement ok
+UPDATE meta.ducklake_id_counter SET next_file_id = next_file_id
+
+onlyif i=1
+statement ok
+SELECT sleep_ms(600)
+
+onlyif i=1
+statement ok
+ROLLBACK
+
+onlyif i=1
+statement ok
+CALL ducklake_create_branch('lake', 'other')
+
+endloop
+
+# dev continues from the snapshot that the merge landed as and has an id of its own
+query II
+SELECT count(DISTINCT branch_id), max(parent_branch_snapshot) FILTER (WHERE branch_name = 'dev') = (
+    SELECT max(snapshot_id) FROM ducklake_snapshots('client')
+    WHERE map_keys(changes) = ['branches_created', 'branches_merged'])
+FROM ducklake_branches('client')
+----
+3	true
+
+statement ok
+DETACH client
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))

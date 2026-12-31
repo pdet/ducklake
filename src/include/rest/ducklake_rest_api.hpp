@@ -196,6 +196,7 @@ struct RESTDeleteDataRequest;
 struct RESTCreateBranchRequest;
 struct RESTDropBranchRequest;
 struct RESTMergeBranchRequest;
+struct RESTMergeAndKeepBranchRequest;
 struct RESTRebaseBranchRequest;
 struct RESTVerifyCatalogRequest;
 
@@ -357,6 +358,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCreateBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDropBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTMergeBranchRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTMergeAndKeepBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTRebaseBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTVerifyCatalogRequest &value);
 };
@@ -568,6 +570,8 @@ RESTDropBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTMergeBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
+RESTMergeAndKeepBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
 RESTRebaseBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTVerifyCatalogRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
@@ -626,6 +630,7 @@ enum class RESTCommitRequestType : uint8_t {
 	CREATE_BRANCH,
 	DROP_BRANCH,
 	MERGE_BRANCH,
+	MERGE_AND_KEEP_BRANCH,
 	REBASE_BRANCH,
 	VERIFY_CATALOG,
 };
@@ -1561,6 +1566,25 @@ struct RESTMergeBranchRequest : public RESTCommitRequest {
 	RESTDuckLakeReference ducklake;
 };
 
+//! The `merge_and_keep_branch` request of a commit.
+struct RESTMergeAndKeepBranchRequest : public RESTCommitRequest {
+	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::MERGE_AND_KEEP_BRANCH;
+
+	RESTMergeAndKeepBranchRequest() : RESTCommitRequest(TYPE) {
+	}
+
+	//! The name of the branch, as `plan_branch_merge` returns it.
+	string branch_name;
+	//! The id of the branch, as `plan_branch_merge` returns it.
+	idx_t branch_id = 0;
+	//! The newest snapshot of the branch, as `plan_branch_merge` returns it.
+	idx_t head_snapshot_id = 0;
+	//! When that snapshot was committed, as `plan_branch_merge` returns it.
+	timestamp_tz_t head_snapshot_time;
+	//! The DuckLake that the client is attached to.
+	RESTDuckLakeReference ducklake;
+};
+
 //! The `rebase_branch` request of a commit.
 struct RESTRebaseBranchRequest : public RESTCommitRequest {
 	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::REBASE_BRANCH;
@@ -1652,6 +1676,7 @@ protected:
 	virtual void CreateBranch(RESTCreateBranchRequest &request) = 0;
 	virtual void DropBranch(RESTDropBranchRequest &request) = 0;
 	virtual void MergeBranch(RESTMergeBranchRequest &request) = 0;
+	virtual void MergeAndKeepBranch(RESTMergeAndKeepBranchRequest &request) = 0;
 	virtual void RebaseBranch(RESTRebaseBranchRequest &request) = 0;
 	virtual void VerifyCatalog(RESTVerifyCatalogRequest &request) = 0;
 };

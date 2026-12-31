@@ -921,6 +921,7 @@ protected:
 	void CreateBranch(RESTCreateBranchRequest &parameters) override;
 	void DropBranch(RESTDropBranchRequest &parameters) override;
 	void MergeBranch(RESTMergeBranchRequest &parameters) override;
+	void MergeAndKeepBranch(RESTMergeAndKeepBranchRequest &parameters) override;
 	void RebaseBranch(RESTRebaseBranchRequest &parameters) override;
 	void VerifyCatalog(RESTVerifyCatalogRequest &parameters) override {
 		// the catalog is verified ahead of the changes
@@ -1565,6 +1566,11 @@ void DuckLakeRESTCommit::MergeBranch(RESTMergeBranchRequest &parameters) {
 	ReplayBranch(parameters, false);
 }
 
+void DuckLakeRESTCommit::MergeAndKeepBranch(RESTMergeAndKeepBranchRequest &parameters) {
+	ReplayBranch(parameters, false);
+	transaction.KeepMergedBranch();
+}
+
 void DuckLakeRESTCommit::RebaseBranch(RESTRebaseBranchRequest &parameters) {
 	ReplayBranch(parameters, true);
 }
@@ -1609,7 +1615,8 @@ void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &param
 		}
 		auto type = requests[i]->type;
 		if (type != RESTCommitRequestType::CREATE_BRANCH && type != RESTCommitRequestType::DROP_BRANCH &&
-		    type != RESTCommitRequestType::MERGE_BRANCH && type != RESTCommitRequestType::REBASE_BRANCH) {
+		    type != RESTCommitRequestType::MERGE_BRANCH && type != RESTCommitRequestType::MERGE_AND_KEEP_BRANCH &&
+		    type != RESTCommitRequestType::REBASE_BRANCH) {
 			// a change of a branch checks the version ahead of this
 			catalog.VerifyWritable();
 		}

@@ -483,6 +483,8 @@ public:
 	bool ChangesMadeBesidesMerges() const;
 	//! Gives the name of the branch this transaction merges to a new branch at the snapshot of the merge
 	void KeepMergedBranch();
+	//! Whether the name of the branch this transaction merges goes to a new branch
+	bool KeepsMergedBranch() const;
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
 	//! Binds a cherry pick, resolves the chain of its branch and returns the commit unread

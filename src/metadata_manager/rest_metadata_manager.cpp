@@ -1248,7 +1248,12 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 		create_branch.branch_name = branch.name;
 		create_branch.snapshot_id = branch.parent_branch_snapshot.GetIndex();
 	}
-	AddReplays<RESTMergeBranchRequest>(flush_transaction, false, requests);
+	if (flush_transaction.KeepsMergedBranch()) {
+		// an older server refuses an unknown request but ignores an unknown member
+		AddReplays<RESTMergeAndKeepBranchRequest>(flush_transaction, false, requests);
+	} else {
+		AddReplays<RESTMergeBranchRequest>(flush_transaction, false, requests);
+	}
 	AddReplays<RESTRebaseBranchRequest>(flush_transaction, true, requests);
 	// inserts go last, they are in the format of the tables at the end of the transaction
 	AddInserts(transaction_changes, requests);

@@ -1182,6 +1182,11 @@ void DuckLakeTransaction::KeepMergedBranch() {
 	state->keeps_merged_branch = true;
 }
 
+bool DuckLakeTransaction::KeepsMergedBranch() const {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return state->keeps_merged_branch;
+}
+
 bool DuckLakeTransaction::ExpiresSnapshotsOnCommit() const {
 	// a commit that expires is ordered with the commits that tag snapshots by its snapshot id
 	return !expiry_filters.empty() && ducklake_catalog.SupportsSnapshotTags();

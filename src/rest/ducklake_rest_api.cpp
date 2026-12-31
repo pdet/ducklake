@@ -2537,6 +2537,28 @@ RESTMergeBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTMergeAndKeepBranchRequest &value) {
+	auto result = writer.CreateObject();
+	result.Add("branch_name", RESTWriteValue<RESTStringCodec>(writer, value.branch_name));
+	result.Add("branch_id", RESTWriteValue<RESTUInt64Codec>(writer, value.branch_id));
+	result.Add("head_snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.head_snapshot_id));
+	result.Add("head_snapshot_time", RESTWriteValue<RESTTimestampCodec>(writer, value.head_snapshot_time));
+	result.Add("ducklake", RESTWriteValue<RESTObjectCodec<RESTDuckLakeReference>>(writer, value.ducklake));
+	return result;
+}
+
+template <>
+RESTMergeAndKeepBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "MergeAndKeepBranchRequest");
+	RESTMergeAndKeepBranchRequest result;
+	RESTReadValue<RESTStringCodec>(in.Get("branch_name"), result.branch_name);
+	RESTReadValue<RESTUInt64Codec>(in.Get("branch_id"), result.branch_id);
+	RESTReadValue<RESTUInt64Codec>(in.Get("head_snapshot_id"), result.head_snapshot_id);
+	RESTReadValue<RESTTimestampCodec>(in.Get("head_snapshot_time"), result.head_snapshot_time);
+	RESTReadValue<RESTObjectCodec<RESTDuckLakeReference>>(in.Get("ducklake"), result.ducklake);
+	return result;
+}
+
 JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTRebaseBranchRequest &value) {
 	auto result = writer.CreateObject();
 	result.Add("branch_name", RESTWriteValue<RESTStringCodec>(writer, value.branch_name));
@@ -2616,6 +2638,9 @@ optional_idx RESTCommitRequest::TypeFromPath(const string &path) {
 	if (path == "merge_branch") {
 		return static_cast<idx_t>(RESTCommitRequestType::MERGE_BRANCH);
 	}
+	if (path == "merge_and_keep_branch") {
+		return static_cast<idx_t>(RESTCommitRequestType::MERGE_AND_KEEP_BRANCH);
+	}
 	if (path == "rebase_branch") {
 		return static_cast<idx_t>(RESTCommitRequestType::REBASE_BRANCH);
 	}
@@ -2654,6 +2679,9 @@ static unique_ptr<RESTCommitRequest> ReadCommitRequest(RESTCommitRequestType typ
 		return make_uniq<RESTDropBranchRequest>(DuckLakeRESTSerializer::Read<RESTDropBranchRequest>(parameters));
 	case RESTCommitRequestType::MERGE_BRANCH:
 		return make_uniq<RESTMergeBranchRequest>(DuckLakeRESTSerializer::Read<RESTMergeBranchRequest>(parameters));
+	case RESTCommitRequestType::MERGE_AND_KEEP_BRANCH:
+		return make_uniq<RESTMergeAndKeepBranchRequest>(
+		    DuckLakeRESTSerializer::Read<RESTMergeAndKeepBranchRequest>(parameters));
 	case RESTCommitRequestType::REBASE_BRANCH:
 		return make_uniq<RESTRebaseBranchRequest>(DuckLakeRESTSerializer::Read<RESTRebaseBranchRequest>(parameters));
 	case RESTCommitRequestType::VERIFY_CATALOG:
@@ -2705,6 +2733,10 @@ JSONMutableValue RESTCommitRequestCodec::Write(JSONWriter &writer, const RESTCom
 		break;
 	case RESTCommitRequestType::MERGE_BRANCH:
 		result.Add("merge_branch", DuckLakeRESTSerializer::Write(writer, value.Cast<RESTMergeBranchRequest>()));
+		break;
+	case RESTCommitRequestType::MERGE_AND_KEEP_BRANCH:
+		result.Add("merge_and_keep_branch",
+		           DuckLakeRESTSerializer::Write(writer, value.Cast<RESTMergeAndKeepBranchRequest>()));
 		break;
 	case RESTCommitRequestType::REBASE_BRANCH:
 		result.Add("rebase_branch", DuckLakeRESTSerializer::Write(writer, value.Cast<RESTRebaseBranchRequest>()));
@@ -2772,6 +2804,9 @@ void DuckLakeRESTCommitHandler::Apply(RESTCommitRequest &request) {
 		break;
 	case RESTCommitRequestType::MERGE_BRANCH:
 		MergeBranch(request.Cast<RESTMergeBranchRequest>());
+		break;
+	case RESTCommitRequestType::MERGE_AND_KEEP_BRANCH:
+		MergeAndKeepBranch(request.Cast<RESTMergeAndKeepBranchRequest>());
 		break;
 	case RESTCommitRequestType::REBASE_BRANCH:
 		RebaseBranch(request.Cast<RESTRebaseBranchRequest>());

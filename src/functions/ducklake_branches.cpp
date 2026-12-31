@@ -169,7 +169,7 @@ static FunctionSignature ReplayBranchSignature() {
 static unique_ptr<FunctionData> ReplayBranchBind(ClientContext &context, TableFunctionBindInput &input,
                                                  vector<LogicalType> &return_types, vector<Identifier> &names,
                                                  bool rebase) {
-	auto &catalog = GetBranchChangeCatalog(context, input, {"dry_run"});
+	auto &catalog = GetBranchChangeCatalog(context, input, {"dry_run", "keep_branch"});
 	DuckLakeTableFunctionUtil::RefuseReplayOnBranch(catalog, rebase);
 	auto result = make_uniq<DuckLakeMergeBranchData>(
 	    catalog, DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch"));

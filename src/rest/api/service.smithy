@@ -98,6 +98,7 @@ union CommitRequest {
     create_branch: CreateBranchRequest
     drop_branch: DropBranchRequest
     merge_branch: ReplayBranchRequest
+    merge_and_keep_branch: ReplayBranchRequest
     rebase_branch: ReplayBranchRequest
     verify_catalog: VerifyCatalogRequest
 }
