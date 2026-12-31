@@ -40,7 +40,7 @@ FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
 INSERT INTO ducklake_staged_inlined_delete VALUES (1, ''ducklake_inlined_data_1_1'', 0), (1, ''ducklake_inlined_data_1_1'', 1);
 INSERT INTO ducklake_staged_inlined_data VALUES (2, true);
 INSERT INTO ducklake_staged_inlined_row VALUES (2, 0, 7, ''(70)''), (2, 1, 7, ''(71)'');
-SELECT count(*) FROM ducklake_commit(''main'', 1)')
+SELECT count(*) FROM ducklake_commit(''main'', 2)')
 ----
 1
 
@@ -69,7 +69,7 @@ INSERT INTO ducklake_staged_commit BY NAME SELECT snapshot_id AS transaction_sna
        next_catalog_id AS transaction_next_catalog_id, next_file_id AS transaction_next_file_id
 FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
 INSERT INTO ducklake_staged_inlined_delete VALUES (1, ''ducklake_inlined_data_1_1'', 3);
-SELECT count(*) FROM ducklake_commit(''main'', 1)')
+SELECT count(*) FROM ducklake_commit(''main'', 2)')
 ----
 Several inlined rows share row id 3, the client is too old to tell them apart: call ducklake_flush_inlined_data first
 
