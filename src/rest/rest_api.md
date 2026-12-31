@@ -573,6 +573,9 @@ Cherry picks a commit of a branch, or a range of commits, on the server.
 The server runs `ducklake_cherry_pick` on the catalog that it serves, writes the rows itself and commits them in the
 transaction of the request. A server whose catalog is on another server answers with a `501`.
 
+A pick that fails although it is published, or can be, fails with an IO error as a commit does, see
+[Commit scheduling](#commit-scheduling).
+
 The server finishes a pick also when its client has gone or stopped waiting. A snapshot of the pick means that it
 landed. No snapshot can mean that the server is still at work, and a request that is sent again then can pick the
 commit twice. The client repeats it only when the server has ended the first request, which a stop of the server
