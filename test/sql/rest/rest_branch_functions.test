@@ -138,11 +138,10 @@ CALL ducklake_revert('dl', NULL)
 ----
 Snapshot identifier cannot be NULL
 
-# and ahead of the check of the end of a range, which stands below its start here
 statement error
 CALL ducklake_revert('dl', 3, end_snapshot => 2)
 ----
-DuckLake REST catalogs do not support reverting snapshots
+The end_snapshot option must not be less than snapshot_id.
 
 query IIII
 FROM ducklake_branches('dl')

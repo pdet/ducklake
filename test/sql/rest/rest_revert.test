@@ -116,13 +116,27 @@ FROM raw_revert('{"snapshot_id": 6}')
 ----
 200	{"snapshot_id":7,"tables":[{"schema_name":"main","table_name":"t","rows_inserted":3,"rows_updated":2,"rows_deleted":1}]}
 
+# the option of a range goes with the request
+statement ok
+INSERT INTO dl.t VALUES (8, 'new')
+
+statement ok
+DELETE FROM dl.t WHERE i = 4
+
+query TTIII
+CALL ducklake_revert('dl', 8, end_snapshot => 9)
+----
+main	t	1	0	1
+
 query II
-SELECT snapshot_id, changes['snapshots_reverted'] FROM ducklake_snapshots('dl') WHERE snapshot_id > 3
+SELECT snapshot_id, changes['snapshots_reverted'] FROM ducklake_snapshots('dl')
+WHERE snapshot_id BETWEEN 4 AND 7 OR snapshot_id = 10
 ----
 4	[3]
 5	[4]
 6	[5]
 7	[6]
+10	[8, 9]
 
 # the server stops between the bind of the call and its request, the client cannot tell what became of the revert
 statement error
