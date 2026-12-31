@@ -51,12 +51,12 @@ endloop
 statement error
 CALL ducklake_create_branch('dev', 'kid', from_branch => 'dev')
 ----
-A DuckLake attached at a branch does not support creating or dropping branches yet: create and drop branches on an attach of main
+A DuckLake attached at a branch does not support creating or dropping branches through a DuckLake REST server yet: create and drop branches on an attach of main
 
 statement error
 CALL ducklake_reset_branch('dev', 'dev', version => 1)
 ----
-A DuckLake attached at a branch does not support resetting branches yet: reset a branch on an attach of main
+A DuckLake attached at a branch does not support resetting branches through a DuckLake REST server yet: reset a branch on an attach of main
 
 # a flush and a CHECKPOINT are refused with the text of the catalog at the branch
 statement error
