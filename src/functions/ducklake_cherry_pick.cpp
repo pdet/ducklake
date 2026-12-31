@@ -62,13 +62,15 @@ static vector<LogicalType> CherryPickStepTypes() {
 }
 
 //! Lets the server of a REST catalog run and commit the pick, returns its rows
-static vector<vector<Value>> RunPickOnServer(ClientContext &context, DuckLakeCatalog &catalog,
+static vector<vector<Value>> RunPickOnServer(ClientContext &context, DuckLakeCatalog &catalog, bool revert,
                                              const RESTCherryPickRequest &request) {
 	// an interrupt cannot take back what the server commits
 	context.SuppressInterrupts();
 	RESTCherryPickResponse response;
 	try {
-		response = catalog.GetRESTClient().CherryPick(request);
+		auto &client = catalog.GetRESTClient();
+		response = revert ? client.Revert({request.snapshot_id, request.options, request.catalog_token})
+		                  : client.CherryPick(request);
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
 		auto &message = error.RawMessage();
@@ -162,7 +164,7 @@ public:
 	                          OperatorSinkFinalizeInput &input) const override {
 		auto &rows = input.global_state.Cast<DuckLakeCherryPickGlobalState>().rows;
 		if (catalog.IsREST()) {
-			rows = RunPickOnServer(context, catalog, request);
+			rows = RunPickOnServer(context, catalog, commit.revert, request);
 			return SinkFinalizeType::READY;
 		}
 		idx_t changed_rows = 0;
@@ -287,8 +289,9 @@ public:
 		DuckLakeTransaction::Get(context, catalog).PlanPickAlone(context, commit->FunctionName());
 		// a PIVOT without an IN list runs as two statements of one transaction
 		if (catalog.IsREST() && !(context.transaction.IsAutoCommit() && context.ActiveQueryIsLastStatement())) {
-			throw BinderException("ducklake_cherry_pick: the server of a REST catalog commits the call itself, call it "
-			                      "outside of BEGIN and COMMIT and give a PIVOT that reads it an IN list of values");
+			throw BinderException("%s: the server of a REST catalog commits the call itself, call it "
+			                      "outside of BEGIN and COMMIT and give a PIVOT that reads it an IN list of values",
+			                      commit->FunctionName());
 		}
 		auto &child = planner.CreatePlan(*children[0]);
 		return planner.Make<DuckLakeCherryPick>(types, catalog, *commit, request, child);
@@ -959,6 +962,7 @@ static unique_ptr<LogicalOperator> BindPick(ClientContext &context, TableFunctio
 	return_names = {"schema_name", "table_name", "rows_inserted", "rows_updated", "rows_deleted"};
 	if (catalog.IsREST()) {
 		auto pick = make_uniq<DuckLakeLogicalCherryPick>(bind_index, catalog, make_shared_ptr<DuckLakePickedCommit>());
+		pick->commit->revert = revert;
 		pick->request.catalog_token = catalog.GetRESTClient().CatalogToken();
 		pick->request.branch_name = branch_name;
 		pick->request.snapshot_id = snapshot_id;
@@ -986,7 +990,7 @@ static unique_ptr<LogicalOperator> BindPick(ClientContext &context, TableFunctio
 static void RefuseReadCommitted(ClientContext &context, DuckLakeCatalog &catalog, const char *feature,
                                 const char *operation) {
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
-	if (transaction.GetMetadataManager().MetadataCatalogIsReadCommitted()) {
+	if (!catalog.IsREST() && transaction.GetMetadataManager().MetadataCatalogIsReadCommitted()) {
 		// a file listing of the commit is several statements there, each reads the rows of its own moment
 		throw NotImplementedException("A DuckLake whose metadata catalog reads at READ COMMITTED does not support "
 		                              "%s yet: attach it with a METADATA_CATALOG of its own and no "
@@ -995,28 +999,31 @@ static void RefuseReadCommitted(ClientContext &context, DuckLakeCatalog &catalog
 	}
 }
 
-static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableFunctionBindInput &input,
-                                                  TableIndex bind_index, vector<Identifier> &return_names) {
+static DuckLakeCatalog &GetPickCatalog(ClientContext &context, TableFunctionBindInput &input, const string &feature) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	auto modification = DatabaseModificationType::INSERT_DATA | DatabaseModificationType::DELETE_DATA;
 	if (catalog.IsREST()) {
 		// the server of a REST catalog checks the version of the DuckLake itself
 		DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog, modification);
 	} else {
-		DuckLakeTableFunctionUtil::GetBranchCatalog(context, input, modification);
-		RefuseReadCommitted(context, catalog, "cherry picking", "cherry pick");
+		DuckLakeTableFunctionUtil::GetBranchCatalog(context, input, modification, feature);
 	}
+	return catalog;
+}
+
+static unique_ptr<LogicalOperator> CherryPickBind(ClientContext &context, TableFunctionBindInput &input,
+                                                  TableIndex bind_index, vector<Identifier> &return_names) {
+	auto &catalog = GetPickCatalog(context, input, "branches");
+	RefuseReadCommitted(context, catalog, "cherry picking", "cherry pick");
 	auto branch_name = DuckLakeTableFunctionUtil::NameFromInput(input.inputs[1], "Branch");
 	return BindPick(context, input, bind_index, return_names, catalog, branch_name, input.inputs[2], false);
 }
 
 static unique_ptr<LogicalOperator> RevertBind(ClientContext &context, TableFunctionBindInput &input,
                                               TableIndex bind_index, vector<Identifier> &return_names) {
-	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(
-	    context, input, DatabaseModificationType::INSERT_DATA | DatabaseModificationType::DELETE_DATA,
-	    "reverting snapshots");
+	auto &catalog = GetPickCatalog(context, input, "reverting snapshots");
 	RefuseReadCommitted(context, catalog, "reverting snapshots", "revert");
-	if (catalog.OnBranch()) {
+	if (catalog.OnBranch() && !catalog.IsREST()) {
 		// a revert reads its commit in the lineage of main alone
 		catalog.ThrowUnsupportedOnBranch("reverting snapshots");
 	}

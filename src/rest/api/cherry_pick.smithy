@@ -36,17 +36,43 @@ operation CherryPick {
         catalog_token: String
     }
 
-    output := {
-        /// The snapshot that holds the pick.
+    output: CherryPickResponse
+}
+
+/// Reverts a commit of `main` on the server.
+///
+/// The server runs `ducklake_revert` on the catalog that it serves, as `cherry_pick` runs a pick. A revert fails while an
+/// earlier revert of the same commit stands, so a request that is sent again lands no second one.
+@http(method: "POST", uri: "/v1/reverts")
+operation Revert {
+    input := {
+        /// The snapshot of the commit.
         @required
         snapshot_id: UInt64
 
-        /// The tables that the pick changed.
-        tables: CherryPickedTableList = []
+        /// The options of `ducklake_revert` as text.
+        /// The request fails if the server does not know an option.
+        options: StringMap = {}
+
+        /// The `catalog_token` that `config` returned, absent for `main`.
+        /// The request fails with a `400` if another DuckLake or branch is served under the prefix by now.
+        catalog_token: String
     }
+
+    output: CherryPickResponse
 }
 
-/// The rows that a cherry pick changed in a table.
+/// The result of a cherry pick or a revert.
+structure CherryPickResponse {
+    /// The snapshot that holds the pick or the revert.
+    @required
+    snapshot_id: UInt64
+
+    /// The tables that it changed.
+    tables: CherryPickedTableList = []
+}
+
+/// The rows that a cherry pick or a revert changed in a table.
 structure CherryPickedTable {
     /// The schema of the table.
     @required
@@ -56,15 +82,15 @@ structure CherryPickedTable {
     @required
     table_name: String
 
-    /// The number of rows that the pick inserted.
+    /// The number of rows that it inserted.
     @required
     rows_inserted: UInt64
 
-    /// The number of rows that the pick updated.
+    /// The number of rows that it updated.
     @required
     rows_updated: UInt64
 
-    /// The number of rows that the pick deleted.
+    /// The number of rows that it deleted.
     @required
     rows_deleted: UInt64
 }

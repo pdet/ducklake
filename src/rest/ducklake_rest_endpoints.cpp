@@ -823,20 +823,21 @@ RESTCompactResponse DuckLakeRESTEndpoints::Compact(DuckLakeRESTRequest &request,
 	return response;
 }
 
-RESTCherryPickResponse DuckLakeRESTEndpoints::CherryPick(DuckLakeRESTRequest &request,
-                                                         const RESTCherryPickRequest &parameters) {
+//! Runs a cherry pick or a revert in the transaction of the request and commits it
+template <class PARAMETERS>
+static RESTCherryPickResponse RunPick(DuckLakeRESTRequest &request, const PARAMETERS &parameters,
+                                      const string &function, const string &commit_arguments) {
 	if (request.catalog->IsREST()) {
-		throw NotImplementedException("Calling ducklake_cherry_pick on another server through a DuckLake REST server "
-		                              "is not supported yet");
+		throw NotImplementedException(
+		    "Calling %s on another server through a DuckLake REST server is not supported yet", function);
 	}
 	request.VerifyCatalogToken(parameters.catalog_token);
-	vector<string> arguments {SQLString::ToString(request.catalog->GetName().GetIdentifierName()),
-	                          SQLString::ToString(parameters.branch_name), to_string(parameters.snapshot_id)};
+	vector<string> arguments {SQLString::ToString(request.catalog->GetName().GetIdentifierName()), commit_arguments};
 	for (auto &option : parameters.options) {
 		// the function refuses an option that it does not know
 		arguments.push_back(SQLIdentifier::ToString(option.first) + " => " + SQLString::ToString(option.second));
 	}
-	auto result = request.connection.Query("CALL ducklake_cherry_pick(" + StringUtil::Join(arguments, ", ") + ")");
+	auto result = request.connection.Query("CALL " + function + "(" + StringUtil::Join(arguments, ", ") + ")");
 	result->ThrowIfError();
 	RESTCherryPickResponse response;
 	for (auto &row : *result) {
@@ -857,6 +858,17 @@ RESTCherryPickResponse DuckLakeRESTEndpoints::CherryPick(DuckLakeRESTRequest &re
 	}
 	response.snapshot_id = transaction->GetCommittedSnapshot().snapshot_id;
 	return response;
+}
+
+RESTCherryPickResponse DuckLakeRESTEndpoints::CherryPick(DuckLakeRESTRequest &request,
+                                                         const RESTCherryPickRequest &parameters) {
+	return RunPick(request, parameters, "ducklake_cherry_pick",
+	               SQLString::ToString(parameters.branch_name) + ", " + to_string(parameters.snapshot_id));
+}
+
+RESTCherryPickResponse DuckLakeRESTEndpoints::Revert(DuckLakeRESTRequest &request,
+                                                     const RESTRevertRequest &parameters) {
+	return RunPick(request, parameters, "ducklake_revert", to_string(parameters.snapshot_id));
 }
 
 //===--------------------------------------------------------------------===//

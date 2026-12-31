@@ -49,7 +49,7 @@ operation Config {
         branch_name: String
 
         /// Identifies the DuckLake and the branch that the catalog is attached at, absent for `main`.
-        /// A client returns it with every read of a snapshot, scan, request for changes, cherry pick and commit.
+        /// A client returns it with every read of a snapshot, scan, request for changes, cherry pick, revert and commit.
         catalog_token: String
     }
 }

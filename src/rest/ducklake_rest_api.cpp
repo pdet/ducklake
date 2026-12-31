@@ -364,6 +364,22 @@ RESTChangeColumnType DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCherryPickResponse &value) {
+	auto result = writer.CreateObject();
+	result.Add("snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.snapshot_id));
+	result.Add("tables", RESTWriteValue<RESTListCodec<RESTObjectCodec<RESTCherryPickedTable>>>(writer, value.tables));
+	return result;
+}
+
+template <>
+RESTCherryPickResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "CherryPickResponse");
+	RESTCherryPickResponse result;
+	RESTReadValue<RESTUInt64Codec>(in.Get("snapshot_id"), result.snapshot_id);
+	RESTReadOptional<RESTListCodec<RESTObjectCodec<RESTCherryPickedTable>>>(in, "tables", result.tables);
+	return result;
+}
+
 JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCherryPickedTable &value) {
 	auto result = writer.CreateObject();
 	result.Add("schema_name", RESTWriteValue<RESTStringCodec>(writer, value.schema_name));
@@ -2157,22 +2173,6 @@ RESTCherryPickRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
-JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCherryPickResponse &value) {
-	auto result = writer.CreateObject();
-	result.Add("snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.snapshot_id));
-	result.Add("tables", RESTWriteValue<RESTListCodec<RESTObjectCodec<RESTCherryPickedTable>>>(writer, value.tables));
-	return result;
-}
-
-template <>
-RESTCherryPickResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
-	RESTExpectObject(in, "CherryPickResponse");
-	RESTCherryPickResponse result;
-	RESTReadValue<RESTUInt64Codec>(in.Get("snapshot_id"), result.snapshot_id);
-	RESTReadOptional<RESTListCodec<RESTObjectCodec<RESTCherryPickedTable>>>(in, "tables", result.tables);
-	return result;
-}
-
 JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCompactRequest &value) {
 	auto result = writer.CreateObject();
 	result.Add("type", RESTWriteValue<RESTCompactionTypeCodec>(writer, value.type));
@@ -2221,6 +2221,25 @@ RESTCompactResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTExpectObject(in, "CompactResponse");
 	RESTCompactResponse result;
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<RESTCompactionResult>>>(in, "results", result.results);
+	return result;
+}
+
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTRevertRequest &value) {
+	auto result = writer.CreateObject();
+	result.Add("snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.snapshot_id));
+	result.Add("options", RESTWriteValue<RESTDictCodec<RESTStringCodec>>(writer, value.options));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "catalog_token", value.catalog_token,
+	                                   !RESTIsNull(value.catalog_token));
+	return result;
+}
+
+template <>
+RESTRevertRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "RevertRequest");
+	RESTRevertRequest result;
+	RESTReadValue<RESTUInt64Codec>(in.Get("snapshot_id"), result.snapshot_id);
+	RESTReadOptional<RESTDictCodec<RESTStringCodec>>(in, "options", result.options);
+	RESTReadOptional<RESTStringCodec>(in, "catalog_token", result.catalog_token);
 	return result;
 }
 
@@ -2911,6 +2930,12 @@ static string CompactEndpoint(DuckLakeRESTRequest &request, const string &body) 
 	return DuckLakeRESTSerializer::ToResponse(request, result);
 }
 
+static string RevertEndpoint(DuckLakeRESTRequest &request, const string &body) {
+	auto parameters = DuckLakeRESTSerializer::ReadRequest<RESTRevertRequest>(request, body);
+	auto result = DuckLakeRESTEndpoints::Revert(request, parameters);
+	return DuckLakeRESTSerializer::ToResponse(request, result);
+}
+
 static string CommitTransactionEndpoint(DuckLakeRESTRequest &request, const string &body) {
 	auto parameters = DuckLakeRESTSerializer::ReadRequest<RESTCommitTransactionRequest>(request, body);
 	auto result = DuckLakeRESTEndpoints::CommitTransaction(request, parameters);
@@ -2935,6 +2960,7 @@ const unordered_map<string, rest_endpoint_t> &DuckLakeRESTAPI::GetEndpoints() {
 	    {"table_changes", TableChangesEndpoint},
 	    {"cherry_pick", CherryPickEndpoint},
 	    {"compact", CompactEndpoint},
+	    {"revert", RevertEndpoint},
 	    {"commit_transaction", CommitTransactionEndpoint},
 	    {"group_commit_transaction", GroupCommitTransactionEndpoint},
 	};
@@ -2982,6 +3008,7 @@ const vector<RESTRoute> &DuckLakeRESTAPI::GetRoutes() {
 	    {"table_changes", "POST", "/v1/tables/{table_id}/changes", {{"table_id", RESTParameterType::UINT, ""}}},
 	    {"cherry_pick", "POST", "/v1/cherry-picks", {}},
 	    {"compact", "POST", "/v1/compactions", {}},
+	    {"revert", "POST", "/v1/reverts", {}},
 	    {"commit_transaction", "POST", "/v1/transactions/commit", {}},
 	    {"group_commit_transaction", "POST", "/v1/transactions/group-commit", {}},
 	};
@@ -3037,6 +3064,10 @@ void DuckLakeRESTAPI::ValidateResponse(const string &endpoint, const string &res
 	}
 	if (endpoint == "compact") {
 		DuckLakeRESTSerializer::Read<RESTCompactResponse>(document.Root());
+		return;
+	}
+	if (endpoint == "revert") {
+		DuckLakeRESTSerializer::Read<RESTCherryPickResponse>(document.Root());
 		return;
 	}
 	if (endpoint == "commit_transaction") {
@@ -3150,6 +3181,16 @@ RESTCompactResponse DuckLakeRESTClientAPI::Compact(const RESTCompactRequest &req
 	auto response = Call("compact", DuckLakeRESTSerializer::ToJSON(request), false, parts);
 	response.context = context.get();
 	return DuckLakeRESTSerializer::ReadResponse<RESTCompactResponse>(response);
+}
+
+RESTCherryPickResponse DuckLakeRESTClientAPI::Revert(const RESTRevertRequest &request) {
+	RESTPathScope paths(GetPathMapper());
+	auto context = GetContext();
+	vector<RESTBodyPart> parts;
+	DuckLakeRESTSerializer::AddParts(*context, request, parts);
+	auto response = Call("revert", DuckLakeRESTSerializer::ToJSON(request), false, parts);
+	response.context = context.get();
+	return DuckLakeRESTSerializer::ReadResponse<RESTCherryPickResponse>(response);
 }
 
 RESTCommitTransactionResponse DuckLakeRESTClientAPI::CommitTransaction(const RESTCommitTransactionRequest &request) {

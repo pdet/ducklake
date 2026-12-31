@@ -129,6 +129,7 @@ struct RESTAddField;
 struct RESTAggregate;
 struct RESTAggregateResult;
 struct RESTChangeColumnType;
+struct RESTCherryPickResponse;
 struct RESTCherryPickedTable;
 struct RESTColumnDefinition;
 struct RESTColumnIdentifier;
@@ -180,9 +181,9 @@ struct RESTSelectResponse;
 struct RESTTableChangesRequest;
 struct RESTTableChangesResponse;
 struct RESTCherryPickRequest;
-struct RESTCherryPickResponse;
 struct RESTCompactRequest;
 struct RESTCompactResponse;
+struct RESTRevertRequest;
 struct RESTCreateSchemaRequest;
 struct RESTCreateTableRequest;
 struct RESTCreateViewRequest;
@@ -259,6 +260,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeBranchInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeCatalogInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTChangeColumnType &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTCherryPickResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCherryPickedTable &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTColumnDefinition &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTColumnIdentifier &value);
@@ -338,9 +340,9 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTTableChangesRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTTableChangesResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCherryPickRequest &value);
-	static JSONMutableValue Write(JSONWriter &writer, const RESTCherryPickResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCompactRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCompactResponse &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTRevertRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCreateSchemaRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCreateTableRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCreateViewRequest &value);
@@ -370,6 +372,8 @@ template <>
 DuckLakeCatalogInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTChangeColumnType DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTCherryPickResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTCherryPickedTable DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -529,11 +533,11 @@ RESTTableChangesResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTCherryPickRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
-RESTCherryPickResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
-template <>
 RESTCompactRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTCompactResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTRevertRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTCreateSchemaRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -768,18 +772,26 @@ struct RESTChangeColumnType : public RESTAlteration {
 	string expression;
 };
 
-//! The rows that a cherry pick changed in a table.
+//! The rows that a cherry pick or a revert changed in a table.
 struct RESTCherryPickedTable {
 	//! The schema of the table.
 	string schema_name;
 	//! The name of the table.
 	string table_name;
-	//! The number of rows that the pick inserted.
+	//! The number of rows that it inserted.
 	idx_t rows_inserted = 0;
-	//! The number of rows that the pick updated.
+	//! The number of rows that it updated.
 	idx_t rows_updated = 0;
-	//! The number of rows that the pick deleted.
+	//! The number of rows that it deleted.
 	idx_t rows_deleted = 0;
+};
+
+//! The result of a cherry pick or a revert.
+struct RESTCherryPickResponse {
+	//! The snapshot that holds the pick or the revert.
+	idx_t snapshot_id = 0;
+	//! The tables that it changed.
+	vector<RESTCherryPickedTable> tables;
 };
 
 //! A column that a request reads, as the field id of a top-level column, or of a field of a struct.
@@ -1284,13 +1296,6 @@ struct RESTCherryPickRequest {
 	string catalog_token;
 };
 
-struct RESTCherryPickResponse {
-	//! The snapshot that holds the pick.
-	idx_t snapshot_id = 0;
-	//! The tables that the pick changed.
-	vector<RESTCherryPickedTable> tables;
-};
-
 struct RESTCompactRequest {
 	//! The type of the compaction.
 	string type;
@@ -1315,6 +1320,15 @@ struct RESTCompactRequest {
 struct RESTCompactResponse {
 	//! The compactions that were performed, per table.
 	vector<RESTCompactionResult> results;
+};
+
+struct RESTRevertRequest {
+	//! The snapshot of the commit.
+	idx_t snapshot_id = 0;
+	//! The options of `ducklake_revert` as text.
+	map<string, string> options;
+	//! The `catalog_token` that `config` returned, absent for `main`.
+	string catalog_token;
 };
 
 //! The `create_schema` request of a commit.
@@ -1573,6 +1587,8 @@ struct DuckLakeRESTEndpoints {
 	static RESTCherryPickResponse CherryPick(DuckLakeRESTRequest &request, const RESTCherryPickRequest &parameters);
 	//! Compacts the DuckLake on the server.
 	static RESTCompactResponse Compact(DuckLakeRESTRequest &request, const RESTCompactRequest &parameters);
+	//! Reverts a commit of `main` on the server.
+	static RESTCherryPickResponse Revert(DuckLakeRESTRequest &request, const RESTRevertRequest &parameters);
 	//! Commits a set of changes atomically.
 	static RESTCommitTransactionResponse CommitTransaction(DuckLakeRESTRequest &request,
 	                                                       const RESTCommitTransactionRequest &parameters);
@@ -1685,6 +1701,8 @@ public:
 	RESTCherryPickResponse CherryPick(const RESTCherryPickRequest &request);
 	//! Compacts the DuckLake on the server.
 	RESTCompactResponse Compact(const RESTCompactRequest &request);
+	//! Reverts a commit of `main` on the server.
+	RESTCherryPickResponse Revert(const RESTRevertRequest &request);
 	//! Commits a set of changes atomically.
 	RESTCommitTransactionResponse CommitTransaction(const RESTCommitTransactionRequest &request);
 	//! Commits a set of changes atomically, in a snapshot that it can share with other transactions.

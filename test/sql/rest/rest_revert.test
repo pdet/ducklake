@@ -1,0 +1,126 @@
+# name: test/sql/rest/rest_revert.test
+# description: A REST client reverts a commit, which its server runs and commits
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT unnest([1, 2, 3, 4]) AS i, 'old' AS s
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+# snapshot 3 inserts three rows, updates two and deletes one
+statement ok rest_db:rest_server_con
+BEGIN;
+INSERT INTO rest_lake.t VALUES (5, 'new'), (6, 'new'), (7, 'new');
+UPDATE rest_lake.t SET s = 'new' WHERE i <= 2;
+DELETE FROM rest_lake.t WHERE i = 3;
+COMMIT;
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query TTIII
+CALL ducklake_revert('dl', 3)
+----
+main	t	1	2	3
+
+query II
+SELECT id, (SELECT list(s ORDER BY i) FROM dl.t) FROM ducklake_last_committed_snapshot('dl')
+----
+4	[old, old, old, old]
+
+# a refusal of the server has the text of a direct attach
+statement error
+CALL ducklake_revert('dl', 3)
+----
+<REGEX>:Invalid Input Error: Cannot revert snapshot 3 of branch "main": snapshot 4 has reverted snapshot 3 already\n
+
+query TTIII
+CALL ducklake_revert('dl', 4)
+----
+main	t	3	2	1
+
+# no rollback of the client takes back what the server commits
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_revert('dl', 5)
+----
+ducklake_revert: the server of a REST catalog commits the call itself, call it outside of BEGIN and COMMIT and give a PIVOT that reads it an IN list of values
+
+statement ok
+ROLLBACK
+
+# the commit of the server lands and its reply is lost, the same call again then lands no second revert
+statement ok rest_db:rest_server_con
+SET ducklake_debug_commit_reply_error = 'the reply was lost'
+
+statement error
+CALL ducklake_revert('dl', 5)
+----
+IO Error: Failed to commit: Failed to commit DuckLake transaction.
+It is unknown whether the transaction was committed, its commit was sent and failed without a rejection: the reply was lost
+
+statement ok rest_db:rest_server_con
+RESET ducklake_debug_commit_reply_error
+
+statement error
+CALL ducklake_revert('dl', 5)
+----
+Cannot revert snapshot 5 of branch "main": snapshot 6 has reverted snapshot 5 already
+
+# a client at a branch sends the call too, its server refuses it, a DuckLake at a branch takes no revert yet
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dl_dev (BRANCH 'dev')
+
+statement ok
+PREPARE at_branch AS FROM ducklake_revert('dl_dev', 3)
+
+statement error
+EXECUTE at_branch
+----
+Not implemented Error: A DuckLake attached at a branch does not support reverting snapshots yet
+
+statement ok
+CREATE MACRO raw_revert(request) AS TABLE
+SELECT status, response FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/reverts', request)
+
+# the request of a client at a branch lands nowhere else, the function refuses an option that it does not know
+query IT
+FROM raw_revert('{"snapshot_id": 6, "catalog_token": "of dev"}')
+----
+400	<REGEX>:.*The DuckLake REST server serves another DuckLake or branch under .*
+
+query IT
+FROM raw_revert('{"snapshot_id": 6, "options": {"table": "t"}}')
+----
+400	<REGEX>:.*Invalid named parameter .* for function ducklake_revert.*
+
+query IT
+FROM raw_revert('{"snapshot_id": 6}')
+----
+200	{"snapshot_id":7,"tables":[{"schema_name":"main","table_name":"t","rows_inserted":3,"rows_updated":2,"rows_deleted":1}]}
+
+query II
+SELECT snapshot_id, changes['snapshots_reverted'] FROM ducklake_snapshots('dl') WHERE snapshot_id > 3
+----
+4	[3]
+5	[4]
+6	[5]
+7	[6]
+
+# the server stops between the bind of the call and its request, the client cannot tell what became of the revert
+statement error
+FROM ducklake_revert('dl', 7), ducklake_rest_stop(regexp_extract('{rest_server}', '^(.*://[^/]+)', 1))
+----
+IO Error: It is unknown whether the transaction was committed, the server may still run it: Failed to send DuckLake REST request "POST /v1/rest_lake/reverts"
