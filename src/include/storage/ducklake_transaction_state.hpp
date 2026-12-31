@@ -42,6 +42,8 @@ struct DuckLakeCommitContext {
 	std::function<bool(const Identifier &)> registered_inlined_table_exists;
 	//! The inlined data table of main that takes the inlined rows a merge moves for a table
 	std::function<Identifier(DuckLakeSnapshot &, TableIndex, idx_t, string &)> merged_inlined_target;
+	//! The statements that move the inlined data tables of a rebased branch
+	std::function<string(const DuckLakeBranchMerge &)> move_inlined_tables;
 	//! The files that only the given branches name by an event, a branch drop removes them
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &, const map<idx_t, idx_t> &)> list_branch_files;
 	//! Deletes the child rows, options and name maps under the ids that only the given branches name
@@ -263,6 +265,8 @@ struct DuckLakeConflictChecks {
 	set<TableIndex> tables_deleted_inlined_rows;
 	//! Whether a flush by another commit meets every inlined delete, as for a commit, or the tables above alone
 	bool flush_meets_every_inlined_delete = true;
+	//! Whether a flush of a table meets the inlined deletes and the flushes of another commit on that table
+	bool flush_meets_inlined_writers = true;
 	//! Whether a branch created meanwhile can read the files a compaction merged
 	bool branches_read_merged_files = true;
 };
@@ -462,8 +466,8 @@ public:
 	string MergedStatsSql(const DuckLakeBranchMerge &merge, optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
 	                      const DuckLakeCommitContext &context, const DuckLakeInlinedTables &inlined_tables,
 	                      DuckLakeCommitState &commit_state);
-	//! Takes the options of the tables that the merged branch created into those the attach applies once it committed
-	void ReadMergedTableOptions(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context);
+	//! Publishes the options of the tables that the merged branch created, a file is written again under them
+	void PublishMergedTableOptions(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context) const;
 	//! The ids of the snapshots the tags point at, as a SQL list
 	static string TaggedSnapshotIdList(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &tags);
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,

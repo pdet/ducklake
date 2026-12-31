@@ -88,25 +88,31 @@ SELECT i FROM late.t ORDER BY i
 11
 20
 
-# snapshot 11 of main updates the row that last holds by snapshot 8, 12 brings it back beside it, 13 inserts another one
+# snapshot 13 of main updates the row that last holds by snapshot 11, 14 brings back the one it held before beside it
 statement ok
-CALL ducklake_create_branch('lake', 'last', version => 8)
+DELETE FROM lake.t WHERE i = 11
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+
+statement ok
+CALL ducklake_create_branch('lake', 'last')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS last (METADATA_CATALOG 'meta', BRANCH 'last', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-UPDATE lake.t SET i = 12 WHERE i = 11
+UPDATE lake.t SET i = 12 WHERE i = 10
 
 statement ok
-CALL ducklake_revert('lake', 6)
+CALL ducklake_revert('lake', 10)
 
 statement ok
 INSERT INTO lake.t VALUES (21)
 
 statement error
-CALL ducklake_cherry_pick('last', 'main', 11, end_snapshot => 13)
+CALL ducklake_cherry_pick('last', 'main', 13, end_snapshot => 15)
 ----
-Cannot cherry pick snapshot 12 of branch "main": the attached branch can hold it already by snapshot 8
+Cannot cherry pick snapshot 14 of branch "main": the attached branch can hold it already by snapshot 11
 
 include test/template/branch_write_invariants.test_template
