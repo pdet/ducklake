@@ -50,7 +50,7 @@ statement ok
 INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
     VALUES (0, 1, 1001, 3, false)
 
-foreach branch dev own target
+foreach branch dev own part target
 
 statement ok
 CALL ducklake_create_branch('lake', '{branch}', version => 3)
@@ -64,7 +64,7 @@ CALL ducklake_create_branch('lake', '{branch}', version => 1)
 
 endloop
 
-foreach branch dev own target early second
+foreach branch dev own part target early second
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -75,16 +75,23 @@ endloop
 statement ok
 DELETE FROM dev.t WHERE i < 4
 
+foreach branch own part
+
 statement ok
-DELETE FROM own.t WHERE i = 2
+DELETE FROM {branch}.t WHERE i = 2
+
+endloop
 
 statement ok
 INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
     VALUES (0, 1, 1000, 2, false)
 
-# the delete file of own copied one of the two, so own holds row 0
+# the delete files of own and part copied one of the two, so these branches hold row 0
 statement ok
 DELETE FROM own.t
+
+statement ok
+DELETE FROM part.t WHERE i IN (0, 3)
 
 query II
 SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 3)), (SELECT list(i ORDER BY i) FROM dev.t)
@@ -106,6 +113,18 @@ query I
 SELECT list(i ORDER BY i) FROM target.t
 ----
 [4, 5, 6, 7]
+
+# the snapshot 5 of part deletes the rows 0 and 3
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('early', 'part', 5)
+----
+main	t	0	0	2
+
+statement ok
+ROLLBACK
 
 # the snapshot 5 of own ends the data file with the six rows that own held then
 query TTIII
@@ -134,6 +153,11 @@ query II
 SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 4, 4) GROUP BY ALL
 ----
 4	[2, 3]
+
+query II
+SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('part', 'main', 't', 5, 5) GROUP BY ALL
+----
+5	[0, 3]
 
 query II
 SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('own', 'main', 't', 5, 5) GROUP BY ALL
