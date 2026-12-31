@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_range_left_out_commit.test
-# description: a range of picks passes over a commit without changes, as a merge copies one whose rows it left out
+# description: a range passes over a commit without changes, as a merge copies one whose rows it left out
 # group: [branches]
 
 require ducklake
@@ -116,5 +116,27 @@ SELECT k FROM tgt.u ORDER BY k
 10
 11
 12
+
+# a range of reverts passes over it too, one call undoes the merge
+query TTIII
+CALL ducklake_revert('lake', 7, end_snapshot => 10)
+----
+main	u	0	0	3
+
+query IT
+SELECT i, v FROM lake.t ORDER BY i
+----
+1	main
+2	b
+
+query I
+SELECT count(*) FROM lake.u
+----
+0
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
+----
+11	deleted_from_table:2,reverted_snapshot:7,reverted_snapshot:8,reverted_snapshot:9,reverted_snapshot:10
 
 include test/template/branch_write_invariants.test_template
