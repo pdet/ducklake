@@ -24,23 +24,36 @@ INSERT INTO rest_lake_dev.t VALUES (10)
 statement ok rest_db:rest_server_con
 INSERT INTO rest_lake_dev.t VALUES (11)
 
-# the lookup answers the newest snapshot of the branch and the one of the clause
+# the lake of a relay is a client of this server
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+# the lookup answers the newest snapshot of the branch and the one of the clause, the relay asks its server
 statement ok
 CREATE MACRO lookup(server, path) AS TABLE
 SELECT status, coalesce(response->>'$.error.message',
     json_merge_patch(response, '{"head_snapshot_time": null}')::VARCHAR) AS answer
 FROM ducklake_rest_request(server, 'GET', '/v1/' || parse_filename(server) || '/branches/' || path, '')
 
+foreach server {rest_server} {relay_server}
+
 query II
-SELECT * FROM (FROM lookup('{rest_server}', '1/snapshot') UNION ALL FROM lookup('{rest_server}', '1/snapshot?unit=version&value=1')
-    UNION ALL FROM lookup('{rest_server}', '1/snapshot?unit=version&value=5')
-    UNION ALL FROM lookup('{rest_server}', '9/snapshot'))
+SELECT * FROM (FROM lookup('{server}', '1/snapshot') UNION ALL FROM lookup('{server}', '1/snapshot?unit=version&value=1')
+    UNION ALL FROM lookup('{server}', '1/snapshot?unit=version&value=5')
+    UNION ALL FROM lookup('{server}', '9/snapshot'))
 ORDER BY ALL
 ----
 200	{"head_snapshot_id":4,"snapshot_id":1}
 200	{"head_snapshot_id":4,"snapshot_id":4}
 400	A branch with the id 9 does not exist
 400	No snapshot found at version 5 of branch "dev"
+
+endloop
 
 # a catalog at a branch looks up none
 query II
@@ -60,7 +73,7 @@ SET VARIABLE ducklake = (SELECT json_object('main_schema_uuid', schema_uuid, 'da
 # the time of snapshot 4 of dev, which the commits below compare
 statement ok
 SET VARIABLE head_time = (SELECT response->'$.head_snapshot_time'
-    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake/branches/1/snapshot', ''))
+    FROM ducklake_rest_request('{relay_server}', 'GET', '/v1/branches/1/snapshot', ''))
 
 statement ok
 CREATE MACRO create_from(name, id, parent) AS json_object('create_branch_from', json_object('branch_name', name,
@@ -109,9 +122,15 @@ ORDER BY ALL
 409	Transaction conflict - attempting to reset branch with name dev - but another transaction has committed snapshot 4 on it
 409	Transaction conflict - attempting to reset branch with name dev - but another transaction has dropped it already
 
-# one commit creates a branch from dev and resets dev, whose name stays as the branch has it
+# the relay compares the DuckLake itself
 query II
-FROM raw_commit('{rest_server}', [create_from('x', 4, 1), reset('DEV', 1, 3)])
+FROM raw_commit('{relay_server}', [elsewhere(reset('dev', 1, 3))])
+----
+400	The DuckLake REST server serves another DuckLake under "relay" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
+
+# it passes both changes on, a reset keeps the name as the branch has it
+query II
+FROM raw_commit('{relay_server}', [create_from('x', 4, 1), reset('DEV', 1, 3)])
 ----
 200	ok
 
@@ -126,9 +145,15 @@ FROM ducklake_branches('rest_lake')
 # x holds no commit, so it ends with snapshot 4 of the branch that it continues from
 query I
 SELECT (response->'$.head_snapshot_time') = getvariable('head_time')
-FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake/branches/2/snapshot', '')
+FROM ducklake_rest_request('{relay_server}', 'GET', '/v1/branches/2/snapshot', '')
 ----
 true
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
 
 foreach lake rest_lake_dev rest_lake
 
@@ -158,7 +183,7 @@ endloop
 statement ok rest_db:rest_server_con
 DETACH rest_lake
 
-# a DuckLake of a version before 2.0 has no branches
+# a DuckLake of a version before 2.0 has no branches, a client tells it at the call
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_1.1.db' AS rest_lake (
     DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_1.1_files', DUCKLAKE_VERSION '1.1')
@@ -167,5 +192,26 @@ query II
 FROM lookup('{rest_server}', '1/snapshot')
 ----
 400	DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE to migrate the catalog to a newer version
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+statement ok
+BEGIN
+
+foreach call create_branch('client','y',from_branch=>'dev') reset_branch('client','dev',version=>1)
+
+statement error
+CALL ducklake_{call}
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE to migrate the catalog to a newer version
+
+endloop
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH client
 
 include test/template/rest_teardown.test_template

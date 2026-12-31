@@ -1,0 +1,220 @@
+# name: test/sql/rest/rest_branch_reset.test
+# description: A REST client resets branches and creates branches from others as a direct attach of the DuckLake does
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+# native is a DuckLake with the history of the served one, each statement of a loop runs on both
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_native.db' AS native (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_native_files')
+
+foreach lake dl native
+
+statement ok
+CREATE TABLE {lake}.t AS SELECT 1 AS i
+
+statement ok
+INSERT INTO {lake}.t VALUES (2)
+
+statement ok
+CALL ducklake_create_branch('{lake}', 'dev')
+
+endloop
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dl_dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_native.db' AS native_dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach lake dl native
+
+# a branch from one without a commit of its own continues from main
+statement ok
+CALL ducklake_create_branch('{lake}', 'idle', from_branch => 'dev')
+
+# dev continues from snapshot 2 of main and commits its snapshots 3 and 4, a branch below it takes a snapshot of dev
+statement ok
+INSERT INTO {lake}_dev.t VALUES (10)
+
+statement ok
+INSERT INTO {lake}_dev.t VALUES (11)
+
+# the plan of a merge sees the branch that its own transaction creates
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('{lake}', 'x', from_branch => 'dev')
+
+statement error
+CALL ducklake_merge_branch('{lake}', 'dev', dry_run => true)
+----
+Invalid Input Error: Cannot merge branch "dev", branch "x" continues from it
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL ducklake_create_branch('{lake}', 'head', from_branch => 'DEV')
+
+statement ok
+CALL ducklake_create_branch('{lake}', 'own', from_branch => 'dev', version => 3)
+
+statement ok
+CALL ducklake_create_branch('{lake}', 'inherited', from_branch => 'dev', version => 1)
+
+statement ok
+CALL ducklake_create_branch('{lake}', 'today', from_branch => 'head', timestamp => now())
+
+query IIII
+FROM ducklake_branches('{lake}')
+----
+0	main	NULL	NULL
+1	dev	0	2
+2	idle	0	2
+3	head	1	4
+4	own	1	3
+5	inherited	0	1
+6	today	1	4
+
+# a call fails with the text of a direct attach
+statement error
+CALL ducklake_create_branch('{lake}', 'x', from_branch => 'own', version => 4)
+----
+Invalid Input Error: No snapshot found at version 4 of branch "own"
+
+statement error
+CALL ducklake_reset_branch('{lake}', 'main', version => 1)
+----
+Invalid Input Error: The main branch cannot be reset
+
+statement error
+CALL ducklake_reset_branch('{lake}', 'dev', version => -1)
+----
+Type INT64 with value -1 can't be cast because the value is out of range for the destination type UINT64
+
+statement error
+CALL ducklake_reset_branch('{lake}', 'DEV', version => 3, expected_snapshot => 3)
+----
+Invalid Input Error: Branch "dev" is at snapshot 7, not the expected snapshot 3
+
+# another client commits on dev between the call and the COMMIT, the row of main ends with the transaction
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO {lake}.t VALUES (3)
+
+statement ok con1
+CALL ducklake_reset_branch('{lake}', 'dev', version => 3)
+
+statement ok con2
+INSERT INTO {lake}_dev.t VALUES (12)
+
+statement error con1
+COMMIT
+----
+Failed to commit DuckLake transaction.
+Transaction conflict - attempting to reset branch with name dev - but another transaction has committed snapshot 8 on it
+
+# another client resets dev between a creation from it and the COMMIT, the row of dev stays without a name below own
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('{lake}', 'late', from_branch => 'dev')
+
+statement ok con2
+CALL ducklake_reset_branch('{lake}', 'dev', version => 3, expected_snapshot => 8)
+
+statement error con1
+COMMIT
+----
+Failed to commit DuckLake transaction.
+Transaction conflict - attempting to create branch with name late - but another transaction has removed the branch it continues from
+
+# one commit creates a branch below a row without a name, resets two branches and drops one in the order of the calls
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO {lake}.t VALUES (4)
+
+statement ok
+CALL ducklake_create_branch('{lake}', 'below', from_branch => 'own')
+
+statement ok
+CALL ducklake_reset_branch('{lake}', 'today', version => 2)
+
+statement ok
+CALL ducklake_create_branch('{lake}', 'last', version => 1)
+
+statement ok
+CALL ducklake_drop_branch('{lake}', 'inherited')
+
+statement ok
+CALL ducklake_reset_branch('{lake}', 'head', version => 1)
+
+statement ok
+COMMIT
+
+query IIII
+FROM ducklake_branches('{lake}')
+----
+0	main	NULL	NULL
+1	(empty)	0	2
+2	idle	0	2
+4	own	1	3
+7	dev	1	3
+8	below	1	3
+9	today	0	2
+10	last	0	1
+11	head	0	1
+
+query II
+SELECT changes['branches_created'], changes['branches_dropped']
+FROM ducklake_snapshots('{lake}') ORDER BY snapshot_id DESC LIMIT 1
+----
+[below, head, last, today]	[head, inherited, today]
+
+query I
+SELECT list(i ORDER BY i) FROM {lake}.t
+----
+[1, 2, 4]
+
+endloop
+
+# a client does not read a branch by its name in the transaction that resets it, also when it read it before
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'today')
+----
+[1, 2]
+
+statement ok
+CALL ducklake_reset_branch('dl', 'today', version => 1)
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'today')
+----
+Not implemented Error: A DuckLake REST catalog does not read branch "today" by its name in the transaction that resets it: commit first
+
+statement ok
+ROLLBACK
+
+foreach lake dl_dev native_dev dl
+
+statement ok
+DETACH {lake}
+
+endloop
+
+include test/template/rest_teardown.test_template

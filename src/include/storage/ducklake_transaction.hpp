@@ -513,6 +513,8 @@ public:
 	vector<DuckLakeBranchInfo> GetDroppedBranches();
 	//! Whether this transaction resets the branch of the name
 	bool ResetsBranch(const string &name);
+	//! The heads the resets of this transaction read, by the id of the branch
+	map<idx_t, DuckLakeBranchHead> GetResetHeads();
 	//! The snapshot an AT clause names on the branch of an id, or its newest one, with the head and its time
 	idx_t GetBranchSnapshot(idx_t branch_id, optional_ptr<const BoundAtClause> at_clause, DuckLakeBranchHead &head);
 	//! Creates a branch at the snapshot of the parent that a REST client found
@@ -664,6 +666,9 @@ private:
 	                                         idx_t newest_snapshot_id, bool dry_run, bool changes_made, bool rebase);
 	//! Fails when this transaction merges or rebases the branch already
 	void CheckNotReplayed(const DuckLakeBranchInfo &committed, bool rebase) const;
+	//! Fails when a listed branch or one of this transaction continues from the branch to merge or to rebase
+	void CheckNotContinued(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
+	                       bool rebase) const;
 	//! Checks the read of main, plans the replay unless a server did and queues it unless it is a dry run
 	DuckLakeBranchMerge PlanReplay(const vector<DuckLakeBranchInfo> &branches, DuckLakeBranchMerge merge,
 	                               const DuckLakeSnapshot &target_head, idx_t newest_snapshot_id, bool dry_run,

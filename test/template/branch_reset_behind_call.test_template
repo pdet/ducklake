@@ -6,7 +6,16 @@ CREATE TABLE lake.t (i INTEGER)
 statement ok
 INSERT INTO lake.t VALUES (1)
 
-foreach caller lake
+statement ok
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+set variable rest_server <variable:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+# a REST client makes the calls as an attach of the DuckLake does
+foreach caller lake client
 
 statement ok
 CALL ducklake_create_branch('lake', 'dev', version => 2)
@@ -92,3 +101,6 @@ statement ok
 CALL ducklake_drop_branch('lake', 'dev')
 
 endloop
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract('{rest_server}', '^(.*://[^/]+)', 1))

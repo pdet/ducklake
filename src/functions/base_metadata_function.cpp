@@ -199,12 +199,16 @@ void DuckLakeTableFunctionUtil::RefuseRemoteCatalog(ClientContext &context, Duck
 	}
 }
 
-DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input) {
-	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	RefuseRemoteCatalog(context, catalog);
+void DuckLakeTableFunctionUtil::VerifySupportsBranches(const DuckLakeCatalog &catalog) {
 	if (!catalog.SupportsBranching()) {
 		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
 	}
+}
+
+DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input) {
+	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
+	RefuseRemoteCatalog(context, catalog);
+	VerifySupportsBranches(catalog);
 	return catalog;
 }
 

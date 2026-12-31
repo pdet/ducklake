@@ -730,6 +730,29 @@ vector<DuckLakeBranchInfo> RESTMetadataManager::LoadBranches() {
 	return branches;
 }
 
+idx_t RESTMetadataManager::GetBranchSnapshot(optional_ptr<const BoundAtClause> at_clause, DuckLakeBranchHead &head) {
+	RESTGetBranchSnapshotRequest request;
+	request.branch_id = head.branch_id;
+	if (at_clause) {
+		auto value = at_clause->GetValue();
+		request.unit = at_clause->Unit().GetIdentifierName();
+		request.value = (request.unit == "version" ? value.DefaultCastAs(LogicalType::UBIGINT) : value).ToString();
+	}
+	try {
+		auto response = GetClient().GetBranchSnapshot(request);
+		head.snapshot_id = response.head_snapshot_id;
+		head.snapshot_time = response.head_snapshot_time;
+		return response.snapshot_id;
+	} catch (const std::exception &ex) {
+		ErrorData error(ex);
+		if (error.Type() == ExceptionType::INVALID_INPUT) {
+			// the caller tells a refusal by its class
+			throw InvalidInputException(error.RawMessage());
+		}
+		throw;
+	}
+}
+
 DuckLakeBranchMerge RESTMetadataManager::LoadReplayPlan(const string &name, bool rebase) {
 	auto &plans = rebase ? rebase_plans : merge_plans;
 	{
@@ -1211,6 +1234,23 @@ vector<RESTDroppedFile> RESTMetadataManager::GetDroppedFiles(TableIndex table_id
 	return entry->second;
 }
 
+//! Adds the creation of a branch, which names its parent and the DuckLake when the parent is not main
+static void AddCreateBranch(DuckLakeRESTClient &client, const DuckLakeBranchInfo &branch,
+                            vector<unique_ptr<RESTCommitRequest>> &requests) {
+	if (branch.parent_id.GetIndex() == 0) {
+		auto &create_branch = AddRequest<RESTCreateBranchRequest>(requests);
+		create_branch.branch_name = branch.name;
+		create_branch.snapshot_id = branch.parent_branch_snapshot.GetIndex();
+		return;
+	}
+	auto &create_branch = AddRequest<RESTCreateBranchFromRequest>(requests);
+	create_branch.branch_name = branch.name;
+	create_branch.snapshot_id = branch.parent_branch_snapshot.GetIndex();
+	create_branch.parent_id = branch.parent_id.GetIndex();
+	create_branch.parent_named = branch.parent_named;
+	create_branch.ducklake = client.GetDuckLake();
+}
+
 void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLakeTransaction &flush_transaction,
                                                  DuckLakeSnapshot transaction_snapshot,
                                                  const TransactionChangeInformation &transaction_changes,
@@ -1238,15 +1278,32 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 	}
 	catalog_requests.clear();
 	// drops go ahead of the creations, a new branch can take the name of a dropped one
+	auto reset_heads = flush_transaction.GetResetHeads();
+	auto &new_branches = flush_transaction.GetNewBranches();
+	idx_t added = 0;
 	for (auto &branch : flush_transaction.GetDroppedBranches()) {
-		auto &drop_branch = AddRequest<RESTDropBranchRequest>(requests);
-		drop_branch.branch_name = branch.name;
-		drop_branch.branch_id = branch.branch_id;
+		auto head = reset_heads.find(branch.branch_id);
+		if (head == reset_heads.end()) {
+			auto &drop_branch = AddRequest<RESTDropBranchRequest>(requests);
+			drop_branch.branch_name = branch.name;
+			drop_branch.branch_id = branch.branch_id;
+			continue;
+		}
+		// a reset keeps its place among the drops and among the creations
+		for (; added < new_branches.size() && new_branches[added].name != branch.name; added++) {
+			AddCreateBranch(GetClient(), new_branches[added], requests);
+		}
+		auto &reset_branch = AddRequest<RESTResetBranchRequest>(requests);
+		reset_branch.branch_name = branch.name;
+		reset_branch.branch_id = branch.branch_id;
+		reset_branch.head_snapshot_id = head->second.snapshot_id;
+		reset_branch.head_snapshot_time = head->second.snapshot_time;
+		reset_branch.snapshot_id = new_branches[added].parent_branch_snapshot.GetIndex();
+		reset_branch.ducklake = GetClient().GetDuckLake();
+		added++;
 	}
-	for (auto &branch : flush_transaction.GetNewBranches()) {
-		auto &create_branch = AddRequest<RESTCreateBranchRequest>(requests);
-		create_branch.branch_name = branch.name;
-		create_branch.snapshot_id = branch.parent_branch_snapshot.GetIndex();
+	for (; added < new_branches.size(); added++) {
+		AddCreateBranch(GetClient(), new_branches[added], requests);
 	}
 	AddReplays<RESTMergeBranchRequest>(flush_transaction, false, requests);
 	AddReplays<RESTRebaseBranchRequest>(flush_transaction, true, requests);

@@ -948,6 +948,8 @@ public:
 	[[noreturn]] static void ThrowSnapshotNotFound(const BoundAtClause &at_clause);
 	//! The newest snapshot a chain reads, unset when it reads none
 	unique_ptr<DuckLakeSnapshot> GetHeadSnapshot(const DuckLakeBranchChain &chain);
+	//! The snapshot an AT clause names on a branch and the head of the branch, from the server of a remote catalog
+	virtual idx_t GetBranchSnapshot(optional_ptr<const BoundAtClause> at_clause, DuckLakeBranchHead &head);
 	//! Reads the commit a pick names by the branch and the id of its snapshot, false when the branch holds none
 	bool ReadPickedCommit(DuckLakePickedCommit &commit);
 	//! Reads the commits the chain of a picked commit holds between two snapshot ids, by their snapshot id

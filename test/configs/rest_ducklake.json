@@ -1500,7 +1500,7 @@
       ]
     },
     {
-      "reason": "Resets or picks from branches, or creates, drops, merges or rebases branches and reads the metadata catalog, attaches a BRANCH, expires or tags, which a REST client of this configuration cannot",
+      "reason": "Picks from branches, or creates, resets, drops, merges or rebases branches and reads the metadata catalog, attaches a BRANCH, expires or tags, which a REST client of this configuration cannot",
       "paths": [
         "test/sql/branches/branch_cherry_pick_attach_replace.test",
         "test/sql/branches/branch_cherry_pick_beside_merge.test",
@@ -1759,7 +1759,6 @@
         "test/sql/branches/branch_reset_drop_files_retry.test",
         "test/sql/branches/branch_reset_expiry.test",
         "test/sql/branches/branch_reset_open_attach.test",
-        "test/sql/branches/branch_reset_parallel.test",
         "test/sql/branches/branch_reset_reads.test",
         "test/sql/branches/branch_reset_removed_range.test",
         "test/sql/branches/branch_reset_rewrite_marker.test",

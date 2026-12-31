@@ -2554,10 +2554,6 @@ void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_branch_s
 	CheckNotExpiredInTransaction(parent_branch_snapshot, "branch from");
 	QueueNewBranch(name, ducklake_catalog.AttachedChain().OwnerOf(parent_branch_snapshot), parent_branch_snapshot,
 	               branches);
-	if (GetMetadataManager().IsRemote()) {
-		// the name can have read a branch that another commit dropped since
-		ForgetSnapshotName(name);
-	}
 }
 
 void DuckLakeTransaction::CreateBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot,
@@ -2582,6 +2578,10 @@ void DuckLakeTransaction::QueueNewBranch(const string &name, idx_t parent_id, id
 	auto parent = DuckLakeBranchChain::FindBranch(branches, parent_id);
 	branch.parent_named = parent && !parent->name.empty();
 	state->new_branches.push_back(std::move(branch));
+	if (GetMetadataManager().IsRemote()) {
+		// the name can have read a branch that another commit dropped since
+		ForgetSnapshotName(name);
+	}
 }
 
 void DuckLakeTransaction::CreateBranch(const string &name, const string &from_branch,
@@ -2808,9 +2808,18 @@ DuckLakeSnapshot DuckLakeTransaction::ReadBranchSnapshot(const vector<DuckLakeBr
                                                          optional_ptr<const BoundAtClause> at_clause,
                                                          const char *action, DuckLakeBranchHead &head) {
 	auto chain = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
-	unique_ptr<DuckLakeSnapshot> newest;
-	auto result = *FindBranchSnapshot(chain, branch.name, at_clause, action, newest);
-	head = branch_reads.emplace(branch.name, DuckLakeBranchHead {branch.branch_id, newest->snapshot_id}).first->second;
+	head.branch_id = branch.branch_id;
+	DuckLakeSnapshot result;
+	if (GetMetadataManager().IsRemote()) {
+		// the server reads the chain of a branch that is not attached
+		result.snapshot_id = GetMetadataManager().GetBranchSnapshot(at_clause, head);
+		result.branch_id = chain.OwnerOf(result.snapshot_id);
+	} else {
+		unique_ptr<DuckLakeSnapshot> newest;
+		result = *FindBranchSnapshot(chain, branch.name, at_clause, action, newest);
+		head.snapshot_id = newest->snapshot_id;
+	}
+	head = branch_reads.emplace(branch.name, head).first->second;
 	return result;
 }
 
@@ -2892,6 +2901,8 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayBranch(const string &name, bool d
 			throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 		}
 		CheckNotReplayed(merge.branch, rebase);
+		// the server does not know the branches that this transaction creates
+		CheckNotContinued({merge.branch}, merge.branch, rebase);
 		return PlanReplay({}, std::move(merge), target_head, newest_snapshot_id, dry_run, changes_made);
 	}
 	vector<DuckLakeBranchInfo> branches;
@@ -2933,6 +2944,20 @@ void DuckLakeTransaction::CheckNotReplayed(const DuckLakeBranchInfo &committed, 
 	}
 }
 
+void DuckLakeTransaction::CheckNotContinued(const vector<DuckLakeBranchInfo> &branches,
+                                            const DuckLakeBranchInfo &committed, bool rebase) const {
+	auto child = state->FindContinuingBranch(branches, committed.branch_id);
+	if (!child) {
+		return;
+	}
+	if (rebase) {
+		throw NotImplementedException("Cannot rebase branch \"%s\" yet, branch \"%s\" continues from it",
+		                              committed.name, child->name);
+	}
+	throw InvalidInputException("Cannot merge branch \"%s\", branch \"%s\" continues from it", committed.name,
+	                            child->name);
+}
+
 DuckLakeBranchMerge DuckLakeTransaction::MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
                                                               const DuckLakeBranchInfo &committed,
                                                               const DuckLakeSnapshot &target_head,
@@ -2940,15 +2965,7 @@ DuckLakeBranchMerge DuckLakeTransaction::MergeCommittedBranch(const vector<DuckL
                                                               bool rebase) {
 	CheckNotReplayed(committed, rebase);
 	auto verb = DuckLakeBranchMerge::Verb(rebase);
-	auto child = state->FindContinuingBranch(branches, committed.branch_id);
-	if (child) {
-		if (rebase) {
-			throw NotImplementedException("Cannot rebase branch \"%s\" yet, branch \"%s\" continues from it",
-			                              committed.name, child->name);
-		}
-		throw InvalidInputException("Cannot merge branch \"%s\", branch \"%s\" continues from it", committed.name,
-		                            child->name);
-	}
+	CheckNotContinued(branches, committed, rebase);
 	auto parent = DuckLakeBranchChain::FindBranch(branches, committed.parent_id.GetIndex());
 	bool reset_kept = parent && parent->branch_id != 0 && parent->name.empty();
 	if (reset_kept && (rebase || !DuckLakeTransactionState::MergesKeptCommits(branches, committed))) {
@@ -2982,7 +2999,7 @@ DuckLakeBranchMerge DuckLakeTransaction::PlanReplay(const vector<DuckLakeBranchI
                                                     idx_t newest_snapshot_id, bool dry_run, bool changes_made) {
 	auto verb = merge.Verb();
 	auto &committed = merge.branch;
-	branch_reads.emplace(committed.name, DuckLakeBranchHead {committed.branch_id, merge.head});
+	branch_reads.emplace(committed.name, DuckLakeBranchHead {committed.branch_id, merge.head, merge.head_time});
 	if (target_head.snapshot_id != newest_snapshot_id) {
 		// the file reads of the plan have no bound at an older snapshot
 		throw InvalidInputException("Cannot %s branch \"%s\" on a DuckLake attached at snapshot %d, a %s is "
@@ -3300,6 +3317,11 @@ vector<DuckLakeBranchInfo> DuckLakeTransaction::GetDroppedBranches() {
 bool DuckLakeTransaction::ResetsBranch(const string &name) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	return state->ResetsBranch(name);
+}
+
+map<idx_t, DuckLakeBranchHead> DuckLakeTransaction::GetResetHeads() {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return state->reset_branch_heads;
 }
 
 vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTags() {
@@ -3801,8 +3823,8 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 	if (metadata_manager->IsRemote()) {
 		// a REST catalog changes no tags and cannot list them, the name is a branch of this transaction
 		throw NotImplementedException("A DuckLake REST catalog does not read branch \"%s\" by its name in the "
-		                              "transaction that creates or drops it: commit first",
-		                              name);
+		                              "transaction that %s it: commit first",
+		                              name, state->ResetsBranch(name) ? "resets" : "creates or drops");
 	}
 	// a live tag answers first, what this transaction dropped under the name gives way to the other kind
 	optional_idx resolved;

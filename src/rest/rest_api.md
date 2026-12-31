@@ -115,8 +115,8 @@ A catalog at a branch differs from a catalog at `main` in this. It takes commits
 or end data files, and a client at a branch is writable. Such a client inlines nothing, it writes every row and every
 deletion to a file. A commit fails with a `400` unless its `verify_catalog` names the catalog. It starts from the
 fork of the branch or from a snapshot of the branch and fails with a `400` when it names an older snapshot, and its
-conflicts are those with the later commits of the branch. A schema change, an option and the creation, the drop, the
-merge or the rebase of a branch fail with a `501`, every other change fails the commit with a `409`, and `compact`,
+conflicts are those with the later commits of the branch. A schema change, an option and the creation, reset, drop,
+merge or rebase of a branch fail with a `501`, every other change fails the commit with a `409`, and `compact`,
 which a client at a branch does not send, fails with a `501`. The files of a served branch are merged and rewritten and
 its inlined rows are flushed by running the maintenance functions on an attachment at the branch of the DuckLake that
 the server serves. A catalog at a branch that is attached read only fails every commit with a `400`: one at a snapshot,
@@ -154,11 +154,22 @@ A rebase ends its branch as a reset does and the rebased branch is another branc
 and a commit under the prefix fail as behind a reset, with a `400` in place of an answer, and `snapshots/at` by the name
 of the branch fails with a `501` where no snapshot tag answers for the name.
 
-Branches are reset on the served DuckLake. A client of a catalog at `main` creates and drops branches with
-`ducklake_create_branch` and `ducklake_drop_branch`. They are changes of its transaction and travel in its commit
-(`create_branch`, `drop_branch`). A client lists the branches with `ducklake_branches` (`GET /v1/branches`) and reads
-`main`, a snapshot tag or a branch by its name wherever it names a version. A client refuses a read by the name of a
-branch in the transaction that creates or drops the branch, until that transaction commits.
+A client of a catalog at `main` creates, resets and drops branches with `ducklake_create_branch`,
+`ducklake_reset_branch` and `ducklake_drop_branch`. They are changes of its transaction and travel in its commit
+(`create_branch`, or `create_branch_from` where the snapshot belongs to another branch, `reset_branch`, `drop_branch`).
+A client lists the branches with `ducklake_branches` (`GET /v1/branches`) and reads `main`, a snapshot tag or a branch
+by its name wherever it names a version. A client refuses a read by the name of a branch in the transaction that
+creates, resets or drops the branch, until that transaction commits.
+
+A reset and a creation with `from_branch` ask the server for the newest snapshot of the branch and for the snapshot that
+the call names (`GET /v1/branches/{branch_id}/snapshot`), and the call fails as on the served DuckLake. A reset carries
+the newest snapshot that the first call of the transaction read of the branch, which can also be a creation from it or
+the plan of its merge or its rebase. The commit fails with a `409` if the branch has another newest snapshot by then,
+also one with the same id that was committed at another time, if the branch was dropped or reset, or if the snapshot
+that the call names expired. A creation fails with a `409` if the branch that it continues from was dropped or reset or
+if its snapshot expired. `reset_branch` and `create_branch_from` name the DuckLake that the client is attached to and
+fail as a merge does if the prefix serves another one by then. `create_branch` and `drop_branch` change the DuckLake
+that the prefix serves.
 
 A client of a catalog at `main` merges and rebases a branch with `ducklake_merge_branch` and `ducklake_rebase_branch`.
 The call asks the server for the plan (`POST /v1/branches/merge-plan`), returns its snapshots and fails on a conflict.
