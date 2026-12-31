@@ -458,7 +458,8 @@ void DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformat
 		for (auto &reverted_id : other_changes.reverted_snapshots) {
 			// a revert of a revert brings back what that one had undone
 			if (commit.standing_reverts.find(reverted_id) != commit.standing_reverts.end()) {
-				ThrowPickConflict(commit, StringUtil::Format("reverted snapshot %d", reverted_id));
+				ThrowPickConflict(commit, StringUtil::Format("reverted snapshot %d%s", reverted_id,
+				                                             commit.revert ? "" : " of the attached branch"));
 			}
 		}
 	}
