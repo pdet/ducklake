@@ -1390,6 +1390,8 @@ struct MergeSideSnapshot {
 	//! The tables and views a version row was written for
 	set<TableIndex> renamed_tables;
 	set<TableIndex> renamed_views;
+	//! The dropped tables whose name the branch gave to another table or view
+	set<TableIndex> replaced_tables;
 	//! The tables with a new NOT NULL that a row of the other side can break, with the place of that row
 	map<TableIndex, string> null_places;
 	//! The tables whose inlined rows were ended
@@ -2680,11 +2682,13 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	SnapshotChangeInformation all_others;
 	bool schemas_dropped = false;
 	set<TableIndex> own_altered_tables;
+	set<TableIndex> own_dropped_tables;
 	set<MacroIndex> own_dropped_macros;
 	set<MacroIndex> other_dropped_macros;
 	for (auto &snapshot : own) {
 		auto &changes = snapshot.changes;
 		own_altered_tables.insert(changes.altered_tables.begin(), changes.altered_tables.end());
+		own_dropped_tables.insert(changes.dropped_tables.begin(), changes.dropped_tables.end());
 		if (describe_macro_call) {
 			own_dropped_macros.insert(changes.dropped_scalar_macros.begin(), changes.dropped_scalar_macros.end());
 		}
@@ -2849,9 +2853,48 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		compacted_files = files_without_row(own_files);
 	}
 	map<SchemaIndex, string> schema_keys;
-	if (schemas_dropped || !own_dropped_macros.empty() || !other_dropped_macros.empty()) {
+	if (schemas_dropped || !own_dropped_tables.empty() || !own_dropped_macros.empty() ||
+	    !other_dropped_macros.empty()) {
 		auto schema_rows = read(DuckLakeMetadataManager::SchemaPathsQuery(), "the schemas");
 		schema_keys = DuckLakeMetadataManager::ReadSchemaKeys(*schema_rows);
+	}
+	if (!own_dropped_tables.empty()) {
+		// a dropped table is replaced if another table or view of the branch got a name that it had since the fork
+		auto name_rows =
+		    read(DuckLakeMetadataManager::MergedTableNamesQuery(source, merge.target_chain, fork, own_dropped_tables),
+		         "the names of the tables of the branch");
+		map<TableIndex, case_insensitive_set_t> dropped_paths;
+		set<TableIndex> replaced_tables;
+		for (auto &row : *name_rows) {
+			if (row.IsNull(1) || row.IsNull(2)) {
+				// a row that was written by hand can lack its schema or its name
+				continue;
+			}
+			TableIndex table_id(row.GetValue<idx_t>(0));
+			auto path = schema_keys[SchemaIndex(row.GetValue<idx_t>(1))] + "." +
+			            SQLQuotedIdentifier::ToString(row.GetValue<Identifier>(2));
+			if (row.GetValue<idx_t>(3) <= fork) {
+				// the last of these rows holds the name at the fork
+				dropped_paths[table_id] = {path};
+				continue;
+			}
+			for (auto &dropped : dropped_paths) {
+				if (dropped.first != table_id && dropped.second.find(path) != dropped.second.end()) {
+					replaced_tables.insert(dropped.first);
+				}
+			}
+			auto renamed = dropped_paths.find(table_id);
+			if (renamed != dropped_paths.end()) {
+				renamed->second.insert(path);
+			}
+		}
+		for (auto &snapshot : own) {
+			for (auto &table_id : snapshot.changes.dropped_tables) {
+				if (replaced_tables.find(table_id) != replaced_tables.end()) {
+					snapshot.replaced_tables.insert(table_id);
+				}
+			}
+		}
 	}
 	auto find_lost_macros = [&](vector<MergeSideSnapshot> &side, const DuckLakeBranchChain &rows,
 	                            const set<MacroIndex> &dropped_macros) {
@@ -2965,6 +3008,12 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				                     other.changes.dropped_tables, other.changes.altered_tables, other.renamed_tables);
 				// the drop of the branch ends no column, key or comment that main wrote since the fork
 				ConflictCheck(changes.dropped_tables, "drop table", {{other.changes.altered_tables, "altered it"}});
+				// the table or view in the place of a replaced one lacks what main wrote to it since the fork
+				ConflictCheck(snapshot.replaced_tables, "drop table",
+				              {{other.changes.inserted_tables, "inserted into it"},
+				               {other.changes.tables_inserted_inlined, "inserted into it"},
+				               {other.changes.tables_deleted_from, "deleted from it"},
+				               {other.changes.tables_deleted_inlined, "deleted inlined data from it"}});
 				CheckRenameConflicts("view", snapshot.renamed_views, changes.dropped_views, other.changes.dropped_views,
 				                     other.changes.altered_views, other.renamed_views);
 				// the drop of the branch ends no comment that main wrote since the fork
