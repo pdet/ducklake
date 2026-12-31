@@ -158,6 +158,12 @@ GROUP BY ALL ORDER BY ALL
 400	The expires_at option must be a finite timestamp in the year 1 or later, not 'infinity'	1
 409	Transaction conflict - attempting to create tag with name y - but another transaction has replaced snapshot 1 since the call: call it again	1
 
+# the name of a tag that the snapshot of the commit holds is taken
+query II
+FROM change('create_tag', '{"snapshot_id": 2, "tag_name": "X"}')
+----
+400	A snapshot tag with the name "X" already exists
+
 # a DuckLake before 2.0 lists no tags and takes none
 statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_old.db' AS old_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_old_files',

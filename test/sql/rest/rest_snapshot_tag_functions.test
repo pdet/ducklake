@@ -216,7 +216,7 @@ BEGIN
 loop i 0 600
 
 statement ok
-CALL ducklake_create_tag('dl', 'nightly_{i}', version => 2)
+CALL ducklake_create_tag('dl', 'nightly_{i}', version => greatest(2, {i} - 593))
 
 endloop
 

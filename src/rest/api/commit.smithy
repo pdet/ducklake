@@ -304,7 +304,8 @@ structure DeleteDataRequest {
 /// A tag that moves to another snapshot or gets another expiry time is dropped and created again in one commit.
 structure CreateTagRequest {
     /// The name of the tag.
-    /// The commit fails with a `409` if another transaction created a tag of the name since the snapshot of the commit.
+    /// The commit fails with a `400` if the name is taken, or with a `409` if another transaction took it since the
+    /// snapshot of the commit.
     @required
     tag_name: String
 

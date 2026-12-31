@@ -178,21 +178,23 @@ attaches again: it is stopped, and a rebased branch is attached and served again
 A client lists the snapshot tags with `ducklake_tags` (`GET /v1/tags`) and changes them with `ducklake_create_tag`,
 `ducklake_replace_tag`, `ducklake_drop_tag` and `ducklake_set_tag_expiry`. They are changes of its transaction and
 travel in its commit (`create_tag`, `drop_tag`): a tag that gets another snapshot or another expiry time is dropped and
-created again. The first of these calls in a transaction reads the newest tags of the server. The later ones and a read
-by the name of a listed tag use that list. A `drop_tag` names the tag that the client read by the snapshot and the
-branch that created it, so the commit fails with a `409` if another transaction dropped or changed that tag since, as
-it does if a tagged snapshot is gone. A `create_tag` also names when its snapshot was committed, which a new and a
-moved tag ask the server for at the call (`GET /v1/snapshots`). The commit fails with a `409` if the DuckLake has
-another commit under the id of the snapshot by then, as a copy of it can. Both changes name the DuckLake that the client
-is attached to, as a merge does, and fail with a `400` if the prefix serves another one by then, or with a `409` if the
-commit finds another one in a retry. The client compares an expiry time with the start of its transaction, the server
-does not compare it again.
+created again. The first of these calls in a transaction reads the newest tags of the server. The later ones use that
+list, and so does each later read by the name of a listed tag. A catalog that is attached at a name keeps its snapshot
+for the transaction.
 
-A catalog at a branch lists the tags that the branch reads, and takes tags of the snapshots of the branch and of those
-that the branch continues from. The list carries the `catalog_token` as a read of a snapshot does, and fails for a
-client at `main` as well if the prefix serves a branch by then. A client refuses a read by the name of a branch in the
-transaction that drops the snapshot tag of that name, until that transaction commits. An older server lists no tags,
-and a client refuses the five functions there.
+A `drop_tag` names the snapshot and the branch that created the tag, as the client read them. The commit fails with a
+`409` if another transaction dropped or changed the tag since, or if the snapshot of a `create_tag` is gone. A
+`create_tag` also names when its snapshot was committed, which the client asks the server for at the call that creates
+or moves the tag (`GET /v1/snapshots`). The commit fails with a `409` if the DuckLake has another commit under the same
+id by then, as a copy of it can. Both changes name the DuckLake that the client is attached to, as a merge does, and
+fail with a `400` if the prefix serves another one by then, or with a `409` if the commit finds another one in a retry.
+The client compares an expiry time with the start of its transaction, the server does not compare it again.
+
+A catalog at a branch lists the tags that the branch reads. It takes a tag of a snapshot of the branch or of one that
+the branch continues from, not of an older one. The request for the list carries the `catalog_token` as a read of a
+snapshot does. It fails with a `400` for a client at `main` as well if the prefix serves a branch by then. A client
+refuses a read by the name of another branch than `main` and its own in the transaction that drops the snapshot tag of
+that name, until that transaction commits. An older server lists no tags, and a client refuses the five functions there.
 
 ### Commit scheduling
 
@@ -686,10 +688,10 @@ through negative placeholder ids: `-1` is the first entry (schema, table, view, 
 `-2` the second one, etc. A request that creates an entry sets its `placeholder_id`.
 
 Clients send the deletes of committed data first, then the catalog changes in the order in which they were made,
-then the branches that the transaction drops and the branches that it creates, and then the inserted data in the
-format of the tables at the end of the transaction. This order matters: e.g. a `SET NOT NULL` that follows a delete
-of the `NULL` rows only succeeds after the delete. A client at a branch sends `verify_catalog` ahead of them.
-The snapshot tags stand behind the catalog changes, the dropped ones ahead of the created ones.
+then the snapshot tags that the transaction drops and those that it creates, then the branches that it drops and
+those that it creates, and then the inserted data in the format of the tables at the end of the transaction. This
+order matters: e.g. a `SET NOT NULL` that follows a delete of the `NULL` rows only succeeds after the delete. A
+client at a branch sends `verify_catalog` ahead of them.
 
 Requests refer to existing entries by their ids, so they act on the entry that the client saw, whatever other
 transactions did to its name since.
@@ -897,7 +899,7 @@ Request:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `tag_name` | `string` | The name of the tag. The commit fails with a `409` if another transaction created a tag of the name since the snapshot of the commit. |
+| `tag_name` | `string` | The name of the tag. The commit fails with a `400` if the name is taken, or with a `409` if another transaction took it since the snapshot of the commit. |
 | `snapshot_id` | `uint64` | The snapshot that the tag names. The commit fails with a `409` if the snapshot is gone. |
 | `snapshot_time` | `timestamp` | When that snapshot was committed, as `list_snapshots` returns it. The commit fails with a `409` if the DuckLake has another commit under the same id, as a copy of it can. |
 | `expires_at` | `timestamp` (optional) | When the tag expires, absent if it does not. The client refuses a time that has passed, the server takes it. |
