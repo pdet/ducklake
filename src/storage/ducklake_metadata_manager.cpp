@@ -1816,6 +1816,7 @@ DuckLakeBranchMerge DuckLakeMetadataManager::NewBranchMerge(const vector<DuckLak
 	merge.branch.parent_branch_snapshot = oldest.parent_branch_snapshot;
 	// by default the rows move to the branch the source continues from
 	merge.moved_to = oldest.parent_id.GetIndex();
+	merge.chain = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
 	return merge;
 }
 
@@ -2120,26 +2121,41 @@ WHERE %s AND event.is_delete = FALSE AND file.partial_max IS NOT NULL;)",
 	                          ChainConjunct(rows, "event", "snapshot_id"));
 }
 
-string DuckLakeMetadataManager::MergedVersionTextsQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot) {
-	auto own = ChainConjunct(rows, "", "begin_snapshot");
-	auto own_macros = ChainConjunct(rows, "m", "begin_snapshot");
+string DuckLakeMetadataManager::MergedVersionTextsQuery(const DuckLakeBranchMerge &merge) {
+	auto fork = to_string(merge.branch.parent_branch_snapshot.GetIndex());
+	auto written = [&](const string &alias) {
+		auto of_branch = ChainConjunct(merge.source, alias, "begin_snapshot");
+		return StringUtil::Format("(%s AND %s.begin_snapshot > %s)", of_branch, alias, fork);
+	};
+	auto view_written = written("v");
+	auto macro_written = written("m");
+	// the texts of the branch and every version of a view or a macro of main can name each other
+	auto read = [&](const string &alias) {
+		return StringUtil::Format("(%s OR %s.branch_id = %llu)", ChainConjunct(merge.chain, alias, "begin_snapshot"),
+		                          alias, merge.branch.parent_id.GetIndex());
+	};
+	auto view_read = read("v");
+	auto macro_read = read("m");
 	return StringUtil::Format(R"(
-SELECT 'view', view_name, sql FROM {METADATA_CATALOG}.ducklake_view
-WHERE %s AND begin_snapshot > %llu
+SELECT 'view', v.view_name, v.sql, %s FROM {METADATA_CATALOG}.ducklake_view v WHERE %s
 UNION ALL
-SELECT 'macro', m.macro_name, i.sql FROM {METADATA_CATALOG}.ducklake_macro m
+SELECT 'macro', m.macro_name, i.sql, %s FROM {METADATA_CATALOG}.ducklake_macro m
 JOIN {METADATA_CATALOG}.ducklake_macro_impl i ON i.macro_id = m.macro_id
-WHERE %s AND m.begin_snapshot > %llu
+WHERE %s
 UNION ALL
-SELECT 'parameter default of macro', m.macro_name, p.default_value FROM {METADATA_CATALOG}.ducklake_macro m
+SELECT 'parameter default of macro', m.macro_name, CASE WHEN p.default_value_type = 'expression' THEN p.default_value
+    ELSE '''' || REPLACE(p.default_value, '''', '''''') || '''' END, %s FROM {METADATA_CATALOG}.ducklake_macro m
 JOIN {METADATA_CATALOG}.ducklake_macro_parameters p ON p.macro_id = m.macro_id
-WHERE %s AND m.begin_snapshot > %llu AND p.default_value IS NOT NULL
+WHERE %s AND p.default_value IS NOT NULL
 UNION ALL
-SELECT 'default of column', column_name, default_value FROM {METADATA_CATALOG}.ducklake_column
-WHERE %s AND begin_snapshot > %llu AND default_value_type = 'expression'
+SELECT 'default of column', c.column_name, c.default_value, TRUE FROM {METADATA_CATALOG}.ducklake_column c
+WHERE %s AND c.default_value_type = 'expression'
+UNION ALL
+SELECT 'time of the fork', '', CAST(s.snapshot_time AS VARCHAR), FALSE FROM {METADATA_CATALOG}.ducklake_snapshot s
+WHERE %s AND s.snapshot_id = %s
 ORDER BY 1, 2;)",
-	                          own, after_snapshot, own_macros, after_snapshot, own_macros, after_snapshot, own,
-	                          after_snapshot);
+	                          view_written, view_read, macro_written, macro_read, macro_written, macro_read,
+	                          written("c"), ChainConjunct(merge.chain, "s", "snapshot_id"), fork);
 }
 
 vector<DuckLakeMergedDataFile> DuckLakeMetadataManager::ReadMergedDatedDataFiles(QueryResult &result) {
@@ -11925,6 +11941,28 @@ static string UnreachableRowFilter(const DuckLakeMetadataManager::RowVisibilityK
 	                          branch_id, alias, kind.begin_column, alias, kind.begin_column, snapshot_filter);
 }
 
+//! The version rows of the branch in a table it dropped with no snapshot of the branch left between birth and drop
+static string DroppedTableRowFilter(const DuckLakeMetadataManager::RowVisibilityKind &kind, const string &alias,
+                                    const string &snapshot_filter, const DuckLakeBranchChain &chain,
+                                    TableIndex table_id) {
+	auto live = DuckLakeMetadataManager::RowVisibility(chain, "t", DuckLakeMetadataManager::RowKind("table"), string());
+	return StringUtil::Format(R"(%s.%s = %llu AND NOT EXISTS (
+    SELECT 1
+    FROM {METADATA_CATALOG}.ducklake_table t
+    WHERE t.table_id = %llu AND %s
+) AND NOT EXISTS (
+    SELECT 1
+    FROM {METADATA_CATALOG}.ducklake_snapshot
+    WHERE snapshot_id >= %s.%s AND snapshot_id < (
+        SELECT MAX(end_snapshot)
+        FROM {METADATA_CATALOG}.ducklake_table_visibility
+        WHERE branch_id = %llu AND table_id = %llu
+    )%s
+))",
+	                          alias, kind.branch_column, chain.BranchId(), table_id.index, live, alias,
+	                          kind.begin_column, chain.BranchId(), table_id.index, snapshot_filter);
+}
+
 string DuckLakeMetadataManager::DeleteOrphanRowEndsSql(const RowVisibilityKind &kind) {
 	return StringUtil::Format(R"(
 DELETE FROM {METADATA_CATALOG}.ducklake_%s_visibility AS e
@@ -12037,9 +12075,15 @@ void DuckLakeMetadataManager::DeleteUnreachableInlinedRows() {
 		unique_ptr<QueryResult> result;
 		if (row_visibility) {
 			// the versions of the branch no snapshot of it reads any more
-			result = Execute(StringUtil::Format(
-			    "DELETE FROM {METADATA_CATALOG}.%s AS r WHERE %s;", inlined_table_name,
-			    UnreachableRowFilter(InlinedRowKind(inlined_table_name, col_names), "r", snapshot_filter, branch_id)));
+			auto kind = InlinedRowKind(inlined_table_name, col_names);
+			auto unreachable = UnreachableRowFilter(kind, "r", snapshot_filter, branch_id);
+			auto &chain = transaction.GetCatalog().AttachedChain();
+			if (chain.OnBranch()) {
+				// the drop of a table ends none of its inlined rows
+				unreachable += " OR " + DroppedTableRowFilter(kind, "r", snapshot_filter, chain, entry.first);
+			}
+			result = Execute(StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s AS r WHERE %s;", inlined_table_name,
+			                                    unreachable));
 		} else {
 			result = Execute(StringUtil::Format(R"(
 DELETE FROM {METADATA_CATALOG}.%s
