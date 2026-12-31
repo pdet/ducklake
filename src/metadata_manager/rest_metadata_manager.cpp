@@ -278,6 +278,8 @@ DuckLakeCatalogInfo RESTMetadataManager::GetCatalogForSnapshot(DuckLakeSnapshot 
 		                            snapshot.snapshot_id);
 		// LCOV_EXCL_STOP
 	}
+	// the first catalog of a relay can be the one of a snapshot that a request names
+	client.NoteMainSchema(*response.catalog);
 	return std::move(*response.catalog);
 }
 
