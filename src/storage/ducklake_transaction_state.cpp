@@ -262,6 +262,14 @@ constexpr TableRule DROP_RULES[] = {
     {&SnapshotChangeInformation::renamed_tables, "drop table", "renamed it", "created_table", false},
     {&SnapshotChangeInformation::altered_tables, "drop table", "altered it", "altered_table", false}};
 
+//! The rules for a dropped table whose name a merged branch gave to another one, which lacks the rows main wrote
+constexpr TableRule REPLACE_RULES[] = {
+    {&SnapshotChangeInformation::inserted_tables, "drop table", "inserted into it", "inserted_into_table", false},
+    {&SnapshotChangeInformation::tables_inserted_inlined, "drop table", "inserted into it", "inlined_insert", false},
+    {&SnapshotChangeInformation::tables_deleted_from, "drop table", "deleted from it", "deleted_from_table", false},
+    {&SnapshotChangeInformation::tables_deleted_inlined, "drop table", "deleted inlined data from it", "inlined_delete",
+     false}};
+
 //! The rules for a table a merged snapshot renamed
 constexpr TableRule RENAME_RULES[] = {
     {&SnapshotChangeInformation::dropped_tables, "rename table", "dropped it", "dropped_table", false},
@@ -284,6 +292,12 @@ bool IsDropRule(const TableRule &rule) {
 //! Whether a rule sets a new NOT NULL against rows the others inserted
 bool IsNotNullRule(const TableRule &rule) {
 	return &rule == &SET_NOT_NULL_RULES[0] || &rule == &SET_NOT_NULL_RULES[1];
+}
+
+//! Whether a rule sets the drop of a table that another one replaced against rows the others wrote
+bool IsReplaceRule(const TableRule &rule) {
+	return std::any_of(std::begin(REPLACE_RULES), std::end(REPLACE_RULES),
+	                   [&](const TableRule &replace_rule) { return &rule == &replace_rule; });
 }
 
 //! Checks each table against the rules of an array in their order
@@ -332,6 +346,7 @@ void CollectTableConflicts(const set<TableIndex> &tables, const char *change, co
 //! Every rule of the arrays that holds between what a commit and what others changed, none is thrown
 vector<TableConflict> CollectTableConflicts(const TransactionChangeInformation &changes,
                                             const set<TableIndex> &renamed_tables,
+                                            const set<TableIndex> &replaced_tables,
                                             const SnapshotChangeInformation &other_changes, idx_t &rule_order) {
 	vector<TableConflict> conflicts;
 	CollectTableConflicts(changes.tables_inserted_into, "inserted_into_table", INSERT_RULES, other_changes, rule_order,
@@ -344,6 +359,7 @@ vector<TableConflict> CollectTableConflicts(const TransactionChangeInformation &
 	CollectTableConflicts(changes.tables_set_not_null, "altered_table", SET_NOT_NULL_RULES, other_changes, rule_order,
 	                      conflicts);
 	CollectTableConflicts(changes.dropped_tables, "dropped_table", DROP_RULES, other_changes, rule_order, conflicts);
+	CollectTableConflicts(replaced_tables, "dropped_table", REPLACE_RULES, other_changes, rule_order, conflicts);
 	CollectTableConflicts(renamed_tables, "created_table", RENAME_RULES, other_changes, rule_order, conflicts);
 	return conflicts;
 }
@@ -1372,6 +1388,8 @@ struct MergeSideSnapshot {
 	SnapshotChangeInformation changes;
 	//! The views a version row was written for
 	set<TableIndex> renamed_views;
+	//! The dropped tables whose name the branch gave to another table or view
+	set<TableIndex> replaced_tables;
 	//! The names the branch gave to the tables it created or renamed, read for a list and for a merge with answers
 	map<TableIndex, DuckLakeMergedTableName> table_names;
 	//! The tables in which a column lost its NULL values and those whose inlined rows were ended
@@ -1453,7 +1471,7 @@ MergeSideSnapshot WithoutTables(MergeSideSnapshot snapshot, const set<TableIndex
 	for (auto &table_id : tables) {
 		for (auto changed : {&changes.inserted_tables, &changes.tables_deleted_from, &changes.tables_delete_attempted,
 		                     &changes.altered_tables, &changes.dropped_tables, &changes.renamed_tables,
-		                     &snapshot.tables_set_not_null}) {
+		                     &snapshot.replaced_tables, &snapshot.tables_set_not_null}) {
 			changed->erase(table_id);
 		}
 	}
@@ -2771,11 +2789,13 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	bool schemas_dropped = false;
 	bool names_released = false;
 	set<TableIndex> own_altered_tables;
+	set<TableIndex> own_dropped_tables;
 	set<MacroIndex> own_dropped_macros;
 	set<MacroIndex> other_dropped_macros;
 	for (auto &snapshot : own) {
 		auto &changes = snapshot.changes;
 		own_altered_tables.insert(changes.altered_tables.begin(), changes.altered_tables.end());
+		own_dropped_tables.insert(changes.dropped_tables.begin(), changes.dropped_tables.end());
 		if (describe_macro_call) {
 			own_dropped_macros.insert(changes.dropped_scalar_macros.begin(), changes.dropped_scalar_macros.end());
 		}
@@ -2922,7 +2942,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		compacted_files = files_without_row(own_files);
 	}
 	map<SchemaIndex, string> schema_keys;
-	if (schemas_dropped || (collect && names_released) || !own_dropped_macros.empty() ||
+	if (schemas_dropped || (collect && names_released) || !own_dropped_tables.empty() || !own_dropped_macros.empty() ||
 	    !other_dropped_macros.empty()) {
 		auto schema_rows = read(DuckLakeMetadataManager::SchemaPathsQuery(), "the schemas");
 		schema_keys = DuckLakeMetadataManager::ReadSchemaKeys(*schema_rows);
@@ -2930,6 +2950,44 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	for (auto &snapshot : own) {
 		for (auto &named : snapshot.table_names) {
 			named.second.schema_key = schema_keys[named.second.schema_id];
+		}
+	}
+	if (!own_dropped_tables.empty()) {
+		// a dropped table is replaced if another table or view of the branch got a name that it had since the fork
+		auto name_rows =
+		    read(DuckLakeMetadataManager::MergedTableNamesQuery(source, merge.target_chain, fork, own_dropped_tables),
+		         "the names of the tables of the branch");
+		map<TableIndex, case_insensitive_set_t> dropped_paths;
+		set<TableIndex> replaced_tables;
+		for (auto &row : *name_rows) {
+			if (row.IsNull(1) || row.IsNull(2)) {
+				// a row that was written by hand can lack its schema or its name
+				continue;
+			}
+			TableIndex table_id(row.GetValue<idx_t>(0));
+			auto path = schema_keys[SchemaIndex(row.GetValue<idx_t>(1))] + "." +
+			            SQLQuotedIdentifier::ToString(row.GetValue<Identifier>(2));
+			if (row.GetValue<idx_t>(3) <= fork) {
+				// the last of these rows holds the name at the fork
+				dropped_paths[table_id] = {path};
+				continue;
+			}
+			for (auto &dropped : dropped_paths) {
+				if (dropped.first != table_id && dropped.second.find(path) != dropped.second.end()) {
+					replaced_tables.insert(dropped.first);
+				}
+			}
+			auto renamed = dropped_paths.find(table_id);
+			if (renamed != dropped_paths.end()) {
+				renamed->second.insert(path);
+			}
+		}
+		for (auto &snapshot : own) {
+			for (auto &table_id : snapshot.changes.dropped_tables) {
+				if (replaced_tables.find(table_id) != replaced_tables.end()) {
+					snapshot.replaced_tables.insert(table_id);
+				}
+			}
 		}
 	}
 	auto find_lost_macros = [&](vector<MergeSideSnapshot> &side, const DuckLakeBranchChain &rows,
@@ -2991,6 +3049,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			                     other.changes.renamed_tables);
 			// the drop of the branch ends no column, key or comment that main wrote since the fork
 			ConflictCheck(changes.dropped_tables, "drop table", {{other.changes.altered_tables, "altered it"}});
+			ConflictCheck(snapshot.replaced_tables, REPLACE_RULES, other.changes);
 			CheckRenameConflicts("view", snapshot.renamed_views, changes.dropped_views, other.changes.dropped_views,
 			                     other.changes.altered_views, other.renamed_views);
 			// the drop of the branch ends no comment that main wrote since the fork
@@ -3013,7 +3072,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	auto collect_table_conflicts = [&](const MergeSideSnapshot &snapshot, const TransactionChangeInformation &changes,
 	                                   const MergeSideSnapshot &other) {
 		idx_t rule_order = 0;
-		auto found = CollectTableConflicts(changes, snapshot.changes.renamed_tables, other.changes, rule_order);
+		auto found = CollectTableConflicts(changes, snapshot.changes.renamed_tables, snapshot.replaced_tables,
+		                                   other.changes, rule_order);
 		auto other_dropped_schemas = DroppedSchemas(other.changes, schema_keys);
 		for (auto &schema : snapshot.changes.created_tables) {
 			for (auto &entry : schema.second) {
@@ -3431,7 +3491,12 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			auto unpassed = unpassed_rules.find(table_id);
 			if (unpassed != unpassed_rules.end()) {
 				auto &rule = unpassed->second.second.get();
-				auto own_change = IsNotNullRule(rule) ? ", and the branch set NOT NULL on a column of it" : "";
+				string own_change;
+				if (IsNotNullRule(rule)) {
+					own_change = ", and the branch set NOT NULL on a column of it";
+				} else if (IsReplaceRule(rule)) {
+					own_change = ", and the branch gave its name to another table or view";
+				}
 				// a drop is final, a later merge may replay the rows of the branch into an altered table
 				ThrowCannotTakeBoth(merge, table_id,
 				                    StringUtil::Format("snapshot %d of main %s%s", unpassed->second.first,
