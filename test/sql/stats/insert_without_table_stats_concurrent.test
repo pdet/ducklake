@@ -1,0 +1,100 @@
+# name: test/sql/stats/insert_without_table_stats_concurrent.test
+# description: two commits that both find a table without statistics rows give their rows different row ids
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+foreach name,version v10,1.0 v20,2.0-dev1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{name}',
+    METADATA_SCHEMA '{name}', METADATA_CATALOG 'meta_{name}', DUCKLAKE_VERSION '{version}', DATA_INLINING_ROW_LIMIT 10)
+
+foreach table both_find_none other_writer_between
+
+statement ok
+CREATE TABLE {name}.{table} (k INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO {name}.{table} SELECT range, 'a' || range FROM range(100)
+
+endloop
+
+statement ok
+DELETE FROM meta_{name}.{name}.ducklake_table_stats
+
+statement ok
+DELETE FROM meta_{name}.{name}.ducklake_table_column_stats
+
+# the commit that comes second finds the row of the first one
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO {name}.both_find_none VALUES (900, 'n')
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO {name}.both_find_none SELECT 910 + range, 'm' FROM range(20)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+# a writer that leaves out the rows again adds a file while a transaction is open
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO {name}.other_writer_between VALUES (900, 'n')
+
+statement ok
+INSERT INTO {name}.other_writer_between SELECT 100 + range, 'b' || range FROM range(100)
+
+statement ok
+DELETE FROM meta_{name}.{name}.ducklake_table_stats WHERE table_id = 2
+
+statement ok
+DELETE FROM meta_{name}.{name}.ducklake_table_column_stats WHERE table_id = 2
+
+statement ok con1
+COMMIT
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM {name}.both_find_none
+----
+121	121
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM {name}.other_writer_between
+----
+201	201
+
+# a retry behind another commit to the table does not count its rows anew
+query III
+SELECT table_id, record_count, next_row_id FROM meta_{name}.{name}.ducklake_table_stats ORDER BY table_id
+----
+1	121	121
+2	NULL	201
+
+query IIII
+SELECT table_id, column_id, min_value, max_value FROM meta_{name}.{name}.ducklake_table_column_stats
+ORDER BY table_id, column_id
+----
+1	1	0	929
+1	2	a0	n
+
+statement ok
+DETACH {name}
+
+endloop

@@ -1007,6 +1007,7 @@
         "test/sql/branches/branch_write_stats_retried_drops.test",
         "test/sql/branches/branch_write_stats_retry.test",
         "test/sql/branches/branch_write_stats_row.test",
+        "test/sql/branches/branch_insert_without_table_stats.test",
         "test/sql/branches/branch_write_stats_scan.test",
         "test/sql/branches/branch_write_stats_sibling.test",
         "test/sql/branches/branch_write_time_travel.test",

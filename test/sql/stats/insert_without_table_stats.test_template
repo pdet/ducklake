@@ -1,0 +1,251 @@
+# group: [stats]
+
+# another writer adds two data files to each table, and no statistics rows
+foreach name file_insert inlined_insert row_update file_drop file_drop_insert emptied deleted_rows no_first_row_id no_row_count untouched left_column_rows merged_files rewritten_file no_file_size
+
+statement ok
+CREATE TABLE dl.{name} (k INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.{name} SELECT range, 'a' || range FROM range(100)
+
+statement ok
+INSERT INTO dl.{name} SELECT 100 + range, 'b' || range FROM range(100)
+
+endloop
+
+statement ok
+CREATE TABLE dl.nested (k INTEGER, st STRUCT(a INTEGER), li INTEGER[])
+
+statement ok
+INSERT INTO dl.nested SELECT range, {'a': range}, [range] FROM range(100)
+
+foreach name no_column_stats no_extent
+
+statement ok
+CREATE TABLE dl.{name} (k INTEGER, g GEOMETRY)
+
+statement ok
+INSERT INTO dl.{name} SELECT range, 'POINT(1 2)'::GEOMETRY FROM range(100)
+
+endloop
+
+statement ok
+DELETE FROM meta.ducklake_table_stats
+
+# column statistics without the row of their table say nothing about its files
+statement ok
+DELETE FROM meta.ducklake_table_column_stats WHERE table_id <> 11
+
+# a data file can leave out its first row id and its row count
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = NULL
+WHERE table_id = 8 AND row_id_start = 0
+
+statement ok
+UPDATE meta.ducklake_data_file SET record_count = NULL
+WHERE table_id = 9 AND row_id_start = 0
+
+statement ok
+UPDATE meta.ducklake_data_file SET file_size_bytes = NULL
+WHERE table_id = 14 AND row_id_start = 0
+
+# and the statistics of its columns or a part of them
+statement ok
+DELETE FROM meta.ducklake_file_column_stats WHERE table_id = 16
+
+statement ok
+UPDATE meta.ducklake_file_column_stats SET extra_stats = NULL
+WHERE table_id = 17
+
+statement ok
+INSERT INTO dl.file_insert SELECT 900 + range, 'n' FROM range(20)
+
+statement ok
+INSERT INTO dl.inlined_insert VALUES (900, 'n'), (901, 'n')
+
+statement ok
+UPDATE dl.row_update SET k = 900 WHERE k = 5
+
+# without the rows of a file the other one gives the bounds
+statement ok
+DELETE FROM dl.file_drop WHERE k < 100
+
+query III
+SELECT count(*), min(k), max(k) FROM dl.file_drop
+----
+100	100	199
+
+statement ok
+INSERT INTO dl.file_drop VALUES (900, 'n')
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.file_drop_insert WHERE k < 100
+
+statement ok
+INSERT INTO dl.file_drop_insert VALUES (900, 'n')
+
+statement ok
+COMMIT
+
+statement ok
+TRUNCATE dl.emptied
+
+query I
+SELECT count(*) FROM dl.emptied
+----
+0
+
+statement ok
+INSERT INTO dl.emptied VALUES (900, 'n')
+
+statement ok
+DELETE FROM dl.deleted_rows WHERE k = 5
+
+statement ok
+INSERT INTO dl.deleted_rows VALUES (900, 'n')
+
+statement ok
+INSERT INTO dl.no_first_row_id VALUES (900, 'n')
+
+statement ok
+INSERT INTO dl.no_row_count VALUES (900, 'n')
+
+statement ok
+INSERT INTO dl.left_column_rows VALUES (900, 'n')
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'merged_files')
+----
+2	1
+
+statement ok
+INSERT INTO dl.merged_files VALUES (900, 'n')
+
+# a rewrite writes the row ids into the file and leaves them out of the catalog
+statement ok
+DELETE FROM dl.rewritten_file WHERE k BETWEEN 10 AND 69
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 'rewritten_file', delete_threshold => 0.1)
+----
+1	1
+
+statement ok
+INSERT INTO dl.rewritten_file VALUES (900, 'n')
+
+statement ok
+INSERT INTO dl.no_file_size VALUES (900, 'n')
+
+statement ok
+INSERT INTO dl.nested VALUES (900, {'a': 900}, [900])
+
+statement ok
+INSERT INTO dl.no_column_stats VALUES (900, 'POINT(50 50)'::GEOMETRY)
+
+statement ok
+INSERT INTO dl.no_extent VALUES (900, 'POINT(50 50)'::GEOMETRY)
+
+# every row has a row id of its own, and the bounds hold for the rows of both writers
+foreach name,few,many file_insert,10,20 inlined_insert,10,2 row_update,9,1 file_drop,0,1 file_drop_insert,0,1 emptied,0,1 deleted_rows,9,1 no_row_count,10,1 left_column_rows,10,1 merged_files,10,1 rewritten_file,10,1 no_column_stats,10,1 no_extent,10,1
+
+query I
+SELECT count(*) = count(DISTINCT rowid) FROM dl.{name}
+----
+true
+
+query I
+SELECT count(*) = {few} FROM dl.{name} WHERE k < 10
+----
+true
+
+query I
+SELECT count(*) = {many} FROM dl.{name} WHERE k >= 900
+----
+true
+
+endloop
+
+# the row ids of the older rows of this table are in neither the catalog nor the file
+query II
+SELECT count(*), max(k) FROM dl.no_first_row_id WHERE k < 10 OR k >= 900
+----
+11	900
+
+# the extent of the older points is unknown
+foreach name no_column_stats no_extent
+
+query I
+SELECT count(*) FROM dl.{name} WHERE g && 'POLYGON((0 0, 3 0, 3 3, 0 3, 0 0))'::GEOMETRY
+----
+100
+
+endloop
+
+# the row counter goes on behind the row ids of the files, and far behind row ids that the catalog does not know
+# deleted rows and a file without a row count or a size leave the statistics unknown, a table without new data gets no row
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	220	220
+2	202	202
+3	201	200
+4	101	201
+5	101	201
+6	1	201
+7	NULL	201
+8	201	1125899906842625
+9	NULL	1125899906842625
+11	201	201
+12	201	201
+13	141	1125899906842625
+14	NULL	201
+15	101	101
+16	101	101
+17	101	101
+
+query IIII
+SELECT table_id, column_id, min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY table_id, column_id
+----
+1	1	0	919
+1	2	a0	n
+2	1	0	901
+2	2	a0	n
+3	1	0	900
+3	2	a0	b99
+4	1	100	900
+4	2	b0	n
+5	1	100	900
+5	2	b0	n
+6	1	900	900
+6	2	n	n
+8	1	0	900
+8	2	a0	n
+11	1	0	900
+11	2	a0	n
+12	1	0	900
+12	2	a0	n
+13	1	0	900
+13	2	a0	n
+15	1	0	900
+15	3	0	900
+15	5	0	900
+16	1	NULL	NULL
+16	2	NULL	NULL
+17	1	0	900
+17	2	NULL	NULL
+
+# the sizes of the tables with unknown statistics are those of their files
+statement ok
+SET VARIABLE table_sizes = (SELECT list(file_size_bytes ORDER BY table_id) FROM meta.ducklake_table_stats
+    WHERE table_id IN (7, 9))
+
+query I
+SELECT list(size ORDER BY table_id) = getvariable('table_sizes')
+FROM (SELECT table_id, sum(file_size_bytes)::BIGINT AS size FROM meta.ducklake_data_file WHERE table_id IN (7, 9)
+    GROUP BY table_id)
+----
+true

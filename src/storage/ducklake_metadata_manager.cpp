@@ -4611,6 +4611,15 @@ static string TableStatsQuery(const string &select_list, bool include_column_sta
 	return query + ";\n";
 }
 
+string DuckLakeMetadataManager::ReadFileRowCountersSql(const vector<TableIndex> &table_ids) {
+	// new row ids go on from here when the catalog does not know those of a file
+	static constexpr idx_t UNKNOWN_ROW_ID_END = idx_t(1) << 50;
+	return StringUtil::Format("\nSELECT table_id, MAX(COALESCE(row_id_start + record_count, %llu))\n"
+	                          "FROM {METADATA_CATALOG}.ducklake_data_file\nWHERE table_id IN (%s)\n"
+	                          "GROUP BY table_id;\n",
+	                          UNKNOWN_ROW_ID_END, GenerateIDList(table_ids));
+}
+
 string DuckLakeMetadataManager::ReadRowCountersSql(const vector<TableIndex> &table_ids) {
 	return TableStatsQuery("table_id, next_row_id", false, table_ids);
 }

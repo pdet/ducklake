@@ -782,7 +782,8 @@ FROM batch_statements('dev2', 4)
 ----
 1	1	1	1	1	0
 
-# no statement names a stats column or the table of main for u, the lookup names branch 2 twice, the registration once
+# the lookup of the row ids in the files of u names record_count, no statement names another stats column or the table of
+# main for u, the lookup of its table names branch 2 twice, the registration once
 query IIII
 SELECT count(*) FILTER (WHERE query LIKE '%ducklake_table_column_stats%' OR query LIKE '%record_count%'
                         OR query LIKE '%file_size_bytes%'),
@@ -795,7 +796,7 @@ SELECT count(*) FILTER (WHERE query LIKE '%ducklake_table_column_stats%' OR quer
                         AND query LIKE '%ducklake_inlined_data_tables WHERE table_id = 2 AND branch_id = 2);%')
 FROM attach_statements('dev2', 4)
 ----
-0	0	0	1
+1	0	0	1
 
 # the commit left the first stats row of u, no column statistics of it and the row of dev2 in its table
 query IIII

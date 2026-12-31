@@ -431,6 +431,7 @@
         "test/sql/branches/branch_write_inlined_reset_open.test",
         "test/sql/branches/branch_write_merge_in_flight.test",
         "test/sql/branches/branch_write_stats_open_reader.test",
+        "test/sql/stats/insert_without_table_stats_concurrent.test",
         "test/sql/branches/branch_write_stats_retried_drops.test",
         "test/sql/branches/branch_write_stats_retry.test",
         "test/sql/retry/retry_main_beside_branch_delete_files.test",

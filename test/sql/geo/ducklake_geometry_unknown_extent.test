@@ -1,0 +1,47 @@
+# name: test/sql/geo/ducklake_geometry_unknown_extent.test
+# description: A rewrite leaves the extent of a table unknown when one of its files has none
+# group: [geo]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/ducklake_geometry_unknown_extent', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.places (id INTEGER, g GEOMETRY, later GEOMETRY)
+
+statement ok
+INSERT INTO ducklake.places VALUES (1, 'POINT(1 1)', NULL), (2, 'POINT(2 2)', NULL)
+
+statement ok
+INSERT INTO ducklake.places VALUES (3, 'POINT(30 30)', 'POINT(30 30)'), (4, 'POINT(40 40)', 'POINT(40 40)')
+
+# another writer leaves out the extents of its file
+statement ok
+UPDATE meta.ducklake_file_column_stats SET extra_stats = NULL WHERE data_file_id = 0
+
+statement ok
+DELETE FROM ducklake.places WHERE id = 4
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('ducklake', 'places', delete_threshold => 0)
+----
+1	1
+
+query I
+SELECT id FROM ducklake.places WHERE g && 'POLYGON((0 0, 3 0, 3 3, 0 3, 0 0))'::GEOMETRY ORDER BY id
+----
+1
+2
+
+# a file without a value in the column leaves the extent known
+query I
+SELECT extra_stats FROM meta.ducklake_table_column_stats WHERE column_id = 3
+----
+{"bbox":{"xmin":30.0,"xmax":30.0,"ymin":30.0,"ymax":30.0,"zmin":null,"zmax":null,"mmin":null,"mmax":null},"types":["point"]}

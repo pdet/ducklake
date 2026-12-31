@@ -1,0 +1,127 @@
+# name: test/sql/branches/branch_insert_without_table_stats.test
+# description: the first rows that a branch adds to a table without statistics rows get row ids behind those of its files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# another writer adds two data files to each table, and no statistics rows
+foreach name both_write branch_writes
+
+statement ok
+CREATE TABLE dl.{name} (k INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.{name} SELECT range, 'a' || range FROM range(100)
+
+statement ok
+INSERT INTO dl.{name} SELECT 100 + range, 'b' || range FROM range(100)
+
+endloop
+
+# main holds neither a file of this table nor a table for its inlined rows
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+statement ok
+CREATE TABLE dl.branch_files (k INTEGER, s VARCHAR)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+statement ok
+DELETE FROM meta.ducklake_table_stats
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.both_write SELECT 900 + range, 'n' FROM range(20)
+
+statement ok
+INSERT INTO dev.branch_writes VALUES (900, 'n'), (901, 'n')
+
+statement ok
+INSERT INTO dl.both_write VALUES (950, 'm')
+
+foreach name,rows both_write,220 branch_writes,202
+
+query II
+SELECT count(*) = {rows}, count(DISTINCT rowid) = {rows} FROM dev.{name}
+----
+true	true
+
+endloop
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM dl.both_write
+----
+201	201
+
+query I
+SELECT rowid FROM dl.both_write WHERE k = 950
+----
+220
+
+# a branch writes no statistics of main, and the rows of main go on without them
+query III
+SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
+----
+1	NULL	221
+2	NULL	202
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats
+----
+0
+
+statement ok
+INSERT INTO dev.branch_files SELECT range, 'a' || range FROM range(100)
+
+statement ok
+DELETE FROM meta.ducklake_table_stats WHERE table_id = 3
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# the merge leaves the rows out too, the next insert finds the files that came with it
+query I
+SELECT count(*) FROM meta.ducklake_table_stats WHERE table_id = 3
+----
+0
+
+statement ok
+INSERT INTO dl.branch_files VALUES (900, 'n')
+
+foreach name,rows,new both_write,221,21 branch_writes,202,2 branch_files,101,1
+
+query II
+SELECT count(*) = {rows}, count(DISTINCT rowid) = {rows} FROM dl.{name}
+----
+true	true
+
+query II
+SELECT count(*) FILTER (WHERE k < 10), count(*) FILTER (WHERE k >= 900) = {new} FROM dl.{name}
+WHERE k < 10 OR k >= 900
+----
+10	true
+
+endloop

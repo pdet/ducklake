@@ -470,6 +470,10 @@ public:
 	void GetNewViewInfo(DuckLakeCommitState &commit_state, reference<CatalogEntry> view_entry, NewTableInfo &result,
 	                    TransactionChangeInformation &transaction_changes);
 	NewMacroInfo GetNewMacros(DuckLakeCommitState &commit_state);
+	//! Writes the missing stats rows of tables with data files, restored_stats maps a table without files to nullptr
+	string RestoreTableStats(optional_ptr<DuckLakeStats> dl_stats, const DuckLakeCommitContext &context,
+	                         map<TableIndex, idx_t> &row_counters,
+	                         map<TableIndex, unique_ptr<DuckLakeTableStats>> &restored_stats);
 	NewDataInfo GetNewDataFiles(string &batch_query, DuckLakeCommitState &commit_state,
 	                            optional_ptr<DuckLakeStats> dl_stats, const DuckLakeCommitContext &context,
 	                            map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats);

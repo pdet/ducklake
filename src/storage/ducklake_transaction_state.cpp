@@ -3016,6 +3016,9 @@ static DuckLakeColumnStats ReadFileColumnStats(const QueryResultRow &row, const 
 	col_stats.has_contains_nan = TryReadValue(row, 8, col_stats.contains_nan);
 	if (!row.IsNull(9) && col_stats.extra_stats) {
 		col_stats.extra_stats->Deserialize(row.GetValue<string>(9));
+	} else if (col_stats.extra_stats && col_stats.AnyValid()) {
+		// a file with values and without an extent can hold any shape
+		col_stats.extra_stats = DuckLakeColumnStats::Unknown(type).extra_stats;
 	}
 	if (has_exactness) {
 		col_stats.min_is_exact = OptBoolFalse(row, 10);
@@ -3046,10 +3049,8 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 	}
 	auto current_stats = context.get_table_stats(table_id);
 	if (!current_stats) {
-		// no committed stats row exists yet - the UPDATE path of UpdateGlobalTableStats only refreshes existing rows
-		// LCOV_EXCL_START
-		return false;
-		// LCOV_EXCL_STOP
+		// another writer can leave out the stats row
+		current_stats = make_shared_ptr<DuckLakeTableStats>();
 	}
 
 	// Build a field_index -> column_type map for the per-file stats merge below. `columns` is the full flattened
@@ -3077,6 +3078,9 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 		auto data_file_id = AsIdx(row, 0);
 		if (removed_source_ids.find(DataFileIndex(data_file_id)) != removed_source_ids.end()) {
 			continue; // this file is being rewritten away
+		}
+		if (row.IsNull(1) || row.IsNull(2)) {
+			return false; // another writer left out the row count or the size of the file
 		}
 		if (file_count == 0 || data_file_id != last_file_id) {
 			last_file_id = data_file_id;
@@ -3169,7 +3173,7 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 	//    current_stats.column_stats.
 	for (auto &col : columns) {
 		if (new_stats.column_stats.find(col.field_index) == new_stats.column_stats.end()) {
-			new_stats.column_stats.insert(make_pair(col.field_index, DuckLakeColumnStats(col.column_type)));
+			new_stats.column_stats.insert(make_pair(col.field_index, DuckLakeColumnStats::Unknown(col.column_type)));
 		}
 	}
 
@@ -3325,7 +3329,8 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 		shared_ptr<DuckLakeTableStats> current_stats_pin;
 		auto current_stats = GetCurrentTableStats(table_id, dl_stats, context, current_stats_pin);
 		if (!current_stats) {
-			throw InternalException("Missing DuckLake table stats for table with dropped data files");
+			// another writer added the files without a stats row
+			continue;
 		}
 
 		DuckLakeNewGlobalStats new_globals;
@@ -3501,8 +3506,8 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		auto row_counter = row_counters.find(table_id);
 		auto &added = added_files[table_id];
 		auto &ended = ended_files[table_id];
-		if (!updates_stats && added.empty() && row_counter == row_counters.end()) {
-			// a table without a row of either side gets no stats row
+		if (!updates_stats && row_counter == row_counters.end()) {
+			// a table without a stats row gets none, the next commit that adds data counts its files
 			continue;
 		}
 		if (updates_stats) {
@@ -3870,6 +3875,66 @@ static map<TableIndex, idx_t> ReadRowCounters(const LocalTableChanges &local_cha
 	return row_counters;
 }
 
+string DuckLakeTransactionState::RestoreTableStats(optional_ptr<DuckLakeStats> dl_stats,
+                                                   const DuckLakeCommitContext &context,
+                                                   map<TableIndex, idx_t> &row_counters,
+                                                   map<TableIndex, unique_ptr<DuckLakeTableStats>> &restored_stats) {
+	vector<TableIndex> table_ids;
+	for (auto &entry : local_changes.Changes()) {
+		auto table_id = entry.first;
+		if (!entry.second.HasNewData() || IsTransactionLocal(table_id)) {
+			// a table this commit creates has no data files yet
+			continue;
+		}
+		shared_ptr<DuckLakeTableStats> stats_pin;
+		bool has_stats_row = context.SupportsBranching() ? row_counters.find(table_id) != row_counters.end()
+		                                                 : GetCurrentTableStats(table_id, dl_stats, context, stats_pin);
+		if (!has_stats_row) {
+			table_ids.push_back(table_id);
+			restored_stats.emplace(table_id, nullptr);
+		}
+	}
+	if (table_ids.empty()) {
+		return string();
+	}
+	auto result = context.query_metadata(DuckLakeMetadataManager::ReadFileRowCountersSql(table_ids));
+	result->ThrowIfError("Failed to read the row ids of the data files from DuckLake: ");
+	map<TableIndex, idx_t> file_row_counters;
+	for (auto &row : *result) {
+		file_row_counters.emplace(TableIndex(row.GetValue<idx_t>(0)), row.GetValue<idx_t>(1));
+	}
+	string batch_query;
+	for (auto &entry : file_row_counters) {
+		auto table_id = entry.first;
+		DuckLakeNewGlobalStats new_globals;
+		new_globals.stats_row_exists = false;
+		auto &stats = new_globals.stats;
+		CompactionInformation no_rewrite;
+		bool deleted_rows_remain;
+		if (!TryRecomputeGlobalStats(table_id, context.get_snapshot(), no_rewrite, set<DataFileIndex>(), context,
+		                             deleted_rows_remain, 0, stats)) {
+			stats = DuckLakeTableStats();
+			stats.record_count_unknown = true;
+			refreshed_table_sizes.insert(table_id);
+		}
+		stats.next_row_id = entry.second;
+		for (auto column = stats.column_stats.begin(); column != stats.column_stats.end();) {
+			if (stats.record_count == 0) {
+				// the new rows set the bounds of an empty table
+				column->second.any_valid = false;
+			}
+			// a first insert writes no stats of a container either
+			bool is_nested = DuckLakeTypes::IsNested(column->second.type);
+			column = is_nested ? stats.column_stats.erase(column) : std::next(column);
+		}
+		batch_query += DeleteTableColumnStatsSql(table_id);
+		batch_query += WriteGlobalTableStatsSql(table_id, new_globals, false, context);
+		row_counters[table_id] = entry.second;
+		restored_stats[table_id] = make_uniq<DuckLakeTableStats>(std::move(stats));
+	}
+	return batch_query;
+}
+
 NewDataInfo
 DuckLakeTransactionState::GetNewDataFiles(string &batch_query, DuckLakeCommitState &commit_state,
                                           optional_ptr<DuckLakeStats> dl_stats, const DuckLakeCommitContext &context,
@@ -3880,6 +3945,8 @@ DuckLakeTransactionState::GetNewDataFiles(string &batch_query, DuckLakeCommitSta
 	if (context.SupportsBranching()) {
 		row_counters = ReadRowCounters(local_changes, commit_state, context);
 	}
+	map<TableIndex, unique_ptr<DuckLakeTableStats>> restored_stats;
+	batch_query += RestoreTableStats(dl_stats, context, row_counters, restored_stats);
 	// the ends of a branch that is gone are not rehomed
 	unique_ptr<set<idx_t>> live_branches;
 	auto branch_is_live = [&](idx_t branch_id) {
@@ -3911,7 +3978,10 @@ DuckLakeTransactionState::GetNewDataFiles(string &batch_query, DuckLakeCommitSta
 		// a commit of a branch reads the row counter of the table and none of its statistics
 		bool keeps_stats = context.KeepsTableStats();
 		optional_ptr<DuckLakeTableStats> current_stats;
-		if (keeps_stats) {
+		auto restored = restored_stats.find(table_id);
+		if (restored != restored_stats.end()) {
+			current_stats = restored->second.get();
+		} else if (keeps_stats) {
 			current_stats = GetCurrentTableStats(table_id, dl_stats, context, current_stats_pin);
 		}
 		if (current_stats) {
@@ -3926,6 +3996,7 @@ DuckLakeTransactionState::GetNewDataFiles(string &batch_query, DuckLakeCommitSta
 			// merge the new data on top of the recomputed stats of the remaining files
 			DuckLakeTableStats recomputed;
 			if (TryRecomputeGlobalStatsAfterDrop(table_id, dropped_row_count, context, recomputed)) {
+				recomputed.next_row_id = new_globals.stats.next_row_id;
 				new_globals.stats = std::move(recomputed);
 				clear_column_stats = false;
 			}
