@@ -1222,7 +1222,7 @@ struct MergeSideSnapshot {
 	//! The change list as the catalog holds it
 	string changes_made;
 	SnapshotChangeInformation changes;
-	//! The names of older commits of main whose rows a cherry picked revert can have brought back, with their tables
+	//! The names of older commits whose rows a cherry picked revert can have brought back, with their tables
 	map<string, set<TableIndex>> restored_snapshots;
 	//! The tables and views a version row was written for
 	set<TableIndex> renamed_tables;
@@ -1237,9 +1237,9 @@ struct MergeSideSnapshot {
 	bool compacted_by_others = false;
 };
 
-//! A table that a revert brought rows back to, which any snapshot of main ahead of the reverted one can have written
+//! A table that a revert brought rows back to, which any snapshot ahead of the reverted one can have written
 struct RestoredTable {
-	//! The snapshot of the branch that picked the revert, none where main holds it
+	//! The snapshot of the branch that picked the revert, none where the target holds it
 	optional_ptr<MergeSideSnapshot> pick;
 	TableIndex table_id;
 	idx_t reverted_snapshot;
@@ -1294,7 +1294,7 @@ void CheckPickedConflicts(const MergeSideSnapshot &snapshot, const MergeSideSnap
 				tables.insert(table_id);
 			}
 		}
-		// a revert names no commit of a branch, an older commit of main names itself where its rows stand again
+		// a revert names no commit of a branch, an older commit of the target names itself where its rows stand again
 		bool made_by_other = picked.first == other.name || StringUtil::ToUnsigned(other_picked.rbegin()->first) == 0;
 		check(tables, made_by_other ? made_change : "cherry picked this change already");
 		auto restored = snapshot.restored_snapshots.find(picked.first);
@@ -1769,15 +1769,15 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			}
 		}
 	}
-	// the snapshots of main up to the fork whose rows a revert can have brought back
+	// the snapshots that the target reads up to the fork, whose rows a revert can have brought back
 	vector<MergeSideSnapshot> restored_others;
 	if (holds_picks && !restored_tables.empty()) {
-		auto earlier_rows = read(DuckLakeMetadataManager::BranchChangesQuery(target_rows, 0, fork),
-		                         "the snapshot changes of main up to the fork");
+		auto earlier_rows = read(DuckLakeMetadataManager::BranchChangesQuery(merge.target_chain, 0, fork),
+		                         "the snapshot changes of " + merge.Target() + " up to the fork");
 		for (auto &snapshot : DuckLakeMetadataManager::ReadMergedSnapshots(*earlier_rows, 0)) {
 			MergeSideSnapshot side;
 			side.snapshot_id = snapshot.source_snapshot;
-			side.name = PickedSnapshotName(target, side.snapshot_id);
+			side.name = PickedSnapshotName(merge.target_chain.OwnerOf(side.snapshot_id), side.snapshot_id);
 			auto changes = SnapshotChangeInformation::ParseChangesMade(snapshot.changes_made);
 			// a pick of the snapshot names the tables it inserted into, a snapshot with inlined rows is not picked
 			changes.picked_snapshots[side.name] = changes.inserted_tables;

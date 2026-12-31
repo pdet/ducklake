@@ -1813,6 +1813,7 @@ DuckLakeBranchMerge DuckLakeMetadataManager::NewBranchMerge(const vector<DuckLak
 	// the target is the nearest row below the branch that holds a name
 	auto &target = *DuckLakeBranchChain::FindNamedParent(branches, branch);
 	merge.target_name = target.name;
+	merge.target_chain = DuckLakeBranchChain::Resolve(branches, target.branch_id);
 	merge.source = chain.Above(target.branch_id);
 	// the commits a reset kept lie on rows without a name, the oldest of them continues from the target
 	auto &oldest = *DuckLakeBranchChain::FindBranch(branches, merge.source.Segments()[0].branch_id);
