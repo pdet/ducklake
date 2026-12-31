@@ -245,6 +245,11 @@ constexpr TableRule DELETE_ATTEMPT_RULES[] = {
     {&SnapshotChangeInformation::tables_inserted_inlined, "delete from table", "inserted into it", "inlined_insert",
      true}};
 
+//! Whether a rule sets a change of the commit against a drop of the table by the others
+bool IsDropRule(const TableRule &rule) {
+	return rule.other_tables == &SnapshotChangeInformation::dropped_tables;
+}
+
 //! Checks each table against the rules of an array in their order
 template <idx_t RULE_COUNT>
 void ConflictCheck(const set<TableIndex> &tables, const TableRule (&rules)[RULE_COUNT],
@@ -265,6 +270,13 @@ struct TableConflict {
 	//! The change of the commit as a change list spells it
 	const char *change;
 };
+
+//! Whether both sides can stay, inlined rows do not follow a table that others altered yet
+bool TakesBoth(const TableConflict &found) {
+	auto &rule = found.rule.get();
+	return rule.takes_both && (rule.other_tables != &SnapshotChangeInformation::altered_tables ||
+	                           string(found.change) != "inlined_insert");
+}
 
 //! Adds the rules of an array that hold for the tables a commit changed in one way
 template <idx_t RULE_COUNT>
@@ -1506,7 +1518,7 @@ DuckLakeMergeConflict TableMergeConflict(const TableConflict &found) {
 	conflict.rule_order = found.rule_order;
 	conflict.branch_change = found.change;
 	conflict.main_change = rule.other_change;
-	conflict.takes_both = rule.takes_both;
+	conflict.takes_both = TakesBoth(found);
 	return conflict;
 }
 
@@ -2635,8 +2647,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 	set<TableIndex> conflict_tables;
 	set<TableIndex> answered_tables = left_out;
 	answered_tables.insert(passed.begin(), passed.end());
-	// the commit of main that dropped a table with the answer both
-	map<TableIndex, idx_t> passed_drops;
+	// the commit of main that dropped a table with the answer both, or the first that altered it
+	map<TableIndex, pair<idx_t, reference<const TableRule>>> unpassed_rules;
 	for (idx_t i = 0; i < own.size(); i++) {
 		auto &snapshot = own[i];
 		auto &conflict = merge.snapshots[i].conflict;
@@ -2681,8 +2693,13 @@ void DuckLakeTransactionState::PlanBranchMerge(
 					if (answered) {
 						conflict_tables.insert(found.table_id);
 					}
-					if (!found.rule.get().takes_both && passed.find(found.table_id) != passed.end()) {
-						passed_drops.emplace(found.table_id, other.snapshot_id);
+					if (!TakesBoth(found) && passed.find(found.table_id) != passed.end()) {
+						auto unpassed = unpassed_rules.find(found.table_id);
+						if (unpassed == unpassed_rules.end()) {
+							unpassed_rules.emplace(found.table_id, make_pair(other.snapshot_id, found.rule));
+						} else if (IsDropRule(found.rule) && !IsDropRule(unpassed->second.second)) {
+							unpassed->second = make_pair(other.snapshot_id, found.rule);
+						}
 					}
 					if (merge.collect_conflicts && kept_table_rules.emplace(found.table_id, found.rule_order).second) {
 						keep_conflict(TableMergeConflict(found), snapshot.snapshot_id, other.snapshot_id);
@@ -2947,10 +2964,14 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		}
 		// a table takes both in the call and in every attempt of its commit, main may have committed between them
 		for (auto &table_id : passed) {
-			auto dropped = passed_drops.find(table_id);
-			if (dropped != passed_drops.end()) {
-				ThrowCannotTakeBoth(merge, table_id,
-				                    StringUtil::Format("snapshot %d of main dropped it", dropped->second), false);
+			auto unpassed = unpassed_rules.find(table_id);
+			if (unpassed != unpassed_rules.end()) {
+				auto &rule = unpassed->second.second.get();
+				// a drop is final, a later merge may replay the rows of the branch into an altered table
+				ThrowCannotTakeBoth(
+				    merge, table_id,
+				    StringUtil::Format("snapshot %d of main %s", unpassed->second.first, rule.conflict_action),
+				    !IsDropRule(rule));
 			}
 			auto obstacle = both_obstacle(table_id);
 			if (obstacle.kind == MergeBothObstacle::Kind::NONE) {
