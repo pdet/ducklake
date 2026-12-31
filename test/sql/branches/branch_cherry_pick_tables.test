@@ -197,6 +197,10 @@ ALTER TABLE lake."Notes" RENAME TO notes
 statement ok
 COMMIT
 
+# 13 fills notes
+statement ok
+INSERT INTO lake.notes VALUES (11, 110)
+
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 7 ORDER BY 1
 ----
@@ -205,6 +209,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 10	created_table:"main"."Notes",inserted_into_table:1,altered_table:2
 11	dropped_table:2,created_table:"main"."items",inserted_into_table:6
 12	created_table:"main"."notes",inserted_into_table:3
+13	inserted_into_table:3
 
 # a table without a change, a view, a created table without a row and an id of nothing
 foreach table 1 4 5 77
@@ -240,9 +245,9 @@ Cannot cherry pick snapshot 9 of branch "main": for the named tables, its range 
 
 # the name ahead of the range is the one that 10 gave
 statement error
-CALL ducklake_cherry_pick('dev', 'main', 11, end_snapshot => 12, tables => [3])
+CALL ducklake_cherry_pick('dev', 'main', 11, end_snapshot => 13, tables => [3])
 ----
-Cannot cherry pick snapshot 11 of branch "main": for the named tables, its range to snapshot 12 renamed table "Notes"
+Cannot cherry pick snapshot 11 of branch "main": for the named tables, its range to snapshot 13 renamed table "Notes"
 
 query TTIII
 CALL ducklake_cherry_pick('dev', 'main', 10, tables => [1])
