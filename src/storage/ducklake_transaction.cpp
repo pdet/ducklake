@@ -3203,6 +3203,9 @@ void DuckLakeTransaction::ReadPickedRange(DuckLakePickedCommit &commit, idx_t en
 		VerifyNotExpired(later->second);
 		commit.range.push_back(std::move(later->second));
 	}
+	for (auto id = snapshot_id; commit.revert && id <= end_snapshot_id; id++) {
+		commit.undone.insert(id);
+	}
 	commit.snapshots_found = true;
 	CheckNotReverted(commit);
 }
