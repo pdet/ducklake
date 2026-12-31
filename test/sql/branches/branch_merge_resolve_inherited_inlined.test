@@ -76,12 +76,12 @@ table	3	inlined_delete	inlined_delete	9	15	2	[main, both]
 table	3	inlined_delete	inlined_insert	9	15	2	[main, both]
 table	3	inlined_insert	inlined_delete	9	15	1	[main, both]
 
-# an alter takes main alone
+# an alter of main takes both for a deleted row and main alone for an inserted one, so the table takes main alone
 query ITTIIIT
 SELECT table_id, branch_change, main_change, first_source_snapshot, main_snapshot, snapshots, answers::VARCHAR
 FROM ducklake_merge_conflicts('dl', 'on_altered') ORDER BY ALL
 ----
-4	inlined_delete	altered_table	12	16	2	[main]
+4	inlined_delete	altered_table	12	16	2	[main, both]
 4	inlined_insert	altered_table	12	16	1	[main]
 
 statement error
