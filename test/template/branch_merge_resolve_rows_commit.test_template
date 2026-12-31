@@ -107,7 +107,7 @@ SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, d
 ----
 0
 
-# an ALTER of main behind the next call keeps the answer from the table
+# a DROP of main behind the next call keeps the answer from the table
 statement ok
 UPDATE dl.b SET v = 'main' WHERE id = 5
 
@@ -122,17 +122,17 @@ FROM ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {1: 'both', 2: 'p
 7	22	1	{prefer_branch=[2]}
 
 statement ok con2
-ALTER TABLE dl.b ADD COLUMN j INTEGER
+DROP TABLE dl.b
 
 statement error con1
 COMMIT
 ----
-table 2 cannot take prefer_branch any more: snapshot 21 of main altered it
+table 2 cannot take prefer_branch any more: snapshot 21 of main dropped it
 
 query II
-SELECT (SELECT v FROM dl.b WHERE id = 5), (SELECT count(*) FROM ducklake_branches('dl'))
+SELECT (SELECT v FROM dl.m WHERE id = 5), (SELECT count(*) FROM ducklake_branches('dl'))
 ----
-main	2
+fork	2
 
 query I
 SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
