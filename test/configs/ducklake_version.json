@@ -1454,6 +1454,7 @@
         "test/sql/branches/branch_merge_inlined_ddl_empty.test",
         "test/sql/branches/branch_merge_inlined_ddl_nested.test",
         "test/sql/branches/branch_merge_inlined_ddl_reset.test",
+        "test/sql/branches/branch_merge_inlined_ddl_resolved.test",
         "test/sql/branches/branch_merge_inlined_ddl_versions.test",
         "test/sql/branches/branch_merge_inlined_ddl_one_transaction.test",
         "test/sql/branches/branch_merge_inlined_ddl_rebased.test",
