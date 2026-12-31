@@ -187,6 +187,12 @@ SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 statement ok
 DETACH at_dev
 
+# dev lands on main although its row names the commits its own reset kept, main holds no conflict with it
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
 # dev merges into main with the commit its own reset kept, its commits and those of kid
 query IIT
 SELECT source_snapshot, snapshot, changes FROM ducklake_merge_branch('dl', 'dev')
@@ -350,6 +356,7 @@ DETACH at_undone
 statement ok
 CALL ducklake_reset_branch('dl', 'undone', version => 24)
 
+# the merge leaves the second delete out
 query III
 SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl', 'undone', into_branch => 'side')
 ----
@@ -357,9 +364,9 @@ SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl
 24	25	1
 
 query I
-SELECT list(i ORDER BY i) FROM at_side.t WHERE i >= 50
+SELECT list(i ORDER BY i) FROM at_side.t WHERE i > 30
 ----
-[51, 52]
+[42, 51, 52]
 
 # twice deletes from the file it inserted, a reset keeps this, and deletes from that file again behind the reset
 statement ok
@@ -401,10 +408,10 @@ SELECT source_snapshot, snapshot, rewritten_files FROM ducklake_merge_branch('dl
 27	28	0
 28	29	1
 
-query I
-SELECT list(i ORDER BY i) FROM at_side.t WHERE i >= 60
+query II
+SELECT list(i ORDER BY i), list(rowid ORDER BY i) FROM at_side.t WHERE i > 30
 ----
-[62]
+[42, 51, 52, 62]	[14, 17, 18, 21]
 
 include test/template/branch_merge_named_files.test_template
 
