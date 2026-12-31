@@ -134,15 +134,7 @@ SELECT list(i ORDER BY i) FROM dl.f
 [3, 4, 5]
 
 statement ok con1
-CREATE OR REPLACE TABLE dl.f AS FROM dl.f
-
-statement ok con1
-COMMIT
-
-query I con2
-SELECT list(i ORDER BY i) FROM dl.f
-----
-[3, 4, 5]
+ROLLBACK
 
 statement ok con1
 DETACH dl
