@@ -186,6 +186,7 @@
         "test/sql/branches/postgres_branch_merge_resolve_both_inlined_deletions_flush_held_read.test",
         "test/sql/branches/postgres_branch_merge_attempt_delete_held_read.test",
         "test/sql/branches/postgres_branch_merge_attempt_main_delete_held_read.test",
+        "test/sql/branches/postgres_branch_merge_attempt_parent_delete_held_read.test",
         "test/sql/branches/postgres_branch_rebase_attempt_delete_held_read.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_call.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_listing.test",
