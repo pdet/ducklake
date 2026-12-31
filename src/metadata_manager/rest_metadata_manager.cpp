@@ -1274,6 +1274,7 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 		drop_tag.tag_name = entry.second.name;
 		drop_tag.created_snapshot_id = entry.second.created_snapshot_id.GetIndex();
 		drop_tag.created_branch_id = entry.second.created_branch_id;
+		drop_tag.snapshot_time = entry.second.snapshot_time;
 		drop_tag.ducklake = GetClient().GetDuckLake();
 	}
 	for (auto &entry : flush_transaction.GetNewSnapshotTags()) {

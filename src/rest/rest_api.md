@@ -920,6 +920,7 @@ Request:
 | `tag_name` | `string` | The name of the tag. |
 | `created_snapshot_id` | `uint64` | The `created_snapshot_id` of the tag. |
 | `created_branch_id` | `uint64` | The `created_branch_id` of the tag. |
+| `snapshot_time` | `timestamp` (optional) | The `snapshot_time` of the tag, absent if `tags` returned none. The commit fails with a `409` if the tag names another commit, as the one of a copy of the DuckLake can. |
 | `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
 
 Response: as for [`commit_transaction`](#commit_transaction).

@@ -2555,6 +2555,10 @@ void DuckLakeTransaction::DropSnapshotTag(const DuckLakeSnapshotTagInfo &read_ta
 	    committed->created_branch_id != read_tag.created_branch_id) {
 		state->missing_snapshot_tags.insert(read_tag.name);
 		committed = read_tag;
+	} else if (!read_tag.snapshot_time.IsNull() && committed->snapshot_time != read_tag.snapshot_time) {
+		// a tag of a copy of the DuckLake can name another commit and have the same birth
+		auto conflict = StringUtil::Format("replaced snapshot %d since the call: call it again", committed->snapshot_id);
+		DuckLakeTransactionState::ThrowNameConflict(read_tag.name, "drop tag", conflict.c_str());
 	}
 	state->dropped_snapshot_tags[committed->name] = *committed;
 }

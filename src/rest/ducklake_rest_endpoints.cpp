@@ -1527,15 +1527,16 @@ void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
 	transaction.AppendFiles(table.GetTableId(), std::move(parameters.files));
 }
 
-static void VerifySupportsSnapshotTags(DuckLakeCatalog &catalog) {
-	if (!catalog.SupportsSnapshotTags()) {
-		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "snapshot tags");
+static void VerifySupportsSnapshotTags(DuckLakeRESTRequest &request) {
+	// a DuckLake behind another server can be migrated since the attach, that server checks its version
+	if (!request.catalog->SupportsSnapshotTags() && !request.GetMetadataManager().IsRemote()) {
+		ThrowUnsupportedByVersion(request.catalog->GetDuckLakeVersion(), "snapshot tags");
 	}
 }
 
 void DuckLakeRESTCommit::CreateTag(RESTCreateTagRequest &parameters) {
 	VerifyDuckLake(parameters.ducklake);
-	VerifySupportsSnapshotTags(catalog);
+	VerifySupportsSnapshotTags(request);
 	Value tag_name(parameters.tag_name);
 	auto name = DuckLakeTableFunctionUtil::NameFromInput(tag_name, "Tag");
 	DuckLakeTableFunctionUtil::RefuseSnapshotIdName(tag_name, "snapshot tag");
@@ -1547,12 +1548,13 @@ void DuckLakeRESTCommit::CreateTag(RESTCreateTagRequest &parameters) {
 
 void DuckLakeRESTCommit::DropTag(RESTDropTagRequest &parameters) {
 	VerifyDuckLake(parameters.ducklake);
-	VerifySupportsSnapshotTags(catalog);
+	VerifySupportsSnapshotTags(request);
 	DuckLakeSnapshotTagInfo read_tag;
 	read_tag.name = std::move(parameters.tag_name);
 	read_tag.snapshot_id = DConstants::INVALID_INDEX;
 	read_tag.created_snapshot_id = parameters.created_snapshot_id;
 	read_tag.created_branch_id = parameters.created_branch_id;
+	read_tag.snapshot_time = parameters.snapshot_time;
 	transaction.DropSnapshotTag(read_tag);
 }
 

@@ -346,6 +346,11 @@ structure DropTagRequest {
     @required
     created_branch_id: UInt64
 
+    /// The `snapshot_time` of the tag, absent if `tags` returned none.
+    /// The commit fails with a `409` if the tag names another commit, as the one of a copy of the DuckLake can.
+    @cppType("Value")
+    snapshot_time: Timestamp
+
     /// The DuckLake that the client is attached to.
     @required
     ducklake: DuckLakeReference

@@ -75,7 +75,7 @@ SELECT * FROM ducklake_rest_serve('lake', port := getvariable('rest_port'))
 endloop
 
 # the prefix serves copied between the call and the COMMIT, the tag would name a commit that the call did not read
-foreach call create_tag('client','x',version=>3) replace_tag('client','v1',version=>3)
+foreach call create_tag('client','x',version=>3) replace_tag('client','v1',version=>3) drop_tag('client','late')
 
 statement ok con1
 BEGIN
@@ -89,7 +89,7 @@ SELECT * FROM ducklake_rest_serve('copied', prefix := 'lake', port := getvariabl
 statement error con1
 COMMIT
 ----
-<REGEX>:.*to create tag with name (x|v1) - but another transaction has replaced snapshot 3 since the call: call it again.*
+<REGEX>:.*(create tag with name (x|v1)|drop tag with name late) - but another transaction has replaced snapshot 3 since the call: call it again.*
 
 statement ok
 SELECT * FROM ducklake_rest_serve('lake', port := getvariable('rest_port'))
@@ -112,7 +112,7 @@ CALL ducklake_set_tag_expiry('client', 'late', NULL)
 statement error con1
 COMMIT
 ----
-attempting to create tag with name late - but another transaction has replaced snapshot 3 since the call: call it again
+attempting to drop tag with name late - but another transaction has replaced snapshot 3 since the call: call it again
 
 statement ok
 SELECT * FROM ducklake_rest_serve('lake', port := getvariable('rest_port'))

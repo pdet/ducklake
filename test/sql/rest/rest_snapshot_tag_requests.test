@@ -201,4 +201,43 @@ GROUP BY ALL
 ----
 400	DuckLake 1.1 does not support snapshot tags - attach with AUTOMATIC_MIGRATION set to TRUE to migrate the catalog to a newer version	2
 
+# a relay attaches ahead of the migration of its DuckLake, it leaves the version to the server
+statement ok
+SET VARIABLE old_server_value = replace('{rest_server}', '/rest_lake', '/old_lake')
+
+set variable old_server <variable:old_server_value>
+
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{old_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+statement ok rest_db:rest_server_con
+DETACH old_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_old.db' AS old_lake (AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+SET VARIABLE old_time_value = (SELECT response->>'$.snapshots[0].snapshot_time'
+    FROM ducklake_rest_request('{relay_server}', 'GET', '/v1/snapshots?snapshot_id=0', ''))
+
+set variable old_time <variable:old_time_value>
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{relay_server}', 'POST',
+    '/v1/transactions/commit', '{"requests": [{"create_tag": {"tag_name": "x", "snapshot_id": 0,
+    "snapshot_time": "{old_time}", "ducklake": {old_ducklake}}}]}')
+----
+200	NULL
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
 include test/template/rest_teardown.test_template

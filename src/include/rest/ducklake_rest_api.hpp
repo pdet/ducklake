@@ -1579,6 +1579,8 @@ struct RESTDropTagRequest : public RESTCommitRequest {
 	idx_t created_snapshot_id = 0;
 	//! The `created_branch_id` of the tag.
 	idx_t created_branch_id = 0;
+	//! The `snapshot_time` of the tag, absent if `tags` returned none.
+	Value snapshot_time;
 	//! The DuckLake that the client is attached to.
 	RESTDuckLakeReference ducklake;
 };
