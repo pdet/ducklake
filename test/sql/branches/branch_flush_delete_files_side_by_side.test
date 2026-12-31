@@ -49,6 +49,10 @@ DELETE FROM dl.t WHERE i < 6
 statement ok
 CALL ducklake_flush_inlined_data('dl')
 
+# another writer can leave the counts of its delete files out
+statement ok
+UPDATE meta.ducklake_delete_file SET delete_count = NULL
+
 statement ok
 DELETE FROM dl.t WHERE i < 12
 

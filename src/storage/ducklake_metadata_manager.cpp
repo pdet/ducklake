@@ -8788,7 +8788,7 @@ void DuckLakeMetadataManager::ReadDeleteCounts(TableIndex table_id, vector<DuckL
 	                                       table_id.index, delete_file_ids));
 	result->ThrowIfError("Failed to get the delete counts of the delete files from DuckLake: ");
 	for (auto &row : *result) {
-		delete_files.at(row.GetValue<idx_t>(0)).get().row_count = row.GetValue<idx_t>(1);
+		delete_files.at(row.GetValue<idx_t>(0)).get().row_count = OptIdx(row, 1);
 	}
 }
 
