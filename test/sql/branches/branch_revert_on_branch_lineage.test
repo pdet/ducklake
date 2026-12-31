@@ -150,6 +150,24 @@ SELECT i FROM dev.t ORDER BY i
 2
 14
 
+# a range takes 4 of that row and 5 of dev, the revert of 3
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('dev', 4, end_snapshot => 5)
+----
+main	t	1	0	1
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+2
+13
+
+statement ok
+ROLLBACK
+
 # the revert of snapshot 4 went with the reset, so that snapshot is reverted once more
 query TTIII
 CALL ducklake_revert('dev', 4)
@@ -209,6 +227,19 @@ DETACH side
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
+
+# a range takes 11 of main and the two that the rebase put behind it, the row of 12 lived inside it
+statement ok
+BEGIN
+
+query TTIII rowsort
+CALL ducklake_revert('side', 11, end_snapshot => 13)
+----
+main	t	0	0	0
+main	u	0	0	1
+
+statement ok
+ROLLBACK
 
 query TTIII
 CALL ducklake_revert('side', 13)

@@ -460,11 +460,11 @@ static DuckLakeTableEntry &GetPickedTable(DuckLakeTransaction &transaction, cons
 static void CheckNotCompacted(const DuckLakePickedCommit &commit, const DuckLakeTableEntry &table) {
 	auto compaction = commit.compacted_tables.find(table.GetTableId());
 	if (compaction != commit.compacted_tables.end()) {
+		auto changed_by = commit.range.empty() ? "it" : "its range";
 		DuckLakeTransaction::ThrowCannotCherryPick(
-		    commit,
-		    StringUtil::Format("the rows it changed are no longer known, since snapshot %d of main compacted table "
-		                       "\"%s\" with DuckDB 1.4 or older",
-		                       compaction->second, table.name.GetIdentifierName()));
+		    commit, StringUtil::Format("the rows %s changed are no longer known, since snapshot %d of main compacted "
+		                               "table \"%s\" with DuckDB 1.4 or older",
+		                               changed_by, compaction->second, table.name.GetIdentifierName()));
 	}
 }
 
@@ -641,7 +641,7 @@ static unique_ptr<LogicalOperator> ScanPickedChanges(ClientContext &context, Bin
 	    context, binder, transaction, commit, table,
 	    removed ? DuckLakeScanType::SCAN_INSERTIONS : DuckLakeScanType::SCAN_DELETIONS, false, virtual_columns);
 	auto other = ColumnRefs(*other_rows);
-	if (removed) {
+	if (scan_type == RemovedScan(commit)) {
 		// rows of several commits can share a row id a transaction numbered for itself, the check refuses its removal
 		auto first_local_row_id = make_uniq<BoundConstantExpression>(
 		    Value::BIGINT(NumericCast<int64_t>(DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START)));
@@ -859,7 +859,9 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	set<TableIndex> deleted_tables;
 	auto changes = AddPickedTables(transaction, *commit, !commit->range.empty(), inserted_tables, deleted_tables);
 	for (auto &later : commit->range) {
-		AddPickedTables(transaction, later, true, inserted_tables, deleted_tables);
+		auto later_changes = AddPickedTables(transaction, later, true, inserted_tables, deleted_tables);
+		changes.tables_inserted_inlined.merge(later_changes.tables_inserted_inlined);
+		changes.tables_deleted_inlined.merge(later_changes.tables_deleted_inlined);
 	}
 	// a revert removes the rows the commit inserted and writes the rows it deleted
 	auto &written_tables = commit->revert ? deleted_tables : inserted_tables;
@@ -879,12 +881,24 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	for (auto &entry : entries) {
 		auto &table = entry.get();
 		auto table_id = table.GetTableId();
-		CheckNotCompacted(*commit, table);
+		// each commit of a range is asked by its own list
+		for (auto id = commit->snapshot.snapshot_id; id <= commit->Last().snapshot.snapshot_id; id++) {
+			auto own = SnapshotChangeInformation::ParseChangesMade(commit->At(id).changes_made);
+			bool listed =
+			    own.tables_inserted_inlined.count(table_id) > 0 || own.tables_deleted_inlined.count(table_id) > 0;
+			if (!listed && own.inserted_tables.count(table_id) == 0 && own.tables_deleted_from.count(table_id) == 0) {
+				continue;
+			}
+			if (commit->At(id).snapshot.branch_id == 0) {
+				// DuckDB 1.4 knew no branches, it compacted no file that a commit of one wrote
+				CheckNotCompacted(*commit, table);
+			}
+			if (listed || commit->revert) {
+				CheckInlinedRowsKept(transaction, commit->At(id), table, listed);
+			}
+		}
 		if (changes.tables_inserted_inlined.count(table_id) > 0 || changes.tables_deleted_inlined.count(table_id) > 0) {
 			CheckInlinedDataTables(transaction, *commit, table);
-			CheckInlinedRowsKept(transaction, *commit, table, true);
-		} else if (commit->revert) {
-			CheckInlinedRowsKept(transaction, *commit, table, false);
 		}
 		PlanPickedTable(context, binder, transaction, commit, table, written_tables.count(table_id) > 0,
 		                removed_tables.count(table_id) > 0, steps);
@@ -900,7 +914,6 @@ static unique_ptr<LogicalOperator> BindPick(ClientContext &context, TableFunctio
 	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(snapshot);
 	auto snapshot_id = snapshot.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
-	// a revert undoes one commit, its signature takes no end
 	auto end_snapshot_id = DuckLakeTableFunctionUtil::GetSnapshotIdOption(input, "end_snapshot");
 	if (end_snapshot_id.IsValid() && end_snapshot_id.GetIndex() < snapshot_id) {
 		throw BinderException("The end_snapshot option must not be less than snapshot_id.");
@@ -970,6 +983,8 @@ DuckLakeRevertFunction::DuckLakeRevertFunction()
                         .AddPositionalOnly("snapshot_id", LogicalType::BIGINT),
                     nullptr, nullptr, nullptr) {
 	bind_operator = RevertBind;
+	GetSignature().WithTypedKwargs("options",
+	                               [&](TypedKwargs &options) { options.Add("end_snapshot", LogicalType::BIGINT); });
 }
 
 } // namespace duckdb

@@ -847,19 +847,17 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 		files = metadata_manager.GetTableInsertions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
 		                                            GetProjection(), read_info.chain.get());
 	} else {
+		// on a branch the listing dates the rows of a revert over the attached chain, as it does those of a pick
+		bool dated_by_listing = read_info.dated_by_earlier_files && transaction.GetCatalog().OnBranch();
+		auto chain = dated_by_listing ? &transaction.GetCatalog().AttachedChain() : read_info.chain.get();
 		delete_scans =
 		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
-		                                       read_info.include_local_changes, GetProjection(), read_info.chain.get());
+		                                       read_info.include_local_changes, GetProjection(), chain);
 		for (auto &file : delete_scans) {
-			if (read_info.dated_by_earlier_files &&
+			if (read_info.dated_by_earlier_files && !dated_by_listing &&
 			    file.snapshot_id.GetIndex() >= read_info.start_snapshot->snapshot_id) {
 				// a delete file that began before the start dates its own rows of the scan
 				file.dated_by_earlier_files = true;
-				auto &last_date = file.previous_delete_snapshot_max;
-				if (last_date.IsValid() && !file.file_deleted) {
-					// the file before it is of an ancestor and takes out only the rows it dates before the start
-					last_date = MinValue(last_date.GetIndex(), read_info.start_snapshot->snapshot_id - 1);
-				}
 			}
 			DuckLakeFileListEntry file_entry;
 			file_entry.file = file.file;
@@ -870,6 +868,7 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 			file_entry.snapshot_filter_max = file.row_snapshot_max;
 			files.emplace_back(std::move(file_entry));
 		}
+		DuckLakeMetadataManager::SetPreviousDeleteFiles(delete_scans);
 	}
 	AddInlinedDataTables(transaction);
 }

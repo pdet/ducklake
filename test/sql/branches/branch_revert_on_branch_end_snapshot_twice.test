@@ -1,0 +1,239 @@
+# name: test/sql/branches/branch_revert_on_branch_end_snapshot_twice.test
+# description: a range undone on a branch is undone once, a pick, a rebase and a merge keep each snapshot it lists
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+# snapshot 3 of main inserts four rows, 4 to 6 delete one each and 7 inserts one
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3), (4)
+
+foreach row 1 2 3
+
+statement ok
+DELETE FROM lake.t WHERE i = {row}
+
+endloop
+
+statement ok
+INSERT INTO lake.t VALUES (5)
+
+# early continues from 5 of main, the others from 7
+foreach name,version early,5 dev,7 same,7 kid,7
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => {version})
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# 8 of dev deletes the row of 7, 9 undoes three commits of main and 8
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+query TTIII
+CALL ducklake_revert('dev', 5, end_snapshot => 8)
+----
+main	t	2	0	0
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('dev') WHERE snapshot_id > 7 ORDER BY snapshot_id
+----
+8	{tables_deleted_from=[1]}
+9	{tables_inserted_into=[1], tables_delete_attempted=[1], snapshots_reverted=[5, 6, 7, 8]}
+
+# each of the four is undone once
+foreach snapshot 5 6 7 8
+
+statement error
+CALL ducklake_revert('dev', {snapshot})
+----
+<REGEX>:.*Cannot revert snapshot ([5-8]) of branch "dev": snapshot 9 has reverted snapshot [5-8] already\n
+
+endloop
+
+foreach start,end 4,5 6,7 3,8
+
+statement error
+CALL ducklake_revert('dev', {start}, end_snapshot => {end})
+----
+<REGEX>:.*Cannot revert snapshot (4 of branch "dev": snapshot 9 has reverted snapshot 5|6 of branch "dev": snapshot 9 has reverted snapshot 6|3 of branch "dev": snapshot 9 has reverted snapshot 5) already\n
+
+endloop
+
+# a pick of 9 is for a branch that holds all four, early lacks 6 and same lacks 8
+foreach name early same
+
+statement error
+CALL ducklake_cherry_pick('{name}', 'dev', 9)
+----
+<REGEX>:.*Cannot cherry pick snapshot 9 of branch "dev": it reverts snapshot [68] of that branch, which the attached branch does not hold.*
+
+endloop
+
+# with 8 it undoes the three commits of main on same
+query TTIII
+CALL ducklake_cherry_pick('same', 'dev', 8, end_snapshot => 9)
+----
+main	t	2	0	1
+
+statement error
+CALL ducklake_revert('same', 7)
+----
+Cannot revert snapshot 7 of branch "same": snapshot 8 has reverted snapshot 7 already
+
+# a transaction undoes the pick and then two of the commits again, none of them twice
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('same', 8)
+----
+main	t	1	0	2
+
+query TTIII
+CALL ducklake_revert('same', 5, end_snapshot => 6)
+----
+main	t	2	0	0
+
+statement error
+CALL ducklake_revert('same', 4, end_snapshot => 6)
+----
+Cannot revert snapshot 4 of branch "same": this transaction has reverted snapshot 5 already
+
+statement ok
+ROLLBACK
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('same') WHERE snapshot_id > 7
+----
+8	{tables_inserted_into=[1], tables_deleted_from=[1], snapshots_reverted=[5, 6, 7]}
+
+# 10 of kid undoes 7 of main and two commits of kid
+statement ok
+INSERT INTO kid.t VALUES (6)
+
+statement ok
+DELETE FROM kid.t WHERE i = 4
+
+query TTIII
+CALL ducklake_revert('kid', 7, end_snapshot => 9)
+----
+main	t	1	0	2
+
+# main goes on in another table, a rebase moves the numbers of kid by the five commits of main behind the fork
+statement ok
+INSERT INTO lake.u VALUES (1)
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_rebase_branch('lake', 'kid')
+----
+8	13	{tables_inserted_into=[1]}	NULL
+9	14	{tables_deleted_from=[1]}	NULL
+10	15	{tables_inserted_into=[1], tables_deleted_from=[1], snapshots_reverted=[7, 8, 9]}	NULL
+
+statement ok
+DETACH kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+foreach snapshot 7 13 14
+
+statement error
+CALL ducklake_revert('kid', {snapshot})
+----
+<REGEX>:.*Cannot revert snapshot (7|13|14) of branch "kid": snapshot 15 has reverted snapshot (7|13|14) already\n
+
+endloop
+
+# a merge moves them once more, by the commit of the rebase
+statement ok
+CALL ducklake_merge_branch('lake', 'kid')
+
+query IT
+SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 13 ORDER BY snapshot_id
+----
+14	{tables_inserted_into=[1]}
+15	{tables_deleted_from=[1]}
+16	{tables_inserted_into=[1], tables_deleted_from=[1], snapshots_reverted=[7, 14, 15]}
+17	{branches_merged=[kid]}
+
+foreach snapshot 7 14 15
+
+statement error
+CALL ducklake_revert('lake', {snapshot})
+----
+<REGEX>:.*Cannot revert snapshot (7|14|15) of branch "main": snapshot 16 has reverted snapshot (7|14|15) already\n
+
+endloop
+
+# main deletes two rows of u, 21 of late undoes both deletes and 22 of main the later one
+statement ok
+INSERT INTO lake.u VALUES (2), (3)
+
+foreach row 2 3
+
+statement ok
+DELETE FROM lake.u WHERE i = {row}
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('lake', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+query TTIII
+CALL ducklake_revert('late', 19, end_snapshot => 20)
+----
+main	u	2	0	0
+
+query TTIII
+CALL ducklake_revert('lake', 20)
+----
+main	u	1	0	0
+
+foreach call merge rebase
+
+statement error
+CALL ducklake_{call}_branch('lake', 'late')
+----
+<REGEX>:.*attempting to (merge|rebase) branch "late" - but its snapshot 21 meets a revert of main - snapshot 22 has reverted snapshot 20 already.*
+
+endloop
+
+statement error
+CALL ducklake_cherry_pick('lake', 'late', 21)
+----
+Cannot cherry pick snapshot 21 of branch "late": on the attached branch snapshot 22 has reverted snapshot 20 already
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT list(i ORDER BY i) FROM lake.u),
+    (SELECT list(i ORDER BY i) FROM late.u)
+----
+[4]	[1, 3]	[1, 2, 3]
+
+include test/template/branch_write_invariants.test_template

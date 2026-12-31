@@ -3099,8 +3099,8 @@ void DuckLakeTransaction::CheckRevertedSnapshotNotExpired(const DuckLakePickedCo
 	if (snapshot.first != ducklake_catalog.AttachedBranchId() || !ExpiredInTransaction(snapshot.second)) {
 		return;
 	}
-	if (snapshot.second == commit.snapshot.snapshot_id) {
-		ThrowCannotCherryPick(commit, "the snapshot is expired by this transaction");
+	if (snapshot.second >= commit.snapshot.snapshot_id) {
+		ThrowCannotCherryPick(commit.At(snapshot.second), "the snapshot is expired by this transaction");
 	}
 	ThrowCannotCherryPick(
 	    commit,
@@ -3111,7 +3111,7 @@ void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit, optiona
 	auto &metadata_manager = GetMetadataManager();
 	auto snapshot_id = commit.snapshot.snapshot_id;
 	if (end_snapshot_id.IsValid() && end_snapshot_id.GetIndex() != snapshot_id) {
-		// an end at the commit itself is the pick of that commit
+		// an end at the commit itself is the call of that commit
 		ReadPickedRange(commit, end_snapshot_id.GetIndex());
 		return;
 	}
@@ -3233,17 +3233,21 @@ string DuckLakeTransaction::FindEarlierRevert(DuckLakePickedCommit &commit,
 
 void DuckLakeTransaction::ReadPickedRange(DuckLakePickedCommit &commit, idx_t end_snapshot_id) {
 	auto snapshot_id = commit.snapshot.snapshot_id;
+	// the attach of a revert reads no commit above the snapshot of its transaction
+	auto last_snapshot_id = commit.revert ? MinValue(end_snapshot_id, GetSnapshot().snapshot_id) : end_snapshot_id;
 	// one statement reads the commits and the snapshot before them, the first snapshot of a lineage has none before it
 	auto commits =
-	    GetMetadataManager().ReadPickedCommits(commit, snapshot_id == 0 ? 0 : snapshot_id - 1, end_snapshot_id);
-	// the first commit answers what a pick of it answers, in that order
+	    GetMetadataManager().ReadPickedCommits(commit, snapshot_id == 0 ? 0 : snapshot_id - 1, last_snapshot_id);
+	// the first commit answers what a call of it alone answers, in that order
 	auto first = commits.find(snapshot_id);
 	if (first == commits.end()) {
 		ThrowNoSnapshotOfBranch(snapshot_id, commit.branch_name);
 	}
 	commit = std::move(first->second);
 	VerifyNotExpired(commit);
-	VerifyNotHeld(commit, ducklake_catalog.AttachedChain());
+	if (!commit.revert) {
+		VerifyNotHeld(commit, ducklake_catalog.AttachedChain());
+	}
 	if (snapshot_id > 0) {
 		auto previous = commits.find(snapshot_id - 1);
 		if (previous == commits.end() || previous->second.snapshot_expired) {
@@ -3262,6 +3266,9 @@ void DuckLakeTransaction::ReadPickedRange(DuckLakePickedCommit &commit, idx_t en
 		}
 		VerifyNotExpired(later->second);
 		commit.range.push_back(std::move(later->second));
+	}
+	for (auto id = snapshot_id; commit.revert && id <= end_snapshot_id; id++) {
+		commit.undone.insert(id);
 	}
 	commit.snapshots_found = true;
 	CheckNotReverted(commit);
@@ -3482,7 +3489,7 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshotsInternal(con
 	auto branch_protected = GetMetadataManager().GetBranchProtectedSnapshots(ducklake_catalog.AttachedBranchId(),
 	                                                                         start_time, pending_forks, parent_forks);
 	protected_snapshots.insert(branch_protected.begin(), branch_protected.end());
-	// a commit this transaction picked or reverted keeps its snapshot and the snapshot before it
+	// a pick or a revert of this transaction keeps the snapshots of its commits and the one before them
 	for (auto &commit : state->picked_commits) {
 		for (auto &snapshot : DuckLakeTransactionState::PickedSnapshots(commit)) {
 			if (snapshot.first == ducklake_catalog.AttachedBranchId()) {
