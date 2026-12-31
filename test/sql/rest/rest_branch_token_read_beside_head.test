@@ -22,12 +22,18 @@ statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl_dev (METADATA_CATALOG 'meta', BRANCH 'dev')
 
 statement ok
+INSERT INTO dl_dev.t VALUES (2)
+
+statement ok
 SET VARIABLE listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl_dev'))
 
 set variable rest_server <variable:listen_uri>
 
 statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS client (BRANCH 'dev')
+
+statement ok
+FROM client.t
 
 # a read of the uuid that the token of dev holds takes two seconds
 statement ok
@@ -38,7 +44,7 @@ CREATE VIEW meta.ducklake_schema AS SELECT * FROM meta.ducklake_schema_rows WHER
 
 # the server forgets the token that it keeps
 statement ok
-UPDATE meta.ducklake_snapshot SET snapshot_time = snapshot_time::TIMESTAMP - INTERVAL 1 DAY
+UPDATE meta.ducklake_snapshot SET snapshot_time = snapshot_time::TIMESTAMP - INTERVAL 1 DAY WHERE branch_id = 1
 
 query I
 SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/dl_dev/snapshots/latest', '')
