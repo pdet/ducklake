@@ -105,6 +105,47 @@ FROM ducklake_branches('rest_lake')
 0	main	NULL	NULL
 4	dev	0	7
 
+# the relay hands the name and the id of the branch that a merge lands on to the first server
+statement ok rest_db:rest_server_con
+DETACH rest_lake_dev
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_dev (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake_dev.t VALUES (11)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'kid', from_branch => 'dev')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_kid (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake_kid.t VALUES (20)
+
+statement ok
+SET VARIABLE merge = (SELECT json_object('requests', [json_object('merge_branch', json_object('branch_name', 'kid',
+        'branch_id', response->'$.branch.branch_id', 'into_branch_id', response->'$.branch.parent_id',
+        'head_snapshot_id', response->'$.head_snapshot_id', 'head_snapshot_time', response->'$.head_snapshot_time',
+        'ducklake', '{ducklake}'::JSON))])
+    FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/branches/merge-plan',
+        '{"branch_name": "kid", "into_branch": "dev", "ducklake": {ducklake}}'))
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit', getvariable('merge'))
+----
+200	NULL
+
+query II rest_db:rest_server_con
+SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), list(branch_name ORDER BY branch_name)
+FROM ducklake_branches('rest_lake')
+----
+[1, 2, 3, 10, 11, 20]	[dev, main]
+
 statement ok relay_db:relay_con
 SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
 
