@@ -323,8 +323,10 @@ static void DateCopiedDeletes(ClientContext &context, const DuckLakeDeleteScanEn
 			auto snapshot =
 			    earlier_deletes.has_embedded_snapshots ? earlier_deletes.snapshot_ids[i] : earlier.begin_snapshot;
 			if (read_before && snapshot < start_snapshot) {
-				// the view lacked the row ahead of the range
-				deleted_before.insert(delete_idx);
+				// the view lacked the row ahead of the range, which a pick takes as a whole
+				if (delete_scan.dated_by_earlier_files) {
+					deleted_before.insert(delete_idx);
+				}
 				rows_to_scan[delete_idx] = false;
 				continue;
 			}

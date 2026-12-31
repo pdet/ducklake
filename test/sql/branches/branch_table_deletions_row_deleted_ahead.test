@@ -1,0 +1,76 @@
+# name: test/sql/branches/branch_table_deletions_row_deleted_ahead.test
+# description: the deletion feed of a branch lists a row that came back in the range and was deleted again
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT i FROM range(5) r(i)
+
+statement ok
+DELETE FROM lake.t WHERE i = 0
+
+statement ok
+INSERT INTO lake.t VALUES (100)
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+statement ok
+DELETE FROM meta.ducklake_delete_file_visibility
+
+statement ok
+DELETE FROM meta.ducklake_delete_file
+
+# the delete file of snapshot 4 lacks the row of the one that it replaced, so row 0 is visible again
+foreach row 0 1
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, {row}::BIGINT AS pos)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_{row}.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes) SELECT 1000 + {row}, 1, 0, '{TEST_DIR}/{BASE_TEST_NAME}_{row}.parquet',
+    false, 'parquet', num_rows, file_size_bytes
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_{row}.parquet')
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
+    VALUES (0, 1, 1000, 2, false), (0, 1, 1000, 4, true), (0, 1, 1001, 4, false)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# this deletion of snapshot 5 is inlined
+statement ok
+DELETE FROM dev.t WHERE i = 0
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 3)) = [1, 2, 3, 4, 100],
+    (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 4)) = [0, 2, 3, 4, 100],
+    (SELECT list(i ORDER BY i) FROM dev.t) = [2, 3, 4, 100]
+----
+true	true	true
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_deletions('dev', 'main', 't', 3, 5) ORDER BY ALL
+----
+4	1
+5	0
