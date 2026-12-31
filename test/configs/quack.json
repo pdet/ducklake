@@ -112,9 +112,9 @@
         "test/sql/branches/branch_revert_concurrent_open_sqlite.test",
         "test/sql/branches/branch_revert_concurrent_maintenance_sqlite.test",
         "test/sql/branches/branch_revert_beside_merge_sqlite.test",
-        "test/sql/branches/branch_revert_end_snapshot_concurrent_sqlite.test",
         "test/sql/branches/branch_revert_expiry_ahead_of_call_sqlite.test",
-        "test/sql/branches/branch_revert_on_branch_beside_target_sqlite.test"
+        "test/sql/branches/branch_revert_on_branch_beside_target_sqlite.test",
+        "test/sql/branches/branch_revert_end_snapshot_concurrent_sqlite.test"
       ]
     },
     {
@@ -717,10 +717,10 @@
         "test/sql/branches/branch_revert_inlined_later_commits.test",
         "test/sql/branches/branch_revert_inlined_superseded.test",
         "test/sql/branches/branch_revert_end_snapshot_alter_inlined.test",
+        "test/sql/branches/branch_revert_undated_cumulative.test",
         "test/sql/branches/branch_revert_end_snapshot_inlined.test",
         "test/sql/branches/branch_revert_on_branch_inlined.test",
-        "test/sql/branches/branch_revert_on_branch_lost_snapshot.test",
-        "test/sql/branches/branch_revert_undated_cumulative.test"
+        "test/sql/branches/branch_revert_on_branch_lost_snapshot.test"
       ]
     },
     {
