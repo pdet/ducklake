@@ -1,0 +1,168 @@
+# name: test/sql/branches/postgres_branch_merge_attempt_parent_delete_held_read.test
+# description: a merge into a branch that deletes from a data file of both while the commit reads is told the conflict
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/gate_wait.test_template
+
+# the inlined data tables are first read behind the reads of the heads of dev and of kid in an attempt
+set variable gated ducklake_inlined_data_tables
+
+set variable schema branch_merge_attempt_parent_delete
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS {schema} CASCADE')
+
+# every statement reads the rows of the moment: the reads behind the held one see the delete of dev
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA '{schema}', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+# each table has an inlined data table for the held read, t holds forty rows in one data file
+statement ok
+CREATE TABLE dl.t AS SELECT range::INTEGER AS i FROM range(40)
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+# dev has the id 1 and continues from snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO at_dev.t VALUES (100)
+
+# kid has the id 2 and continues from snapshot 3 of dev, its creation is snapshot 4 of dev
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_kid (METADATA_SCHEMA '{schema}', BRANCH 'kid',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# kid deletes fifteen rows of t as its snapshot 4, the first delete file on the data file
+statement ok
+DELETE FROM at_kid.t WHERE i BETWEEN 25 AND 39
+
+# dev inserts into u as its snapshot 5
+statement ok
+INSERT INTO at_dev.u VALUES (1)
+
+include test/template/branch_read_gate.test_template
+
+# the commit of the merge has read the head of dev, then dev deletes from the data file as its snapshot 6
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+4	6
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS called) TO '{TEST_DIR}/{BASE_TEST_NAME}_called_1.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+its snapshot 4 meets snapshot 6 of branch "dev" - attempting to delete from file with index "0" - but another transaction has deleted from it
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_called_1.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+CALL truncate_duckdb_logs()
+
+onlyif threadid=1
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+onlyif threadid=1
+statement ok
+{arm}
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS armed) TO '{TEST_DIR}/{BASE_TEST_NAME}_armed_1.csv'
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+DELETE FROM at_dev.t WHERE i < 15
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the first attempt met a moved head of dev and sent nothing, the second one meets the two deletes
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(query,
+        'MAX\(schema_version\) FROM \S+ducklake_snapshot WHERE branch_id = 2;')),
+    count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
+----
+2	0
+
+# nothing landed: dev and kid stand as they were
+query III
+SELECT (SELECT count(*) FROM at_dev.t), (SELECT count(*) FROM at_kid.t), (SELECT count(*) FROM ducklake_branches('dl'))
+----
+26	26	3
+
+statement ok
+DETACH at_kid
+
+statement ok
+DETACH at_dev
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA {schema} CASCADE')

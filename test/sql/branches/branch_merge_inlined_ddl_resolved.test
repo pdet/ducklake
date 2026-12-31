@@ -1,0 +1,188 @@
+# name: test/sql/branches/branch_merge_inlined_ddl_resolved.test
+# description: a merge with answers lands the inlined rows of a table that the branch altered
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 3)
+
+# t is table 1, u is table 2, each with a data file and an inlined row
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.t FROM range(10)
+
+statement ok
+INSERT INTO dl.t VALUES (10)
+
+statement ok
+INSERT INTO dl.u FROM range(10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 3)
+
+# the commits of dev at 6 to 10, both deletions write a delete file
+statement ok
+DELETE FROM dev.t WHERE i < 5
+
+statement ok
+DELETE FROM dev.u WHERE i < 5
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN j INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO dev.t VALUES (21, 210)
+
+statement ok
+DETACH dev
+
+# the commits of main at 7 to 9
+statement ok
+INSERT INTO dl.t FROM range(100, 104)
+
+statement ok
+INSERT INTO dl.t VALUES (30)
+
+statement ok
+INSERT INTO dl.u VALUES (31)
+
+query TTTTI
+SELECT table_name, branch_change, main_change, answers, left_out_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+t	deleted_from_table	inlined_insert	[both]	4
+t	deleted_from_table	inserted_into_table	[both]	4
+u	deleted_from_table	inlined_insert	[main, both]	1
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+6	10	{tables_deleted_from=[1]}	NULL	{both=[1]}
+7	11	{}	NULL	{main=[2]}
+8	12	{inlined_insert=[1]}	NULL	{both=[1]}
+9	13	{tables_altered=[1]}	NULL	{both=[1]}
+10	14	{inlined_insert=[1]}	NULL	{both=[1]}
+
+include test/template/branch_write_invariants.test_template
+
+query IIITI
+SELECT branch_id, begin_snapshot, table_id, table_name, schema_version FROM meta.ducklake_inlined_data_tables
+ORDER BY ALL
+----
+0	1	1	ducklake_inlined_data_1_1	1
+0	2	2	ducklake_inlined_data_2_2	2
+0	14	1	ducklake_inlined_data_1_4	4
+
+query II
+SELECT table_id, record_count FROM meta.ducklake_table_stats ORDER BY ALL
+----
+1	18
+2	11
+
+query IIII
+SELECT snapshot_id, rowid, change_type, i FROM dl.table_changes('t', 10, 14) ORDER BY ALL
+----
+10	0	delete	0
+10	1	delete	1
+10	2	delete	2
+10	3	delete	3
+10	4	delete	4
+12	11	insert	20
+14	12	insert	21
+
+# the next inlined row goes into the table that the merge brought
+statement ok
+INSERT INTO dl.t VALUES (40, 400)
+
+query II
+SELECT i, j FROM dl.t ORDER BY ALL
+----
+5	7
+6	7
+7	7
+8	7
+9	7
+10	7
+20	7
+21	210
+30	7
+40	400
+100	7
+101	7
+102	7
+103	7
+
+query I
+SELECT i FROM dl.u ORDER BY ALL
+----
+0
+1
+2
+3
+4
+5
+6
+7
+8
+9
+31
+
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('dl') ORDER BY ALL
+----
+t	5
+u	1
+
+query II
+SELECT i, j FROM dl.t ORDER BY ALL
+----
+5	7
+6	7
+7	7
+8	7
+9	7
+10	7
+20	7
+21	210
+30	7
+40	400
+100	7
+101	7
+102	7
+103	7
+
+query I
+SELECT i FROM dl.u ORDER BY ALL
+----
+0
+1
+2
+3
+4
+5
+6
+7
+8
+9
+31
