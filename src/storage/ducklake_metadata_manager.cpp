@@ -6342,8 +6342,8 @@ FROM main_results
 	// a pick that starts on main can meet delete files an older release filled with the rows of those before them
 	bool dates_copied_rows = read_chain && chain.OwnerOf(start_snapshot.snapshot_id) == 0;
 	// Build entries from the unified query result
-	vector<DuckLakeDeleteScanEntry> files;
 	unordered_set<idx_t> files_with_previous_deletes;
+	vector<DuckLakeDeleteScanEntry> files;
 	unordered_set<idx_t> files_with_inlined_deletions;
 	vector<idx_t> copied_entries;
 	for (auto &row : *result) {
@@ -6391,7 +6391,7 @@ FROM main_results
 		}
 
 		// Parse inlined file deletions from the LIST column (last column)
-		// a data file has an entry for each of its delete files, only one of them scans the inlined deletions
+		// a data file has an entry for each delete file, only one scans its inlined deletions
 		if (!row.IsNull(col_idx) && (entry.file_deleted || files_with_inlined_deletions.insert(file_id).second)) {
 			auto deletions_list = row.GetValue<Value>(col_idx);
 			auto &list_children = ListValue::GetChildren(deletions_list);
