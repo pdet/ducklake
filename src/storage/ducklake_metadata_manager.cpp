@@ -191,7 +191,9 @@ void DuckLakeMetadataManager::FlushChangesServerSide(ClientContext &, DuckLakeTr
 }
 
 // LCOV_EXCL_START
-idx_t DuckLakeMetadataManager::GetBranchSnapshot(optional_ptr<const BoundAtClause>, DuckLakeBranchHead &) {
+DuckLakeBranchSnapshot DuckLakeMetadataManager::GetBranchSnapshot(const DuckLakeBranchInfo &,
+                                                                  optional_ptr<const BoundAtClause>,
+                                                                  DuckLakeBranchSnapshot &) {
 	throw InternalException("GetBranchSnapshot invoked on a metadata backend that reads a branch itself");
 }
 

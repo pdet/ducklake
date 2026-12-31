@@ -2025,6 +2025,11 @@ void DuckLakeTransactionState::CheckBranchForksExist(const DuckLakeCommitContext
 			                           " - but another transaction has expired the snapshot",
 			                           reset ? "reset" : "create", branch.name, reset ? "to" : "at", fork.second);
 		}
+		if (branch.fork_time && context.get_snapshot_time(fork.first, fork.second) != *branch.fork_time) {
+			// a copy of the DuckLake can hold another commit under the id that the REST client read
+			auto conflict = StringUtil::Format("replaced snapshot %d since the call: call it again", fork.second);
+			ThrowNameConflict(branch.name, "create branch", conflict.c_str());
+		}
 	}
 }
 

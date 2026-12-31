@@ -56,10 +56,10 @@ static T &AddRequest(vector<unique_ptr<RESTCommitRequest>> &requests) {
 	return result;
 }
 
-//! Adds the creation of a branch, which names its parent and the DuckLake when the parent is not main
+//! Adds the creation of a branch, one from another branch names the commit that it continues from and the DuckLake
 static void AddCreateBranch(DuckLakeRESTClient &client, const DuckLakeBranchInfo &branch,
                             vector<unique_ptr<RESTCommitRequest>> &requests) {
-	if (branch.parent_id.GetIndex() == 0) {
+	if (!branch.fork_time) {
 		auto &create_branch = AddRequest<RESTCreateBranchRequest>(requests);
 		create_branch.branch_name = branch.name;
 		create_branch.snapshot_id = branch.parent_branch_snapshot.GetIndex();
@@ -68,6 +68,7 @@ static void AddCreateBranch(DuckLakeRESTClient &client, const DuckLakeBranchInfo
 	auto &create_branch = AddRequest<RESTCreateBranchFromRequest>(requests);
 	create_branch.branch_name = branch.name;
 	create_branch.snapshot_id = branch.parent_branch_snapshot.GetIndex();
+	create_branch.snapshot_time = *branch.fork_time;
 	create_branch.parent_id = branch.parent_id.GetIndex();
 	create_branch.parent_named = branch.parent_named;
 	create_branch.ducklake = client.GetDuckLake();
@@ -747,9 +748,11 @@ vector<DuckLakeBranchInfo> RESTMetadataManager::LoadBranches() {
 	return branches;
 }
 
-idx_t RESTMetadataManager::GetBranchSnapshot(optional_ptr<const BoundAtClause> at_clause, DuckLakeBranchHead &head) {
+DuckLakeBranchSnapshot RESTMetadataManager::GetBranchSnapshot(const DuckLakeBranchInfo &branch,
+                                                              optional_ptr<const BoundAtClause> at_clause,
+                                                              DuckLakeBranchSnapshot &head) {
 	RESTGetBranchSnapshotRequest request;
-	request.branch_id = head.branch_id;
+	request.branch_id = branch.branch_id;
 	if (at_clause) {
 		auto value = at_clause->GetValue();
 		request.unit = at_clause->Unit().GetIdentifierName();
@@ -757,9 +760,12 @@ idx_t RESTMetadataManager::GetBranchSnapshot(optional_ptr<const BoundAtClause> a
 	}
 	try {
 		auto response = GetClient().GetBranchSnapshot(request);
-		head.snapshot_id = response.head_snapshot_id;
-		head.snapshot_time = response.head_snapshot_time;
-		return response.snapshot_id;
+		if (!StringUtil::CIEquals(response.branch_name, branch.name)) {
+			// the prefix can serve another DuckLake than when the branches were listed
+			throw InvalidInputException("A branch with the name \"%s\" does not exist", branch.name);
+		}
+		head = {branch.branch_id, response.head_snapshot_id, response.head_snapshot_time};
+		return {branch.branch_id, response.snapshot_id, response.snapshot_time};
 	} catch (const std::exception &ex) {
 		ErrorData error(ex);
 		if (error.Type() == ExceptionType::INVALID_INPUT) {

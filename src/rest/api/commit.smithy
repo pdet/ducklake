@@ -311,8 +311,8 @@ structure CreateBranchRequest {
     snapshot_id: UInt64
 }
 
-/// Creates a branch that continues from a snapshot of another branch, as `ducklake_create_branch` does with
-/// `from_branch`. The branch gets its id when the transaction commits.
+/// Creates a branch that continues from a snapshot in the lineage of another branch, as `ducklake_create_branch` does
+/// with `from_branch`. The branch gets its id when the transaction commits.
 structure CreateBranchFromRequest {
     /// The name of the branch.
     @required
@@ -321,6 +321,11 @@ structure CreateBranchFromRequest {
     /// The snapshot that the branch continues from.
     @required
     snapshot_id: UInt64
+
+    /// When that snapshot was committed, as `get_branch_snapshot` returns it.
+    /// The commit fails with a `409` if the parent has another commit under the same id, as a copy of the DuckLake can.
+    @required
+    snapshot_time: Timestamp
 
     /// The id of the branch that holds the snapshot.
     /// A branch holds the snapshots above the one that it continues from, the older ones belong to its parents.

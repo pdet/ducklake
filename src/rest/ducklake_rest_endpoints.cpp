@@ -735,11 +735,19 @@ RESTGetBranchSnapshotResponse DuckLakeRESTEndpoints::GetBranchSnapshot(DuckLakeR
 		auto type = parameters.unit == "timestamp" ? LogicalType::TIMESTAMP_TZ : LogicalType::UBIGINT;
 		at_clause = make_uniq<BoundAtClause>(Identifier(parameters.unit), Value(parameters.value).DefaultCastAs(type));
 	}
-	DuckLakeBranchHead head;
+	auto branches = request.GetMetadataManager().LoadBranches();
+	auto branch = DuckLakeBranchChain::FindBranch(branches, parameters.branch_id);
+	if (!branch) {
+		throw InvalidInputException("A branch with the id %llu does not exist", parameters.branch_id);
+	}
+	DuckLakeBranchSnapshot head;
+	auto snapshot = request.transaction->GetBranchSnapshot(branches, *branch, at_clause.get(), head);
 	RESTGetBranchSnapshotResponse result;
-	result.snapshot_id = request.transaction->GetBranchSnapshot(parameters.branch_id, at_clause.get(), head);
+	result.branch_name = branch->name;
 	result.head_snapshot_id = head.snapshot_id;
 	result.head_snapshot_time = head.snapshot_time;
+	result.snapshot_id = snapshot.snapshot_id;
+	result.snapshot_time = snapshot.snapshot_time;
 	return result;
 }
 
@@ -1559,13 +1567,14 @@ void DuckLakeRESTCommit::CreateBranchFrom(RESTCreateBranchFromRequest &parameter
 	VerifyDuckLake(parameters.ducklake);
 	auto name = VerifyBranchChange(parameters.branch_name);
 	DuckLakeTableFunctionUtil::RefuseSnapshotIdName(Value(name), "branch");
-	transaction.CreateBranch(name, parameters.parent_id, parameters.snapshot_id, parameters.parent_named);
+	DuckLakeBranchSnapshot fork {parameters.parent_id, parameters.snapshot_id, parameters.snapshot_time};
+	transaction.CreateBranch(name, fork, parameters.parent_named);
 }
 
 void DuckLakeRESTCommit::ResetBranch(RESTResetBranchRequest &parameters) {
 	VerifyDuckLake(parameters.ducklake);
 	auto name = VerifyBranchChange(parameters.branch_name);
-	DuckLakeBranchHead head {parameters.branch_id, parameters.head_snapshot_id, parameters.head_snapshot_time};
+	DuckLakeBranchSnapshot head {parameters.branch_id, parameters.head_snapshot_id, parameters.head_snapshot_time};
 	transaction.ResetBranch(name, head, parameters.snapshot_id);
 }
 

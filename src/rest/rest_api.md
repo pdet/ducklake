@@ -156,20 +156,20 @@ of the branch fails with a `501` where no snapshot tag answers for the name.
 
 A client of a catalog at `main` creates, resets and drops branches with `ducklake_create_branch`,
 `ducklake_reset_branch` and `ducklake_drop_branch`. They are changes of its transaction and travel in its commit
-(`create_branch`, or `create_branch_from` where the snapshot belongs to another branch, `reset_branch`, `drop_branch`).
+(`create_branch`, or `create_branch_from` for one from another branch than `main`, `reset_branch`, `drop_branch`).
 A client lists the branches with `ducklake_branches` (`GET /v1/branches`) and reads `main`, a snapshot tag or a branch
 by its name wherever it names a version. A client refuses a read by the name of a branch in the transaction that
 creates, resets or drops the branch, until that transaction commits.
 
-A reset and a creation with `from_branch` ask the server for the newest snapshot of the branch and for the snapshot that
-the call names (`GET /v1/branches/{branch_id}/snapshot`), and the call fails as on the served DuckLake. A reset carries
-the newest snapshot that the first call of the transaction read of the branch, which can also be a creation from it or
-the plan of its merge or its rebase. The commit fails with a `409` if the branch has another newest snapshot by then,
-also one with the same id that was committed at another time, if the branch was dropped or reset, or if the snapshot
-that the call names expired. A creation fails with a `409` if the branch that it continues from was dropped or reset or
-if its snapshot expired. `reset_branch` and `create_branch_from` name the DuckLake that the client is attached to and
-fail as a merge does if the prefix serves another one by then. `create_branch` and `drop_branch` change the DuckLake
-that the prefix serves.
+A reset and a creation from another branch than `main` ask the server for the newest snapshot of the branch and for the
+snapshot that the call names (`GET /v1/branches/{branch_id}/snapshot`), and the call fails as on the served DuckLake. A
+reset carries the newest snapshot of the branch that its transaction read first, be it for the reset, for a creation
+from the branch or for the plan of a merge or a rebase. The commit fails with a `409` if the branch has another newest
+snapshot by then, also one with the same id that was committed at another time, if the branch was dropped or reset, or
+if the snapshot that the call names expired. A creation fails with a `409` if the branch that it continues from was
+dropped or reset, if its snapshot expired or if another commit has the id of that snapshot by then. `reset_branch` and
+`create_branch_from` name the DuckLake that the client is attached to and fail as a merge does if the prefix serves
+another one by then. `create_branch` and `drop_branch` change the DuckLake that the prefix serves.
 
 A client of a catalog at `main` merges and rebases a branch with `ducklake_merge_branch` and `ducklake_rebase_branch`.
 The call asks the server for the plan (`POST /v1/branches/merge-plan`), returns its snapshots and fails on a conflict.
@@ -399,9 +399,11 @@ Response:
 
 | Field | Type | Description |
 |-------|------|-------------|
+| `branch_name` | `string` | The name of the branch, empty if it has none. A client refuses the answer if `branches` returned another name for the id. |
 | `head_snapshot_id` | `uint64` | The newest snapshot of the branch, or the one it continues from if it has none of its own. |
 | `head_snapshot_time` | `timestamp` | When that snapshot was committed. |
 | `snapshot_id` | `uint64` | The snapshot of the clause. |
+| `snapshot_time` | `timestamp` | When that snapshot was committed. |
 
 ### `get_latest_snapshot`
 
@@ -897,8 +899,8 @@ Response: as for [`commit_transaction`](#commit_transaction).
 
 ### `create_branch_from`
 
-Creates a branch that continues from a snapshot of another branch, as `ducklake_create_branch` does with
-`from_branch`. The branch gets its id when the transaction commits.
+Creates a branch that continues from a snapshot in the lineage of another branch, as `ducklake_create_branch` does
+with `from_branch`. The branch gets its id when the transaction commits.
 
 Request:
 
@@ -906,6 +908,7 @@ Request:
 |-------|------|-------------|
 | `branch_name` | `string` | The name of the branch. |
 | `snapshot_id` | `uint64` | The snapshot that the branch continues from. |
+| `snapshot_time` | `timestamp` | When that snapshot was committed, as `get_branch_snapshot` returns it. The commit fails with a `409` if the parent has another commit under the same id, as a copy of the DuckLake can. |
 | `parent_id` | `uint64` | The id of the branch that holds the snapshot. A branch holds the snapshots above the one that it continues from, the older ones belong to its parents. |
 | `parent_named` | `bool` | Whether `branches` returned a name for that branch. The commit fails with a `409` if the branch is gone, or lost its name since. |
 | `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |

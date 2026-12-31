@@ -1191,8 +1191,10 @@ public:
 	DuckLakeBranchMerge LoadBranchMerge(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
 	//! The merge or the rebase of a branch as the server of a remote catalog plans it
 	virtual DuckLakeBranchMerge LoadReplayPlan(const string &name, bool rebase);
-	//! The snapshot an AT clause names on a branch and the head of the branch, from the server of a remote catalog
-	virtual idx_t GetBranchSnapshot(optional_ptr<const BoundAtClause> at_clause, DuckLakeBranchHead &head);
+	//! The snapshot an AT clause names on a listed branch and the head of it, from the server of a remote catalog
+	virtual DuckLakeBranchSnapshot GetBranchSnapshot(const DuckLakeBranchInfo &branch,
+	                                                 optional_ptr<const BoundAtClause> at_clause,
+	                                                 DuckLakeBranchSnapshot &head);
 	//! The statement that counts the files of kept commits a merge does not replay, by the next file id at each cap
 	static string UnmergedKeptFilesQuery(const DuckLakeBranchChain &rows, const map<idx_t, idx_t> &next_file_ids);
 	//! The statement that counts the inlined deletions of a chain on data files with a delete file of a later segment

@@ -305,6 +305,11 @@ operation GetBranchSnapshot {
     }
 
     output := {
+        /// The name of the branch, empty if it has none.
+        /// A client refuses the answer if `branches` returned another name for the id.
+        @required
+        branch_name: String
+
         /// The newest snapshot of the branch, or the one it continues from if it has none of its own.
         @required
         head_snapshot_id: UInt64
@@ -316,6 +321,10 @@ operation GetBranchSnapshot {
         /// The snapshot of the clause.
         @required
         snapshot_id: UInt64
+
+        /// When that snapshot was committed.
+        @required
+        snapshot_time: Timestamp
     }
 }
 

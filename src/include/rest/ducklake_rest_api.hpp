@@ -1200,12 +1200,16 @@ struct RESTGetBranchSnapshotRequest {
 };
 
 struct RESTGetBranchSnapshotResponse {
+	//! The name of the branch, empty if it has none.
+	string branch_name;
 	//! The newest snapshot of the branch, or the one it continues from if it has none of its own.
 	idx_t head_snapshot_id = 0;
 	//! When that snapshot was committed.
 	timestamp_tz_t head_snapshot_time;
 	//! The snapshot of the clause.
 	idx_t snapshot_id = 0;
+	//! When that snapshot was committed.
+	timestamp_tz_t snapshot_time;
 };
 
 struct RESTGetLatestSnapshotRequest : public RESTSnapshotIncludes {};
@@ -1576,6 +1580,8 @@ struct RESTCreateBranchFromRequest : public RESTCommitRequest {
 	string branch_name;
 	//! The snapshot that the branch continues from.
 	idx_t snapshot_id = 0;
+	//! When that snapshot was committed, as `get_branch_snapshot` returns it.
+	timestamp_tz_t snapshot_time;
 	//! The id of the branch that holds the snapshot.
 	idx_t parent_id = 0;
 	//! Whether `branches` returned a name for that branch.

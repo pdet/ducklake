@@ -613,7 +613,7 @@ public:
 	//! The committed branches this transaction drops or resets
 	vector<DuckLakeBranchInfo> dropped_branches;
 	//! The head a reset read for the branch it resets, by the id of the branch
-	map<idx_t, DuckLakeBranchHead> reset_branch_heads;
+	map<idx_t, DuckLakeBranchSnapshot> reset_branch_heads;
 	//! The committed branches this transaction merges into main
 	vector<DuckLakeBranchInfo> merged_branches;
 	//! The committed branches this transaction rebases onto the head of main
