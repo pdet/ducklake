@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_into_branch.test
-# description: the conflicts of a branch that continues from another branch are neither listed nor resolved yet
+# description: the conflicts of a branch that continues from another branch are listed where the call names it
 # group: [branches]
 
 require ducklake
@@ -47,15 +47,16 @@ FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
 ----
 3	5	snapshot 4 of branch "dev" - attempting to delete from file with index "0" - but another transaction has deleted from it	{}
 
-statement error
-SELECT * FROM ducklake_merge_conflicts('dl', 'kid', into_branch => 'dev')
+# the deletions of both stand in delete files of one data file, which leaves one answer
+query TTT
+SELECT table_name, answers, branch_name FROM ducklake_merge_conflicts('dl', 'kid', into_branch => 'dev')
 ----
-Cannot merge branch "kid" yet, its conflicts are listed and resolved only for a branch that continues from main
+t	[main]	kid
 
 statement error
 CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev', resolve_tables => MAP {1: 'both'})
 ----
-Cannot merge branch "kid" yet, its conflicts are listed and resolved only for a branch that continues from main
+Cannot merge branch "kid" yet, table 1 cannot take both: branch "dev" holds a delete file added since snapshot 2 on data file 0, which snapshot 3 of the branch deleted from
 
 # without its target the list is refused as the merge is
 statement error
