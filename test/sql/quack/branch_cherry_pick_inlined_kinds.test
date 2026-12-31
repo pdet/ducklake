@@ -60,7 +60,7 @@ main	t	30	0	0
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 10
 ----
-11	inserted_into_table:1
+11	inserted_into_table:1,inserted_into_table:1:2.13
 
 # the feed of main for the pick is the feed of dev for the commit
 statement ok

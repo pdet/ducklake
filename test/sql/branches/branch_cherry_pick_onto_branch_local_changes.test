@@ -158,7 +158,7 @@ SELECT snapshot_id, rowid, change_type, id, a, s FROM dev.table_changes('t', 4, 
 query IIT
 SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
 ----
-1	4	inserted_into_table:1,deleted_from_table:1
+1	4	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:0.6,deleted_from_table:1:0.6,deleted_from_table:1:0.7,deleted_from_table:1:0.9
 
 # snapshot 10 of main inserts, its pick lands in a transaction that inserted a row and deleted it again
 statement ok
@@ -197,8 +197,8 @@ query IIT
 SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1
 ORDER BY snapshot_id
 ----
-1	4	inserted_into_table:1,deleted_from_table:1
-1	5	inserted_into_table:1,delete_attempted_on_table:1
+1	4	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:0.6,deleted_from_table:1:0.6,deleted_from_table:1:0.7,deleted_from_table:1:0.9
+1	5	inserted_into_table:1,delete_attempted_on_table:1,inserted_into_table:1:0.10
 
 # the listing by name on the attach of main gives both commits, the second with the delete its transaction tried
 query IIT
@@ -241,20 +241,29 @@ SELECT list(id ORDER BY id) FROM lake.t
 [5, 12, 20]
 
 # snapshot 5 of dev lists the delete its transaction tried, a pick by main passes the entry and writes the row
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE id = 20
+
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 5)
 ----
 main	t	1	0	0
 
+statement ok
+COMMIT
+
 query I
 SELECT list(id ORDER BY id) FROM lake.t
 ----
-[5, 12, 20, 20]
+[5, 12, 20]
 
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 11
 ----
-inserted_into_table:1
+inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.5,inserted_into_table:1:0.10
 
 # kid continues from snapshot 11 of main, its pick of snapshot 5 of dev lands as a commit of kid without the entry
 statement ok
@@ -264,20 +273,29 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
 
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM kid.t WHERE id = 20
+
 query TTIII
 CALL ducklake_cherry_pick('kid', 'dev', 5)
 ----
 main	t	1	0	0
 
+statement ok
+COMMIT
+
 query I
 SELECT list(id ORDER BY id) FROM kid.t
 ----
-[5, 12, 20, 20, 20]
+[5, 12, 20]
 
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
 ----
-12	inserted_into_table:1
+12	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.5,inserted_into_table:1:0.10
 
 # snapshot 13 of main inserts, its pick lands in the commit of kid that creates a schema and a view
 statement ok
@@ -303,13 +321,13 @@ COMMIT
 query I
 SELECT list(id ORDER BY id) FROM kid.s.w
 ----
-[5, 12, 20, 20, 20, 30]
+[5, 12, 20, 30]
 
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2 ORDER BY snapshot_id
 ----
-12	inserted_into_table:1
-13	created_schema:"s",created_view:"s"."w",inserted_into_table:1
+12	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.5,inserted_into_table:1:0.10
+13	created_schema:"s",created_view:"s"."w",inserted_into_table:1,inserted_into_table:1:0.13
 
 # main does not pick that commit
 statement error

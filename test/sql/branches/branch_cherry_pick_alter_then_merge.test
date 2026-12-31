@@ -49,14 +49,28 @@ foreach operation merge rebase
 statement error
 CALL ducklake_{operation}_branch('lake', 'dev')
 ----
-snapshot 2 meets snapshot 4 of main - attempting to alter table with index "1" - but another transaction has altered it
+snapshot 2 meets snapshot 4 of main - attempting to alter table with index "1" - but another transaction has cherry picked this change already
 
 statement error
 CALL ducklake_{operation}_branch('lake', 'rel')
 ----
-snapshot 2 meets snapshot 4 of main - attempting to alter table with index "1" - but another transaction has altered it
+snapshot 2 meets snapshot 4 of main - attempting to alter table with index "1" - but another transaction has made this change, which the branch cherry picked
 
 endloop
+
+# no answer leaves out the ALTER that main picked, the list names it without one
+query TITIIT
+SELECT unit, table_id, rule, first_source_snapshot, main_snapshot, answers FROM ducklake_merge_conflicts('lake', 'dev')
+ORDER BY unit, rule
+----
+other	NULL	attempting to alter table with index "1" - but another transaction has cherry picked this change already	2	4	[]
+table	1	attempting to delete from table with index "1" - but another transaction has altered it	4	4	[both]
+table	1	attempting to insert into table with index "1" - but another transaction has altered it	3	4	[both]
+
+statement error
+CALL ducklake_merge_branch('lake', 'dev', resolve_tables => MAP {1: 'both'})
+----
+Transaction conflict - attempting to merge branch "dev" - but its snapshot 2 meets snapshot 4 of main - attempting to alter table with index "1" - but another transaction has cherry picked this change already
 
 # one at a time a commit finds no row that an earlier one inserted, a range takes both
 statement ok
@@ -77,7 +91,32 @@ SELECT i, cents FROM lake.t
 ----
 1	11
 
-foreach name rel dev lake
+# late continues from 6 of main and picks the ALTER that main picked as 4 again, the revert of a delete brings back rows
+statement ok
+DELETE FROM lake.t
+
+statement ok
+CALL ducklake_create_branch('lake', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE late.t RENAME COLUMN cents TO total
+
+statement ok
+CALL ducklake_cherry_pick('late', 'dev', 2)
+
+statement ok
+CALL ducklake_revert('lake', 6)
+
+query III
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'late', dry_run => true)
+----
+7	9	NULL
+8	10	NULL
+
+foreach name late rel dev lake
 
 statement ok
 DETACH {name}

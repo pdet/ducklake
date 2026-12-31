@@ -488,6 +488,8 @@ public:
 	shared_ptr<DuckLakePickedCommit> BindPickedCommit(const string &branch_name, idx_t snapshot_id, bool revert);
 	//! Reads the bound commit, with an end its range as well, over its chain, fails unless it is picked or reverted
 	void ReadPickedCommit(DuckLakePickedCommit &commit, optional_idx end_snapshot_id);
+	//! Reads by table what the commits of a call inserted and what of the attached branch can hold rows of them
+	map<TableIndex, DuckLakeTableInserts> ReadPickedCopies(const DuckLakePickedCommit &commit);
 	//! Refuses a revert whose snapshots this transaction expired, fails when the branch or a found snapshot row is gone
 	void CheckPickedSource(const DuckLakePickedCommit &commit);
 	//! Notes that the client plans a call of the function, fails in a shared transaction or while a noted query runs
@@ -498,8 +500,8 @@ public:
 	void BindWithoutPick(ClientContext &context, const string &function_name);
 	//! Whether the error refuses a function or a scan because a cherry pick or a revert runs beside it
 	static bool IsRefusedBesidePick(const std::exception &ex);
-	//! Notes that the steps of a call of the function begin to run, the transaction commits only once it is recorded
-	void BeginPick(const string &function_name);
+	//! Fails when this transaction picked the commit already, else it commits only once the begun call is recorded
+	void BeginPick(const DuckLakePickedCommit &commit);
 	//! Records a pick or a revert, refuses a revert whose snapshots this transaction expired, keeps the info of a pick
 	void AddPickedCommit(const DuckLakePickedCommit &commit);
 	//! Whether this transaction picked or reverted a commit, whose snapshots every attempt of its commit reads

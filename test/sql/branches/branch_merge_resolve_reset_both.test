@@ -129,11 +129,13 @@ WHERE branch_id = 0 AND snapshot_id BETWEEN 6 AND 11 ORDER BY snapshot_id
 10	deleted_from_table:1
 11	inserted_into_table:1
 
+# the record names the branch each commit was made under, 1 for the ones the reset kept
 query IIT
 SELECT merge_snapshot_id, old_branch_id, list(new_snapshot_id ORDER BY old_snapshot_id)
-FROM meta.ducklake_snapshot_remap GROUP BY merge_snapshot_id, old_branch_id
+FROM meta.ducklake_snapshot_remap GROUP BY merge_snapshot_id, old_branch_id ORDER BY old_branch_id
 ----
-12	2	[6, 7, 8, 9, 10, 11]
+12	1	[6, 7, 8, 9]
+12	2	[10, 11]
 
 # the live data files hold five rows, one of which the delete file of the kept commit takes
 query II

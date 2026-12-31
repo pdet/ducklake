@@ -117,16 +117,16 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 17
 ORDER BY snapshot_id
 ----
-18	inserted_into_table:1
-19	deleted_from_table:1
-20	inserted_into_table:1,deleted_from_table:1
-21	inserted_into_table:2,deleted_from_table:2
-22	inserted_into_table:2,deleted_from_table:2
-23	inserted_into_table:2
-24	inlined_insert:1
-25	inlined_insert:2
-26	inlined_insert:2,inlined_delete:2
-27	inlined_insert:2,inlined_delete:2
+18	inserted_into_table:1,inserted_into_table:1:1.12
+19	deleted_from_table:1,deleted_from_table:1:1.13
+20	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.14,deleted_from_table:1:1.14
+21	inserted_into_table:2,deleted_from_table:2,inserted_into_table:2:1.15,deleted_from_table:2:1.15
+22	inserted_into_table:2,deleted_from_table:2,inserted_into_table:2:1.16,deleted_from_table:2:1.16
+23	inserted_into_table:2,inserted_into_table:2:1.17
+24	inlined_insert:1,inlined_insert:1:1.10
+25	inlined_insert:2,inlined_insert:2:1.11
+26	inlined_insert:2,inlined_delete:2,inlined_insert:2:1.18,inlined_delete:2:1.18
+27	inlined_insert:2,inlined_delete:2,inlined_insert:2:1.19,inlined_delete:2:1.19
 
 # no pick wrote a snapshot or a changes row of dev
 query II

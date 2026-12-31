@@ -82,7 +82,7 @@ t	1	1	0	2
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 5
 ----
-6	inserted_into_table:1,deleted_from_table:1,expired_snapshot:2
+6	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.5,inserted_into_table:1:1.6,deleted_from_table:1:1.6,expired_snapshot:2
 
 query T
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')
@@ -114,7 +114,7 @@ COMMIT
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 6
 ----
-7	inserted_into_table:1,deleted_from_table:1,expired_snapshot:3
+7	inserted_into_table:1,deleted_from_table:1,deleted_from_table:1:1.7,inserted_into_table:1:1.8,expired_snapshot:3
 
 query T
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')
@@ -331,7 +331,7 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('tg
 statement error
 CALL ducklake_cherry_pick('tgt', 'src', 10, end_snapshot => 11)
 ----
-<REGEX>:.*11 of branch "src": it updates row 2 of table "t", which the attached branch holds with other values\n
+<REGEX>:.*10 of branch "src": the attached branch (holds it already by snapshot 12|may hold it already by snapshot 12, which was expired)\n
 
 statement ok
 COMMIT
@@ -349,7 +349,7 @@ PREPARE two AS SELECT * FROM ducklake_cherry_pick('lake', 'src', 12, end_snapsho
 statement ok
 PREPARE whole AS SELECT * FROM ducklake_cherry_pick('lake', 'src', 10, end_snapshot => 11)
 
-# the range of the two inserting commits lands at each execution and is refused between them for the columns of u
+# the range of the two inserting commits lands where main lost its rows and is refused between for the columns of u
 query TTIII
 EXECUTE two
 ----
@@ -367,6 +367,12 @@ EXECUTE two
 statement ok
 ALTER TABLE lake.u DROP COLUMN k
 
+statement ok
+DELETE FROM lake.t WHERE id = 21
+
+statement ok
+DELETE FROM lake.u
+
 query TTIII
 EXECUTE two
 ----
@@ -382,11 +388,11 @@ main	t	1	1	0
 statement error
 EXECUTE whole
 ----
-<REGEX>:.*11 of branch "src": it updates row 2 of table "t", which the attached branch holds with other values\n
+<REGEX>:.*10 of branch "src": the attached branch holds it already by snapshot 18\n*
 
-# main deletes the row and then adds a column to t, the range is refused for the row and then for the columns
+# main deletes both rows and then adds a column to t, the range is refused for its row 2 and then for the columns
 statement ok
-DELETE FROM lake.t WHERE id = 3
+DELETE FROM lake.t WHERE id IN (3, 20)
 
 statement error
 EXECUTE whole
@@ -408,16 +414,18 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 12	{tables_inserted_into=[1, 2]}
 13	{tables_altered=[2]}
 14	{tables_altered=[2]}
-15	{tables_inserted_into=[1, 2]}
-16	{tables_inserted_into=[1], tables_deleted_from=[1]}
-17	{tables_deleted_from=[1]}
-18	{tables_altered=[1]}
+15	{tables_deleted_from=[1]}
+16	{tables_deleted_from=[2]}
+17	{tables_inserted_into=[1, 2]}
+18	{tables_inserted_into=[1], tables_deleted_from=[1]}
+19	{tables_deleted_from=[1]}
+20	{tables_altered=[1]}
 
 query TTI
 SELECT (SELECT list((id, v) ORDER BY id) FROM lake.t), (SELECT list(id ORDER BY id) FROM lake.u),
     (SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true))
 ----
-[(1, A), (4, d), (5, E), (10, x), (11, y), (13, W), (20, m), (21, n), (21, n)]	[1, 1]	0
+[(1, A), (4, d), (5, E), (10, x), (11, y), (13, W), (21, n)]	[1]	0
 
 include test/template/branch_named_files.test_template
 

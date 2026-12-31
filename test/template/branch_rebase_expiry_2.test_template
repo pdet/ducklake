@@ -116,7 +116,7 @@ query IIIII
 SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
 ORDER BY ALL
 ----
-3	13	2	9	13
+3	13	1	5	13
 3	13	2	10	14
 
 query ITII

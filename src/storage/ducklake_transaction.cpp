@@ -2999,6 +2999,7 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayCommittedBranch(const vector<Duck
 		call.answers = answers;
 		// a commit of the branch behind the call holds changes that no answer of the call saw
 		call.head = merge.head;
+		call.target_head = target_head.snapshot_id;
 	}
 	replayed_branches.push_back(merge.branch);
 	return merge;
@@ -3263,6 +3264,16 @@ void DuckLakeTransaction::ReadPickedRange(DuckLakePickedCommit &commit, idx_t en
 	}
 }
 
+map<TableIndex, DuckLakeTableInserts> DuckLakeTransaction::ReadPickedCopies(const DuckLakePickedCommit &commit) {
+	auto read = [&](string query) {
+		auto result = GetMetadataManager().Query(GetSnapshot(), query);
+		result->ThrowIfError("Failed to read the changes of the attached branch from DuckLake: ");
+		return result;
+	};
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return state->HeldInserts(read, ducklake_catalog.AttachedChain(), commit, false);
+}
+
 void DuckLakeTransaction::CheckPickedSource(const DuckLakePickedCommit &commit) {
 	auto &metadata_manager = GetMetadataManager();
 	set<pair<idx_t, idx_t>> existing;
@@ -3334,9 +3345,13 @@ void DuckLakeTransaction::BindWithoutPick(ClientContext &context, const string &
 	queries.emplace_back(context);
 }
 
-void DuckLakeTransaction::BeginPick(const string &function_name) {
+void DuckLakeTransaction::BeginPick(const DuckLakePickedCommit &commit) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	state->picks_in_flight[function_name]++;
+	auto picked_commit = commit.revert ? optional_idx() : state->InsertsPicked(commit);
+	if (picked_commit.IsValid()) {
+		ThrowCannotCherryPick(commit.At(picked_commit.GetIndex()), "this transaction picked it already");
+	}
+	state->picks_in_flight[commit.FunctionName()]++;
 }
 
 void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {

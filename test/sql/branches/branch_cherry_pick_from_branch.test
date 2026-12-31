@@ -174,9 +174,9 @@ query ITTTT
 SELECT snapshot_id, changes_made, author, commit_message, commit_extra_info FROM meta.ducklake_snapshot_changes
 WHERE branch_id = 0 AND snapshot_id > 4 ORDER BY snapshot_id
 ----
-5	inserted_into_table:1,deleted_from_table:1	ann	mixed commit	NULL
-6	deleted_from_table:1	NULL	NULL	NULL
-7	inserted_into_table:1,deleted_from_table:1	bob	upper b	{"ticket": 7}
+5	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.3,deleted_from_table:1:1.3	ann	mixed commit	NULL
+6	deleted_from_table:1,deleted_from_table:1:1.4	NULL	NULL	NULL
+7	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.5,deleted_from_table:1:1.5,inserted_into_table:1:1.6	bob	upper b	{"ticket": 7}
 
 # no pick wrote a snapshot or a changes row of dev
 query II

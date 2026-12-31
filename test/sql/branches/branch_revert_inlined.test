@@ -93,7 +93,7 @@ main	k2	2	0	0
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 11
 ----
-inlined_insert:2,reverted_snapshot:6
+inlined_insert:2,inlined_insert:2:-0.6,reverted_snapshot:6
 
 query III
 SELECT next_row_id, record_count, (SELECT next_file_id FROM meta.ducklake_id_counter)
@@ -166,7 +166,7 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 13
 ----
-inlined_insert:4,inlined_delete:4,reverted_snapshot:8
+inlined_insert:4,inlined_delete:4,inlined_insert:4:-0.8,reverted_snapshot:8
 
 # the updated row reads its old values under row id 5, the deleted row stands again under the new row id 8
 query IIIT

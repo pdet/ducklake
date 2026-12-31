@@ -63,7 +63,7 @@ main	t	2	1	1
 statement ok
 COMMIT
 
-# nothing records a range, the message is what a script finds the snapshot of a range by
+# the list of a range names its commits one by one, the message is what a script finds its snapshot by
 query I
 SELECT snapshot_id FROM ducklake_snapshots('lake') WHERE commit_message = 'dev 3..7'
 ----
@@ -114,13 +114,21 @@ SELECT snapshot_id, changes, author, commit_message FROM lake.snapshots() WHERE 
 5	{tables_inserted_into=[1], tables_deleted_from=[1]}	nightly	dev 3..7
 6	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	NULL
 
-# the first range a second time is refused, 5 is its first commit that finds a row main does not hold as it was
+# the first range a second time is refused, main holds the rows its first commit inserted
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 7)
 ----
-<REGEX>:.*snapshot 5 of branch "dev": it deletes row 3 of table "t", which the attached branch does not hold\n
+<REGEX>:.*snapshot 3 of branch "dev": the attached branch holds it already by snapshot 5\n*
 
-# a commit of inserts alone lands a second time, main holds its rows beside the rows of the range
+# a pick of that commit is refused as well and lands once main deleted those rows
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+----
+<REGEX>:.*snapshot 3 of branch "dev": the attached branch holds it already by snapshot 5, delete the rows .*\n
+
+statement ok
+DELETE FROM lake.t WHERE i >= 10
+
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 3)
 ----
@@ -133,41 +141,40 @@ SELECT i, v FROM lake.t ORDER BY i, v
 3	C
 5	e
 10	x
-10	x
-11	Y
 11	y
 12	z
 
-# so does a range of inserts alone, the rows of the snapshots 11 and 12 of dev stand on main twice
+# a range of inserts alone is refused behind itself, the rows of the snapshots 11 and 12 of dev stand on main once
 statement ok
 INSERT INTO dev.t VALUES (20, 'p')
 
 statement ok
 INSERT INTO dev.t VALUES (21, 'q')
 
-loop call 0 2
-
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 12)
 ----
 main	t	2	0	0
 
-endloop
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 12)
+----
+<REGEX>:.*snapshot 11 of branch "dev": the attached branch holds it already by snapshot 9, delete the rows .*\n
 
 query TII
 SELECT list(i ORDER BY i), count(*), count(DISTINCT rowid) FROM lake.t WHERE i >= 10
 ----
-[10, 10, 11, 11, 12, 20, 20, 21, 21]	9	9
+[10, 11, 12, 20, 21]	5	5
 
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
 ORDER BY snapshot_id
 ----
-5	inserted_into_table:1,deleted_from_table:1
-6	inserted_into_table:1,deleted_from_table:1
-7	inserted_into_table:1
-8	inserted_into_table:1
-9	inserted_into_table:1
+5	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.3,inserted_into_table:1:1.4,deleted_from_table:1:1.4,deleted_from_table:1:1.5,inserted_into_table:1:1.6,deleted_from_table:1:1.6,inserted_into_table:1:1.7,deleted_from_table:1:1.7
+6	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.9,deleted_from_table:1:1.9,deleted_from_table:1:1.10
+7	deleted_from_table:1
+8	inserted_into_table:1,inserted_into_table:1:1.3
+9	inserted_into_table:1,inserted_into_table:1:1.11,inserted_into_table:1:1.12
 
 include test/template/branch_named_files.test_template
 

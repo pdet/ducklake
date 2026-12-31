@@ -1,0 +1,127 @@
+# name: test/sql/quack/branch_cherry_pick_once.test
+# description: on Quack a second pick finds the inlined rows of the first beside a flush by another connection
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+# dev continues from snapshot 1 of main
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS src (METADATA_CATALOG 'meta_branches', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO src.t VALUES (10), (11)
+
+statement ok
+DETACH src
+
+# other is a second attach of main, the gate holds an armed read of a table in the server until its release
+include test/template/branch_cherry_pick_quack_read_gate.test_template
+
+# snapshot 3 of main is a pick of snapshot 2 of dev and holds its rows inlined
+statement ok
+CALL ducklake_cherry_pick('other', 'dev', 2)
+
+statement ok
+FROM on_server(hold_reads('ducklake_data_file'))
+
+statement ok
+FROM on_server(arm_read(3))
+
+# the flush lands inside the listing of the files of snapshot 3, behind the two listings of the picked commit
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+----
+the attached branch holds it already by snapshot 3
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_data_file'))
+
+onlyif threadid=1
+query TTI
+CALL ducklake_flush_inlined_data('other')
+----
+main	t	2
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query II
+SELECT i, snapshot_id FROM lake.t
+----
+10	3
+11	3
+
+# another client gives a table its first inlined data table behind the snapshot of a transaction that picks again
+# far continues from snapshot 5 of main and inserts a row in its snapshot 6
+statement ok
+CREATE TABLE lake.f (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'far')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS far (METADATA_CATALOG 'meta_branches', BRANCH 'far', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO far.f VALUES (20)
+
+statement ok
+DETACH far
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'far', 6)
+
+statement ok
+DELETE FROM lake.f
+
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT id FROM lake.current_snapshot()
+
+statement ok con2
+INSERT INTO other.f VALUES (30)
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'far', 6)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM lake.f
+----
+[20, 30]
+
+statement ok
+DETACH lake

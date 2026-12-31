@@ -160,27 +160,27 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 4
 ORDER BY snapshot_id
 ----
-5	inserted_into_table:1
-6	inserted_into_table:1
-7	inserted_into_table:1
-8	inserted_into_table:1
-9	inserted_into_table:2
+5	inserted_into_table:1,inserted_into_table:1:1.4
+6	inserted_into_table:1,inserted_into_table:1:1.5
+7	inserted_into_table:1,inserted_into_table:1:1.6
+8	inserted_into_table:1,inserted_into_table:1:1.7
+9	inserted_into_table:2,inserted_into_table:2:1.8
 
-# a pick is a commit of main, every commit of dev tried a delete on t and meets the first picked insert into t
+# every commit of dev tried a delete on t, it meets its own pick ahead of the first picked insert into t
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
 ----
-4	10	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
-5	11	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
-6	12	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
-7	13	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
-8	14	snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+4	10	snapshot 5 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
+5	11	snapshot 6 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
+6	12	snapshot 7 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
+7	13	snapshot 8 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
+8	14	snapshot 9 of main - attempting to insert into table with index "2" - but another transaction has cherry picked this change already
 
 # the merge of dev is refused with the first of these conflicts
 statement error
 CALL ducklake_merge_branch('lake', 'dev')
 ----
-<REGEX>:TransactionContext Error: Transaction conflict - attempting to merge branch "dev" - but its snapshot 4 meets snapshot 5 of main - attempting to delete from table with index "1" - but another transaction has inserted into it\n
+<REGEX>:TransactionContext Error: Transaction conflict - attempting to merge branch "dev" - but its snapshot 4 meets snapshot 5 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already\n
 
 # a commit that lists the entry alone changed no rows
 statement ok

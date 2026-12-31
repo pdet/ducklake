@@ -111,12 +111,12 @@ SELECT branch_id, snapshot_id FROM meta.ducklake_snapshot_changes WHERE branch_i
 2	5
 2	6
 
-# the record of the merge names the row of the name for the kept commit too, the fold runs ahead of it
+# the record of the merge names each commit by the branch row it was written under, the kept commit by row 1
 query IIIII
 SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
 ORDER BY ALL
 ----
-0	8	2	3	5
+0	8	1	3	5
 0	8	2	4	6
 0	8	2	5	7
 

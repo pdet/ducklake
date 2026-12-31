@@ -271,6 +271,7 @@ tu	update_preimage	1	2	120	B
 tu	update_preimage	2	3	130	C
 
 # the commit of lake lists three tables it inserted into, three it deleted from and its commit, no author and no message
+# it names its commit for the two tables it brings rows back to, not for the one whose rows it only updates
 query IIITTT
 SELECT snapshot_id, len(regexp_extract_all(changes_made, 'inserted_into_table:')),
        len(regexp_extract_all(changes_made, 'deleted_from_table:')),
@@ -278,13 +279,14 @@ SELECT snapshot_id, len(regexp_extract_all(changes_made, 'inserted_into_table:')
        author, commit_message
 FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 3 ORDER BY snapshot_id
 ----
-4	3	3	reverted_snapshot:2	NULL	NULL
+4	5	3	:-0.2,:-0.2,reverted_snapshot:2	NULL	NULL
 
-# ahead of the reverted snapshot it is the list of the pick of twin
+# without the names of the commits they took and ahead of the reverted snapshot it is the list of the pick of twin
 query I
-SELECT (SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 4)
-       = (SELECT changes_made || ',reverted_snapshot:2' FROM twin_meta.ducklake_snapshot_changes
-          WHERE snapshot_id = 5 AND branch_id = 0)
+SELECT (SELECT regexp_replace(changes_made, ',\w+:\d+:-?\d+\.\d+', '', 'g')
+        FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 4)
+       = (SELECT regexp_replace(changes_made, ',\w+:\d+:-?\d+\.\d+', '', 'g') || ',reverted_snapshot:2'
+          FROM twin_meta.ducklake_snapshot_changes WHERE snapshot_id = 5 AND branch_id = 0)
 ----
 true
 

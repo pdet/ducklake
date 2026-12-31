@@ -89,16 +89,17 @@ CALL ducklake_cherry_pick('dl', 'dev_b', 8)
 statement ok
 CALL ducklake_cherry_pick('dl', 'dev_c', 9)
 
-# the delete of the branch meets the picked insert as an insert of main
-query TIT
-SELECT unit, main_snapshot, answers FROM ducklake_merge_conflicts('dl', 'dev_a')
+# the insert of the branch meets its cherry pick, the delete behind it meets the picked insert as an insert of main
+query TIITT
+SELECT unit, first_source_snapshot, main_snapshot, rule, answers FROM ducklake_merge_conflicts('dl', 'dev_a')
 ----
-table	10	[main, both]
+table	7	10	attempting to insert into table with index "1" - but another transaction has cherry picked this change already	[main, both]
+table	8	10	attempting to delete from table with index "1" - but another transaction has inserted into it	[main, both]
 
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev_a', dry_run => true)
 ----
-7	13	NULL
+7	13	snapshot 10 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
 8	14	snapshot 10 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
 
 # both lands the insert of the branch beside the picked one and its delete
@@ -114,7 +115,7 @@ SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM dl.a
 statement error
 CALL ducklake_merge_branch('dl', 'dev_b')
 ----
-snapshot 11 of main - attempting to delete from table with index "2" - but another transaction has inserted into it
+snapshot 11 of main - attempting to insert into table with index "2" - but another transaction has cherry picked this change already
 
 statement ok
 CALL ducklake_merge_branch('dl', 'dev_b', resolve_tables => MAP {2: 'main'})
@@ -124,16 +125,16 @@ SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM dl.b
 ----
 [0, 1, 9]	3
 
-# a picked insert alone is no conflict, the merge takes no answer and lands the insert of the branch as well
+# a picked insert alone is a conflict that takes an answer as well
 statement error
-CALL ducklake_merge_branch('dl', 'dev_c', resolve_tables => MAP {3: 'main'})
+CALL ducklake_merge_branch('dl', 'dev_c')
 ----
-Cannot merge branch "dev_c", resolve_tables names table 3, which has no conflict in this merge
+snapshot 12 of main - attempting to insert into table with index "3" - but another transaction has cherry picked this change already
 
 statement ok
-CALL ducklake_merge_branch('dl', 'dev_c')
+CALL ducklake_merge_branch('dl', 'dev_c', resolve_tables => MAP {3: 'main'})
 
 query TI
 SELECT list(i ORDER BY i), count(DISTINCT rowid) FROM dl.c
 ----
-[0, 1, 9, 9]	4
+[0, 1, 9]	3

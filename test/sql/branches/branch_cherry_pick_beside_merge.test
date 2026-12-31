@@ -134,50 +134,56 @@ CALL ducklake_cherry_pick('lake', 'del', 7)
 ----
 main	u	0	0	1
 
-# nothing records a pick, a merge of ins replays the picked commit and main holds its row twice
+# the snapshot of the pick names the commit of ins, a merge of ins is refused and main holds its row once
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'ins', dry_run => true)
 ----
-3	10	NULL
+3	10	snapshot 8 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
 
-query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'ins')
+statement error
+CALL ducklake_merge_branch('lake', 'ins')
 ----
-3	10	NULL
+<REGEX>:TransactionContext Error: Transaction conflict - attempting to merge branch "ins" - but its snapshot 3 meets snapshot 8 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already\n
 
 query IIT
 SELECT rowid, i, v FROM lake.t ORDER BY rowid
 ----
 0	1	a
 1	2	b
-2	10	x
 3	10	x
 
-# the delete of del meets the picked delete of main on its data file, the plan names it and the merge is refused
+# main inserts such a row itself and drops ins, its snapshots 10 and 11
+statement ok
+INSERT INTO lake.t VALUES (10, 'x')
+
+statement ok
+CALL ducklake_drop_branch('lake', 'ins')
+
+# the delete of del meets the picked delete of main, the plan names it and the merge is refused
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'del', dry_run => true)
 ----
-7	12	snapshot 9 of main - attempting to delete from file with index "2" - but another transaction has deleted from it
+7	12	snapshot 9 of main - attempting to delete from table with index "2" - but another transaction has cherry picked this change already
 
 statement error
 CALL ducklake_merge_branch('lake', 'del')
 ----
-<REGEX>:.*merge branch "del" - but its snapshot 7 meets snapshot 9 of main - attempting to delete from file with index "2" - but another transaction has deleted from it.*
+<REGEX>:.*merge branch "del" - but its snapshot 7 meets snapshot 9 of main - attempting to delete from table with index "2" - but another transaction has cherry picked this change already.*
 
 query II
 SELECT rowid, i FROM lake.u
 ----
 0	1
 
-# main holds the two picks, the replayed commit and the merge, the pick of ins and its replayed commit name ann
+# main holds the two picks, its own insert and the drop, the pick of ins names ann
 query ITTT
 SELECT snapshot_id, changes_made, author, commit_message FROM meta.ducklake_snapshot_changes
 WHERE branch_id = 0 AND snapshot_id > 7 ORDER BY snapshot_id
 ----
-8	inserted_into_table:1	ann	ten
-9	deleted_from_table:2	NULL	NULL
-10	inserted_into_table:1	ann	ten
-11	merged_branch:"ins"	NULL	NULL
+8	inserted_into_table:1,inserted_into_table:1:1.3	ann	ten
+9	deleted_from_table:2,deleted_from_table:2:3.7	NULL	NULL
+10	inserted_into_table:1	NULL	NULL
+11	dropped_branch:"ins"	NULL	NULL
 
 query IT
 SELECT branch_id, branch_name FROM ducklake_branches('lake') ORDER BY branch_id
@@ -328,16 +334,16 @@ CALL ducklake_cherry_pick('lake', 'upd', 16)
 ----
 main	t	0	1	0
 
-# the update of upd also wrote a row of t, which meets the picked update of main as a delete from that table
+# the update of upd also wrote a row of t, the plan names the picked update of main for that insert
 query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'upd', dry_run => true)
 ----
-16	18	snapshot 17 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+16	18	snapshot 17 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
 
 statement error
 CALL ducklake_merge_branch('lake', 'upd')
 ----
-<REGEX>:TransactionContext Error: Transaction conflict - attempting to merge branch "upd" - but its snapshot 16 meets snapshot 17 of main - attempting to insert into table with index "1" - but another transaction has deleted from it\n
+<REGEX>:TransactionContext Error: Transaction conflict - attempting to merge branch "upd" - but its snapshot 16 meets snapshot 17 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already\n
 
 query IIT
 SELECT rowid, i, v FROM lake.t WHERE i = 2

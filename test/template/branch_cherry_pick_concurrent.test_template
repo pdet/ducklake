@@ -139,10 +139,12 @@ statement ok
 CALL disable_logging()
 
 # its first attempt reads the snapshot rows of the commit and of the snapshot before it, as its call did
-query I
-SELECT snapshot_reads('(branch_id = 1 AND snapshot_id = 23) OR (branch_id = 1 AND snapshot_id = 22)')
+# it asks for the commits that hold it only where another commit landed since
+query II
+SELECT snapshot_reads('(branch_id = 1 AND snapshot_id = 23) OR (branch_id = 1 AND snapshot_id = 22)'),
+    (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot_remap m ON %')
 ----
-1
+1	0
 
 statement ok
 SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
@@ -706,3 +708,231 @@ SELECT getvariable('scheduled_files'),
 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
 7	0
+
+# another connection picks the same commit behind the call of a pick, whose commit ends
+statement ok
+DELETE FROM lake.t8 WHERE id = 20
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'dev', 20)
+----
+main	t8	1	0	0
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 20)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 20 of branch dev - but another transaction has added it to the attached branch already\n
+
+# far and late continue from snapshot 12 of main, late picks the commit of far
+foreach name far late
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 12)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (METADATA_CATALOG '{pick_meta}', BRANCH '{name}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+INSERT INTO far.t10 VALUES (40, 40, 40)
+
+statement ok
+CALL ducklake_cherry_pick('late', 'far', 13)
+
+loop k 41 43
+
+statement ok
+INSERT INTO late.t10 VALUES ({k}, {k}, {k})
+
+endloop
+
+foreach name far late
+
+statement ok
+DETACH {name}
+
+endloop
+
+# a merge brings snapshot 13 of late to main behind the picks of it and of the two behind it, whose commit ends
+statement ok con1
+BEGIN
+
+foreach k 14 13 15
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'late', {k})
+
+endloop
+
+statement ok
+CALL ducklake_merge_branch('lake', 'far')
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 13 of branch late - but another transaction has added it to the attached branch already\n
+
+# an expiry takes the snapshot of an earlier pick behind the call of another, beside an insert into another table
+statement ok
+CALL ducklake_cherry_pick('lake', 'late', 14)
+
+statement ok
+SET VARIABLE earlier_pick = (SELECT snapshot_id FROM lake.t10 WHERE id = 41)
+
+statement ok
+DELETE FROM lake.t10 WHERE id = 41
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'late', 14)
+
+statement ok
+INSERT INTO lake.t9 VALUES (5, 5, 5)
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [getvariable('earlier_pick')])
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM lake.t10 WHERE id = 41
+----
+1
+
+# a revert that brings back no row of the commit behind the call of a pick stops nothing
+statement ok
+DELETE FROM lake.t10 WHERE id = 41
+
+statement ok
+SET VARIABLE deleting = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'late', 15)
+
+statement ok
+CALL ducklake_revert('lake', getvariable('deleting'))
+
+statement ok con1
+COMMIT
+
+# a revert brings the row of an earlier pick back behind the call of another, whose commit ends
+statement ok
+DELETE FROM lake.t10 WHERE id = 42
+
+statement ok
+SET VARIABLE deleting = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'late', 15)
+
+statement ok
+CALL ducklake_revert('lake', getvariable('deleting'))
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 15 of branch late - but another transaction has added rows to the attached branch that can be its own\n
+
+# a revert asks for no copy, it lands behind the pick of another
+statement ok
+DELETE FROM lake.t10 WHERE id = 42
+
+statement ok
+SET VARIABLE deleting = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_revert('lake', getvariable('deleting'))
+
+statement ok con1
+CALL ducklake_cherry_pick('lake', 'late', 15)
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM lake.t10 WHERE id = 42
+----
+2
+
+# the row of a pick is inlined, an ALTER gives the table another inlined data table for the row behind it
+statement ok
+CALL ducklake_create_branch('lake', 'again', version => 12)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS again (METADATA_CATALOG '{pick_meta}', BRANCH 'again',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO again.t1 VALUES (50, 50, 50)
+
+statement ok
+DETACH again
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (METADATA_CATALOG '{pick_meta}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL ducklake_cherry_pick('inlining', 'again', 13)
+
+statement ok
+ALTER TABLE inlining.t1 ALTER id SET NOT NULL
+
+statement ok
+INSERT INTO inlining.t1 VALUES (51, 51, 51)
+
+# a flush drops the first of the two behind the snapshot of a transaction, which picks the commit again
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT id FROM inlining.current_snapshot()
+
+statement ok con2
+CALL ducklake_flush_inlined_data('inlining', table_name => 't1')
+
+query I con2
+SELECT count(*) FROM inlining.t1 WHERE id = 50
+----
+1
+
+# a transaction that keeps its snapshot misses the row, one that reads what is committed now finds it
+statement error con1
+CALL ducklake_cherry_pick('inlining', 'again', 13)
+----
+<REGEX>:.*Cannot cherry pick snapshot 13 of branch "again": (another transaction has dropped an inlined data table of table "t1", call it again in a new transaction|the attached branch holds it already by snapshot .*)\n
+
+statement ok con1
+ROLLBACK
+
+statement error con1
+CALL ducklake_cherry_pick('inlining', 'again', 13)
+----
+Cannot cherry pick snapshot 13 of branch "again": the attached branch holds it already by snapshot
+
+statement ok
+DETACH inlining
+
+query I
+SELECT count(*) FROM lake.t1 WHERE id = 50
+----
+1

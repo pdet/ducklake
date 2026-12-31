@@ -161,7 +161,7 @@ query ITTT
 SELECT snapshot_id, changes_made, author, commit_message FROM meta.ducklake_snapshot_changes
 WHERE branch_id = 0 AND snapshot_id = 8
 ----
-8	inserted_into_table:1,deleted_from_table:1	ann	load batch 7
+8	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.3,inserted_into_table:1:1.4,deleted_from_table:1:1.4,deleted_from_table:1:1.5,inserted_into_table:1:1.6,deleted_from_table:1:1.6,inserted_into_table:1:1.7,deleted_from_table:1:1.7,inserted_into_table:1:1.8,deleted_from_table:1:1.8,inserted_into_table:1:1.9,deleted_from_table:1:1.9	ann	load batch 7
 
 # main holds the rows of dev at 9 by value
 query T

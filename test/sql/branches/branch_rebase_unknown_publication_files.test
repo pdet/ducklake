@@ -308,8 +308,8 @@ query IIIII
 SELECT branch_id, merge_snapshot_id, old_branch_id, old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap
 ORDER BY ALL
 ----
-3	9	2	7	9
-3	9	2	8	10
+3	9	1	4	9
+3	9	1	5	10
 
 # the metadata names the file, the lake has no orphan
 query II

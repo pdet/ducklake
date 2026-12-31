@@ -1,0 +1,91 @@
+# name: test/sql/quack/branch_cherry_pick_once_reverted_beside_expiry.test
+# description: on Quack a pick of a revert fails where an expiry beside it hides which rows the revert brought back
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'side')
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+statement ok
+DELETE FROM lake.t WHERE i = 2
+
+# snapshot 5 of main rewrites the row of snapshot 3 to data file 2, which only snapshot 5 holds
+statement ok
+CALL ducklake_rewrite_data_files('lake', delete_threshold => 0)
+
+statement ok
+DELETE FROM lake.t
+
+statement ok
+CREATE TABLE lake.w (i INTEGER)
+
+statement ok
+CALL ducklake_revert('lake', 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (METADATA_CATALOG 'meta_side', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_cherry_pick('side', 'main', 3)
+
+# the gate holds an armed read of a table in the server until its release
+include test/template/branch_cherry_pick_quack_read_gate.test_template
+
+statement ok
+FROM on_server(hold_reads('ducklake_snapshot_changes'))
+
+statement ok
+FROM on_server(arm_read(7))
+
+# the read of snapshot 5 waits, an expiry by this client would end it, so the rows one removes are deleted by hand
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+CALL ducklake_cherry_pick('side', 'main', 8)
+----
+another transaction has removed a snapshot that it was compared with
+
+onlyif threadid=1
+statement ok
+{paused}
+
+onlyif threadid=1
+statement ok
+FROM on_server(free_reads('ducklake_snapshot_changes'))
+
+onlyif threadid=1
+statement ok
+FROM on_server('DELETE FROM main.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 5;
+    DELETE FROM main.ducklake_data_file WHERE data_file_id = 2')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query I
+SELECT i FROM side.t ORDER BY i
+----
+1
+2

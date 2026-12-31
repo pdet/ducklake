@@ -516,6 +516,8 @@ struct DuckLakeMergeCall {
 	map<TableIndex, DuckLakeMergeAnswer> answers;
 	//! The newest snapshot of the branch the plan of the call read
 	idx_t head = 0;
+	//! The newest snapshot of the target that plan read
+	idx_t target_head = 0;
 };
 
 //! What a conflict of a merge is about: a table, a data file, or neither of them
@@ -536,7 +538,7 @@ struct DuckLakeMergeConflict {
 	string main_change;
 	//! Whether a rule for a table leaves room for both sides
 	bool takes_both = false;
-	//! The first snapshot of the branch and the oldest commit of the target that show the conflict
+	//! The first snapshot of the branch that shows the conflict and the oldest commit of the target it meets
 	idx_t first_source_snapshot = 0;
 	idx_t main_snapshot = 0;
 	//! The snapshots of the branch that show it, oldest first, and how many they are
@@ -589,6 +591,8 @@ struct DuckLakeBranchMerge {
 	map<TableIndex, DuckLakeMergeAnswer> answers;
 	//! Whether a commit attempt plans the merge with the answers its call applied
 	bool commit_attempt = false;
+	//! The newest snapshot of the target that call read
+	idx_t call_target_head = 0;
 	//! Whether the plan keeps every conflict of the merge, not only the first of each snapshot
 	bool collect_conflicts = false;
 	//! The conflicts the plan kept, in the order they are listed
@@ -992,6 +996,8 @@ struct DuckLakePickedCommit {
 	DuckLakeBranchChain chain = DuckLakeBranchChain::Main();
 	//! The snapshot of the commit under the branch that owns it
 	DuckLakeSnapshot snapshot;
+	//! The branch and the id a snapshot that a merge or a rebase moved was first made under
+	vector<pair<idx_t, idx_t>> moved_from;
 	//! Whether an expiry removed the snapshot row, the changes row outlives it
 	bool snapshot_expired = false;
 	//! The branch that owns the snapshot before it in the chain, unset for the first snapshot of a lineage
@@ -1000,11 +1006,15 @@ struct DuckLakePickedCommit {
 	bool snapshots_found = false;
 	//! Whether the call runs an ALTER, which changes no row
 	bool runs_alters = false;
+	//! The branch and the id of each snapshot before a delete that the call was compared with on Quack
+	set<pair<idx_t, idx_t>> compared_snapshots;
 	//! The change list, author, message and extra info of the commit
 	string changes_made;
 	DuckLakeSnapshotCommit commit_info;
 	//! The commits behind it that its call takes with it as one range, oldest first, none for a call of one commit
 	vector<DuckLakePickedCommit> range;
+	//! The tables the call inserted rows into, set once it ran
+	set<TableIndex> inserted_tables;
 	//! The snapshots a revert undoes, the reverts that stand at its call and the snapshots they undid
 	set<idx_t> standing_reverts;
 	//! The tables that DuckDB 1.4 or older compacted behind a reverted commit, each with the first snapshot of these
@@ -1018,12 +1028,86 @@ struct DuckLakePickedCommit {
 	const DuckLakePickedCommit &At(idx_t snapshot_id) const {
 		return snapshot_id <= snapshot.snapshot_id ? *this : range[snapshot_id - snapshot.snapshot_id - 1];
 	}
+	DuckLakePickedCommit &At(idx_t snapshot_id) {
+		return snapshot_id <= snapshot.snapshot_id ? *this : range[snapshot_id - snapshot.snapshot_id - 1];
+	}
 	const char *FunctionName() const {
 		return revert ? "ducklake_revert" : "ducklake_cherry_pick";
 	}
 	const char *Operation() const {
 		return revert ? "revert" : "cherry pick";
 	}
+};
+
+//! The names that inserted rows are known by, each with the snapshots that inserted rows under it
+struct DuckLakeRowNames {
+	map<string, set<string>> snapshots;
+
+	void Add(const DuckLakeRowNames &other) {
+		for (auto &name : other.snapshots) {
+			snapshots[name.first].insert(name.second.begin(), name.second.end());
+		}
+	}
+
+	//! The names under which both can hold a row, one that a snapshot inserted is deleted and brought back only once
+	set<string> Shared(const DuckLakeRowNames &other) const {
+		set<string> result;
+		for (auto &name : snapshots) {
+			auto entry = other.snapshots.find(name.first);
+			if (entry == other.snapshots.end()) {
+				continue;
+			}
+			for (auto &snapshot : name.second) {
+				// the rows of the picked commit stand for no snapshot
+				if (snapshot.empty() || entry->second.size() > 1 || entry->second.count(snapshot) == 0) {
+					result.insert(name.first);
+				}
+			}
+		}
+		return result;
+	}
+};
+
+struct DuckLakePickedInserts;
+
+//! What a revert took back, a snapshot or a range as its commit, with the inserts whose rows that can have deleted
+struct DuckLakeRevertedSnapshot {
+	string name;
+	DuckLakePickedCommit commit;
+	vector<shared_ptr<DuckLakePickedInserts>> inserts;
+};
+
+//! The inserts of a snapshot into a table
+struct DuckLakePickedInserts {
+	DuckLakePickedCommit commit;
+	//! The steps of a call add the names of the rows that a revert brought back
+	DuckLakeRowNames names;
+	//! With the names of every row that a revert can have brought back
+	DuckLakeRowNames possible_names;
+	vector<DuckLakeRevertedSnapshot> reverted;
+	//! Whether a revert brought back rows of them
+	bool brought_back = false;
+	//! Whether the attached branch holds the snapshot
+	bool held = false;
+	//! Whether the open transaction made them
+	bool local = false;
+	//! Whether the steps read which rows stand under a name, else a name stands for rows that can be among them
+	bool exact = true;
+	//! Whether the steps can read the rows of the snapshot, set where they are planned
+	bool finds_rows = false;
+
+	//! Whether the snapshot stands ahead of a reverted one in its lineage
+	bool IsAhead(const DuckLakePickedCommit &reverted) const {
+		auto &snapshot = commit.Last().snapshot;
+		return snapshot.snapshot_id < reverted.snapshot.snapshot_id &&
+		       reverted.chain.Contains(snapshot.branch_id, snapshot.snapshot_id);
+	}
+};
+
+//! The inserts of the commits of a call into a table and those of the attached branch that can hold rows of them
+struct DuckLakeTableInserts {
+	vector<shared_ptr<DuckLakePickedInserts>> called;
+	vector<shared_ptr<DuckLakePickedInserts>> held;
 };
 
 //! A column or a nested field of a table as its column row holds it

@@ -1,0 +1,308 @@
+# name: test/sql/branches/branch_merge_picked_third_branch.test
+# description: a merge meets the cherry picks of commits of other branches, also where the commits moved since
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 and u is table 2 with the rows 0 to 2 each, 2 is the head of main
+foreach name t u
+
+statement ok
+CREATE TABLE lake.{name} AS SELECT range::INTEGER AS i FROM range(3)
+
+endloop
+
+# src is branch 1, half is branch 2 and dev is branch 3, all continue from snapshot 2 of main
+foreach name src half dev
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# 3 of src inserts into both tables
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO src.t VALUES (10)
+
+statement ok
+INSERT INTO src.u VALUES (10)
+
+statement ok
+COMMIT
+
+# 3 of half keeps what 3 of src inserted into u and 6 of main what it inserted into t
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('half', 'src', 3)
+
+statement ok
+DELETE FROM half.t WHERE i = 10
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'src', 3)
+
+statement ok
+DELETE FROM lake.u WHERE i = 10
+
+statement ok
+COMMIT
+
+# 3 of dev picks 3 of half and inserts into t itself
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('dev', 'half', 3)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+COMMIT
+
+# 3 of dev and 6 of main name 3 of src for a table each
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
+----
+3	7	NULL
+
+# so main picks 3 of dev, which brings no row that main holds
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+
+statement ok
+ROLLBACK
+
+# 7 of main picks 3 of half too, it is met in the table that both name and not in the one dev wrote itself
+statement ok
+CALL ducklake_cherry_pick('lake', 'half', 3)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
+----
+3	8	snapshot 7 of main - attempting to insert into table with index "2" - but another transaction has cherry picked this change already
+
+# moved is branch 4 and gets the id 6 by its rebase, plain is branch 5
+foreach name moved plain
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+foreach name moved moved plain
+
+statement ok
+INSERT INTO {name}.t VALUES (11)
+
+endloop
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# dev picks 4 of moved ahead of the rebase and main the same commit behind it, plain lands as 11 of main too
+statement ok
+CALL ducklake_cherry_pick('dev', 'moved', 4)
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('lake', 'moved')
+----
+3	10
+4	11
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'plain')
+----
+3	11
+
+statement ok
+EXPLAIN CALL ducklake_cherry_pick('lake', 'moved', 11)
+
+statement error
+CALL ducklake_cherry_pick('lake', 'moved', 12)
+----
+No snapshot found at version 12 of branch "moved"
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'moved', 11)
+
+# a pick of a commit of main asks too, a merge can have brought it
+statement ok
+CALL ducklake_cherry_pick('half', 'main', 11)
+
+statement ok
+CALL disable_logging()
+
+# a pick asks where its snapshot was made when it is bound, also under EXPLAIN
+query T
+SELECT regexp_extract(query, 'ducklake_snapshot_remap WHERE (branch_id.*);', 1)
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'old_snapshot_id FROM \S+ducklake_snapshot_remap WHERE branch_id') ORDER BY timestamp
+----
+branch_id = 4 AND new_snapshot_id = 4
+branch_id = 6 AND new_snapshot_id = 11
+branch_id = 6 AND new_snapshot_id = 11
+branch_id = 0 AND new_snapshot_id = 11
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 13
+----
+inserted_into_table:1,inserted_into_table:1:6.11,inserted_into_table:1:4.4
+
+# a pick that cannot read where its snapshot was made ends when it is bound, its transaction commits nothing of it
+statement ok
+ALTER TABLE meta.ducklake_snapshot_remap RENAME TO renamed_remap
+
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement error
+CALL ducklake_cherry_pick('dev', 'moved', 10)
+----
+Failed to read the move of a cherry picked snapshot from DuckLake
+
+statement ok
+COMMIT
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+statement ok
+ALTER TABLE meta.renamed_remap RENAME TO ducklake_snapshot_remap
+
+# a drop of moved removes the rows of its rebase, the list of main still names the commit that dev picked
+statement ok
+CALL ducklake_drop_branch('lake', 'moved')
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
+WHERE source_snapshot > 3
+----
+4	16	snapshot 13 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
+
+# kid is made from src, which holds 3 and 4, main holds the pick of 3 as its 6 and picks 5 of kid as its 16
+statement ok
+INSERT INTO src.t VALUES (12)
+
+statement ok
+CALL ducklake_create_branch('lake', 'kid', from_branch => 'src')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO kid.t VALUES (13)
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'kid', 5)
+
+# src starts again at its fork, the merge of kid then brings the commits of both and meets each pick
+statement ok
+CALL ducklake_reset_branch('lake', 'src', version => 2)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'kid', dry_run => true)
+----
+3	18	snapshot 6 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
+4	19	NULL
+5	20	snapshot 16 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
+
+# 3 to 5 of work insert a row into t each, and a branch of its own picks each of them
+foreach name work twice ahead behind
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+foreach name,version twice,3 ahead,4 behind,5
+
+statement ok
+INSERT INTO work.t VALUES (3{version})
+
+statement ok
+CALL ducklake_cherry_pick('{name}', 'work', {version})
+
+endloop
+
+# 4 expires ahead of the rebase and the merge that move the three to 23, 24 and 25 of main, where 25 expires
+statement ok
+CALL ducklake_expire_snapshots('work', versions => [4])
+
+statement ok
+CALL ducklake_rebase_branch('lake', 'work')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'work')
+----
+22	23
+23	24
+24	25
+25	26
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [25])
+
+# each pick meets its commit behind two moves, also where the snapshot of the commit expired
+query TT
+SELECT 'twice', conflict FROM ducklake_merge_branch('lake', 'twice', dry_run => true)
+UNION ALL SELECT 'ahead', conflict FROM ducklake_merge_branch('lake', 'ahead', dry_run => true)
+UNION ALL SELECT 'behind', conflict FROM ducklake_merge_branch('lake', 'behind', dry_run => true)
+----
+twice	snapshot 23 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
+ahead	snapshot 24 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
+behind	snapshot 25 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
+
+foreach name twice ahead behind
+
+statement error
+CALL ducklake_merge_branch('lake', '{name}')
+----
+made this change, which the branch cherry picked
+
+endloop
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

@@ -131,10 +131,10 @@ Cannot revert snapshot 2 of branch "main": snapshot 5 has reverted snapshot 2 al
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 4 ORDER BY snapshot_id
 ----
-5	inserted_into_table:1,reverted_snapshot:4,reverted_snapshot:2,reverted_snapshot:3
-6	inserted_into_table:1,deleted_from_table:1,reverted_snapshot:4,reverted_snapshot:5
+5	inserted_into_table:1,inserted_into_table:1:-0.4,inserted_into_table:1:-0.2-3,reverted_snapshot:4,reverted_snapshot:2,reverted_snapshot:3
+6	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:-0.4-5,reverted_snapshot:4,reverted_snapshot:5
 7	inserted_into_table:1
-8	inserted_into_table:1,reverted_snapshot:2
-9	inserted_into_table:1,deleted_from_table:1,reverted_snapshot:6,reverted_snapshot:7,reverted_snapshot:8
+8	inserted_into_table:1,inserted_into_table:1:-0.2,reverted_snapshot:2
+9	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:-0.6-8,reverted_snapshot:6,reverted_snapshot:7,reverted_snapshot:8
 
 include test/template/branch_stored_files.test_template

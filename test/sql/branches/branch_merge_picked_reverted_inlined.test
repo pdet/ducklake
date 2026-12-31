@@ -1,0 +1,107 @@
+# name: test/sql/branches/branch_merge_picked_reverted_inlined.test
+# description: a merge stops at a cherry pick that main reverted and at the second revert, where main inlines its rows
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+# dev is branch 1 and inserts a row in its snapshot 2, main picks it as its snapshot 3 and reverts the pick as 4
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+
+statement ok
+CALL ducklake_revert('lake', 3)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
+----
+2	5	snapshot 3 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
+
+# late continues from 4 and picks the commit of dev, main brings its own pick back as 6
+statement ok
+CALL ducklake_create_branch('lake', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_cherry_pick('late', 'dev', 2)
+
+statement ok
+CALL ducklake_revert('lake', 4)
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 2
+ORDER BY snapshot_id
+----
+3	inlined_insert:1,inlined_insert:1:1.2
+4	inlined_delete:1,reverted_snapshot:3
+5	created_branch:"late"
+6	inlined_insert:1,inlined_insert:1:-0.4,reverted_snapshot:4
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'late', dry_run => true)
+----
+5	7	snapshot 3 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already
+
+# side continues from 6 and picks the insert of main as its snapshot 7, main empties t as 9
+statement ok
+CALL ducklake_create_branch('lake', 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO lake.t VALUES (20)
+
+statement ok
+CALL ducklake_cherry_pick('side', 'main', 8)
+
+statement ok
+DELETE FROM lake.t
+
+# next continues from 9 and picks the row from side, main brings its own insert back as 11
+statement ok
+CALL ducklake_create_branch('lake', 'next')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS next (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'next', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_cherry_pick('next', 'side', 7)
+
+statement ok
+CALL ducklake_revert('lake', 9)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'next', dry_run => true)
+----
+10	12	snapshot 8 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
+
+statement ok
+DETACH lake

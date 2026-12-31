@@ -189,7 +189,7 @@ main	t	30	0	12
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 3
 ----
-4	inserted_into_table:1,deleted_from_table:1
+4	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.7,deleted_from_table:1:1.7
 
 # the feed of main for the pick is the feed of dev for the commit, a deleted row under its row id
 statement ok
@@ -369,8 +369,8 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 3
 ORDER BY snapshot_id
 ----
-4	inserted_into_table:1,deleted_from_table:1
-5	deleted_from_table:1
+4	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.7,deleted_from_table:1:1.7
+5	deleted_from_table:1,deleted_from_table:1:1.9
 
 query I
 SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)

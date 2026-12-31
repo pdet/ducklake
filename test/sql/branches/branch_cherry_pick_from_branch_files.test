@@ -266,15 +266,15 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branc
 ORDER BY snapshot_id
 ----
 7	deleted_from_table:1
-8	deleted_from_table:1
-9	deleted_from_table:1
-10	inserted_into_table:1
-11	inserted_into_table:1,deleted_from_table:1
-12	inserted_into_table:1,deleted_from_table:1
-13	inserted_into_table:1,deleted_from_table:1
-14	deleted_from_table:1
-15	deleted_from_table:1
-16	deleted_from_table:1
+8	deleted_from_table:1,deleted_from_table:1:1.7
+9	deleted_from_table:1,deleted_from_table:1:1.6
+10	inserted_into_table:1,inserted_into_table:1:1.8
+11	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.11,deleted_from_table:1:1.11
+12	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.12,deleted_from_table:1:1.12
+13	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.13,deleted_from_table:1:1.13
+14	deleted_from_table:1,deleted_from_table:1:1.14
+15	deleted_from_table:1,deleted_from_table:1:1.15
+16	deleted_from_table:1,deleted_from_table:1:1.16
 
 # dev reads what it read and holds the snapshots it held
 query III

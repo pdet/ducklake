@@ -246,7 +246,10 @@ SELECT unnamed_files()
 ----
 0
 
-# the same range of inserts is committed first behind the call, both land and their rows stand once more each
+# the second commit of the range is picked first behind the call, the commit ends at it
+statement ok
+DELETE FROM tgt.t2 WHERE id > 4
+
 statement ok con1
 BEGIN
 
@@ -255,18 +258,18 @@ CALL ducklake_cherry_pick('tgt', 'dev', 6, end_snapshot => 7)
 ----
 main	t2	2	0	0
 
-query TTIII
-CALL ducklake_cherry_pick('tgt', 'dev', 6, end_snapshot => 7)
-----
-main	t2	2	0	0
+statement ok
+CALL ducklake_cherry_pick('tgt', 'dev', 7)
 
-statement ok con1
+statement error con1
 COMMIT
+----
+<REGEX>:.*attempting to cherry pick snapshot 7 of branch dev - but another transaction has added it to the attached branch already\n
 
 query IT
 SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, v) ORDER BY id, rowid) FROM tgt.t2)
 ----
-13	[(1, a), (2, b), (3, c), (4, d), (10, x), (10, x), (10, x), (11, y), (11, y), (11, y)]
+13	[(1, a), (2, b), (3, c), (4, d), (11, y)]
 
 foreach rows data_file delete_file files_scheduled_for_deletion
 
@@ -281,6 +284,9 @@ SELECT unnamed_files()
 0
 
 # tgt inserts into the table a range of inserts writes, the range lands beside it
+statement ok
+DELETE FROM tgt.t2 WHERE id > 4
+
 statement ok con1
 BEGIN
 
@@ -298,7 +304,7 @@ COMMIT
 query IT
 SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, v) ORDER BY id, rowid) FROM tgt.t2)
 ----
-15	[(1, a), (2, b), (3, c), (4, d), (5, e), (10, x), (10, x), (10, x), (10, x), (11, y), (11, y), (11, y), (11, y)]
+16	[(1, a), (2, b), (3, c), (4, d), (5, e), (10, x), (11, y)]
 
 foreach rows data_file delete_file files_scheduled_for_deletion
 
@@ -313,6 +319,9 @@ SELECT unnamed_files()
 0
 
 # tgt deletes a row of the table a range of inserts writes, the commit ends
+statement ok
+DELETE FROM tgt.t2 WHERE id > 5
+
 statement ok con1
 BEGIN
 
@@ -332,7 +341,7 @@ COMMIT
 query IT
 SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, v) ORDER BY id, rowid) FROM tgt.t2)
 ----
-16	[(2, b), (3, c), (4, d), (5, e), (10, x), (10, x), (10, x), (10, x), (11, y), (11, y), (11, y), (11, y)]
+18	[(2, b), (3, c), (4, d), (5, e)]
 
 foreach rows data_file delete_file files_scheduled_for_deletion
 
@@ -366,7 +375,7 @@ COMMIT
 query II
 SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT count(*) FROM tgt.t2)
 ----
-17	12
+19	4
 
 foreach rows data_file delete_file files_scheduled_for_deletion
 
@@ -396,13 +405,15 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('tgt') WHERE snapshot_id > 3
 9	{tables_inserted_into=[1], tables_deleted_from=[1]}
 10	{tables_inserted_into=[3]}
 11	{tables_inserted_into=[2]}
-12	{tables_inserted_into=[2]}
+12	{tables_deleted_from=[2]}
 13	{tables_inserted_into=[2]}
-14	{tables_inserted_into=[2]}
+14	{tables_deleted_from=[2]}
 15	{tables_inserted_into=[2]}
-16	{tables_deleted_from=[2]}
-17	{tables_altered=[2]}
-18	{tables_altered=[2]}
+16	{tables_inserted_into=[2]}
+17	{tables_deleted_from=[2]}
+18	{tables_deleted_from=[2]}
+19	{tables_altered=[2]}
+20	{tables_altered=[2]}
 
 # tgt is reset to its fork behind the call of a range onto it, the commit ends with the text of a reset
 statement ok con1

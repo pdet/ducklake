@@ -971,6 +971,8 @@ public:
 	//! Reads the commits the chain of a picked commit holds between two snapshot ids, by their snapshot id
 	map<idx_t, DuckLakePickedCommit> ReadPickedCommits(const DuckLakePickedCommit &commit, idx_t first_snapshot_id,
 	                                                   idx_t last_snapshot_id);
+	//! Reads the branch and the id each snapshot of a pick was first made under if it moved to its branch
+	void ReadPickedMove(DuckLakePickedCommit &commit);
 	//! The reverts and old compactions of a chain, fails where an old lake lost a change list behind the commit
 	map<idx_t, SnapshotChangeInformation> ReadRevertsAndCompactions(const DuckLakePickedCommit &commit,
 	                                                                idx_t last_snapshot_id);
@@ -1229,6 +1231,10 @@ public:
 	static string BranchChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot, idx_t head);
 	//! The snapshots in the rows of BranchChangesQuery, each with the snapshot it becomes when it moves by the offset
 	static vector<DuckLakeMergedSnapshot> ReadMergedSnapshots(QueryResult &result, idx_t offset);
+	//! The statement that reads which snapshots made on the branches moved, each with the branch and the id it moved to
+	static string MovedSnapshotsQuery(const set<idx_t> &old_branch_ids);
+	//! The statement that reads the snapshots a name stands for and every revert, each with whether it is newer
+	static string NamedSnapshotsQuery(const set<string> &names);
 	//! The statement that reads the schema version and the next file id a snapshot recorded
 	static string SnapshotRecordQuery(idx_t branch_id, idx_t snapshot_id);
 	//! The statement that reads the next file id of each snapshot of a branch above a snapshot, oldest first
@@ -1293,7 +1299,7 @@ public:
 	static string MergedTableOptionsQuery(const DuckLakeBranchChain &rows, idx_t target);
 	//! The statement that reads the column stats of the given data files in the columns of the stats of a table
 	static string FileColumnStatsQuery(const set<DataFileIndex> &file_ids, bool include_exactness);
-	//! The statement that records the snapshots of a merged branch with the ids they had and the ids they get
+	//! The statement that records the snapshots of a merged branch with the ids they were made under and their new ids
 	static string RecordMergedSnapshotsSql(const DuckLakeBranchMerge &merge);
 	//! The statement that gives the snapshots of a merged branch to the branch that takes its rows
 	static string MoveBranchSnapshotsSql(const DuckLakeBranchMerge &merge);

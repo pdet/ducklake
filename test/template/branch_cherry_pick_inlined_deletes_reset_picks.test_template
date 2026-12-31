@@ -54,9 +54,9 @@ ORDER BY snapshot_id
 ----
 27	created_branch:"ins"
 28	created_branch:"ins",dropped_branch:"ins"
-29	inlined_insert:1,inlined_delete:2
-30	inlined_insert:1
-31	inlined_delete:1
+29	inlined_insert:1,inlined_delete:2,inlined_insert:1:4.14,inlined_delete:2:4.14
+30	inlined_insert:1,inlined_insert:1:5.16
+31	inlined_delete:1,inlined_delete:1:5.17
 
 # main holds the rows of 14 as that commit wrote them and the row of the id 5, no row of the id 4 above 15
 query IIT

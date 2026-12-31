@@ -93,7 +93,7 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id BETW
 10	{tables_inserted_into=[2]}
 11	{branches_merged=[late]}
 
-# an expiry takes the emptied snapshot and its row of the record, its changes row stays
+# an expiry takes the emptied snapshot, its changes row and its row of the record stay
 statement ok
 CALL ducklake_expire_snapshots('dl', versions => [7])
 
@@ -110,6 +110,7 @@ SELECT count(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snap
 query II
 SELECT old_snapshot_id, new_snapshot_id FROM meta.ducklake_snapshot_remap ORDER BY new_snapshot_id
 ----
+4	7
 5	10
 
 # a delete, a rewrite, an insert and a merge of files of main behind it

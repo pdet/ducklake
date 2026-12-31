@@ -77,7 +77,7 @@ main	u	0	0	0
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 6
 ----
-7	inserted_into_table:1
+7	inserted_into_table:1,inserted_into_table:1:1.7
 
 query TT
 SELECT (SELECT list(i || v ORDER BY i) FROM lake.t), (SELECT list(k || w ORDER BY k) FROM lake.u)
@@ -109,7 +109,7 @@ main	u	0	0	0
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2
 ----
-6	inserted_into_table:1,delete_attempted_on_table:2
+6	inserted_into_table:1,delete_attempted_on_table:2,inserted_into_table:1:1.7
 
 query TT
 SELECT (SELECT list(i || v ORDER BY i) FROM tgt.t), (SELECT list(k || w ORDER BY k) FROM tgt.u)

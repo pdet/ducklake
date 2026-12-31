@@ -258,8 +258,15 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 		case ChangeType::REVERTED_SNAPSHOT:
 			result.reverted_snapshots.insert(StringUtil::ToUnsigned(entry.change_value));
 			break;
-		default:
-			ChangedTables(result, entry.change_type).insert(TableIndex(StringUtil::ToUnsigned(entry.change_value)));
+		default: {
+			TableIndex table_id(StringUtil::ToUnsigned(entry.change_value));
+			ChangedTables(result, entry.change_type).insert(table_id);
+			auto separator = entry.change_value.find(':');
+			if (separator != string::npos) {
+				// a pick names the branch and the id of its snapshot behind the table, a revert with a minus ahead
+				result.picked_snapshots[entry.change_value.substr(separator + 1)].insert(table_id);
+			}
+		}
 		}
 	}
 	return result;

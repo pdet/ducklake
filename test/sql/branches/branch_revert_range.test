@@ -88,7 +88,7 @@ Cannot cherry pick snapshot 6 of branch "main": its range to snapshot 7 changed 
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 5, end_snapshot => 7)
 ----
-snapshot 5 of branch "main": it updates row 1 of table "t", which the attached branch holds with other values
+snapshot 5 of branch "main": it brings back rows that snapshot 4 deleted from table "t", which the attached branch still holds
 
 # a range of both leaves the rows of main, the updated row under its row id and the deleted one under a new one
 query TTIII

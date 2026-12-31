@@ -126,6 +126,8 @@ struct SnapshotChangeInformation {
 	set<TableIndex> tables_resolved_main;
 	set<TableIndex> tables_resolved_both;
 	set<idx_t> expired_snapshots;
+	//! The tables a commit names with a cherry picked snapshot, by branch and id, or with a reverted one behind a minus
+	map<string, set<TableIndex>> picked_snapshots;
 	//! The snapshots whose commits the reverts of the commit undid
 	set<idx_t> reverted_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);

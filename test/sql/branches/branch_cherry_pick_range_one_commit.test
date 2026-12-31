@@ -204,9 +204,9 @@ query ITTTT
 SELECT snapshot_id, changes_made, author, commit_message, commit_extra_info FROM meta.ducklake_snapshot_changes
 WHERE branch_id = {branch_id} ORDER BY snapshot_id
 ----
-4	inserted_into_table:1	ann	three rows	{"ticket": 7}
-5	deleted_from_table:1	NULL	NULL	NULL
-6	inserted_into_table:1,deleted_from_table:1	NULL	NULL	NULL
+4	inserted_into_table:1,inserted_into_table:1:1.4	ann	three rows	{"ticket": 7}
+5	deleted_from_table:1,deleted_from_table:1:1.5	NULL	NULL	NULL
+6	inserted_into_table:1,deleted_from_table:1,inserted_into_table:1:1.6,deleted_from_table:1:1.6	NULL	NULL	NULL
 
 endloop
 
