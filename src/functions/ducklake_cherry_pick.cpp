@@ -150,6 +150,14 @@ public:
 			transaction.CheckPickedSource(commit);
 			ThrowChangedNoRows(commit);
 		}
+		for (auto id = commit.snapshot.snapshot_id;
+		     !commit.revert && !commit.undone.empty() && id <= commit.Last().snapshot.snapshot_id; id++) {
+			// a table whose changes cancelled out in a picked revert is listed too, a merge takes or leaves both
+			auto changes = SnapshotChangeInformation::ParseChangesMade(commit.At(id).changes_made);
+			for (auto &table_id : changes.tables_delete_attempted) {
+				transaction.MarkDeleteAttempted(table_id);
+			}
+		}
 		transaction.AddPickedCommit(commit);
 		return SinkFinalizeType::READY;
 	}
