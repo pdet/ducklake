@@ -246,6 +246,8 @@ public:
 
 class DuckLakeCherryPickCheckState : public GlobalSinkState {
 public:
+	//! The row ids of the removed rows, each with the snapshot of the commit that found the row
+	vector<pair<idx_t, idx_t>> removed_rows;
 	//! The count of the removed rows
 	idx_t row_count = 0;
 	//! The lowest row id that a transaction numbered for itself among the rows the first such commit removed
@@ -310,6 +312,7 @@ public:
 				}
 				continue;
 			}
+			gstate.removed_rows.emplace_back(row_id, snapshot_id);
 			if (held[row_idx].GetValue() && same[row_idx].GetValue()) {
 				continue;
 			}
@@ -334,6 +337,16 @@ public:
 			    commit->At(gstate.local_snapshot),
 			    StringUtil::Format("row %d of table \"%s\" has a transaction local row id", gstate.local_row.GetIndex(),
 			                       table_name));
+		}
+		std::sort(gstate.removed_rows.begin(), gstate.removed_rows.end());
+		for (idx_t i = 1; i < gstate.removed_rows.size(); i++) {
+			auto &removed = gstate.removed_rows[i - 1];
+			if (removed.first == gstate.removed_rows[i].first) {
+				// the delete takes the rows by their row ids, so it would take each of them
+				DuckLakeTransaction::ThrowCannotCherryPick(
+				    commit->At(removed.second),
+				    StringUtil::Format("several rows of table \"%s\" have the row id %d", table_name, removed.first));
+			}
 		}
 		if (gstate.refused_row.IsValid()) {
 			DuckLakeTransaction::ThrowCannotCherryPick(
