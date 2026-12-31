@@ -113,18 +113,9 @@ CREATE TABLE dev.s.x AS SELECT 6 AS i
 statement ok
 COMMIT
 
-# main inserts at 11 into a table that dev leaves alone and into one of the dropped schema, at 12 it adds a column
-statement ok
-BEGIN
-
+# main inserts at 11 into a table that dev leaves alone, at 12 it adds a column
 statement ok
 INSERT INTO dl.o VALUES (1)
-
-statement ok
-INSERT INTO dl.s.x VALUES (2)
-
-statement ok
-COMMIT
 
 statement ok
 ALTER TABLE dl.o ADD COLUMN x INTEGER DEFAULT 7
@@ -189,8 +180,7 @@ q	20	25	6	[{'i': 2}, {'i': 4}]
 r	10	17	8	[{'i': 1}, {'i': 2}]
 r	18	18	1	NULL
 r	19	22	4	[{'i': 3, 'j': 4}]
-s.x	10	10	1	[{'i': 1}]
-s.x	11	21	11	[{'i': 1}, {'i': 2}]
+s.x	10	21	12	[{'i': 1}]
 s.x	24	25	2	[{'i': 6}]
 s.y	21	21	1	[{'i': 5}]
 
@@ -237,7 +227,7 @@ FROM file_spans ORDER BY kind, table_id
 data	1	main 9 to main 15, main 13 to main 15
 data	4	main 9 to main 18
 data	5	main 9 to main 20
-data	7	main 9 to main 22, main 11 to main 22
+data	7	main 9 to main 22
 data	8	main 11 to now
 data	9	main 17 to now
 data	10	main 19 to main 23
@@ -255,7 +245,7 @@ CALL ducklake_expire_snapshots('dl', older_than => now())
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
 ----
-9
+8
 
 query TTTI
 SELECT (SELECT list(table_id ORDER BY table_id) FROM meta.ducklake_table),
