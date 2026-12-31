@@ -5009,6 +5009,10 @@ string DuckLakeMetadataManager::GenerateConstantFilterDouble(ExpressionType comp
                                                              const LogicalType &type,
                                                              unordered_set<string> &referenced_stats,
                                                              const string &stats_alias) {
+	// the bounds do not tell which rows are NULL
+	if (constant.IsNull()) {
+		return string();
+	}
 	// min and max bound the values that are not NaN, files with NaN are kept for the whole column filter
 	if (Value::IsNan(constant.GetValue<double>())) {
 		return comparison_type == ExpressionType::COMPARE_EQUAL ? "false" : string();

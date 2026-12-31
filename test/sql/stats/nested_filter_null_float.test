@@ -1,0 +1,54 @@
+# name: test/sql/stats/nested_filter_null_float.test
+# description: a filter compares a FLOAT or DOUBLE field of a STRUCT with NULL
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/nested_filter_null_float')
+
+foreach type FLOAT DOUBLE
+
+statement ok
+CREATE OR REPLACE TABLE ducklake.t (id INTEGER, s STRUCT(a {type}))
+
+statement ok
+INSERT INTO ducklake.t VALUES (1, {'a': 1.5}), (2, {'a': NULL}), (3, NULL)
+
+# the rows are inlined at first and stand in a file then
+foreach rows inlined flushed
+
+query I
+SELECT id FROM ducklake.t WHERE s.a IS NOT DISTINCT FROM NULL ORDER BY id
+----
+2
+3
+
+query I
+SELECT id FROM ducklake.t WHERE s.a IS DISTINCT FROM NULL
+----
+1
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+endloop
+
+statement ok
+PREPARE delete_{type} AS DELETE FROM ducklake.t WHERE s.a IS NOT DISTINCT FROM ?
+
+statement ok
+EXECUTE delete_{type}(NULL)
+
+query I
+SELECT id FROM ducklake.t
+----
+1
+
+endloop
