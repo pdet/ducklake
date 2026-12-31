@@ -299,6 +299,7 @@
         "test/sql/branches/postgres_branch_merge_resolve_across_rewrite_flush_held_read.test",
         "test/sql/branches/postgres_branch_merge_resolve_across_rewrite_twice_flush_held_read.test",
         "test/sql/branches/postgres_branch_merge_resolve_across_rewrite_rewritten_held_read.test",
+        "test/sql/branches/postgres_branch_merge_resolve_across_merged_files_held_read.test",
         "test/sql/branches/postgres_branch_merge_attempt_delete_held_read.test",
         "test/sql/branches/postgres_branch_merge_attempt_main_delete_held_read.test",
         "test/sql/branches/postgres_branch_rebase_attempt_delete_held_read.test",

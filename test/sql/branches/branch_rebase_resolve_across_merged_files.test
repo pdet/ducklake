@@ -1,0 +1,176 @@
+# name: test/sql/branches/branch_rebase_resolve_across_merged_files.test
+# description: a rebase takes main or both where main deleted rows of the files it merged from the merged file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the tables 1 to 4 with two data files each
+foreach name deleted inlined rewritten left_out
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(100, 200)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the two files of each table at 14 and deletes from the merged files at 15 to 18, from one inlined, at 19
+# it rewrites one of them
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl')
+----
+8	4
+
+foreach name deleted rewritten left_out
+
+statement ok
+DELETE FROM dl.{name} WHERE i BETWEEN 110 AND 129
+
+endloop
+
+statement ok
+DELETE FROM dl.inlined WHERE i IN (110, 150)
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 'rewritten', delete_threshold => 0)
+----
+1	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev deletes ten rows of each first file inlined and twenty of each second file in a delete file, main deleted some of
+# these too, and inserts a row inlined, each a commit of its own
+foreach name deleted inlined rewritten left_out
+
+statement ok
+DELETE FROM dev.{name} WHERE i BETWEEN 90 AND 119
+
+statement ok
+INSERT INTO dev.{name} VALUES (1000)
+
+endloop
+
+statement ok
+DETACH dev
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1), (SELECT count(*)
+    FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1)
+----
+10	4
+
+query ITT
+SELECT table_id, string_agg(DISTINCT unit, ',' ORDER BY unit), string_agg(DISTINCT answers::VARCHAR, ',')
+FROM ducklake_merge_conflicts('dl', 'dev') GROUP BY table_id ORDER BY table_id
+----
+1	data file,table	[main, both]
+2	data file,table	[main, both]
+3	data file,table	[main, both]
+4	data file,table	[main, both]
+
+query IIITT
+SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved FROM ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'main'}) ORDER BY source_snapshot
+----
+13	20	1	NULL	{both=[1]}
+14	21	0	NULL	{both=[1]}
+15	22	1	NULL	{both=[2]}
+16	23	0	NULL	{both=[2]}
+17	24	1	NULL	{both=[3]}
+18	25	0	NULL	{both=[3]}
+19	26	0	NULL	{main=[4]}
+20	27	0	NULL	{main=[4]}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# with both the deletions of either side are gone and the row of dev is there, with main nothing of dev is left
+query IIII
+SELECT (SELECT count(*) FROM dev.deleted), (SELECT count(*) FROM dev.inlined), (SELECT count(*) FROM dev.rewritten),
+    (SELECT count(*) FROM dev.left_out)
+----
+161	170	161	180
+
+query IIII
+SELECT (SELECT count(*) FROM dev.deleted WHERE i BETWEEN 90 AND 129),
+    (SELECT count(*) FROM dev.inlined WHERE i BETWEEN 90 AND 119 OR i = 150),
+    (SELECT count(*) FROM dev.rewritten WHERE i BETWEEN 90 AND 129),
+    (SELECT count(*) FROM dev.left_out WHERE i BETWEEN 110 AND 129 OR i = 1000)
+----
+0	0	0	0
+
+# at its new fork the branch reads main
+query IIII
+SELECT (SELECT count(*) FROM dev.deleted AT (VERSION => 19)), (SELECT count(*) FROM dev.inlined AT (VERSION => 19)),
+    (SELECT count(*) FROM dev.rewritten AT (VERSION => 19)), (SELECT count(*) FROM dev.left_out AT (VERSION => 19))
+----
+180	198	180	180
+
+# a row both sides deleted keeps the date of main
+query III
+SELECT snapshot_id, count(*), min(i) FROM ducklake_table_deletions('dev', 'main', 'inlined', 14, 27)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+18	2	110
+22	29	90
+
+query III
+SELECT snapshot_id, count(*), min(i) FROM ducklake_table_deletions('dev', 'main', 'deleted', 14, 27)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+15	20	110
+20	20	90
+
+statement ok
+DETACH dev
+
+# the merge behind the rebase needs no answer
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+ORDER BY source_snapshot
+----
+20	21	1	NULL
+21	22	0	NULL
+22	23	1	NULL
+23	24	0	NULL
+24	25	0	NULL
+25	26	0	NULL
+26	27	0	NULL
+27	28	0	NULL
+
+query IIII
+SELECT (SELECT count(*) FROM dl.deleted), (SELECT count(*) FROM dl.inlined), (SELECT count(*) FROM dl.rewritten),
+    (SELECT count(*) FROM dl.left_out)
+----
+161	170	161	180
+
+query III
+SELECT snapshot_id, count(*), min(i) FROM ducklake_table_deletions('dl', 'main', 'rewritten', 14, 29)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+16	20	110
+25	20	90
+
+include test/template/branch_stored_files.test_template
+
+include test/template/branch_write_invariants.test_template

@@ -1,0 +1,133 @@
+# name: test/sql/branches/branch_rebase_resolve_across_merged_files_inlined.test
+# description: with both the inlined deletions of a branch follow to the merged file but for the rows main deleted there
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data files 0 and 1 at the snapshots 2 and 3
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+# two branches, one for each call, the creations are the snapshots 4 and 5
+foreach call merge rebase
+
+statement ok
+CALL ducklake_create_branch('dl', '{call}')
+
+endloop
+
+# main merges the two files into the data file 2 at 6 and deletes a row of each inlined from that file at 7
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+DELETE FROM dl.t WHERE i IN (5, 120)
+
+# each branch deletes inlined the row main deleted and another one of each old file, in two commits
+foreach call,other merge,6 rebase,7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {call} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{call}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM {call}.t WHERE i IN (5, {other})
+
+statement ok
+DELETE FROM {call}.t WHERE i IN (120, 100 + {other})
+
+statement ok
+DETACH {call}
+
+endloop
+
+query IIIT
+SELECT table_id, data_file_id, main_snapshot, answers FROM ducklake_merge_conflicts('dl', 'merge') ORDER BY data_file_id
+----
+1	0	7	[main, both]
+1	1	7	[main, both]
+
+query IIITT
+SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved
+FROM ducklake_rebase_branch('dl', 'rebase', resolve_tables => MAP {1: 'both'}) ORDER BY source_snapshot
+----
+5	8	0	NULL	{both=[1]}
+6	9	0	NULL	{both=[1]}
+
+query IIITT
+SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved
+FROM ducklake_merge_branch('dl', 'merge', resolve_tables => MAP {1: 'both'}) ORDER BY source_snapshot
+----
+4	9	0	NULL	{both=[1]}
+5	10	0	NULL	{both=[1]}
+
+# the deletions stand on the merged file, a row both sides deleted keeps the one of main
+query IIII
+SELECT branch_id, file_id, row_id, begin_snapshot FROM meta.ducklake_inlined_delete_1 ORDER BY branch_id, row_id
+----
+0	2	5	7
+0	2	6	9
+0	2	106	10
+0	2	120	7
+3	2	7	8
+3	2	107	9
+
+query II
+SELECT count(*), count(*) FILTER (i IN (5, 6, 106, 120)) FROM dl.t
+----
+196	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS rebase (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rebase', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT count(*), count(*) FILTER (i IN (5, 7, 107, 120)) FROM rebase.t
+----
+196	0
+
+statement ok
+DETACH rebase
+
+# the rebased branch meets the deletions the merge brought to main, every row is deleted once
+query IIITT
+SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved
+FROM ducklake_merge_branch('dl', 'rebase', resolve_tables => MAP {1: 'both'}) ORDER BY source_snapshot
+----
+8	12	0	NULL	{both=[1]}
+9	13	0	NULL	{both=[1]}
+
+query III
+SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('dl', 'main', 't', 7, 14) ORDER BY snapshot_id, rowid
+----
+7	5	5
+7	120	120
+9	6	6
+10	106	106
+12	7	7
+13	107	107
+
+query II
+SELECT count(*), count(DISTINCT i) FROM dl.t
+----
+194	194
+
+include test/template/branch_write_invariants.test_template

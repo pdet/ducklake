@@ -1,0 +1,181 @@
+# name: test/sql/branches/branch_merge_resolve_across_merged_files_second_branch.test
+# description: a second branch is merged behind the first, both deleted from a file main merged since
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two data files at snapshots 2 and 3, two branches are created at 4 and 5, main merges the files at 6
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'one')
+
+statement ok
+CALL ducklake_create_branch('dl', 'two')
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS one (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'one', DATA_INLINING_ROW_LIMIT 0)
+
+# each branch deletes a row of its own and the row 50 from the first file
+statement ok
+DELETE FROM one.t WHERE i IN (30, 50)
+
+statement ok
+DETACH one
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS two (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM two.t WHERE i IN (40, 50)
+
+statement ok
+DETACH two
+
+# the first follows the merge of files without a conflict, its deletions land at 7, the merge is recorded at 8
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'one')
+----
+4	7	NULL
+
+# for the second the deletions the first merge left on the merged file are main's
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'two')
+----
+data file	1	0	7	[main, both]
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'two', resolve_tables => MAP {1: 'both'})
+----
+5	9	NULL
+
+query III
+SELECT count(*), count(DISTINCT i), count(*) FILTER (i IN (30, 40, 50)) FROM dl.t
+----
+197	197	0
+
+# the row both branches deleted keeps the date of the first merge
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 7, 9) ORDER BY rowid
+----
+30	7	30
+40	9	40
+50	7	50
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 9, 9)
+----
+40	9	40
+
+query III
+SELECT count(*), count(DISTINCT data_file), count(DISTINCT delete_file) FROM ducklake_list_files('dl', 't')
+----
+1	1	1
+
+# u and v have two data files and a third one with a delete file each
+foreach tbl u v
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+loop n 0 3
+
+statement ok
+INSERT INTO dl.{tbl} SELECT range FROM range({n} * 100, {n} * 100 + 100)
+
+endloop
+
+statement ok
+DELETE FROM dl.{tbl} WHERE i >= 250
+
+endloop
+
+# of the two branches of a table one deletes from the first file and one from the third
+foreach branch,tbl,row three,u,30 four,u,240 five,v,240 six,v,30
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM {branch}.{tbl} WHERE i = {row}
+
+statement ok
+DETACH {branch}
+
+endloop
+
+# one commit of main merges the first two files of a table and rewrites the third
+foreach tbl u v
+
+statement ok
+BEGIN
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', '{tbl}', delete_threshold => 0)
+----
+1	1
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', '{tbl}')
+----
+2	1
+
+statement ok
+COMMIT
+
+endloop
+
+# a deletion on any file of that commit is a conflict for the second branch, whichever file it is on
+foreach tbl,id,first,second u,2,three,four v,3,five,six
+
+query T
+SELECT conflict FROM ducklake_merge_branch('dl', '{first}')
+----
+NULL
+
+# the first branch landed one snapshot below the one that records its merge
+query TIT
+SELECT unit, (SELECT max(snapshot_id) FROM dl.snapshots()) - main_snapshot, answers::VARCHAR
+FROM ducklake_merge_conflicts('dl', '{second}')
+----
+data file	1	[main, both]
+
+query T
+SELECT conflict FROM ducklake_merge_branch('dl', '{second}', resolve_tables => MAP {{id}: 'both'})
+----
+NULL
+
+query III
+SELECT count(*), count(DISTINCT i), count(*) FILTER (i IN (30, 240)) FROM dl.{tbl}
+----
+248	248	0
+
+endloop
