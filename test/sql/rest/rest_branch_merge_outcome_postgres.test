@@ -108,7 +108,7 @@ query IIII
 FROM ducklake_branches('client')
 ----
 0	main	NULL	NULL
-4	dev	0	9
+4	dev	0	10
 
 statement ok
 DETACH client
