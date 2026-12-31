@@ -84,13 +84,17 @@ CALL ducklake_cherry_pick('dl', 'dev', 5)
 <REGEX>:Invalid Input Error: Cannot cherry pick snapshot 5 of branch "dev": it deletes row 1 of table "t", which the attached branch does not hold\n
 
 statement error
-CALL ducklake_cherry_pick('dl', 'it''s', 3)
+CALL ducklake_cherry_pick('dl', 'it''s DuckLake REST', 3)
 ----
-<REGEX>:Invalid Input Error: A branch with the name "it's" does not exist\n
+<REGEX>:Invalid Input Error: A branch with the name "it's DuckLake REST" does not exist\n
 
 # no rollback of the client takes back what the server commits
 statement ok
 BEGIN
+
+# a view of the call runs no pick
+statement ok
+CREATE VIEW picked AS FROM ducklake_cherry_pick('dl', 'dev', 6)
 
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 6)
