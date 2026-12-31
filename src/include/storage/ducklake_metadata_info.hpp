@@ -587,6 +587,8 @@ struct DuckLakeBranchMerge {
 	map<TableIndex, DuckLakeMergeAnswer> answers;
 	//! Whether a commit attempt plans the merge with the answers its call applied
 	bool commit_attempt = false;
+	//! Whether the call of a commit attempt checked its answers, a request of a REST client brings unchecked ones
+	bool answers_checked = false;
 	//! Whether the plan keeps every conflict of the merge, not only the first of each snapshot
 	bool collect_conflicts = false;
 	//! The conflicts the plan kept, in the order they are listed

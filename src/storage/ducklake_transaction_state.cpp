@@ -1004,6 +1004,7 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(
 			// every attempt plans with the answers the call applied
 			merge.answers = call->second.answers;
 			merge.commit_attempt = true;
+			merge.answers_checked = !verify_planned_merge;
 		}
 		if (verify_planned_merge) {
 			// a REST client lands the commits that its call showed and no other
@@ -2020,7 +2021,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	auto left_out = merge.LeftOutTables();
 	// the rows of a table that takes both are replayed, the rules that set them against rows of main are passed
 	auto passed = merge.TablesWithAnswer(DuckLakeMergeAnswer::BOTH);
-	if (answered && (merge.snapshot_offset == 0 || merge.snapshots.empty())) {
+	// an attempt of a commit holds answers that its call checked against the same head of the branch
+	bool check_answers = answered && !merge.answers_checked;
+	if (check_answers && (merge.snapshot_offset == 0 || merge.snapshots.empty())) {
 		// nothing conflicts, so no answer names a conflict
 		CheckMergeAnswers(merge, MergedTableChanges(), {});
 	}
@@ -2621,8 +2624,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		}
 	};
 	if (answered) {
-		// a request of a REST client brings answers that no call on the server checked
-		CheckMergeAnswers(merge, table_changes, conflict_tables);
+		if (check_answers) {
+			CheckMergeAnswers(merge, table_changes, conflict_tables);
+		}
 		// a table takes both in the call and in every attempt of its commit, main may have committed between them
 		for (auto &table_id : passed) {
 			auto dropped = passed_drops.find(table_id);
