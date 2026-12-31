@@ -1094,7 +1094,7 @@ struct DuckLakePickedInserts {
 
 	//! Whether the snapshot stands ahead of a reverted one in its lineage
 	bool IsAhead(const DuckLakePickedCommit &reverted) const {
-		auto &snapshot = commit.snapshot;
+		auto &snapshot = commit.Last().snapshot;
 		return snapshot.snapshot_id < reverted.snapshot.snapshot_id &&
 		       reverted.chain.Contains(snapshot.branch_id, snapshot.snapshot_id);
 	}

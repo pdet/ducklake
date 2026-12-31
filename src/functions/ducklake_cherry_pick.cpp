@@ -826,8 +826,8 @@ static unique_ptr<LogicalOperator> ScanInsertedRows(ClientContext &context, Bind
 static unique_ptr<LogicalOperator> ScanSnapshotInserts(ClientContext &context, Binder &binder,
                                                        DuckLakeTransaction &transaction,
                                                        const DuckLakePickedCommit &commit, DuckLakeTableEntry &table) {
-	if (commit.chain.BranchId() != transaction.GetCatalog().AttachedBranchId()) {
-		// a scan of the table reads the attached chain alone
+	if (commit.revert || commit.chain.BranchId() != transaction.GetCatalog().AttachedBranchId()) {
+		// a scan of the table reads the attached chain alone and no row that a snapshot deleted
 		return ScanInsertedRows(context, binder, transaction, commit, table);
 	}
 	// a flush beside the pick can hide a row from a scan of insertions but not from a scan of the table
@@ -928,7 +928,9 @@ static void PlanRestoredNames(ClientContext &context, Binder &binder, DuckLakeTr
 		for (auto &deleted : reverted.inserts) {
 			PlanRestoredNames(context, binder, transaction, commit, table, deleted, steps);
 			auto deleted_commit = deleted->commit;
-			deleted_commit.chain = reverted.commit.chain;
+			if (!deleted_commit.revert) {
+				deleted_commit.chain = reverted.commit.chain;
+			}
 			unique_ptr<LogicalOperator> rows;
 			if (finds_deletes && ReadPickedSnapshot(transaction, *commit, deleted_commit, table.GetTableId())) {
 				rows = FilterRowIds(context, binder, JoinType::SEMI,

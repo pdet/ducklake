@@ -89,12 +89,30 @@ CALL ducklake_cherry_pick('side', 'main', 14)
 ----
 Cannot cherry pick snapshot 14 of branch "main": it brings back rows that snapshots 12 to 13 deleted from table "t", which the attached branch still holds, delete them first to cherry pick it
 
+# snapshot 17 takes 14 back and 18 brings the row of 13 back again, which late holds by the range
+statement ok
+CALL ducklake_create_branch('lake', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_revert('lake', 14)
+
+statement ok
+CALL ducklake_revert('lake', 13)
+
+statement error
+CALL ducklake_cherry_pick('late', 'main', 18)
+----
+Cannot cherry pick snapshot 18 of branch "main": the attached branch holds it already by snapshot 14, delete the rows that snapshot inserted into table "t" first to cherry pick it again
+
 # behind an expiry of the second commit nothing tells which rows the range deleted
 statement ok
 CALL ducklake_expire_snapshots('lake', versions => [13])
 
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', 2)
+CALL ducklake_cherry_pick('late', 'dev', 2)
 ----
 Cannot cherry pick snapshot 2 of branch "dev": the attached branch can hold it already by snapshot 14, delete the rows that snapshot inserted into table "t" first to cherry pick it again
 

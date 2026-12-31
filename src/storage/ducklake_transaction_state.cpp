@@ -1452,11 +1452,12 @@ void LinkInserts(DuckLakeTableInserts &table, const vector<shared_ptr<DuckLakePi
                  const DuckLakeBranchChain &attached) {
 	auto &called = table.called;
 	auto &source = called[0]->commit.chain;
-	map<string, shared_ptr<DuckLakePickedInserts>> kept_rows;
 	auto entries = called;
 	entries.insert(entries.end(), inserts.begin(), inserts.end());
-	for (idx_t entry_idx = 0; entry_idx < entries.size(); entry_idx++) {
-		for (auto &reverted : entries[entry_idx]->reverted) {
+	// the rows that each reverted snapshot deleted
+	map<string, shared_ptr<DuckLakePickedInserts>> deleted_rows;
+	for (auto &entry : entries) {
+		for (auto &reverted : entry->reverted) {
 			auto &commit = reverted.commit;
 			auto &snapshot = commit.Last().snapshot;
 			commit.chain = DuckLakeBranchChain::OfBranch(snapshot.branch_id);
@@ -1472,20 +1473,38 @@ void LinkInserts(DuckLakeTableInserts &table, const vector<shared_ptr<DuckLakePi
 					inherited |= deleted->held;
 				}
 			}
-			if (inherited && commit.chain.BranchId() != attached.BranchId()) {
-				// the attached branch reads rows that the reverted snapshot deleted, and not the delete
-				auto rows = make_shared_ptr<DuckLakePickedInserts>();
-				rows->commit = commit;
-				rows->names.snapshots[reverted.name].insert(string());
-				rows->held = true;
-				// behind another revert nothing tells which of the rows the call brings back
-				rows->exact = entry_idx < called.size();
-				kept_rows.emplace(reverted.name, std::move(rows));
+			auto rows = make_shared_ptr<DuckLakePickedInserts>();
+			rows->commit = commit;
+			rows->names.snapshots[reverted.name].insert(reverted.name);
+			// the attached branch reads rows that the reverted snapshot deleted, and not the delete
+			rows->held = inherited && commit.chain.BranchId() != attached.BranchId();
+			deleted_rows.emplace(reverted.name, std::move(rows));
+		}
+	}
+	for (auto &entry : entries) {
+		for (auto &reverted : entry->reverted) {
+			auto &own_rows = deleted_rows[reverted.name];
+			for (auto &rows : deleted_rows) {
+				auto &other_rows = rows.second;
+				// a lineage deletes a row once, two ranges that share a commit can both have deleted one
+				if (other_rows != own_rows && !other_rows->IsAhead(own_rows->commit) &&
+				    !own_rows->IsAhead(other_rows->commit)) {
+					reverted.inserts.push_back(other_rows);
+				}
 			}
 		}
 	}
-	for (auto &rows : kept_rows) {
-		entries.push_back(rows.second);
+	DuckLakeRowNames called_names;
+	for (auto &entry : called) {
+		called_names.Add(entry->names);
+	}
+	for (auto &rows : deleted_rows) {
+		if (rows.second->held) {
+			auto kept_rows = make_shared_ptr<DuckLakePickedInserts>(*rows.second);
+			// behind another revert nothing tells which of the rows the call brings back
+			kept_rows->exact = called_names.snapshots.count(rows.first) > 0;
+			entries.push_back(std::move(kept_rows));
+		}
 	}
 	DuckLakeRowNames held_names;
 	for (auto &entry : entries) {
