@@ -86,6 +86,25 @@ FROM ducklake_snapshots('rest_lake') WHERE snapshot_id > 2
 ----
 [1, 2, 3, 10]	[{branches_created=[dev], branches_dropped=[dev]}, {tables_inserted_into=[1]}, {branches_merged=[dev]}]
 
+# the relay hands a merge that keeps its branch on as one
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+statement ok
+SET VARIABLE plan = (SELECT response FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/branches/merge-plan',
+    '{"branch_name": "dev", "ducklake": {ducklake}}'))
+
+query II
+FROM replay('merge_and_keep_branch', 3, 5)
+----
+200	NULL
+
+query IIII rest_db:rest_server_con
+FROM ducklake_branches('rest_lake')
+----
+0	main	NULL	NULL
+4	dev	0	7
+
 statement ok relay_db:relay_con
 SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
 
