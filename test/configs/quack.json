@@ -85,13 +85,13 @@
         "test/sql/branches/branch_cherry_pick_concurrent_sqlite.test",
         "test/sql/branches/branch_cherry_pick_sqlite_journal.test",
         "test/sql/branches/branch_cherry_pick_beside_source_sqlite.test",
+        "test/sql/branches/branch_merge_cherry_picked_concurrent_sqlite.test",
         "test/sql/branches/branch_cherry_pick_beside_source_inlined_sqlite.test",
         "test/sql/branches/branch_cherry_pick_inlined_sqlite.test",
         "test/sql/branches/branch_cherry_pick_inlined_deletes_sqlite.test",
         "test/sql/branches/branch_cherry_pick_inlined_kinds_sqlite.test",
         "test/sql/branches/branch_cherry_pick_inlined_limits_sqlite.test",
         "test/sql/branches/branch_cherry_pick_inlined_refusal_sqlite.test",
-        "test/sql/branches/branch_merge_cherry_picked_concurrent_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_expiry_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_beside_source_sqlite.test",
@@ -121,13 +121,15 @@
         "test/sql/branches/branch_revert_concurrent_open_sqlite.test",
         "test/sql/branches/branch_revert_concurrent_maintenance_sqlite.test",
         "test/sql/branches/branch_revert_beside_merge_sqlite.test",
-        "test/sql/branches/branch_revert_expiry_ahead_of_call_sqlite.test"
+        "test/sql/branches/branch_revert_expiry_ahead_of_call_sqlite.test",
+        "test/sql/branches/branch_revert_end_snapshot_concurrent_sqlite.test"
       ]
     },
     {
       "reason": "Test only for Postgres as catalog",
       "paths": [
         "test/sql/branches/branch_merge_read_committed_postgres.test",
+        "test/sql/branches/branch_merge_resolve_altered_read_committed_postgres.test",
         "test/sql/metadata/ducklake_settings_postgres.test",
         "test/sql/metadata/postgres_long_metadata_schema.test",
         "test/sql/retry/postgres_rollback_connection_loss.test",
@@ -186,10 +188,16 @@
         "test/sql/branches/postgres_branch_merge_held_call.test",
         "test/sql/branches/postgres_branch_merge_flush_held_read.test",
         "test/sql/branches/postgres_branch_merge_held_listing.test",
+        "test/sql/branches/postgres_branch_merge_into_parent_held.test",
+        "test/sql/branches/postgres_branch_merge_into_parent_held_call.test",
+        "test/sql/branches/postgres_branch_merge_into_parent_read_committed.test",
         "test/sql/branches/postgres_branch_name_create_read_committed.test",
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
         "test/sql/branches/postgres_branch_name_reset_read_committed.test",
         "test/sql/branches/postgres_branch_merge_held_read.test",
+        "test/sql/branches/postgres_branch_merge_resolve_held_read.test",
+        "test/sql/branches/postgres_branch_merge_resolve_held_call.test",
+        "test/sql/branches/postgres_branch_merge_resolve_held_listing.test",
         "test/sql/branches/postgres_branch_read_committed.test",
         "test/sql/branches/postgres_branch_rebase_held_call.test",
         "test/sql/branches/postgres_branch_rebase_held_listing.test",
@@ -216,18 +224,19 @@
         "test/sql/retry/column_id_counter_batch_order_postgres.test",
         "test/sql/retry/branch_create_batch_order_postgres.test",
         "test/sql/retry/branch_drop_batch_order_postgres.test",
+        "test/sql/retry/branch_merge_into_parent_batch_order_postgres.test",
         "test/sql/branches/column_id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/postgres_branch_cherry_pick_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_feed_chain_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_concurrent_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_beside_source_read_committed.test",
+        "test/sql/branches/postgres_branch_merge_cherry_picked_concurrent_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_inlined_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_inlined_deletes_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_inlined_kinds_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_inlined_limits_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_inlined_refusal_read_committed.test",
-        "test/sql/branches/postgres_branch_merge_cherry_picked_concurrent_read_committed.test",
         "test/sql/branches/postgres_branch_cherry_pick_held_read.test",
         "test/sql/branches/postgres_branch_cherry_pick_held_read_inlined.test",
         "test/sql/branches/postgres_branch_cherry_pick_onto_branch_read_committed.test",
@@ -534,6 +543,12 @@
       ]
     },
     {
+      "reason": "A quack catalog sends every read through quack_query_by_name, so the client log holds each as a literal and no pinned hash of a read fits",
+      "paths": [
+        "test/sql/branches/branch_merge_into_main_pinned.test"
+      ]
+    },
+    {
       "reason": "Quack selects an expiry at its commit, where a new branch keeps the tags it reads at its fork",
       "paths": [
         "test/sql/branches/branch_stale_tag_same_transaction.test"
@@ -562,11 +577,14 @@
     {
       "reason": "Quack shows concurrent commits, a merge commits at once where the test counts a second attempt",
       "paths": [
+        "test/sql/branches/branch_merge_into_parent_retried_files.test",
         "test/sql/branches/branch_merge_replay_data_files_retried.test",
         "test/sql/branches/branch_rebase_inlined_retried.test",
         "test/sql/branches/branch_merge_replay_delete_files_retried.test",
         "test/sql/branches/branch_merge_inlined_retried.test",
-        "test/sql/branches/branch_merge_branch_flush_retried.test"
+        "test/sql/branches/branch_merge_branch_flush_retried.test",
+        "test/sql/branches/branch_merge_resolve_both_commit.test",
+        "test/sql/branches/branch_merge_resolve_commit_attempts.test"
       ]
     },
     {
@@ -729,7 +747,8 @@
         "test/sql/branches/branch_revert_inlined_later_commits.test",
         "test/sql/branches/branch_revert_inlined_pick.test",
         "test/sql/branches/branch_revert_inlined_superseded.test",
-        "test/sql/branches/branch_revert_undated_cumulative.test"
+        "test/sql/branches/branch_revert_undated_cumulative.test",
+        "test/sql/branches/branch_revert_end_snapshot_inlined.test"
       ]
     },
     {
@@ -832,7 +851,8 @@
     {
       "reason": "Reads a sequence of the metadata catalog with nextval, a Quack client looks up tables and views there alone",
       "paths": [
-        "test/sql/branches/branch_merge_inlined_table_gone.test"
+        "test/sql/branches/branch_merge_inlined_table_gone.test",
+        "test/sql/branches/branch_merge_conflicts_failed_listing.test"
       ]
     }
   ]

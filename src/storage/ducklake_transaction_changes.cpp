@@ -34,6 +34,8 @@ enum class ChangeType {
 	CREATED_BRANCH,
 	DROPPED_BRANCH,
 	MERGED_BRANCH,
+	RESOLVED_MAIN,
+	RESOLVED_BOTH,
 	EXPIRED_SNAPSHOT,
 	REVERTED_SNAPSHOT
 };
@@ -68,6 +70,8 @@ constexpr StringUtil::EnumStringLiteral CHANGE_TYPE_NAMES[] = {
     {static_cast<uint32_t>(ChangeType::CREATED_BRANCH), "created_branch"},
     {static_cast<uint32_t>(ChangeType::DROPPED_BRANCH), "dropped_branch"},
     {static_cast<uint32_t>(ChangeType::MERGED_BRANCH), "merged_branch"},
+    {static_cast<uint32_t>(ChangeType::RESOLVED_MAIN), "resolved_main"},
+    {static_cast<uint32_t>(ChangeType::RESOLVED_BOTH), "resolved_both"},
     {static_cast<uint32_t>(ChangeType::EXPIRED_SNAPSHOT), "expired_snapshot"},
     {static_cast<uint32_t>(ChangeType::REVERTED_SNAPSHOT), "reverted_snapshot"}};
 
@@ -92,7 +96,9 @@ constexpr TableChange TABLE_CHANGES[] = {
     {ChangeType::REWRITE_DELETE, &SnapshotChangeInformation::tables_rewrite_delete},
     {ChangeType::INSERTED_INTO_TABLE_INLINED, &SnapshotChangeInformation::tables_inserted_inlined},
     {ChangeType::DELETED_FROM_TABLE_INLINED, &SnapshotChangeInformation::tables_deleted_inlined},
-    {ChangeType::FLUSHED_INLINE_DATA_FOR_TABLE, &SnapshotChangeInformation::tables_flushed_inlined}};
+    {ChangeType::FLUSHED_INLINE_DATA_FOR_TABLE, &SnapshotChangeInformation::tables_flushed_inlined},
+    {ChangeType::RESOLVED_MAIN, &SnapshotChangeInformation::tables_resolved_main},
+    {ChangeType::RESOLVED_BOTH, &SnapshotChangeInformation::tables_resolved_both}};
 
 set<TableIndex> &ChangedTables(SnapshotChangeInformation &changes, ChangeType type) {
 	for (auto &change : TABLE_CHANGES) {
@@ -175,7 +181,8 @@ vector<ParsedChange> ParseChangesList(const string &changes_made) {
 
 } // namespace
 
-bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, bool inlined_rows, string &entry) {
+bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, bool inlined_rows, bool alters,
+                                                    string &entry) {
 	// an entry ends at an unquoted comma, its kind is compared by name since a newer build can have written others
 	idx_t pos = 0;
 	while (pos < changes_made.size()) {
@@ -183,12 +190,12 @@ bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, 
 		if (!StringUtil::StartsWith(entry, "inserted_into_table:") &&
 		    !StringUtil::StartsWith(entry, "deleted_from_table:") &&
 		    !StringUtil::StartsWith(entry, "delete_attempted_on_table:") &&
-		    !StringUtil::StartsWith(entry, "altered_table:") &&
 		    !StringUtil::StartsWith(entry, "resolved_prefer_commit:") &&
 		    !StringUtil::StartsWith(entry, "resolved_prefer_attached:") &&
 		    !StringUtil::StartsWith(entry, "reverted_snapshot:") &&
 		    !(inlined_rows &&
-		      (StringUtil::StartsWith(entry, "inlined_insert:") || StringUtil::StartsWith(entry, "inlined_delete:")))) {
+		      (StringUtil::StartsWith(entry, "inlined_insert:") || StringUtil::StartsWith(entry, "inlined_delete:"))) &&
+		    !(alters && StringUtil::StartsWith(entry, "altered_table:"))) {
 			return true;
 		}
 		pos++;
@@ -287,6 +294,27 @@ string SnapshotChangeInformation::WithoutExpiredSnapshots(const string &changes_
 		auto snapshot_id =
 		    entry.change_type == ChangeType::EXPIRED_SNAPSHOT ? StringUtil::ToUnsigned(entry.change_value) : idx_t(0);
 		if (snapshot_id <= after_snapshot) {
+			if (!result.empty()) {
+				result += ",";
+			}
+			result += changes_made.substr(start, pos - start);
+		}
+		// the separator of the next entry
+		pos++;
+	}
+	return result;
+}
+
+string SnapshotChangeInformation::WithoutRowChanges(const string &changes_made, const set<TableIndex> &tables) {
+	string result;
+	idx_t pos = 0;
+	while (pos < changes_made.size()) {
+		auto start = pos;
+		auto entry = ParseChangeEntry(changes_made, pos);
+		bool row_change = entry.change_type == ChangeType::INSERTED_INTO_TABLE ||
+		                  entry.change_type == ChangeType::DELETED_FROM_TABLE ||
+		                  entry.change_type == ChangeType::DELETE_ATTEMPTED_ON_TABLE;
+		if (!row_change || tables.find(TableIndex(StringUtil::ToUnsigned(entry.change_value))) == tables.end()) {
 			if (!result.empty()) {
 				result += ",";
 			}

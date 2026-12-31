@@ -34,6 +34,7 @@
       "reason": "Puts a view with a DuckDB function in the place of a metadata table, which only a DuckDB catalog runs",
       "paths": [
         "test/sql/branches/branch_revert_failed_read.test",
+        "test/sql/branches/branch_merge_conflicts_failed_listing.test",
         "test/sql/branches/branch_merge_failed_listing.test",
         "test/sql/branches/branch_merge_inlined_rows_left.test",
         "test/sql/branches/branch_merge_failed_read.test",
@@ -141,13 +142,13 @@
         "test/sql/branches/branch_cherry_pick_concurrent_sqlite.test",
         "test/sql/branches/branch_cherry_pick_sqlite_journal.test",
         "test/sql/branches/branch_cherry_pick_beside_source_sqlite.test",
+        "test/sql/branches/branch_merge_cherry_picked_concurrent_sqlite.test",
         "test/sql/branches/branch_cherry_pick_beside_source_inlined_sqlite.test",
         "test/sql/branches/branch_cherry_pick_inlined_sqlite.test",
         "test/sql/branches/branch_cherry_pick_inlined_deletes_sqlite.test",
         "test/sql/branches/branch_cherry_pick_inlined_kinds_sqlite.test",
         "test/sql/branches/branch_cherry_pick_inlined_limits_sqlite.test",
         "test/sql/branches/branch_cherry_pick_inlined_refusal_sqlite.test",
-        "test/sql/branches/branch_merge_cherry_picked_concurrent_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_expiry_sqlite.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_beside_source_sqlite.test",
@@ -174,7 +175,8 @@
         "test/sql/branches/branch_revert_concurrent_open_sqlite.test",
         "test/sql/branches/branch_revert_concurrent_maintenance_sqlite.test",
         "test/sql/branches/branch_revert_beside_merge_sqlite.test",
-        "test/sql/branches/branch_revert_expiry_ahead_of_call_sqlite.test"
+        "test/sql/branches/branch_revert_expiry_ahead_of_call_sqlite.test",
+        "test/sql/branches/branch_revert_end_snapshot_concurrent_sqlite.test"
       ]
     },
     {
@@ -199,6 +201,12 @@
       "reason": "Metadata reads run under REPEATABLE READ, so an open transaction never observes a later merge or flush; the partial-file count guard is unreachable and count(*) legitimately folds from metadata",
       "paths": [
         "test/sql/quack/partial_file_count.test"
+      ]
+    },
+    {
+      "reason": "A Postgres catalog sends its head read, its conflict read and its listing of the deletion tables through postgres_query, so the log holds them as literals and their pinned hashes do not fit",
+      "paths": [
+        "test/sql/branches/branch_merge_into_main_pinned.test"
       ]
     },
     {
