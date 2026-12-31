@@ -8844,6 +8844,12 @@ static string ReadTablePath(const QueryResultRow &row, const string &data_path, 
 }
 
 string DuckLakeMetadataManager::GetPath(TableIndex table_id, const vector<DuckLakeTableInfo> &new_tables) {
+	for (auto &new_table : new_tables) {
+		if (new_table.id == table_id) {
+			// not cached, a retry of the commit gives its new tables other ids
+			return FromRelativePath(DuckLakePath {new_table.path, false});
+		}
+	}
 	lock_guard<mutex> guard(paths_lock);
 	// get the path from the list of cached paths
 	auto entry = table_paths.find(table_id);
@@ -8860,8 +8866,8 @@ string DuckLakeMetadataManager::GetPath(TableIndex table_id, const vector<DuckLa
 		auto &data_path = catalog.DataPath();
 		unordered_map<idx_t, string> paths;
 		GetPathsForTables(
-		    {table_id}, new_tables, [](TableIndex) { return string(); }, [&](string query) { return Query(query); },
-		    data_path, GetPathSeparator(data_path), paths);
+		    {table_id}, {}, [](TableIndex) { return string(); }, [&](string query) { return Query(query); }, data_path,
+		    GetPathSeparator(data_path), paths);
 		path = std::move(paths[table_id.index]);
 	}
 	table_paths.emplace(table_id, path);
