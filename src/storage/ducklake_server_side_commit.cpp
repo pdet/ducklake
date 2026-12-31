@@ -683,6 +683,8 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 		}
 	};
 	ctx.prepare_retry = [this]() {
+		// a commit of another client can have made a newer inlined data table
+		inlined_table_name_cache.clear();
 		fresh_conn.BeginTransaction();
 	};
 	ctx.query_metadata = [this](string q) {

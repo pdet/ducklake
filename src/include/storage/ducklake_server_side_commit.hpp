@@ -121,7 +121,7 @@ private:
 	map<TableIndex, vector<string>> staged_inlined_tuples;
 	//! Parallel row_ids for update-inlining; empty if !HasPreservedRowIds.
 	map<TableIndex, vector<int64_t>> staged_inlined_row_ids;
-	//! Cache of inlined_table_name lookups across the commit retry loop.
+	//! Cache of inlined_table_name lookups within one commit attempt.
 	map<idx_t, Identifier> inlined_table_name_cache;
 	//! Delete files attached to transaction-local data files.
 	map<idx_t, vector<DuckLakeDeleteFile>> attached_deletes;

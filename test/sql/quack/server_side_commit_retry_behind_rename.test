@@ -1,0 +1,92 @@
+# name: test/sql/quack/server_side_commit_retry_behind_rename.test
+# description: on Quack an INSERT that the server tries again behind a rename writes into the newest inlined data table
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'other_meta')
+
+# t has the id 1 and since snapshot 1 the inlined data table of schema version 1
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the scan loads the tables of dl, so behind it the first gated read is the one of a commit in the server
+statement ok
+FROM dl.t
+
+set variable read 1
+
+include test/template/quack_read_gate.test_template
+
+include test/template/quack_inlined_tables_gate.test_template
+
+# the table is renamed while the first attempt reads the older name, the second time a flush also drops the older tables
+foreach name,renamed,snapshot,version,beside t,u,2,2,ducklake_snapshots u,t,4,3,ducklake_flush_inlined_data
+
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+INSERT INTO dl.{name} VALUES ({snapshot})
+
+onlyif threadid=1
+statement ok
+{began}
+
+# the batch of a rename by another client, an ALTER TABLE of this process would end the commit that waits
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN;
+    INSERT INTO ducklake_snapshot SELECT * REPLACE ({snapshot} AS snapshot_id, {version} AS schema_version)
+        FROM ducklake_snapshot WHERE snapshot_id = {snapshot} - 1;
+    INSERT INTO ducklake_table_visibility
+        SELECT 0, table_id, 0, begin_snapshot, {snapshot} FROM ducklake_table WHERE table_name = ''{name}'';
+    INSERT INTO ducklake_table SELECT * REPLACE ({snapshot} AS begin_snapshot, ''{renamed}'' AS table_name)
+        FROM ducklake_table WHERE table_name = ''{name}'';
+    INSERT INTO ducklake_inlined_data_tables
+        VALUES (1, ''ducklake_inlined_data_1_{version}'', {version}, {snapshot}, 0);
+    CREATE TABLE ducklake_inlined_data_1_{version} AS FROM ducklake_inlined_data_1_1 LIMIT 0;
+    INSERT INTO ducklake_schema_versions VALUES ({snapshot}, {version}, 1, 0);
+    INSERT INTO ducklake_snapshot_changes
+        VALUES ({snapshot}, ''created_table:"main"."{renamed}"'', NULL, NULL, NULL, 0);
+    COMMIT')
+
+onlyif threadid=1
+statement ok
+CALL {beside}('other')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query I
+SELECT count(*) FROM dl.{renamed} WHERE i = {snapshot}
+----
+1
+
+# the row lies in the inlined data table that came with the rename
+query I
+FROM quack_query('{DUCKLAKE_CONNECTION}', 'SELECT count(*) FROM ducklake_inlined_data_1_{version}')
+----
+1
+
+endloop
