@@ -75,13 +75,6 @@ void DuckLakeInitializer::Initialize() {
 		// a remote metadata server has no metadata database to attach or migrate
 		LoadExistingDuckLake(transaction);
 		ResolveAttachedChain(transaction.GetMetadataManager());
-		if (catalog.OnBranch()) {
-			// a REST client at a branch is read only
-			if (options.names_access_mode && options.access_mode == AccessMode::READ_WRITE) {
-				catalog.ThrowUnsupportedOnBranch("writes through a REST catalog");
-			}
-			catalog.GetAttached().SetReadOnlyDatabase();
-		}
 		if (options.at_clause) {
 			transaction.GetSnapshot();
 		}
@@ -334,9 +327,7 @@ void DuckLakeInitializer::InitializeDataPath() {
 
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto separator = DuckLakeUtil::PathSeparator(fs, data_path);
-	StringUtil::RTrim(data_path, "/\\");
-	// ensure the paths we store always end in a path separator
-	data_path += separator;
+	data_path = DuckLakeUtil::NormalizeDataPath(std::move(data_path), separator);
 	catalog.Separator() = separator;
 }
 
@@ -445,7 +436,10 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 				    !is_rest) {
 					throw InvalidConfigurationException(
 					    "DATA_PATH parameter \"%s\" does not match existing data path in the catalog \"%s\".\nYou can "
-					    "override the DATA_PATH by setting OVERRIDE_DATA_PATH to True.",
+					    "override the DATA_PATH by setting OVERRIDE_DATA_PATH to True. If the data files were moved to "
+					    "this DATA_PATH, detach the DuckLake in every other client, and then store the path in the "
+					    "catalog with set_option('data_path', ...). Files that were added from outside the stored data "
+					    "path keep their path and have to stay in place.",
 					    options.data_path, tag.value);
 				}
 			}

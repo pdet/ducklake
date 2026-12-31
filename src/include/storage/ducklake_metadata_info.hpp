@@ -412,6 +412,12 @@ struct DuckLakeInlinedTables {
 	vector<Identifier> deletion_tables;
 	//! The inlined data tables each branch a commit ends registered, by the id of the branch
 	map<idx_t, vector<Identifier>> branch_payloads;
+
+	//! The inlined data tables a branch registered, none for a branch without an entry
+	vector<Identifier> BranchPayloads(idx_t branch_id) const {
+		auto entry = branch_payloads.find(branch_id);
+		return entry == branch_payloads.end() ? vector<Identifier>() : entry->second;
+	}
 };
 
 //! A snapshot of a merged branch and the snapshot of the target it becomes
@@ -484,10 +490,23 @@ struct DuckLakeMergedDataFile {
 	DuckLakeDataFile rewritten {};
 };
 
+//! An inlined data table a merged branch registered, with what its probe found
+struct DuckLakeMergedInlinedTable {
+	Identifier table_name;
+	TableIndex table_id;
+	idx_t schema_version = 0;
+	//! Whether the table holds a row, a table without one goes with the branch
+	bool holds_rows = false;
+	//! The top level columns of the table, read by the check of its columns
+	vector<Identifier> columns;
+};
+
 //! A branch that a commit merges into the branch it continues from, or rebases onto the head of that branch
 struct DuckLakeBranchMerge {
 	//! The branch, its parent fields name the target and the snapshot of it that the source continues from
 	DuckLakeBranchInfo branch;
+	//! The name of the target
+	string target_name;
 	//! The rows the merge replays, those of the branch and the commits a reset kept on a row without a name
 	DuckLakeBranchChain source = DuckLakeBranchChain::Main();
 	//! Whether the commit rebases the branch
@@ -501,13 +520,25 @@ struct DuckLakeBranchMerge {
 	//! How far the target has moved since the fork, its snapshots and schema versions the branch lands above
 	idx_t snapshot_offset = 0;
 	idx_t schema_version_offset = 0;
+	//! The schema version of the snapshot the branch continues from, the versions the branch raised lie above it
+	idx_t fork_schema_version = 0;
 	//! The snapshots the merge replays, oldest first
 	vector<DuckLakeMergedSnapshot> snapshots;
 	//! The delete files of the branch, read where the snapshots of the branch move
 	vector<DuckLakeMergedDeleteFile> delete_files;
 	//! The data files of the branch that hold snapshot ids
 	vector<DuckLakeMergedDataFile> data_files;
+	//! The inlined data tables the branch registered
+	vector<DuckLakeMergedInlinedTable> inlined_tables;
 
+	//! Whether the rows land on the branch that commits, a merge and a rebase commit on main
+	bool LandsOnCommit() const {
+		return !rebase && branch.parent_id.GetIndex() == 0;
+	}
+	//! How a merge or a rebase prints its target, main or branch "dev"
+	string Target() const {
+		return branch.parent_id.GetIndex() == 0 ? "main" : "branch \"" + target_name + "\"";
+	}
 	//! The verb that names the operation in the texts of its refusals
 	static const char *Verb(bool rebase) {
 		return rebase ? "rebase" : "merge";
@@ -867,8 +898,10 @@ struct DuckLakeSnapshotCommit {
 	bool is_commit_info_set = false;
 };
 
-//! A commit of a branch as a cherry pick reads it in the lineage of the name
+//! A commit as a cherry pick reads it in the lineage of a named branch or a revert in the lineage of its attach
 struct DuckLakePickedCommit {
+	//! Whether the commit is undone on the lineage that holds it, a cherry pick writes it to another one
+	bool revert = false;
 	//! The stored name of the branch and the chain it reads
 	string branch_name;
 	DuckLakeBranchChain chain = DuckLakeBranchChain::Main();
@@ -883,8 +916,12 @@ struct DuckLakePickedCommit {
 	//! The change list, author, message and extra info of the commit
 	string changes_made;
 	DuckLakeSnapshotCommit commit_info;
-	//! The commits behind it that its call picks with it as one range, oldest first, none for a pick of one commit
+	//! The commits behind it that its call picks with it as one range, oldest first, none for a call of one commit
 	vector<DuckLakePickedCommit> range;
+	//! The snapshot a revert undoes, the reverts that stand at its call and the snapshots they undid
+	set<idx_t> standing_reverts;
+	//! The tables that DuckDB 1.4 or older compacted behind a reverted commit, each with the first snapshot of these
+	map<TableIndex, idx_t> compacted_tables;
 
 	//! The last commit of the call
 	const DuckLakePickedCommit &Last() const {
@@ -893,6 +930,12 @@ struct DuckLakePickedCommit {
 	//! The commit of the call that holds the snapshot
 	const DuckLakePickedCommit &At(idx_t snapshot_id) const {
 		return snapshot_id == snapshot.snapshot_id ? *this : range[snapshot_id - snapshot.snapshot_id - 1];
+	}
+	const char *FunctionName() const {
+		return revert ? "ducklake_revert" : "ducklake_cherry_pick";
+	}
+	const char *Operation() const {
+		return revert ? "revert" : "cherry pick";
 	}
 };
 
