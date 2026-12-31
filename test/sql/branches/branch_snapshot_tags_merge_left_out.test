@@ -237,5 +237,63 @@ include test/template/branch_write_invariants.test_template
 statement ok
 DETACH d2
 
+# a merge into another branch leaves out the tags that branch changed, its name can hold the words of a tag
+statement ok
+CALL ducklake_create_branch('dl', 'p - attempting to drop tag with name x')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS p (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'p - attempting to drop tag with name x')
+
+statement ok
+INSERT INTO p.t VALUES (70)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'p - attempting to drop tag with name x')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+foreach branch p kid
+
+statement ok
+CALL ducklake_create_tag('{branch}', 'both')
+
+endloop
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'p - attempting to drop tag with name x')
+----
+<REGEX>:.*name x" - attempting to create tag with name both - but.*Drop the tag on the branch to merge it without that tag.*
+
+statement ok
+CALL ducklake_drop_tag('kid', 'both')
+
+query TT
+SELECT changes, conflict FROM ducklake_merge_branch('dl', 'kid', into_branch => 'p - attempting to drop tag with name x', dry_run => true)
+----
+{tags_left_out=[both]}	NULL
+{tags_left_out=[both]}	NULL
+
+# a conflict on a row does not advise to drop a tag
+foreach branch p kid
+
+statement ok
+DELETE FROM {branch}.t WHERE i = 20
+
+endloop
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'p - attempting to drop tag with name x')
+----
+<REGEX>:.*name x" - attempting to delete from file with index "[0-9]+" - but another transaction has deleted from it\s*
+
+statement ok
+DETACH p
+
+statement ok
+DETACH kid
+
 statement ok
 DETACH dl
