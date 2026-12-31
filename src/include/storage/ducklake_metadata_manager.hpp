@@ -899,8 +899,11 @@ public:
 	static string UpdateGlobalTableStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness,
 	                                        bool guard_row_counter);
 	static string ReadRowCountersSql(const vector<TableIndex> &table_ids);
-	//! The end of the row ids of all data files of each table, for tables without a stats row
+	//! The end of the row ids in the data files of each table and the names of its inlined tables
 	static string ReadFileRowCountersSql(const vector<TableIndex> &table_ids);
+	//! The end of the row ids of an inlined data table
+	static string InlinedRowCounterSql(TableIndex table_id, const Identifier &inlined_table_name,
+	                                   const DuckLakeInlinedColNames &col_names);
 	//! A value whose cast fails unless the stats row of the table holds the base
 	static string GuardedRowCounterSql(TableIndex table_id, idx_t base, idx_t next_row_id);
 	//! A value whose cast fails when the table has a stats row

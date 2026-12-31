@@ -10,7 +10,8 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
 test-env DATA_PATH {TEST_DIR}
 
-foreach name,version v10,1.0 v20,2.0-dev1
+# the PostgreSQL configuration drops the schemas of these names before each test
+foreach name,version metadata_s1,1.0 metadata_s2,2.0-dev1
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{name}',
@@ -25,6 +26,26 @@ statement ok
 INSERT INTO {name}.{table} SELECT range, 'a' || range FROM range(100)
 
 endloop
+
+# this table has no table for inlined rows yet
+statement ok
+CALL {name}.set_option('data_inlining_row_limit', 0)
+
+statement ok
+CREATE TABLE {name}.other_rows_between AS SELECT range AS k, 'a' || range AS s FROM range(100)
+
+statement ok
+CALL {name}.set_option('data_inlining_row_limit', 10)
+
+# a table of two schema versions has two tables for inlined rows, the first flush drops the empty older one
+statement ok
+CREATE TABLE {name}.inlined_table_dropped_between (k INTEGER)
+
+statement ok
+ALTER TABLE {name}.inlined_table_dropped_between ADD COLUMN s VARCHAR
+
+statement ok
+CREATE TABLE {name}.flushed_between AS SELECT 1 AS k
 
 statement ok
 DELETE FROM meta_{name}.{name}.ducklake_table_stats
@@ -70,6 +91,48 @@ DELETE FROM meta_{name}.{name}.ducklake_table_column_stats WHERE table_id = 2
 statement ok con1
 COMMIT
 
+# or rows in the catalog
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO {name}.other_rows_between SELECT 900 + range, 'n' FROM range(20)
+
+statement ok
+INSERT INTO {name}.other_rows_between VALUES (100, 'b'), (101, 'b')
+
+statement ok
+DELETE FROM meta_{name}.{name}.ducklake_table_stats WHERE table_id = 3
+
+statement ok
+DELETE FROM meta_{name}.{name}.ducklake_table_column_stats WHERE table_id = 3
+
+statement ok con1
+COMMIT
+
+# a commit reads the row ids in all inlined tables, also when one of them is gone since its transaction began
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO {name}.inlined_table_dropped_between VALUES (900, 'n')
+
+statement ok
+CALL ducklake_flush_inlined_data('{name}', table_name => 'flushed_between')
+
+query I
+SELECT count(*) FROM meta_{name}.{name}.ducklake_inlined_data_tables WHERE table_id = 4
+----
+1
+
+statement ok con1
+COMMIT
+
+query II
+SELECT k, s FROM {name}.inlined_table_dropped_between
+----
+900	n
+
 query II
 SELECT count(*), count(DISTINCT rowid) FROM {name}.both_find_none
 ----
@@ -80,12 +143,20 @@ SELECT count(*), count(DISTINCT rowid) FROM {name}.other_writer_between
 ----
 201	201
 
+query II
+SELECT count(*), count(DISTINCT rowid) FROM {name}.other_rows_between
+----
+122	122
+
 # a retry behind another commit to the table does not count its rows anew
 query III
 SELECT table_id, record_count, next_row_id FROM meta_{name}.{name}.ducklake_table_stats ORDER BY table_id
 ----
 1	121	121
 2	NULL	201
+3	NULL	122
+4	1	1
+5	NULL	1
 
 query IIII
 SELECT table_id, column_id, min_value, max_value FROM meta_{name}.{name}.ducklake_table_column_stats
@@ -93,6 +164,8 @@ ORDER BY table_id, column_id
 ----
 1	1	0	929
 1	2	a0	n
+4	1	900	900
+4	2	n	n
 
 statement ok
 DETACH {name}

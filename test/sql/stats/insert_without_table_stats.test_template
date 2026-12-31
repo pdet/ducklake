@@ -30,6 +30,58 @@ INSERT INTO dl.{name} SELECT range, 'POINT(1 2)'::GEOMETRY FROM range(100)
 
 endloop
 
+# it leaves rows in the catalog too
+foreach name catalog_rows catalog_rows_flushed
+
+statement ok
+CREATE TABLE dl.{name} (k INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.{name} SELECT range, 'a' || range FROM range(10)
+
+endloop
+
+statement ok
+CREATE TABLE dl.catalog_rows_and_file (k INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.catalog_rows_and_file SELECT 10 + range, 'b' || range FROM range(100)
+
+statement ok
+INSERT INTO dl.catalog_rows_and_file SELECT range, 'a' || range FROM range(10)
+
+foreach name dropped_and_flushed deleted_and_flushed
+
+statement ok
+CREATE TABLE dl.{name} (k INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.{name} SELECT range, 'a' || range FROM range(10)
+
+endloop
+
+statement ok
+INSERT INTO dl.dropped_and_flushed SELECT 100 + range, 'b' || range FROM range(100)
+
+statement ok
+ALTER TABLE dl.deleted_and_flushed ADD COLUMN d INTEGER DEFAULT -500
+
+# this file holds the row ids 0 to 4 and 105 to 109, the catalog knows the first one and their number
+statement ok
+CREATE TABLE dl.flushed_before (k INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.flushed_before SELECT range, 'a' || range FROM range(5)
+
+statement ok
+INSERT INTO dl.flushed_before SELECT 10 + range, 'b' || range FROM range(100)
+
+statement ok
+INSERT INTO dl.flushed_before SELECT 5 + range, 'a' || range FROM range(5)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'flushed_before')
+
 statement ok
 DELETE FROM meta.ducklake_table_stats
 
@@ -149,8 +201,51 @@ INSERT INTO dl.no_column_stats VALUES (900, 'POINT(50 50)'::GEOMETRY)
 statement ok
 INSERT INTO dl.no_extent VALUES (900, 'POINT(50 50)'::GEOMETRY)
 
+statement ok
+INSERT INTO dl.catalog_rows VALUES (900, 'n'), (901, 'n')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'catalog_rows_flushed')
+
+statement ok
+INSERT INTO dl.catalog_rows_flushed VALUES (900, 'n')
+
+statement ok
+INSERT INTO dl.catalog_rows_and_file SELECT 900 + range, 'n' FROM range(20)
+
+# a flush beside other changes of its transaction
+foreach name,condition dropped_and_flushed,k>=100 deleted_and_flushed,k=9
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.{name} WHERE {condition}
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => '{name}')
+
+statement ok
+COMMIT
+
+endloop
+
+query I
+SELECT count(*) FROM dl.deleted_and_flushed WHERE d < 0
+----
+9
+
+statement ok
+INSERT INTO dl.dropped_and_flushed VALUES (900, 'n')
+
+statement ok
+INSERT INTO dl.deleted_and_flushed VALUES (900, 'n', 0)
+
+statement ok
+INSERT INTO dl.flushed_before VALUES (900, 'n')
+
 # every row has a row id of its own, and the bounds hold for the rows of both writers
-foreach name,few,many file_insert,10,20 inlined_insert,10,2 row_update,9,1 file_drop,0,1 file_drop_insert,0,1 emptied,0,1 deleted_rows,9,1 no_row_count,10,1 left_column_rows,10,1 merged_files,10,1 rewritten_file,10,1 no_column_stats,10,1 no_extent,10,1
+foreach name,few,many catalog_rows,10,2 catalog_rows_flushed,10,1 catalog_rows_and_file,10,20 dropped_and_flushed,10,1 deleted_and_flushed,9,1 flushed_before,10,1 file_insert,10,20 inlined_insert,10,2 row_update,9,1 file_drop,0,1 file_drop_insert,0,1 emptied,0,1 deleted_rows,9,1 no_row_count,10,1 left_column_rows,10,1 merged_files,10,1 rewritten_file,10,1 no_column_stats,10,1 no_extent,10,1
 
 query I
 SELECT count(*) = count(DISTINCT rowid) FROM dl.{name}
@@ -185,8 +280,9 @@ SELECT count(*) FROM dl.{name} WHERE g && 'POLYGON((0 0, 3 0, 3 3, 0 3, 0 0))'::
 
 endloop
 
-# the row counter goes on behind the row ids of the files, and far behind row ids that the catalog does not know
-# deleted rows and a file without a row count or a size leave the statistics unknown, a table without new data gets no row
+# the row counter goes on behind the row ids of files and inlined rows, and far behind ids that the catalog does not know
+# a flush, deleted rows and a file without a row count or a size leave the statistics unknown
+# a table without new data gets no row
 query III
 SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
 ----
@@ -200,12 +296,18 @@ SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER 
 8	201	1125899906842625
 9	NULL	1125899906842625
 11	201	201
-12	201	201
+12	201	1125899906842625
 13	141	1125899906842625
 14	NULL	201
 15	101	101
 16	101	101
 17	101	101
+18	12	12
+19	NULL	11
+20	130	130
+21	NULL	111
+22	NULL	11
+23	111	1125899906842625
 
 query IIII
 SELECT table_id, column_id, min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY table_id, column_id
@@ -237,15 +339,30 @@ SELECT table_id, column_id, min_value, max_value FROM meta.ducklake_table_column
 16	2	NULL	NULL
 17	1	0	900
 17	2	NULL	NULL
+18	1	0	901
+18	2	a0	n
+20	1	0	919
+20	2	a0	n
+23	1	0	900
+23	2	a0	n
 
 # the sizes of the tables with unknown statistics are those of their files
+foreach id,name 7,deleted_rows 9,no_row_count 19,catalog_rows_flushed 21,dropped_and_flushed 22,deleted_and_flushed
+
 statement ok
-SET VARIABLE table_sizes = (SELECT list(file_size_bytes ORDER BY table_id) FROM meta.ducklake_table_stats
-    WHERE table_id IN (7, 9))
+SET VARIABLE table_size = (SELECT sum(data_file_size_bytes) FROM ducklake_list_files('dl', '{name}'))
 
 query I
-SELECT list(size ORDER BY table_id) = getvariable('table_sizes')
-FROM (SELECT table_id, sum(file_size_bytes)::BIGINT AS size FROM meta.ducklake_data_file WHERE table_id IN (7, 9)
-    GROUP BY table_id)
+SELECT file_size_bytes = getvariable('table_size') FROM meta.ducklake_table_stats WHERE table_id = {id}
 ----
 true
+
+endloop
+
+statement ok
+TRUNCATE dl.dropped_and_flushed
+
+query I
+SELECT count(*) FROM dl.dropped_and_flushed
+----
+0

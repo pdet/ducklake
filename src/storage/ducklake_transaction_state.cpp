@@ -3329,7 +3329,8 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 		shared_ptr<DuckLakeTableStats> current_stats_pin;
 		auto current_stats = GetCurrentTableStats(table_id, dl_stats, context, current_stats_pin);
 		if (!current_stats) {
-			// another writer added the files without a stats row
+			// another writer added the files without a stats row, but a branch can have written it since
+			refreshed_table_sizes.insert(table_id);
 			continue;
 		}
 
@@ -3875,11 +3876,25 @@ static map<TableIndex, idx_t> ReadRowCounters(const LocalTableChanges &local_cha
 	return row_counters;
 }
 
+//! Reads the statistics of tables whose stats row was written after this commit loaded its statistics
+static unique_ptr<DuckLakeStats> ReadTableStats(const vector<TableIndex> &table_ids,
+                                                const DuckLakeCommitContext &context) {
+	auto result = context.query_metadata(
+	    DuckLakeMetadataManager::GlobalTableStatsQuery(context.SupportsV1_1Metadata(), table_ids));
+	auto stats = DuckLakeMetadataManager::ParseGlobalTableStats(*result);
+	DuckLakeMetadataManager::FillMissingTableSizes(
+	    stats, context.query_metadata,
+	    DuckLakeMetadataManager::DataFileSource(context.SupportsFileVisibilityEvents(), "{METADATA_CATALOG}"));
+	return context.build_stats_map(stats);
+}
+
 string DuckLakeTransactionState::RestoreTableStats(optional_ptr<DuckLakeStats> dl_stats,
                                                    const DuckLakeCommitContext &context,
                                                    map<TableIndex, idx_t> &row_counters,
                                                    map<TableIndex, unique_ptr<DuckLakeTableStats>> &restored_stats) {
 	vector<TableIndex> table_ids;
+	vector<TableIndex> outdated_tables;
+	set<TableIndex> flushed_tables;
 	for (auto &entry : local_changes.Changes()) {
 		auto table_id = entry.first;
 		if (!entry.second.HasNewData() || IsTransactionLocal(table_id)) {
@@ -3892,6 +3907,22 @@ string DuckLakeTransactionState::RestoreTableStats(optional_ptr<DuckLakeStats> d
 		if (!has_stats_row) {
 			table_ids.push_back(table_id);
 			restored_stats.emplace(table_id, nullptr);
+			for (auto &file : entry.second.new_data_files) {
+				if (file.AddedRowCount() < file.row_count) {
+					flushed_tables.insert(table_id);
+				}
+			}
+		} else if (context.KeepsTableStats() && !GetCurrentTableStats(table_id, dl_stats, context, stats_pin)) {
+			// a branch wrote the row after main loaded its statistics
+			outdated_tables.push_back(table_id);
+		}
+	}
+	if (!outdated_tables.empty()) {
+		auto stats = ReadTableStats(outdated_tables, context);
+		for (auto &entry : stats->table_stats) {
+			if (entry.second->record_count_unknown || entry.second->record_count > 0) {
+				restored_stats[entry.first] = std::move(entry.second);
+			}
 		}
 	}
 	if (table_ids.empty()) {
@@ -3899,19 +3930,44 @@ string DuckLakeTransactionState::RestoreTableStats(optional_ptr<DuckLakeStats> d
 	}
 	auto result = context.query_metadata(DuckLakeMetadataManager::ReadFileRowCountersSql(table_ids));
 	result->ThrowIfError("Failed to read the row ids of the data files from DuckLake: ");
-	map<TableIndex, idx_t> file_row_counters;
+	map<TableIndex, idx_t> stored_row_counters;
+	vector<string> inlined_counters;
 	for (auto &row : *result) {
-		file_row_counters.emplace(TableIndex(row.GetValue<idx_t>(0)), row.GetValue<idx_t>(1));
+		TableIndex table_id(row.GetValue<idx_t>(0));
+		if (row.IsNull(2)) {
+			stored_row_counters.emplace(table_id, row.GetValue<idx_t>(1));
+		} else {
+			inlined_counters.push_back(DuckLakeMetadataManager::InlinedRowCounterSql(
+			    table_id, row.GetValue<Identifier>(2), context.InlinedColNames()));
+		}
+	}
+	if (!inlined_counters.empty()) {
+		auto counters = context.query_metadata("\n" + StringUtil::Join(inlined_counters, "\nUNION ALL\n") + ";\n");
+		if (counters->HasError() && StringUtil::Contains(counters->GetError(), "does not exist")) {
+			// another client has dropped an inlined data table since they were listed, a retry lists them again
+			throw TransactionException(
+			    "Transaction conflict - failed to read the row ids of inlined rows from DuckLake: %s",
+			    counters->GetError());
+		}
+		counters->ThrowIfError("Failed to read the row ids of inlined rows from DuckLake: ");
+		for (auto &row : *counters) {
+			if (!row.IsNull(1)) {
+				auto &row_counter = stored_row_counters[TableIndex(row.GetValue<idx_t>(0))];
+				row_counter = MaxValue(row_counter, row.GetValue<idx_t>(1));
+			}
+		}
 	}
 	string batch_query;
-	for (auto &entry : file_row_counters) {
+	for (auto &entry : stored_row_counters) {
 		auto table_id = entry.first;
 		DuckLakeNewGlobalStats new_globals;
 		new_globals.stats_row_exists = false;
 		auto &stats = new_globals.stats;
 		CompactionInformation no_rewrite;
 		bool deleted_rows_remain;
-		if (!TryRecomputeGlobalStats(table_id, context.get_snapshot(), no_rewrite, set<DataFileIndex>(), context,
+		// the recomputed statistics leave out the rows that a flush moves
+		if (flushed_tables.count(table_id) ||
+		    !TryRecomputeGlobalStats(table_id, context.get_snapshot(), no_rewrite, set<DataFileIndex>(), context,
 		                             deleted_rows_remain, 0, stats)) {
 			stats = DuckLakeTableStats();
 			stats.record_count_unknown = true;

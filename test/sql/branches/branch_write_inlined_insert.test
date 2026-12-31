@@ -522,13 +522,13 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement ok
 COMMIT
 
-# its commit issues no lookup, the row is a row of a data file of dev
+# its commit lists the inlined data tables of g for the row ids that they hold, the row is a row of a data file of dev
 query II
 SELECT count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %'),
        count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_tables%')
 FROM attach_statements('dev', 6)
 ----
-1	0
+1	1
 
 query III
 SELECT f.table_id, f.record_count, v.branch_id
