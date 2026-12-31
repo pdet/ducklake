@@ -111,10 +111,10 @@ SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 7)
 ----
 [1, 2, 4, 10]
 
-# the merge ends its two sources at 9, the end the branch made behind the reset stands on the merged file
+# the merge of files ended its two sources, the end the branch made behind the reset stands on the merged file
 query I
 SELECT snapshot_id FROM meta.ducklake_file_visibility
-WHERE branch_id = 0 AND table_id = 1 AND CAST(is_delete AS BOOLEAN) ORDER BY data_file_id
+WHERE branch_id = 0 AND table_id = 1 AND CAST(is_delete AS BOOLEAN) ORDER BY ALL
 ----
 9
 9
