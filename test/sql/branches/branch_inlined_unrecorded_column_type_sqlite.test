@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_inlined_unrecorded_column_type_sqlite.test
-# description: on SQLite a branch reads the rows main inlined around an unrecorded type change with the later type
+# description: on SQLite a branch reads the rows main inlined around unrecorded changes of a type and of nested fields
 # group: [branches]
 
 require ducklake
@@ -57,6 +57,19 @@ INSERT INTO dl.t VALUES (100000)
 statement ok
 INSERT INTO dl.nested VALUES ({'X': 2})
 
+# another writer can change a type in the snapshot that adds the last row
+statement ok
+UPDATE meta.ducklake_column SET begin_snapshot = 8 WHERE table_id = 1 AND begin_snapshot = 5
+
+statement ok
+UPDATE meta.ducklake_column_visibility SET end_snapshot = 8 WHERE table_id = 1 AND end_snapshot = 5
+
+query II
+SELECT _ducklake_begin_snapshot, a FROM meta.ducklake_inlined_data_1_1 ORDER BY ALL
+----
+3	1
+8	100000
+
 query II
 SELECT table_name, schema_version FROM meta.ducklake_inlined_data_tables ORDER BY ALL
 ----
@@ -87,3 +100,120 @@ query I
 SELECT a FROM dev.nested AT (VERSION => 4)
 ----
 {'x': 1}
+
+# between two rows a field is renamed for one row, added or dropped
+statement ok
+CREATE TABLE dl.renamed (a STRUCT(x INTEGER))
+
+statement ok
+CREATE TABLE dl.added (a STRUCT(x INTEGER))
+
+statement ok
+CREATE TABLE dl.dropped (a STRUCT(x INTEGER, z INTEGER))
+
+statement ok
+INSERT INTO dl.renamed VALUES (NULL)
+
+query II
+SELECT table_id, schema_version FROM meta.ducklake_schema_versions WHERE table_id > 2 ORDER BY ALL
+----
+3	8
+4	9
+5	10
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE dl.renamed RENAME COLUMN a.x TO y
+
+statement ok
+ALTER TABLE dl.dropped RENAME COLUMN a.x TO y
+
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE table_id > 2 AND schema_version > 10
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS writer (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO writer.renamed VALUES ({'y': 2})
+
+statement ok
+INSERT INTO writer.added VALUES ({'x': 1})
+
+statement ok
+INSERT INTO writer.dropped VALUES ({'y': 1, 'z': 3})
+
+statement ok
+DETACH writer
+
+statement ok
+ALTER TABLE dl.renamed RENAME COLUMN a.y TO x
+
+statement ok
+ALTER TABLE dl.added ADD COLUMN a.z INTEGER
+
+statement ok
+ALTER TABLE dl.dropped DROP COLUMN a.z
+
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE table_id > 2 AND schema_version > 10
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS writer (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO writer.renamed VALUES (NULL)
+
+statement ok
+INSERT INTO writer.added VALUES ({'x': 2, 'z': 3})
+
+statement ok
+INSERT INTO writer.dropped VALUES ({'y': 4})
+
+statement ok
+DETACH writer
+
+statement ok
+ALTER TABLE dl.renamed RENAME COLUMN a.x TO y
+
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE table_id > 2 AND schema_version > 10
+
+query I
+SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE table_id > 2 ORDER BY ALL
+----
+ducklake_inlined_data_3_8
+ducklake_inlined_data_4_9
+ducklake_inlined_data_5_10
+
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS late (METADATA_CATALOG 'meta', BRANCH 'late')
+
+query I
+SELECT a FROM late.renamed ORDER BY rowid
+----
+NULL
+{'y': 2}
+NULL
+
+# a field that was added between two rows is NULL in the first one
+query I
+SELECT a FROM late.added ORDER BY rowid
+----
+{'x': 1, 'z': NULL}
+{'x': 2, 'z': 3}
+
+# a field that was dropped between two rows is left out of the first one
+query I
+SELECT a FROM late.dropped ORDER BY rowid
+----
+{'y': 1}
+{'y': 4}

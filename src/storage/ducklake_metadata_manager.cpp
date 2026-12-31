@@ -10388,18 +10388,28 @@ bool DuckLakeMetadataManager::TryGetWrittenColumnRows(TableIndex table_id, const
 	auto fork = transaction.GetCatalog().AttachedChain().SegmentCap(0).GetIndex();
 	auto col_names = InlinedColNames();
 	auto &begin_snapshot = col_names.begin_snapshot;
-	auto rows = Query(StringUtil::Format("SELECT MIN(%s), MAX(%s) FROM {METADATA_CATALOG}.%s WHERE %s <= %d",
-	                                     begin_snapshot, begin_snapshot, inlined_table_name, begin_snapshot, fork));
-	CheckInlinedDataReadError(*rows, inlined_table_name);
-	map<idx_t, DuckLakeColumnRow> first_columns;
-	for (auto &row : *rows) {
-		if (row.IsNull(0)) {
-			// without a row there is no column to read
-			return true;
-		}
-		first_columns = GetTableColumnRows(table_id, DuckLakeSnapshot(row.GetValue<idx_t>(0), 0, 0, 0), main);
-		columns = GetTableColumnRows(table_id, DuckLakeSnapshot(row.GetValue<idx_t>(1), 0, 0, 0), main);
+	// the first row and each column written since then up to the last row, a dropped column can still be read
+	auto snapshots = Query(StringUtil::Format(R"(
+WITH written AS (
+	SELECT MIN(%s) AS first_snapshot, MAX(%s) AS last_snapshot FROM {METADATA_CATALOG}.%s WHERE %s <= %d
+)
+SELECT first_snapshot FROM written WHERE first_snapshot IS NOT NULL
+UNION
+SELECT begin_snapshot FROM {METADATA_CATALOG}.ducklake_column, written
+WHERE table_id = %d AND branch_id = 0 AND begin_snapshot > first_snapshot AND begin_snapshot <= last_snapshot
+ORDER BY 1 ASC)",
+	                                          begin_snapshot, begin_snapshot, inlined_table_name, begin_snapshot, fork,
+	                                          table_id.index));
+	CheckInlinedDataReadError(*snapshots, inlined_table_name);
+	vector<map<idx_t, DuckLakeColumnRow>> layouts;
+	for (auto &row : *snapshots) {
+		layouts.push_back(GetTableColumnRows(table_id, DuckLakeSnapshot(row.GetValue<idx_t>(0), 0, 0, 0), main));
 	}
+	if (layouts.empty()) {
+		// without a row there is no column to read
+		return true;
+	}
+	columns = layouts.back();
 	using column_row_t = pair<const idx_t, DuckLakeColumnRow>;
 	auto same_column = [](const column_row_t &left, const column_row_t &right) {
 		// main stores the columns of a row by position and the fields of a nested value by name, with their case
@@ -10407,9 +10417,11 @@ bool DuckLakeMetadataManager::TryGetWrittenColumnRows(TableIndex table_id, const
 		       (!left.second.parent_column.IsValid() ||
 		        left.second.name.GetIdentifierName() == right.second.name.GetIdentifierName());
 	};
-	if (first_columns.size() != columns.size() ||
-	    !std::equal(columns.begin(), columns.end(), first_columns.begin(), same_column)) {
-		return false;
+	for (auto &layout : layouts) {
+		if (layout.size() != columns.size() ||
+		    !std::equal(columns.begin(), columns.end(), layout.begin(), same_column)) {
+			return false;
+		}
 	}
 	map<idx_t, reference<DuckLakeColumnRow>> columns_by_place;
 	for (auto &entry : columns) {
@@ -10433,10 +10445,11 @@ bool DuckLakeMetadataManager::TryGetWrittenColumnRows(TableIndex table_id, const
 			return !entry.second.parent_column.IsValid() && entry.second.place > column.place &&
 			       entry.second.name == stored_name;
 		};
-		if (std::any_of(first_columns.begin(), first_columns.end(), is_later_column) ||
-		    std::any_of(columns.begin(), columns.end(), is_later_column)) {
-			// a merge stores its rows by name, so the value of this column can stand at either place
-			return false;
+		for (auto &layout : layouts) {
+			if (std::any_of(layout.begin(), layout.end(), is_later_column)) {
+				// a merge stores its rows by name, so the value of this column can stand at either place
+				return false;
+			}
 		}
 		// the inlined data table keeps the names it was created with
 		column.name = stored_name;

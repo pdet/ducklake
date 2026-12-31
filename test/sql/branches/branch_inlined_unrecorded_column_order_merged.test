@@ -103,15 +103,19 @@ SELECT a, b FROM late.before_last ORDER BY a
 1	2
 7	7
 
-# the names go back before the last row and are exchanged again behind it
-statement ok
-ALTER TABLE dl.before_first RENAME COLUMN a TO c
+# the names go back before the last row and are exchanged again behind it, before_last has them at both its ends
+foreach table before_first before_last
 
 statement ok
-ALTER TABLE dl.before_first RENAME COLUMN b TO a
+ALTER TABLE dl.{table} RENAME COLUMN a TO c
 
 statement ok
-ALTER TABLE dl.before_first RENAME COLUMN c TO b
+ALTER TABLE dl.{table} RENAME COLUMN b TO a
+
+statement ok
+ALTER TABLE dl.{table} RENAME COLUMN c TO b
+
+endloop
 
 statement ok
 DELETE FROM meta.ducklake_schema_versions WHERE schema_version > 1
@@ -119,20 +123,28 @@ DELETE FROM meta.ducklake_schema_versions WHERE schema_version > 1
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS writer (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
+foreach table before_first before_last
+
 statement ok
-INSERT INTO writer.before_first VALUES (7, 7)
+INSERT INTO writer.{table} VALUES (7, 7)
+
+endloop
 
 statement ok
 DETACH writer
 
-statement ok
-ALTER TABLE dl.before_first RENAME COLUMN a TO c
+foreach table before_first before_last
 
 statement ok
-ALTER TABLE dl.before_first RENAME COLUMN b TO a
+ALTER TABLE dl.{table} RENAME COLUMN a TO c
 
 statement ok
-ALTER TABLE dl.before_first RENAME COLUMN c TO b
+ALTER TABLE dl.{table} RENAME COLUMN b TO a
+
+statement ok
+ALTER TABLE dl.{table} RENAME COLUMN c TO b
+
+endloop
 
 statement ok
 DELETE FROM meta.ducklake_schema_versions WHERE schema_version > 1
@@ -152,4 +164,11 @@ query II
 SELECT a, b FROM later.before_first ORDER BY a
 ----
 1	2
+7	7
+
+query II
+SELECT a, b FROM later.before_last ORDER BY a
+----
+1	2
+7	7
 7	7
