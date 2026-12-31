@@ -50,6 +50,13 @@ FROM (SELECT list_filter(logged_statements('rest_lake'), lambda query: query LIK
 ----
 1	true
 
+# the server alone reads when the snapshot was committed
+query II rest_db:rest_server_con
+SELECT catalog, count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE contains(query, 'SELECT snapshot_id, snapshot_time') GROUP BY ALL
+----
+rest_lake	1
+
 statement ok rest_db:rest_server_con
 CALL truncate_duckdb_logs()
 

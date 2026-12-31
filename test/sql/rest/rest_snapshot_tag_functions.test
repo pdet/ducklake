@@ -167,7 +167,7 @@ endloop
 
 # a read by the name of a tag ahead of the list gives way to the list, a catalog at the name keeps its snapshot
 statement ok
-ATTACH 'ducklake:rest:{rest_server}' AS at_release (SNAPSHOT_VERSION 'release')
+ATTACH 'ducklake:rest:{rest_server}' AS at_release (SNAPSHOT_VERSION 'RELEASE')
 
 statement ok reading
 BEGIN
