@@ -309,12 +309,12 @@ structure CreateTagRequest {
     @required
     tag_name: String
 
-    /// The snapshot that the tag names.
+    /// The id of the snapshot that the tag names, in the branch that the server serves.
     /// The commit fails with a `409` if the snapshot is gone.
     @required
     snapshot_id: UInt64
 
-    /// When that snapshot was committed, as `list_snapshots` returns it.
+    /// When that snapshot was committed, with all digits that `list_snapshots` returns.
     /// The commit fails with a `409` if the DuckLake has another commit under the same id, as a copy of it can.
     @required
     @cppType("Value")

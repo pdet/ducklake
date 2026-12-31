@@ -1556,9 +1556,9 @@ struct RESTCreateTagRequest : public RESTCommitRequest {
 
 	//! The name of the tag.
 	string tag_name;
-	//! The snapshot that the tag names.
+	//! The id of the snapshot that the tag names, in the branch that the server serves.
 	idx_t snapshot_id = 0;
-	//! When that snapshot was committed, as `list_snapshots` returns it.
+	//! When that snapshot was committed, with all digits that `list_snapshots` returns.
 	Value snapshot_time;
 	//! When the tag expires, absent if it does not.
 	Value expires_at;

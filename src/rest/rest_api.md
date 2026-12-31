@@ -192,9 +192,9 @@ The client compares an expiry time with the start of its transaction, the server
 
 A catalog at a branch lists the tags that the branch reads. It takes a tag of a snapshot of the branch or of one that
 the branch continues from, not of an older one. The request for the list carries the `catalog_token` as a read of a
-snapshot does. It fails with a `400` for a client at `main` as well if the prefix serves a branch by then. A client
-refuses a read by the name of another branch than `main` and its own in the transaction that drops the snapshot tag of
-that name, until that transaction commits. An older server lists no tags, and a client refuses the five functions there.
+snapshot does. It fails with a `400` for a client at `main` as well if the prefix serves a branch by then. In a
+transaction that drops a snapshot tag, a client refuses a read of a branch by that name, except for `main` and its own
+branch. An older server lists no tags, and a client refuses the five functions there.
 
 ### Commit scheduling
 
@@ -900,8 +900,8 @@ Request:
 | Field | Type | Description |
 |-------|------|-------------|
 | `tag_name` | `string` | The name of the tag. The commit fails with a `400` if the name is taken, or with a `409` if another transaction took it since the snapshot of the commit. |
-| `snapshot_id` | `uint64` | The snapshot that the tag names. The commit fails with a `409` if the snapshot is gone. |
-| `snapshot_time` | `timestamp` | When that snapshot was committed, as `list_snapshots` returns it. The commit fails with a `409` if the DuckLake has another commit under the same id, as a copy of it can. |
+| `snapshot_id` | `uint64` | The id of the snapshot that the tag names, in the branch that the server serves. The commit fails with a `409` if the snapshot is gone. |
+| `snapshot_time` | `timestamp` | When that snapshot was committed, with all digits that `list_snapshots` returns. The commit fails with a `409` if the DuckLake has another commit under the same id, as a copy of it can. |
 | `expires_at` | `timestamp` (optional) | When the tag expires, absent if it does not. The client refuses a time that has passed, the server takes it. |
 | `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
 
