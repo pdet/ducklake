@@ -948,8 +948,6 @@ public:
 	[[noreturn]] static void ThrowSnapshotNotFound(const BoundAtClause &at_clause);
 	//! The newest snapshot a chain reads, unset when it reads none
 	unique_ptr<DuckLakeSnapshot> GetHeadSnapshot(const DuckLakeBranchChain &chain);
-	//! The snapshot an AT clause names on a branch and the head of the branch, from the server of a remote catalog
-	virtual idx_t GetBranchSnapshot(optional_ptr<const BoundAtClause> at_clause, DuckLakeBranchHead &head);
 	//! Reads the commit a pick names by the branch and the id of its snapshot, false when the branch holds none
 	bool ReadPickedCommit(DuckLakePickedCommit &commit);
 	//! Reads the commits the chain of a picked commit holds between two snapshot ids, by their snapshot id
@@ -1193,6 +1191,8 @@ public:
 	DuckLakeBranchMerge LoadBranchMerge(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
 	//! The merge or the rebase of a branch as the server of a remote catalog plans it
 	virtual DuckLakeBranchMerge LoadReplayPlan(const string &name, bool rebase);
+	//! The snapshot an AT clause names on a branch and the head of the branch, from the server of a remote catalog
+	virtual idx_t GetBranchSnapshot(optional_ptr<const BoundAtClause> at_clause, DuckLakeBranchHead &head);
 	//! The statement that counts the files of kept commits a merge does not replay, by the next file id at each cap
 	static string UnmergedKeptFilesQuery(const DuckLakeBranchChain &rows, const map<idx_t, idx_t> &next_file_ids);
 	//! The statement that counts the inlined deletions of a chain on data files with a delete file of a later segment

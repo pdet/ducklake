@@ -68,8 +68,6 @@ public:
 	                                 const string &function_name);
 	//! Refuses a REST client for a branch function that its requests do not carry
 	static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog);
-	//! Refuses a catalog before 2.0
-	static void VerifySupportsBranches(const DuckLakeCatalog &catalog);
 	//! The catalog of a branch function, no REST client and no catalog before 2.0
 	static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input);
 	//! Refuses a branch function on an attach of a branch, by default with the words of a creation and a drop

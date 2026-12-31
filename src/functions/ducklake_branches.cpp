@@ -33,9 +33,9 @@ static DuckLakeCatalog &GetBranchChangeCatalog(ClientContext &context, TableFunc
 				                              option.first.GetIdentifierName());
 			}
 		}
-		if (reads_branch) {
-			// the server checks the version of the DuckLake at the commit, which is behind the read of the call
-			DuckLakeTableFunctionUtil::VerifySupportsBranches(catalog);
+		// the server checks the version of the DuckLake at the commit, which is behind the read of the call
+		if (reads_branch && !catalog.SupportsBranching()) {
+			ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
 		}
 		return catalog;
 	}

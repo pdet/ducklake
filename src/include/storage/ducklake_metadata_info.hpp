@@ -396,6 +396,14 @@ struct DuckLakeColumnCounterMove {
 	idx_t ended = 0;
 };
 
+//! The newest snapshot of a branch as a call of a transaction read it
+struct DuckLakeBranchHead {
+	idx_t branch_id = 0;
+	idx_t snapshot_id = 0;
+	//! When it was committed, which a REST client and its server alone read
+	timestamp_tz_t snapshot_time = timestamp_tz_t(0);
+};
+
 struct DuckLakeBranchInfo {
 	idx_t branch_id = 0;
 	string name;
@@ -404,14 +412,6 @@ struct DuckLakeBranchInfo {
 	optional_idx parent_branch_snapshot;
 	//! Whether the parent held a name when the branch was queued, false on a committed row
 	bool parent_named = false;
-};
-
-//! The newest snapshot of a branch as a call of a transaction read it
-struct DuckLakeBranchHead {
-	idx_t branch_id = 0;
-	idx_t snapshot_id = 0;
-	//! When it was committed, which a REST client and its server alone read
-	timestamp_tz_t snapshot_time = timestamp_tz_t(0);
 };
 
 //! The inlined tables a commit clears for the branches it deletes, and the inlined data tables it drops

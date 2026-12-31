@@ -642,16 +642,16 @@ private:
 	unique_ptr<DuckLakeSnapshot> FindBranchSnapshot(const DuckLakeBranchChain &chain, const string &branch_name,
 	                                                optional_ptr<const BoundAtClause> at_clause, const char *action,
 	                                                unique_ptr<DuckLakeSnapshot> &head);
-	//! Finds the snapshot an AT clause names in a listed branch, the head is the one the first call to read it found
-	DuckLakeSnapshot ReadBranchSnapshot(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch,
-	                                    optional_ptr<const BoundAtClause> at_clause, const char *action,
-	                                    DuckLakeBranchHead &head);
 	//! Loads the branches and returns the committed one of the name, fails for a name none has
 	const DuckLakeBranchInfo &LoadNamedBranch(const string &name, vector<DuckLakeBranchInfo> &branches);
 	//! Loads the branches and returns the committed one a drop or a reset names, fails for main, an unknown name or id
 	const DuckLakeBranchInfo &LoadCommittedBranch(const string &name, const char *change,
 	                                              vector<DuckLakeBranchInfo> &branches,
 	                                              optional_idx expected_branch_id = optional_idx());
+	//! Finds the snapshot an AT clause names in a listed branch, the head is the one the first call to read it found
+	unique_ptr<DuckLakeSnapshot> ReadBranchSnapshot(const DuckLakeBranchChain &chain, const DuckLakeBranchInfo &branch,
+	                                                optional_ptr<const BoundAtClause> at_clause, const char *action,
+	                                                DuckLakeBranchHead &head);
 	//! Queues the reset of a branch to the snapshot of its parent, at the head that was read of it
 	void QueueReset(const vector<DuckLakeBranchInfo> &branches, DuckLakeBranchInfo branch, idx_t parent_id,
 	                idx_t parent_branch_snapshot, const DuckLakeBranchHead &head);
@@ -772,13 +772,13 @@ private:
 	//! Per-transaction mutable change state (new/dropped/renamed entries, local file changes, flushed
 	//! inlined tables) and the Commit loop. Owns the data formerly held directly on the transaction.
 	unique_ptr<DuckLakeTransactionState> state;
+	//! What the first call that read a branch found, by the name of the branch
+	case_insensitive_map_t<DuckLakeBranchHead> branch_reads;
 	//! Snapshot cache for the AT (...) conditions that are referenced in the transaction
 	value_map_t<DuckLakeSnapshot> snapshot_cache;
 	//! What the committed tags and the committed branches answered for the names this transaction changed
 	case_insensitive_map_t<optional_idx> committed_tag_names;
 	case_insensitive_map_t<optional_idx> committed_branch_names;
-	//! What the first call that read a branch found, by the name of the branch
-	case_insensitive_map_t<DuckLakeBranchHead> branch_reads;
 	//! The snapshots the transaction expired, which its commit records in the snapshot changes
 	set<idx_t> expired_snapshot_ids;
 	//! The ducklake_add_data_files calls of one statement add their name maps in parallel while scans look them up

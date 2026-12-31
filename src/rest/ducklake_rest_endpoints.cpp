@@ -692,24 +692,6 @@ static void VerifySupportsBranches(DuckLakeRESTRequest &request) {
 	}
 }
 
-RESTGetBranchSnapshotResponse DuckLakeRESTEndpoints::GetBranchSnapshot(DuckLakeRESTRequest &request,
-                                                                       const RESTGetBranchSnapshotRequest &parameters) {
-	// a client of main has no token, the prefix can serve a branch of the same DuckLake by now
-	request.VerifyCatalogToken(string());
-	VerifySupportsBranches(request);
-	unique_ptr<BoundAtClause> at_clause;
-	if (!parameters.unit.empty()) {
-		auto type = parameters.unit == "timestamp" ? LogicalType::TIMESTAMP_TZ : LogicalType::UBIGINT;
-		at_clause = make_uniq<BoundAtClause>(Identifier(parameters.unit), Value(parameters.value).DefaultCastAs(type));
-	}
-	DuckLakeBranchHead head;
-	RESTGetBranchSnapshotResponse result;
-	result.snapshot_id = request.transaction->GetBranchSnapshot(parameters.branch_id, at_clause.get(), head);
-	result.head_snapshot_id = head.snapshot_id;
-	result.head_snapshot_time = head.snapshot_time;
-	return result;
-}
-
 //! Fails unless the prefix still serves the DuckLake that the client is attached to
 static void VerifyServedDuckLake(DuckLakeRESTRequest &request, const RESTDuckLakeReference &ducklake) {
 	auto &catalog = *request.catalog;
@@ -741,6 +723,24 @@ static timestamp_tz_t GetHeadTime(DuckLakeRESTRequest &request, const DuckLakeBr
 	bool continues = merge.head == merge.branch.parent_branch_snapshot.GetIndex();
 	auto branch_id = continues ? merge.branch.parent_id.GetIndex() : merge.source.OwnerOf(merge.head);
 	return metadata_manager.GetSnapshotTime(branch_id, merge.head);
+}
+
+RESTGetBranchSnapshotResponse DuckLakeRESTEndpoints::GetBranchSnapshot(DuckLakeRESTRequest &request,
+                                                                       const RESTGetBranchSnapshotRequest &parameters) {
+	// a client of main has no token, the prefix can serve a branch of the same DuckLake by now
+	request.VerifyCatalogToken(string());
+	VerifySupportsBranches(request);
+	unique_ptr<BoundAtClause> at_clause;
+	if (!parameters.unit.empty()) {
+		auto type = parameters.unit == "timestamp" ? LogicalType::TIMESTAMP_TZ : LogicalType::UBIGINT;
+		at_clause = make_uniq<BoundAtClause>(Identifier(parameters.unit), Value(parameters.value).DefaultCastAs(type));
+	}
+	DuckLakeBranchHead head;
+	RESTGetBranchSnapshotResponse result;
+	result.snapshot_id = request.transaction->GetBranchSnapshot(parameters.branch_id, at_clause.get(), head);
+	result.head_snapshot_id = head.snapshot_id;
+	result.head_snapshot_time = head.snapshot_time;
+	return result;
 }
 
 RESTPlanBranchMergeResponse DuckLakeRESTEndpoints::PlanBranchMerge(DuckLakeRESTRequest &request,

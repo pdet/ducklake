@@ -56,6 +56,23 @@ static T &AddRequest(vector<unique_ptr<RESTCommitRequest>> &requests) {
 	return result;
 }
 
+//! Adds the creation of a branch, which names its parent and the DuckLake when the parent is not main
+static void AddCreateBranch(DuckLakeRESTClient &client, const DuckLakeBranchInfo &branch,
+                            vector<unique_ptr<RESTCommitRequest>> &requests) {
+	if (branch.parent_id.GetIndex() == 0) {
+		auto &create_branch = AddRequest<RESTCreateBranchRequest>(requests);
+		create_branch.branch_name = branch.name;
+		create_branch.snapshot_id = branch.parent_branch_snapshot.GetIndex();
+		return;
+	}
+	auto &create_branch = AddRequest<RESTCreateBranchFromRequest>(requests);
+	create_branch.branch_name = branch.name;
+	create_branch.snapshot_id = branch.parent_branch_snapshot.GetIndex();
+	create_branch.parent_id = branch.parent_id.GetIndex();
+	create_branch.parent_named = branch.parent_named;
+	create_branch.ducklake = client.GetDuckLake();
+}
+
 //! Adds the requests of the branches that the transaction merges or rebases
 template <class T>
 static void AddReplays(DuckLakeTransaction &transaction, bool rebase, vector<unique_ptr<RESTCommitRequest>> &requests) {
@@ -1232,23 +1249,6 @@ vector<RESTDroppedFile> RESTMetadataManager::GetDroppedFiles(TableIndex table_id
 		return vector<RESTDroppedFile>();
 	}
 	return entry->second;
-}
-
-//! Adds the creation of a branch, which names its parent and the DuckLake when the parent is not main
-static void AddCreateBranch(DuckLakeRESTClient &client, const DuckLakeBranchInfo &branch,
-                            vector<unique_ptr<RESTCommitRequest>> &requests) {
-	if (branch.parent_id.GetIndex() == 0) {
-		auto &create_branch = AddRequest<RESTCreateBranchRequest>(requests);
-		create_branch.branch_name = branch.name;
-		create_branch.snapshot_id = branch.parent_branch_snapshot.GetIndex();
-		return;
-	}
-	auto &create_branch = AddRequest<RESTCreateBranchFromRequest>(requests);
-	create_branch.branch_name = branch.name;
-	create_branch.snapshot_id = branch.parent_branch_snapshot.GetIndex();
-	create_branch.parent_id = branch.parent_id.GetIndex();
-	create_branch.parent_named = branch.parent_named;
-	create_branch.ducklake = client.GetDuckLake();
 }
 
 void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLakeTransaction &flush_transaction,
