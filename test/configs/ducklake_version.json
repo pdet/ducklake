@@ -863,6 +863,10 @@
         "test/sql/branches/branch_rebase_inlined_file_delete_flush.test",
         "test/sql/branches/branch_merge_inlined_snapshot_tags.test",
         "test/sql/branches/branch_merge_replay_version_texts.test",
+        "test/sql/branches/branch_merge_resolve_altered.test",
+        "test/sql/branches/branch_merge_resolve_altered_bounds.test",
+        "test/sql/branches/branch_merge_resolve_altered_not_null.test",
+        "test/sql/branches/branch_merge_resolve_altered_read_committed_postgres.test",
         "test/sql/branches/branch_merge_resolve_arguments.test",
         "test/sql/branches/branch_merge_resolve_both.test",
         "test/sql/branches/branch_merge_resolve_picked.test",
@@ -1506,7 +1510,14 @@
         "test/sql/branches/branch_revert_twice.test",
         "test/sql/branches/branch_revert_types.test",
         "test/sql/branches/branch_revert_undated_cumulative.test",
-        "test/sql/branches/branch_revert_unknown_publication.test"
+        "test/sql/branches/branch_revert_unknown_publication.test",
+        "test/sql/branches/branch_revert_end_snapshot.test",
+        "test/sql/branches/branch_revert_end_snapshot_concurrent.test",
+        "test/sql/branches/branch_revert_end_snapshot_inlined.test",
+        "test/sql/branches/branch_revert_end_snapshot_merge.test",
+        "test/sql/branches/branch_revert_end_snapshot_older_files.test",
+        "test/sql/branches/branch_revert_end_snapshot_refusals.test",
+        "test/sql/branches/branch_revert_end_snapshot_twice.test"
       ]
     }
   ]
