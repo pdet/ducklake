@@ -208,6 +208,29 @@ CALL ducklake_revert('lake', 16, tables => [2])
 ----
 main	items	0	0	1
 
+# a call meets every call ahead of it in its transaction, with 17 taken back snapshot 3 can be reverted again in orders
+foreach last 5,tables=>[1] 3,tables=>[1] 16,tables=>[1] 16
+
+statement ok
+BEGIN
+
+foreach call 5 17 3,tables=>[1]
+
+statement ok
+CALL ducklake_revert('lake', {call})
+
+endloop
+
+statement error
+CALL ducklake_revert('lake', {last})
+----
+<REGEX>:.*this transaction (has reverted snapshot [35] already|and snapshot 15 would both revert snapshot 3)( for table 1)?\n
+
+statement ok
+ROLLBACK
+
+endloop
+
 # a transaction meets its own reverts table by table
 statement ok
 BEGIN
@@ -230,7 +253,7 @@ BEGIN
 statement ok
 CALL ducklake_revert('lake', 5)
 
-foreach tables [1] [2]
+foreach tables [2] [1]
 
 statement ok
 CALL ducklake_revert('lake', 6, tables => {tables})
@@ -260,7 +283,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 16	inserted_into_table:2,deleted_from_table:1,partly_reverted_snapshot:15:1
 17	inserted_into_table:1,partly_reverted_snapshot:3:1
 18	deleted_from_table:2,partly_reverted_snapshot:16:2
-19	inserted_into_table:1,deleted_from_table:2,reverted_snapshot:5,partly_reverted_snapshot:6:1,partly_reverted_snapshot:6:2
+19	inserted_into_table:1,deleted_from_table:2,reverted_snapshot:5,partly_reverted_snapshot:6:2,partly_reverted_snapshot:6:1
 20	inserted_into_table:3
 
 query T
@@ -326,7 +349,7 @@ CALL ducklake_revert('lake', 22)
 ----
 <REGEX>:.*snapshot 22 of branch "main": snapshot 23 has reverted snapshot 22 already\n
 
-# 24 deletes a row of orders, 25 one of items, 26 reverts both, 27 takes that back in orders, 28 reverts 24 again
+# 24 deletes in orders, 25 in items, 26 reverts both, 27 takes that back in orders, 28 reverts 24 again and fills items
 statement ok
 DELETE FROM lake.orders WHERE id = 1
 
@@ -349,9 +372,24 @@ statement ok
 CALL ducklake_revert('lake', 26, tables => [1])
 
 statement ok
+BEGIN
+
+statement ok
 CALL ducklake_revert('lake', 24)
 
-# 26 stands in items and 28 in orders, a revert of an insert into items meets neither of them
+statement ok
+INSERT INTO lake.items VALUES (7, 70)
+
+statement ok
+COMMIT
+
+# 24 changed no row of items, the revert of 25 that 26 lists behind that of 24 still stands there
+statement error
+CALL ducklake_revert('lake', 25)
+----
+<REGEX>:.*snapshot 25 of branch "main": snapshot 26 has reverted snapshot 25 already\n
+
+# a revert of an insert into items meets neither 26 nor 28
 statement ok
 INSERT INTO lake.items VALUES (6, 60)
 
@@ -521,7 +559,7 @@ query III
 SELECT (SELECT list(id ORDER BY id) FROM lake.sales), (SELECT list(id ORDER BY id) FROM lake.items),
     (SELECT list(id ORDER BY id) FROM lake.notes)
 ----
-[1, 2, 3, 4]	[1, 2, 3, 4]	[1, 2, 3, 4, 5, 6, 7]
+[1, 2, 3, 4]	[1, 2, 3, 4, 7]	[1, 2, 3, 4, 5, 6, 7]
 
 include test/template/branch_write_invariants.test_template
 

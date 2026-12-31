@@ -336,20 +336,23 @@ COMMIT
 
 endloop
 
-# the revert of a whole commit ends behind that of one of its tables, the first that a list names
+# the revert of a whole commit, a call for a table behind it, ends behind the first commit whose list names tables
 statement ok con1
 BEGIN
 
 statement ok con1
 CALL ducklake_revert('lake', 31)
 
+statement ok con1
+CALL ducklake_revert('lake', 32, tables => [1])
+
 statement ok con2
-CALL ducklake_revert('lake', 31, tables => [2])
+CALL ducklake_revert('lake', 31, tables => [1, 2])
 
 statement error con1
 COMMIT
 ----
-<REGEX>:.*revert snapshot 31 of branch main - but another transaction has reverted snapshot 31 for table 2\n
+<REGEX>:.*revert snapshot 31 of branch main - but another transaction has reverted snapshot 31 for table 1\n
 
 # two connections that undo a commit in a table each both land
 statement ok con1
@@ -502,7 +505,7 @@ COMMIT
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 34 ORDER BY snapshot_id
 ----
-35	{tables_deleted_from=[2], snapshots_partly_reverted=['31:2']}
+35	{tables_inserted_into=[1], tables_deleted_from=[2], snapshots_partly_reverted=['31:1', '31:2']}
 36	{tables_deleted_from=[2], snapshots_partly_reverted=['32:2']}
 37	{tables_inserted_into=[1], snapshots_partly_reverted=['32:1']}
 38	{tables_inserted_into=[1], snapshots_partly_reverted=['33:1']}
@@ -526,4 +529,4 @@ query TT
 SELECT 'd', list(id ORDER BY id) FROM lake.d UNION ALL SELECT 't', list(id ORDER BY id) FROM lake.t ORDER BY 1
 ----
 d	[1, 2, 3, 4, 5, 14, 50]
-t	[2, 3, 31, 32]
+t	[1, 2, 3, 31, 32]
