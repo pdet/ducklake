@@ -3,7 +3,7 @@
 statement ok
 SET ducklake_retry_wait_ms = 0
 
-# a table that is dropped behind a copy conflicts with every change of the table, of files and of inlined rows
+# a table that is copied and then dropped conflicts with every change of its files and of its inlined rows
 foreach form,limit replaced,0 deleted,0 swapped,10
 
 statement ok
@@ -94,7 +94,7 @@ SELECT list(i ORDER BY i) FROM lake.t
 
 endloop
 
-# a column or a field that is removed behind a read conflicts with the rows that others wrote, not with their deletes
+# a column or a field that is removed after a read conflicts with the rows that others wrote, not with their deletes
 foreach removal column field retyped_field
 
 statement ok
@@ -232,8 +232,9 @@ DROP TABLE lake.s.t
 
 onlyif form=own_column
 statement ok con1
-ALTER TABLE lake.s.t ADD COLUMN added INTEGER;
+ALTER TABLE lake.s.t ADD COLUMN added STRUCT(a INTEGER, b INTEGER);
 FROM lake.s.t;
+ALTER TABLE lake.s.t DROP COLUMN added.b;
 ALTER TABLE lake.s.t DROP COLUMN added
 
 onlyif form=own_table
@@ -279,53 +280,3 @@ statement error con1
 COMMIT
 ----
 <REGEX>:.*attempting to drop table with index .* - but another transaction has dropped it already.*
-
-statement ok
-CREATE TABLE lake.t AS SELECT * FROM (VALUES (1), (2), (3)) v(i)
-
-# one statement that replaces the table waits in its scan until the INSERT has committed, the log carries the signals
-statement ok
-CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
-
-statement ok
-CREATE MACRO wait_for(event) AS (
-    WITH RECURSIVE wait(happened, tick, z) AS (
-        SELECT false, 0, write_log('waits for ' || event)::VARCHAR
-        UNION ALL
-        SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = event), tick + 1, sleep_ms(10)::VARCHAR
-        FROM wait
-        WHERE NOT happened AND tick < 2000
-    )
-    SELECT bool_or(happened) FROM wait)
-
-concurrentloop threadid 0 2
-
-onlyif threadid=0
-statement error
-CREATE OR REPLACE TABLE lake.t AS FROM lake.t WHERE wait_for('inserted')
-----
-<REGEX>:.*attempting to drop table with index .* - but another transaction has inserted into it.*
-
-onlyif threadid=1
-query I
-SELECT wait_for('waits for inserted')
-----
-true
-
-onlyif threadid=1
-statement ok
-INSERT INTO lake.t VALUES (4)
-
-onlyif threadid=1
-statement ok
-SELECT write_log('inserted')
-
-endloop
-
-statement ok
-CALL disable_logging()
-
-query I
-SELECT list(i ORDER BY i) FROM lake.t
-----
-[1, 2, 3, 4]

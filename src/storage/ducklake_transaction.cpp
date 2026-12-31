@@ -4278,7 +4278,7 @@ void DuckLakeTransaction::MarkTableScanned(TableIndex table_id) {
 
 void DuckLakeTransaction::MarkValuesRemoved(TableIndex table_id) {
 	lock_guard<mutex> guard(delete_attempted_lock);
-	if (!IsTransactionLocal(table_id.index) && state->tables_scanned.find(table_id) != state->tables_scanned.end()) {
+	if (state->tables_scanned.find(table_id) != state->tables_scanned.end()) {
 		state->tables_delete_attempted.insert(table_id);
 	}
 }
@@ -4444,7 +4444,9 @@ void DuckLakeTransaction::AlterEntryInternal(DuckLakeTableEntry &table, unique_p
 	auto &new_table = new_entry->Cast<DuckLakeTableEntry>();
 	state->local_changes.SetOutdatedStatsTable(table.GetTableId(), new_table);
 	for (auto &removed_field : table.GetNewFields(new_table)) {
-		if (!table.AddedColumn(removed_field)) {
+		// a field that the transaction added holds no values of others
+		auto committed = ducklake_catalog.GetEntryById(*this, GetSnapshot(), table.GetTableId());
+		if (committed && committed->Cast<DuckLakeTableEntry>().GetFieldData().GetByFieldIndex(removed_field)) {
 			MarkValuesRemoved(table.GetTableId());
 		}
 	}
