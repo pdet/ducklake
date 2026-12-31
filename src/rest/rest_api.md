@@ -171,7 +171,8 @@ branch by then, or with a `409` if the commit finds another one in a retry. A ba
 path has the same text and any copy that a commit finds in a retry are not told from the DuckLake: they take the commit
 if the branch has the same newest snapshot there. A DuckLake that is attached again with another spelling of its data
 path counts as another one. Behind the commit the prefix of the branch fails as described above, also for a client that
-attaches again: it is stopped, and a rebased branch is attached and served again.
+attaches again: it is stopped, and a rebased branch is attached and served again. A branch that continues from another
+branch is merged into it on the served DuckLake, with the option `into_branch`, which a client is refused.
 
 ### Snapshot tags
 

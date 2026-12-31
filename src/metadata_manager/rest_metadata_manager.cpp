@@ -779,7 +779,7 @@ DuckLakeBranchMerge RESTMetadataManager::LoadReplayPlan(const string &name, bool
 	auto listed = listed_branches.find(name);
 	if (listed != listed_branches.end()) {
 		// another branch can have taken the name since the transaction listed it
-		DuckLakeTransactionState::CheckMergedBranchRow({response.branch}, listed->second, rebase);
+		DuckLakeTransactionState::CheckMergedBranchRow({response.branch}, listed->second, rebase, false);
 	}
 	DuckLakeBranchMerge merge;
 	merge.branch = std::move(response.branch);
