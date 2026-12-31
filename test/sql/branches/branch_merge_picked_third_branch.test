@@ -158,6 +158,10 @@ No snapshot found at version 12 of branch "moved"
 statement ok
 CALL ducklake_cherry_pick('lake', 'moved', 11)
 
+# a pick of a commit of main asks too, a merge can have brought it
+statement ok
+CALL ducklake_cherry_pick('half', 'main', 11)
+
 statement ok
 CALL disable_logging()
 
@@ -170,6 +174,7 @@ WHERE regexp_matches(query, 'old_snapshot_id FROM \S+ducklake_snapshot_remap WHE
 branch_id = 4 AND new_snapshot_id = 4
 branch_id = 6 AND new_snapshot_id = 11
 branch_id = 6 AND new_snapshot_id = 11
+branch_id = 0 AND new_snapshot_id = 11
 
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 13

@@ -1,0 +1,185 @@
+# name: test/sql/branches/branch_merge_resolve_picked_tables.test
+# description: a cherry picked commit over two tables is a conflict of each table and takes an answer for each
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 and u is table 2 with the rows 0 to 2 each
+foreach name t u
+
+statement ok
+CREATE TABLE lake.{name} AS SELECT range::INTEGER AS i FROM range(3)
+
+endloop
+
+# 3 of dev inserts into t and updates u
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# main inlines what it writes to t from here on, a branch keeps the limit it is attached with
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 't')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+UPDATE dev.u SET i = 11 WHERE i = 1
+
+statement ok
+COMMIT
+
+# 4 of main picks it and keeps the delete of the update alone
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+
+statement ok
+DELETE FROM lake.u WHERE i = 11
+
+statement ok
+COMMIT
+
+# the pick stands ahead of the other rules for a table
+query TITTTT
+SELECT unit, table_id, branch_change, main_change, rule, answers FROM ducklake_merge_conflicts('lake', 'dev')
+----
+table	1	inserted_into_table	inlined_insert	attempting to insert into table with index "1" - but another transaction has cherry picked this change already	[main, both]
+table	2	inserted_into_table	deleted_from_table	attempting to insert into table with index "2" - but another transaction has cherry picked this change already	[main]
+table	2	deleted_from_table	deleted_from_table	attempting to delete from table with index "2" - but another transaction has cherry picked this change already	[main]
+table	2	inserted_into_table	deleted_from_table	attempting to insert into table with index "2" - but another transaction has deleted from it	[main]
+data file	2	NULL	NULL	attempting to delete from file with index "1" - but another transaction has deleted from it	[main]
+
+# an answer for one of the tables leaves the pick in the other one
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+3	5	snapshot 4 of main - attempting to insert into table with index "2" - but another transaction has cherry picked this change already
+
+statement error
+CALL ducklake_merge_branch('lake', 'dev', resolve_tables => MAP {1: 'both'})
+----
+its snapshot 3 meets snapshot 4 of main - attempting to insert into table with index "2" - but another transaction has cherry picked this change already
+
+statement ok
+CALL ducklake_merge_branch('lake', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT list(i ORDER BY i) FROM lake.u)
+----
+[0, 1, 2, 10]	[0, 2]
+
+# 7 and 8 of side insert into u, 8 of main picks its 8 and 9 of main its 7
+statement ok
+CALL ducklake_create_branch('lake', 'side')
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 0, table_name => 't')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 't')
+
+loop i 20 22
+
+statement ok
+INSERT INTO side.u VALUES ({i})
+
+endloop
+
+foreach version 8 7
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'side', {version})
+
+endloop
+
+# 9 and 10 of side update t, 10 of main picks its 10 and 11 of main keeps the delete of its 9 alone
+loop i 0 2
+
+statement ok
+UPDATE side.t SET i = i + 20 WHERE i = {i}
+
+endloop
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'side', 10)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'side', 9)
+
+statement ok
+DELETE FROM lake.t WHERE i = 20
+
+statement ok
+COMMIT
+
+# 12 of main picks 8 of side again, 11 of side picks the delete of 13 of main and inserts beside it
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.u WHERE i = 21
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'side', 8)
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM lake.u WHERE i = 2
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('side', 'main', 13)
+
+statement ok
+INSERT INTO side.u VALUES (22)
+
+statement ok
+COMMIT
+
+# a rule names its first snapshot with the oldest commit of main that holds the change of that snapshot
+query ITTIII
+SELECT table_id, branch_change, main_change, first_source_snapshot, main_snapshot, snapshots
+FROM ducklake_merge_conflicts('lake', 'side') WHERE contains(rule, 'cherry picked')
+----
+2	inserted_into_table	inserted_into_table	7	9	2
+1	inserted_into_table	inlined_delete	9	11	1
+1	deleted_from_table	inlined_delete	9	11	2
+1	inserted_into_table	inlined_insert	10	10	1
+2	inserted_into_table	deleted_from_table	11	13	1
+2	deleted_from_table	deleted_from_table	11	13	1
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

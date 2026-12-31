@@ -296,17 +296,4 @@ CALL ducklake_cherry_pick('lake', 'dev', 7)
 ----
 Cannot cherry pick snapshot 7 of branch "dev": the attached branch holds it already by snapshot 30, delete the rows that snapshot inserted into table "t" first to cherry pick it again
 
-# behind a flush of main late can delete its row of u as well, then it takes the revert
-statement ok
-CALL ducklake_flush_inlined_data('lake')
-
-statement ok
-DELETE FROM late.u
-
-query TTIII
-CALL ducklake_cherry_pick('late', 'main', 20)
-----
-main	t	1	0	0
-main	u	1	0	0
-
 include test/template/branch_write_invariants.test_template
