@@ -513,6 +513,14 @@ public:
 	vector<DuckLakeBranchInfo> GetDroppedBranches();
 	//! Whether this transaction resets the branch of the name
 	bool ResetsBranch(const string &name);
+	//! The snapshot an AT clause names on the branch of an id, or its newest one, with the head and its time
+	idx_t GetBranchSnapshot(idx_t branch_id, optional_ptr<const BoundAtClause> at_clause, DuckLakeBranchHead &head);
+	//! Creates a branch at the snapshot of the parent that a REST client found
+	void CreateBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot, bool parent_named);
+	//! Resets a branch to the snapshot that a REST client found, at the head that the client read
+	void ResetBranch(const string &name, const DuckLakeBranchHead &head, idx_t snapshot_id);
+	//! Verifies the DuckLake of a REST client in every attempt of the commit
+	void VerifyDuckLakeOnCommit(std::function<void()> verify);
 
 	//! The catalog of the attached metadata database
 	Catalog &GetMetadataCatalog();
@@ -642,6 +650,9 @@ private:
 	const DuckLakeBranchInfo &LoadCommittedBranch(const string &name, const char *change,
 	                                              vector<DuckLakeBranchInfo> &branches,
 	                                              optional_idx expected_branch_id = optional_idx());
+	//! Queues the reset of a branch to the snapshot of its parent, at the head that was read of it
+	void QueueReset(const vector<DuckLakeBranchInfo> &branches, DuckLakeBranchInfo branch, idx_t parent_id,
+	                idx_t parent_branch_snapshot, const DuckLakeBranchHead &head);
 	//! Reads the head and the target of a listed branch over its chain and queues its reset, or refuses it
 	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
 	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);

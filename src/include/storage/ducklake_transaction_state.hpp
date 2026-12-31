@@ -45,6 +45,8 @@ struct DuckLakeCommitContext {
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &, const map<idx_t, idx_t> &)> list_branch_files;
 	//! Returns the latest snapshot for the first commit attempt.
 	std::function<DuckLakeSnapshot()> get_snapshot;
+	//! When a snapshot of a branch was committed
+	std::function<timestamp_tz_t(idx_t, idx_t)> get_snapshot_time;
 	//! What the expiries of the transaction delete in the commit attempt, read after the latest snapshot
 	std::function<DuckLakeExpiry(idx_t, idx_t)> get_expired_snapshots = [](idx_t, idx_t) {
 		return DuckLakeExpiry();
@@ -620,6 +622,8 @@ public:
 	map<idx_t, DuckLakeBranchMerge> planned_merges;
 	//! Fails when a commit attempt of a server does not read what its REST client planned for
 	std::function<void(const DuckLakeBranchMerge &)> verify_planned_merge;
+	//! Fails when a commit attempt of a server finds another DuckLake than its REST client is attached to
+	std::function<void()> verify_ducklake;
 	//! What the commit attempt read of the branches it merges or rebases
 	vector<DuckLakeBranchMerge> branch_merges;
 	//! The lineage of every branch the commit attempt merges or rebases, by the id of the branch

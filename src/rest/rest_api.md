@@ -363,6 +363,35 @@ Response:
 | `branch_name` | `string` (optional) | The name of the branch that the catalog is attached at, absent for `main`. A client that named a branch does not connect unless the response has it. |
 | `catalog_token` | `string` (optional) | Identifies the DuckLake and the branch that the catalog is attached at, absent for `main`. A client returns it with every read of a snapshot, scan, request for changes and commit. |
 
+### `get_branch_snapshot`
+
+Returns the newest snapshot of a branch and the snapshot of an `AT` clause in its lineage.
+
+The lineage of a branch holds its own snapshots and those of the branches that it continues from, up to the snapshot
+where it continues from each. A client resets the branch to that snapshot (`reset_branch`) or creates a branch that
+continues from it (`create_branch_from`). The request fails if the lineage has no such snapshot, e.g. because it
+expired. A catalog at a branch fails it with a `400`.
+
+`GET /v1/branches/{branch_id}/snapshot`
+
+Parameters in the URL (the other fields of the request are the JSON body):
+
+| Parameter | In | Type | Description |
+|-----------|----|------|-------------|
+| `branch_id` | path | `uint64` | The id of the branch, as `branches` returns it. |
+| `unit` | query | [`AtUnit`](#atunit) | The unit of the value of the `AT` clause, absent for the newest snapshot of the branch. |
+| `value` | query | `string` | The snapshot id (for `version`), or the timestamp (for `timestamp`). |
+
+Request: no body.
+
+Response:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `head_snapshot_id` | `uint64` | The newest snapshot of the branch, or the one it continues from if it has none of its own. |
+| `head_snapshot_time` | `timestamp` | When that snapshot was committed. |
+| `snapshot_id` | `uint64` | The snapshot of the clause. |
+
 ### `get_latest_snapshot`
 
 Returns the latest snapshot together with (optionally) the catalog and the table statistics of that snapshot.
@@ -641,7 +670,7 @@ through negative placeholder ids: `-1` is the first entry (schema, table, view, 
 `-2` the second one, etc. A request that creates an entry sets its `placeholder_id`.
 
 Clients send the deletes of committed data first, then the catalog changes in the order in which they were made,
-then the branches that the transaction drops and the branches that it creates, and then the inserted data in the
+then the branches that the transaction drops, resets and creates, and then the inserted data in the
 format of the tables at the end of the transaction. This order matters: e.g. a `SET NOT NULL` that follows a delete
 of the `NULL` rows only succeeds after the delete. A client at a branch sends `verify_catalog` ahead of them.
 
@@ -852,6 +881,41 @@ Request:
 |-------|------|-------------|
 | `branch_name` | `string` | The name of the branch. |
 | `snapshot_id` | `uint64` | The snapshot that the branch continues from. |
+
+Response: as for [`commit_transaction`](#commit_transaction).
+
+### `create_branch_from`
+
+Creates a branch that continues from a snapshot of another branch, as `ducklake_create_branch` does with
+`from_branch`. The branch gets its id when the transaction commits.
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branch_name` | `string` | The name of the branch. |
+| `snapshot_id` | `uint64` | The snapshot that the branch continues from. |
+| `parent_id` | `uint64` | The id of the branch that holds the snapshot. A branch holds the snapshots above the one that it continues from, the older ones belong to its parents. |
+| `parent_named` | `bool` | Whether `branches` returned a name for that branch. The commit fails with a `409` if the branch is gone, or lost its name since. |
+| `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
+
+Response: as for [`commit_transaction`](#commit_transaction).
+
+### `reset_branch`
+
+Resets a branch to a snapshot of its lineage, as `ducklake_reset_branch` does. The name moves to a new branch, which
+gets its id when the transaction commits.
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branch_name` | `string` | The name of the branch. |
+| `branch_id` | `uint64` | The id of the branch, as `branches` returns it. The commit fails with a `409` if the name no longer names this branch. |
+| `head_snapshot_id` | `uint64` | The newest snapshot of the branch, as `get_branch_snapshot` returns it. The commit fails with a `409` if the branch holds snapshots of its own and the newest of them is another. |
+| `head_snapshot_time` | `timestamp` | When that snapshot was committed, as `get_branch_snapshot` returns it. The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can. |
+| `snapshot_id` | `uint64` | The snapshot that the branch is reset to. |
+| `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
 

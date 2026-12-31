@@ -168,6 +168,8 @@ struct RESTSnapshotIncludes;
 struct RESTSnapshotReference;
 struct RESTConfigRequest;
 struct RESTConfigResponse;
+struct RESTGetBranchSnapshotRequest;
+struct RESTGetBranchSnapshotResponse;
 struct RESTGetLatestSnapshotRequest;
 struct RESTGetMetadataRequest;
 struct RESTGetSnapshotAtRequest;
@@ -194,6 +196,8 @@ struct RESTInsertRowsRequest;
 struct RESTInsertFilesRequest;
 struct RESTDeleteDataRequest;
 struct RESTCreateBranchRequest;
+struct RESTCreateBranchFromRequest;
+struct RESTResetBranchRequest;
 struct RESTDropBranchRequest;
 struct RESTMergeBranchRequest;
 struct RESTRebaseBranchRequest;
@@ -329,6 +333,8 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeViewInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTConfigRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTConfigResponse &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTGetBranchSnapshotRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTGetBranchSnapshotResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTGetLatestSnapshotRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTGetMetadataRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTGetSnapshotAtRequest &value);
@@ -355,6 +361,8 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTInsertFilesRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDeleteDataRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCreateBranchRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTCreateBranchFromRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTResetBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDropBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTMergeBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTRebaseBranchRequest &value);
@@ -512,6 +520,10 @@ RESTConfigRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTConfigResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
+RESTGetBranchSnapshotRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTGetBranchSnapshotResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
 RESTGetLatestSnapshotRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTGetMetadataRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
@@ -563,6 +575,10 @@ template <>
 RESTDeleteDataRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTCreateBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTCreateBranchFromRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTResetBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTDropBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -624,6 +640,8 @@ enum class RESTCommitRequestType : uint8_t {
 	INSERT_FILES,
 	DELETE_DATA,
 	CREATE_BRANCH,
+	CREATE_BRANCH_FROM,
+	RESET_BRANCH,
 	DROP_BRANCH,
 	MERGE_BRANCH,
 	REBASE_BRANCH,
@@ -1172,6 +1190,24 @@ struct RESTConfigResponse {
 	string catalog_token;
 };
 
+struct RESTGetBranchSnapshotRequest {
+	//! The id of the branch, as `branches` returns it.
+	idx_t branch_id = 0;
+	//! The unit of the value of the `AT` clause, absent for the newest snapshot of the branch.
+	string unit;
+	//! The snapshot id (for `version`), or the timestamp (for `timestamp`).
+	string value;
+};
+
+struct RESTGetBranchSnapshotResponse {
+	//! The newest snapshot of the branch, or the one it continues from if it has none of its own.
+	idx_t head_snapshot_id = 0;
+	//! When that snapshot was committed.
+	timestamp_tz_t head_snapshot_time;
+	//! The snapshot of the clause.
+	idx_t snapshot_id = 0;
+};
+
 struct RESTGetLatestSnapshotRequest : public RESTSnapshotIncludes {};
 
 struct RESTGetMetadataRequest {};
@@ -1529,6 +1565,46 @@ struct RESTCreateBranchRequest : public RESTCommitRequest {
 	idx_t snapshot_id = 0;
 };
 
+//! The `create_branch_from` request of a commit.
+struct RESTCreateBranchFromRequest : public RESTCommitRequest {
+	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::CREATE_BRANCH_FROM;
+
+	RESTCreateBranchFromRequest() : RESTCommitRequest(TYPE) {
+	}
+
+	//! The name of the branch.
+	string branch_name;
+	//! The snapshot that the branch continues from.
+	idx_t snapshot_id = 0;
+	//! The id of the branch that holds the snapshot.
+	idx_t parent_id = 0;
+	//! Whether `branches` returned a name for that branch.
+	bool parent_named = false;
+	//! The DuckLake that the client is attached to.
+	RESTDuckLakeReference ducklake;
+};
+
+//! The `reset_branch` request of a commit.
+struct RESTResetBranchRequest : public RESTCommitRequest {
+	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::RESET_BRANCH;
+
+	RESTResetBranchRequest() : RESTCommitRequest(TYPE) {
+	}
+
+	//! The name of the branch.
+	string branch_name;
+	//! The id of the branch, as `branches` returns it.
+	idx_t branch_id = 0;
+	//! The newest snapshot of the branch, as `get_branch_snapshot` returns it.
+	idx_t head_snapshot_id = 0;
+	//! When that snapshot was committed, as `get_branch_snapshot` returns it.
+	timestamp_tz_t head_snapshot_time;
+	//! The snapshot that the branch is reset to.
+	idx_t snapshot_id = 0;
+	//! The DuckLake that the client is attached to.
+	RESTDuckLakeReference ducklake;
+};
+
 //! The `drop_branch` request of a commit.
 struct RESTDropBranchRequest : public RESTCommitRequest {
 	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::DROP_BRANCH;
@@ -1598,6 +1674,9 @@ struct RESTVerifyCatalogRequest : public RESTCommitRequest {
 struct DuckLakeRESTEndpoints {
 	//! Returns how a client connects to a catalog of the server. This is the first request of a client.
 	static RESTConfigResponse Config(DuckLakeRESTRequest &request, const RESTConfigRequest &parameters);
+	//! Returns the newest snapshot of a branch and the snapshot of an `AT` clause in its lineage.
+	static RESTGetBranchSnapshotResponse GetBranchSnapshot(DuckLakeRESTRequest &request,
+	                                                       const RESTGetBranchSnapshotRequest &parameters);
 	//! Returns the latest snapshot together with (optionally) the catalog and the table statistics of that snapshot.
 	static RESTSnapshotData GetLatestSnapshot(DuckLakeRESTRequest &request,
 	                                          const RESTGetLatestSnapshotRequest &parameters);
@@ -1650,6 +1729,8 @@ protected:
 	virtual void InsertFiles(RESTInsertFilesRequest &request) = 0;
 	virtual void DeleteData(RESTDeleteDataRequest &request) = 0;
 	virtual void CreateBranch(RESTCreateBranchRequest &request) = 0;
+	virtual void CreateBranchFrom(RESTCreateBranchFromRequest &request) = 0;
+	virtual void ResetBranch(RESTResetBranchRequest &request) = 0;
 	virtual void DropBranch(RESTDropBranchRequest &request) = 0;
 	virtual void MergeBranch(RESTMergeBranchRequest &request) = 0;
 	virtual void RebaseBranch(RESTRebaseBranchRequest &request) = 0;
@@ -1717,6 +1798,8 @@ public:
 
 	//! Returns how a client connects to a catalog of the server. This is the first request of a client.
 	RESTConfigResponse Config(const RESTConfigRequest &request);
+	//! Returns the newest snapshot of a branch and the snapshot of an `AT` clause in its lineage.
+	RESTGetBranchSnapshotResponse GetBranchSnapshot(const RESTGetBranchSnapshotRequest &request);
 	//! Returns the latest snapshot together with (optionally) the catalog and the table statistics of that snapshot.
 	RESTSnapshotData GetLatestSnapshot(const RESTGetLatestSnapshotRequest &request);
 	//! Returns the global metadata of the DuckLake (the contents of `ducklake_metadata`).

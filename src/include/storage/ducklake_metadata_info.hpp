@@ -410,6 +410,8 @@ struct DuckLakeBranchInfo {
 struct DuckLakeBranchHead {
 	idx_t branch_id = 0;
 	idx_t snapshot_id = 0;
+	//! When it was committed, which a REST client and its server alone read
+	timestamp_tz_t snapshot_time = timestamp_tz_t(0);
 };
 
 //! The inlined tables a commit clears for the branches it deletes, and the inlined data tables it drops
