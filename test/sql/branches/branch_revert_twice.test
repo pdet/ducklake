@@ -343,9 +343,9 @@ CALL ducklake_cherry_pick('dev', 'main', 18)
 main	tt	1	0	1
 
 query IT
-SELECT snapshot_id, map_keys(changes) FROM ducklake_snapshots('dev') WHERE snapshot_id > 10
+SELECT snapshot_id, changes['snapshots_reverted'] FROM ducklake_snapshots('dev') WHERE snapshot_id > 10
 ----
-11	[tables_inserted_into, tables_deleted_from, snapshots_reverted]
+11	[5, 6]
 
 statement ok
 DETACH dev

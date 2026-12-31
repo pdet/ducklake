@@ -61,7 +61,7 @@ WHERE snapshot_id IN (5, 10)
 statement error
 CALL ducklake_revert('lake', 2)
 ----
-<REGEX>:.*snapshot 2 of branch "main": the rows it changed are no longer known, since snapshot 9 compacted table "r" with DuckDB 1.4 or older\n
+<REGEX>:.*snapshot 2 of branch "main": the rows it changed are no longer known, since snapshot 9 of main compacted table "r" with DuckDB 1.4 or older\n
 
 # the first deletion and the first row that this version inlines on main
 statement ok
@@ -124,7 +124,7 @@ endloop
 statement error
 CALL ducklake_revert('early', 2)
 ----
-<REGEX>:.*snapshot 2 of branch "early": the rows it changed are no longer known, since snapshot 9 compacted table "r" with DuckDB 1.4 or older\n
+<REGEX>:.*snapshot 2 of branch "early": the rows it changed are no longer known, since snapshot 9 of main compacted table "r" with DuckDB 1.4 or older\n
 
 # dev inlines a row of f, flushes it and inlines a deletion, dated 6 to 8 as commits of main are
 statement ok
@@ -280,7 +280,7 @@ INSERT INTO ops.k VALUES (6, 60)
 statement error
 CALL ducklake_revert('ops', 4)
 ----
-the changes of snapshot 10 are gone with its expiry, it can have compacted a table
+main lost the changes of snapshot 10 to its expiry, it can have compacted a table
 
 statement ok
 DETACH ops
@@ -307,7 +307,7 @@ foreach snapshot 6 4
 statement error
 CALL ducklake_revert('lake', {snapshot})
 ----
-the changes of snapshot 10 are gone with its expiry, it can have compacted a table
+main lost the changes of snapshot 10 to its expiry, it can have compacted a table
 
 endloop
 
@@ -342,7 +342,7 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_expired.db' AS lake (OVERRIDE_DATA_
 statement error
 CALL ducklake_revert('lake', 4)
 ----
-the changes of snapshot 10 are gone with its expiry, it can have compacted a table
+main lost the changes of snapshot 10 to its expiry, it can have compacted a table
 
 statement ok
 DETACH lake

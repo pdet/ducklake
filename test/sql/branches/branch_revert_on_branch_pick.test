@@ -91,7 +91,7 @@ CALL ducklake_revert('lake', 2)
 statement error
 CALL ducklake_cherry_pick('lake', 'side', 6)
 ----
-Cannot cherry pick snapshot 6 of branch "side": this transaction has reverted snapshot 2 already
+Cannot cherry pick snapshot 6 of branch "side": on the attached branch this transaction has reverted snapshot 2 already
 
 statement ok
 ROLLBACK
@@ -144,7 +144,7 @@ endloop
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 6)
 ----
-Cannot cherry pick snapshot 6 of branch "dev": snapshot 11 has reverted snapshot 3 already
+Cannot cherry pick snapshot 6 of branch "dev": on the attached branch snapshot 11 has reverted snapshot 3 already
 
 # dev picks that revert in its snapshot 10
 statement ok

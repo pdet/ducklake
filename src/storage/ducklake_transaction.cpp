@@ -3108,7 +3108,7 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 	commit.standing_reverts = commit.undone;
 	auto reverted = FindEarlierRevert(commit, commits);
 	if (!reverted.empty()) {
-		ThrowCannotCherryPick(commit, reverted);
+		ThrowCannotCherryPick(commit, commit.revert ? reverted : "on the attached branch " + reverted);
 	}
 }
 

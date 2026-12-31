@@ -462,8 +462,8 @@ static void CheckNotCompacted(const DuckLakePickedCommit &commit, const DuckLake
 	if (compaction != commit.compacted_tables.end()) {
 		DuckLakeTransaction::ThrowCannotCherryPick(
 		    commit,
-		    StringUtil::Format("the rows it changed are no longer known, since snapshot %d compacted table \"%s\" with "
-		                       "DuckDB 1.4 or older",
+		    StringUtil::Format("the rows it changed are no longer known, since snapshot %d of main compacted table "
+		                       "\"%s\" with DuckDB 1.4 or older",
 		                       compaction->second, table.name.GetIdentifierName()));
 	}
 }

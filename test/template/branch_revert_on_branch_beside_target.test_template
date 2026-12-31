@@ -387,7 +387,7 @@ CALL ducklake_revert('lake', 25)
 statement error con1
 COMMIT
 ----
-<REGEX>:.*attempting to cherry pick snapshot 26 of branch rebased - but another transaction has reverted snapshot 25\n
+<REGEX>:.*attempting to cherry pick snapshot 26 of branch rebased - but another transaction has reverted snapshot 25 of the attached branch\n
 
 statement ok
 CALL ducklake_revert('lake', 29)

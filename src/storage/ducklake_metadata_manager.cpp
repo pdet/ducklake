@@ -10078,7 +10078,7 @@ WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIK
 			// an expiry ahead of version 2.0 removed the changes of its snapshot
 			DuckLakeTransaction::ThrowCannotCherryPick(
 			    commit,
-			    StringUtil::Format("the changes of snapshot %d are gone with its expiry, it can have compacted a table",
+			    StringUtil::Format("main lost the changes of snapshot %d to its expiry, it can have compacted a table",
 			                       other_id - 1));
 		}
 		// the quoted names of the changes are parsed, so a table name cannot spoof a kind
