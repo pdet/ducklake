@@ -44,9 +44,33 @@ statement ok
 RESET ducklake_max_retry_count
 
 statement ok
-CALL enable_logging('DuckLakeMetadata', storage => 'memory', storage_config => {'buffer_size': 1})
+CALL quack_query_by_name('srv', 'ROLLBACK')
+
+statement ok
+CALL enable_logging(['DuckLakeMetadata', ''], storage => 'memory', storage_config => {'buffer_size': 1})
 
 concurrentloop threadid 0 2
+
+# a transaction on the server is begun and ended by one connection
+onlyif threadid=1
+statement ok
+CALL quack_query_by_name('srv', 'BEGIN; ALTER TABLE new_metadata RENAME TO ducklake_metadata')
+
+onlyif threadid=1
+statement ok
+SELECT write_log('begun')
+
+onlyif threadid=0
+query I
+WITH RECURSIVE gate(begun, i) AS (
+	SELECT false, 0
+	UNION ALL
+	SELECT EXISTS (FROM duckdb_logs() WHERE message = 'begun' AND gate.i >= 0), i + 1
+	FROM gate WHERE NOT begun AND i < 4000 AND sleep_ms(5) IS NULL
+)
+SELECT max(begun) FROM gate
+----
+true
 
 onlyif threadid=0
 statement ok
