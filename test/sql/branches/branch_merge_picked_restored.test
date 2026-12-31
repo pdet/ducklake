@@ -1,0 +1,248 @@
+# name: test/sql/branches/branch_merge_picked_restored.test
+# description: a merge and a rebase stop at a picked commit whose rows main held, removed and brought back by a revert
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+# dev is branch 1 and inserts a row in its snapshot 3, side is branch 2, both continue from 2
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_create_branch('lake', 'side', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+# main picks the row and inserts into both tables as 5, side picks 5 as its 3 and main empties t as 6
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+
+statement ok
+INSERT INTO lake.t VALUES (20)
+
+statement ok
+INSERT INTO lake.u VALUES (20)
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_cherry_pick('side', 'main', 5)
+
+statement ok
+DELETE FROM lake.t
+
+# late continues from 6 and picks the commits of both rows of t
+statement ok
+CALL ducklake_create_branch('lake', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_cherry_pick('late', 'dev', 3)
+
+statement ok
+CALL ducklake_cherry_pick('late', 'side', 3)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'late', dry_run => true)
+----
+7	8	NULL
+8	9	NULL
+
+# main brings the rows of t back as 8
+statement ok
+CALL ducklake_revert('lake', 6)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'dev', dry_run => true)
+----
+3	9	snapshot 5 of main - attempting to insert into table with index "2" - but another transaction has cherry picked this change already
+
+statement ok
+CALL disable_logging()
+
+# the plan reads the lists of main up to the fork only where the branch holds a pick and a list names a revert
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'snapshot_id > 0 AND')
+----
+0
+
+foreach verb merge rebase
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_{verb}_branch('lake', 'late', dry_run => true)
+----
+7	9	snapshot 5 of main - attempting to insert into table with index "2" - but another transaction has cherry picked this change already
+8	10	snapshot 5 of main - attempting to insert into table with index "2" - but another transaction has made this change, which the branch cherry picked
+
+statement error
+CALL ducklake_{verb}_branch('lake', 'late')
+----
+<REGEX>:TransactionContext Error: Transaction conflict - attempting to (merge|rebase) branch "late" - but its snapshot 7 meets snapshot 5 of main - attempting to insert into table with index "2" - but another transaction has cherry picked this change already\n
+
+endloop
+
+# side picks the revert as its 4, a pick keeps the name of the reverted snapshot
+statement ok
+CALL ducklake_cherry_pick('side', 'main', 8)
+
+query IIT
+SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE contains(changes_made, ':-') ORDER BY ALL
+----
+0	8	inserted_into_table:2,inserted_into_table:2:-0.6,reverted_snapshot:6
+2	4	inserted_into_table:2,inserted_into_table:2:0.8,inserted_into_table:2:-0.6
+
+# dev inserts into both tables as its 4, main picks that without the row of t as 9 and side picks 9 as its 5
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+INSERT INTO dev.u VALUES (11)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+
+statement ok
+DELETE FROM lake.t WHERE i = 11
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_cherry_pick('side', 'main', 9)
+
+# main takes 8 back as 10 and last continues from there with the pick of the revert from side
+statement ok
+CALL ducklake_revert('lake', 8)
+
+statement ok
+CALL ducklake_create_branch('lake', 'last')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS last (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'last', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_cherry_pick('last', 'side', 4)
+
+# main picks the insert of dev again as 12, its row is one of those that the revert brought back
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 3)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'last', dry_run => true)
+----
+11	13	snapshot 12 of main - attempting to insert into table with index "2" - but another transaction has written rows that the cherry picked revert may have brought back
+
+# main picks snapshot 4 of dev in full as 13, copy picks it too and from side the picks of 9 and of the revert
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 4)
+
+statement ok
+CALL ducklake_create_branch('lake', 'copy')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS copy (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'copy', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_cherry_pick('copy', 'dev', 4)
+
+statement ok
+CALL ducklake_cherry_pick('copy', 'side', 5)
+
+statement ok
+CALL ducklake_cherry_pick('copy', 'side', 4)
+
+# main reverts 10 as 15, ahead of 10 it held only the row of u from snapshot 4 of dev
+statement ok
+CALL ducklake_revert('lake', 10)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'copy', dry_run => true)
+----
+14	16	NULL
+15	17	NULL
+16	18	snapshot 8 of main - attempting to insert into table with index "2" - but another transaction has made this change, which the branch cherry picked
+
+# main takes 8 back again as 16 and reverts 6 once more as 17, copy holds the first revert of it
+statement ok
+CALL ducklake_revert('lake', 15)
+
+statement ok
+CALL ducklake_revert('lake', 6)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'copy', dry_run => true)
+----
+14	18	snapshot 16 of main - attempting to insert into table with index "2" - but another transaction has deleted from it
+15	19	NULL
+16	20	snapshot 17 of main - attempting to insert into table with index "2" - but another transaction has made this change, which the branch cherry picked
+
+# next continues from 17, it and main pick the pick of the revert from side
+statement ok
+CALL ducklake_create_branch('lake', 'next')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS next (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'next', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_cherry_pick('next', 'side', 4)
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'side', 4)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'next', dry_run => true)
+----
+18	20	snapshot 19 of main - attempting to insert into table with index "2" - but another transaction has cherry picked this change already
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

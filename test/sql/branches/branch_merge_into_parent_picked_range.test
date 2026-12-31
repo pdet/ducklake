@@ -1,0 +1,96 @@
+# name: test/sql/branches/branch_merge_into_parent_picked_range.test
+# description: a merge into a parent meets a moved commit that the parent picked in a range from main into its branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+# dev is branch 1 and rel is branch 2, both continue from snapshot 1 of main and commit a row, kid continues from rel
+foreach name dev rel
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 1)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO rel.t VALUES (20)
+
+statement ok
+CALL ducklake_create_branch('lake', 'kid', from_branch => 'rel')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+# kid picks snapshot 2 of dev, a rebase behind snapshot 5 of main makes that snapshot 6 of branch 4
+statement ok
+CALL ducklake_cherry_pick('kid', 'dev', 2)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('lake', 'dev')
+----
+2	6	NULL
+
+# the range of rel begins on main, it names the commit of dev by the id it was first made under as well
+query TTIII
+CALL ducklake_cherry_pick('rel', 'dev', 5, end_snapshot => 6)
+----
+main	t	2	0	0
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 2 ORDER BY snapshot_id DESC LIMIT 1
+----
+inserted_into_table:1,inserted_into_table:1:0.5,inserted_into_table:1:4.6,inserted_into_table:1:1.2
+
+# a drop of dev removes the row of its rebase, the merge of kid is refused by that name alone
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_drop_branch('lake', 'dev')
+
+statement ok
+DETACH kid
+
+statement error
+CALL ducklake_merge_branch('lake', 'kid', into_branch => 'rel')
+----
+another transaction has cherry picked this change already
+
+query I
+SELECT i FROM rel.t ORDER BY i
+----
+1
+10
+20
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH rel
+
+statement ok
+DETACH lake

@@ -158,6 +158,10 @@ No snapshot found at version 12 of branch "moved"
 statement ok
 CALL ducklake_cherry_pick('lake', 'moved', 11)
 
+# a pick of a commit of main asks for nothing, also where a merge brought the commit
+statement ok
+CALL ducklake_cherry_pick('half', 'main', 11)
+
 statement ok
 CALL disable_logging()
 
