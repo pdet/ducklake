@@ -112,13 +112,15 @@ INSERT INTO dev.u VALUES (30)
 statement ok
 CALL postgres_execute('pg', 'CALL merge_restored_tools.keep(''merge_restored_all'')')
 
+foreach keep false true
+
 foreach state removed replaced
 
 statement ok con1
 BEGIN
 
 statement ok con1
-CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev', keep_branch => {keep})
 
 statement ok
 CALL postgres_execute('pg', 'CALL merge_restored_tools.put_back(''merge_restored_{state}'')')
@@ -134,14 +136,18 @@ COMMIT
 ----
 meets snapshot 5 of branch "dev"
 
+# a kept branch adds a snapshot of its own to dev
 query II
 SELECT (SELECT list(i ORDER BY i) FROM dev.t) = CASE WHEN '{state}' = 'removed' THEN [1] ELSE [1, 10, 11] END,
-    list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
+    list(snapshot_id ORDER BY snapshot_id) = CASE WHEN {keep} AND '{state}' = 'removed' THEN [3, 4, 5, 6] ELSE [3, 4, 5] END
+FROM meta.ducklake_snapshot WHERE branch_id = 1
 ----
-true	[3, 4, 5]
+true	true
 
 statement ok
 CALL postgres_execute('pg', 'CALL merge_restored_tools.put_back(''merge_restored_all'')')
+
+endloop
 
 endloop
 
