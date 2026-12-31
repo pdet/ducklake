@@ -125,11 +125,11 @@ SELECT DISTINCT compression FROM parquet_metadata('{DATA_PATH}/{BASE_TEST_NAME}_
 ----
 GZIP
 
-# the merges of dev and of made read the options, neither the rebase nor the merge of the view does
+# the rebase and the merges of dev and of made read the options once, the merge of the view alone does not
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE contains(query, 'ducklake_metadata') AND contains(query, 'scope_id')
 ----
-2
+3
 
 include test/template/branch_write_invariants.test_template
