@@ -84,7 +84,9 @@ public:
 	void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows) override;
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(bool with_snapshot_time = true) override;
 	vector<DuckLakeBranchInfo> LoadBranches() override;
-	DuckLakeBranchMerge LoadReplayPlan(const string &name, bool rebase, const string &into_branch) override;
+	DuckLakeBranchMerge LoadReplayPlan(const string &name, bool rebase, const string &into_branch,
+	                                   const map<TableIndex, DuckLakeMergeAnswer> &answers) override;
+	DuckLakeBranchMerge LoadMergeConflicts(const string &name, const string &into_branch) override;
 	vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(ClientContext &context, const string &older_than) override;
 	unique_ptr<QueryResult> ReadMetadataTable(const string &table_name) override;
 	vector<string> GetKnownFilePaths(CleanupType type, const string &older_than) override;
@@ -154,6 +156,8 @@ private:
 	                                         DuckLakeSnapshot snapshot, const string &changes,
 	                                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection);
 	vector<RESTDroppedFile> GetDroppedFiles(TableIndex table_id);
+	//! Fails if another branch has taken the name since the transaction listed it
+	void VerifyListedBranch(const string &name, const DuckLakeBranchInfo &branch, bool rebase);
 
 private:
 	//! The catalog changes of the transaction, in the order in which they were made

@@ -1206,7 +1206,10 @@ public:
 	//! A branch to merge with the newest snapshot it holds
 	DuckLakeBranchMerge LoadBranchMerge(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &branch);
 	//! The merge of a branch into into_branch, main if empty, or its rebase, as the server of a remote catalog plans it
-	virtual DuckLakeBranchMerge LoadReplayPlan(const string &name, bool rebase, const string &into_branch);
+	virtual DuckLakeBranchMerge LoadReplayPlan(const string &name, bool rebase, const string &into_branch,
+	                                           const map<TableIndex, DuckLakeMergeAnswer> &answers);
+	//! The merge of a branch with its conflicts, as the server of a remote catalog lists them
+	virtual DuckLakeBranchMerge LoadMergeConflicts(const string &name, const string &into_branch);
 	//! The statement that counts the files of kept commits a merge does not replay, by the next file id at each cap
 	static string UnmergedKeptFilesQuery(const DuckLakeBranchChain &rows, const map<idx_t, idx_t> &next_file_ids);
 	//! The statement that counts the inlined deletions of a chain on data files with a delete file of a later segment

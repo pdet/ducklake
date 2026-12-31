@@ -21,7 +21,7 @@ struct DuckLakeBranchData : public TableFunctionData {
 	optional_idx expected_snapshot_id;
 };
 
-//! The catalog of a function that changes branches, a REST catalog refuses each option its requests do not carry
+//! The catalog of a function on branches, a REST catalog refuses each option its requests do not carry
 static DuckLakeCatalog &GetBranchChangeCatalog(ClientContext &context, TableFunctionBindInput &input,
                                                const identifier_set_t &carried_options = identifier_set_t()) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
@@ -226,7 +226,7 @@ static unique_ptr<FunctionData> ReplayBranchBind(ClientContext &context, TableFu
 	if (!rebase) {
 		answers = BindMergeAnswers(input);
 	}
-	auto &catalog = GetBranchChangeCatalog(context, input, {"dry_run", "into_branch", "keep_branch"});
+	auto &catalog = GetBranchChangeCatalog(context, input, {"dry_run", "into_branch", "keep_branch", "resolve_tables"});
 	auto result = BindMergedBranch(catalog, input, rebase);
 	result->dry_run = DuckLakeTableFunctionUtil::GetBooleanOption(input, "dry_run", false);
 	result->answers = std::move(answers);
@@ -302,7 +302,7 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 
 static unique_ptr<FunctionData> MergeConflictsBind(ClientContext &context, TableFunctionBindInput &input,
                                                    vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto result = BindMergedBranch(DuckLakeTableFunctionUtil::GetBranchCatalog(context, input), input);
+	auto result = BindMergedBranch(GetBranchChangeCatalog(context, input, {"into_branch"}), input);
 	result->into_branch = BranchFromOption(input, "into_branch");
 	auto add_column = [&](const char *name, const LogicalType &type) {
 		names.emplace_back(name);
@@ -356,7 +356,10 @@ static optional_ptr<CatalogEntry> FindConflictTable(DuckLakeTransaction &transac
 	DuckLakeSnapshot named_last;
 	try {
 		named_last = transaction.GetSnapshot(&before_drop);
-	} catch (InvalidInputException &) {
+	} catch (const std::exception &ex) {
+		if (ErrorData(ex).Type() != ExceptionType::INVALID_INPUT) {
+			throw; // LCOV_EXCL_LINE
+		}
 		// main expired the snapshot before the drop
 		return nullptr;
 	}
@@ -399,7 +402,6 @@ static void MergeConflictsExecute(ClientContext &context, TableFunctionInput &da
 			row.push_back(VarcharOrNull(conflict.main_change));
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(conflict.first_source_snapshot)));
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(conflict.main_snapshot)));
-			D_ASSERT(conflict.snapshots == conflict.source_snapshots.size());
 			row.push_back(Value::BIGINT(NumericCast<int64_t>(conflict.snapshots)));
 			vector<Value> answers;
 			for (auto &answer : conflict.answers) {

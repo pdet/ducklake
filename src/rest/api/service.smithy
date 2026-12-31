@@ -76,6 +76,7 @@ service DuckLake {
         ListSnapshots
         ListBranches
         PlanBranchMerge
+        ListMergeConflicts
         Compact
         TableChanges
         CommitTransaction
@@ -100,6 +101,7 @@ union CommitRequest {
     merge_branch: ReplayBranchRequest
     merge_and_keep_branch: ReplayBranchRequest
     merge_into_branch: MergeIntoBranchRequest
+    merge_with_answers: MergeWithAnswersRequest
     rebase_branch: ReplayBranchRequest
     verify_catalog: VerifyCatalogRequest
 }

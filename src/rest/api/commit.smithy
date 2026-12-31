@@ -371,6 +371,20 @@ structure MergeIntoBranchRequest with [ReplayedBranch] {
     keep_branch: Boolean = false
 }
 
+/// Merges a branch into `main` with answers to its conflicts, as `merge_branch` merges one without answers.
+///
+/// The commit fails with a `409` on a conflict that has no answer.
+structure MergeWithAnswersRequest with [ReplayedBranch] {
+    /// The answers, as `plan_branch_merge` took them.
+    @required
+    @cppType("multimap<TableIndex, DuckLakeMergeAnswer>")
+    @cppMap(keyField: "table_id", valueField: "answer")
+    resolve_tables: MergeAnswerEntryList
+
+    /// Keep the name of the branch, as `merge_and_keep_branch` does.
+    keep_branch: Boolean = false
+}
+
 /// Verifies that the commit reaches the DuckLake and the branch that the client is attached to, and changes nothing.
 ///
 /// A commit to a branch needs it, at any place in `requests`. An older server refuses a commit with it.

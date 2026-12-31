@@ -1,0 +1,299 @@
+# name: test/sql/rest/rest_branch_merge_answers.test
+# description: A REST client lists the conflicts of a merge and merges the branch with an answer for each table
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+# the server stands in the database of the test, where a statement runs while a commit waits
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables have the ids 1 to 3, dev and side continue from snapshot 3
+foreach table t u gone
+
+statement ok
+CREATE TABLE lake.{table} AS SELECT unnest([1, 2, 3]) AS i
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 3)
+
+statement ok
+CALL ducklake_create_branch('lake', 'side', version => 3)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+DELETE FROM dev.u WHERE i = 1
+
+statement ok
+INSERT INTO dev.gone VALUES (30)
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS side (METADATA_CATALOG 'meta', BRANCH 'side',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO side.u VALUES (20)
+
+statement ok
+DETACH side
+
+# no statement creates a table on a branch, so this change is written by hand
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',created_table:"main"."v"' WHERE branch_id = 2
+
+# main changes the same tables from snapshot 6 on, it renames u and drops gone
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+statement ok
+DELETE FROM lake.u WHERE i = 2
+
+statement ok
+ALTER TABLE lake.u RENAME TO v
+
+statement ok
+DROP TABLE lake.gone
+
+statement ok
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+statement ok
+SET VARIABLE rest_port = regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_listen_uri') AS client
+
+query TITITTT
+SELECT unit, table_id, table_name, main_snapshot, branch_change, main_change, answers
+FROM ducklake_merge_conflicts('client', 'dev')
+----
+table	1	t	6	inserted_into_table	deleted_from_table	[main, both]
+data file	2	v	7	NULL	NULL	[main]
+table	3	gone	9	inserted_into_table	dropped_table	[main]
+
+# a direct attach lists the same, also a conflict that is about no table
+foreach branch dev side
+
+statement ok
+CREATE OR REPLACE TEMP TABLE direct AS FROM ducklake_merge_conflicts('lake', '{branch}')
+
+query TITTITTTIIITTIII
+(FROM ducklake_merge_conflicts('client', '{branch}') EXCEPT ALL FROM direct)
+UNION ALL (FROM direct EXCEPT ALL FROM ducklake_merge_conflicts('client', '{branch}'))
+----
+
+endloop
+
+# the requests as a client sends them, with the uuid of the schema main and the data path of the DuckLake
+statement ok
+SET VARIABLE schema_uuid = (SELECT schema_uuid FROM meta.ducklake_schema WHERE schema_id = 0)
+
+statement ok
+SET VARIABLE ducklake = (SELECT json_object('main_schema_uuid', getvariable('schema_uuid'), 'data_path', data_path)
+    FROM ducklake_settings('lake'))
+
+statement ok
+CREATE MACRO request(path, body, prefix := 'lake') AS TABLE
+SELECT status, coalesce(regexp_extract(response->>'$.error.message', '[^\n]*$'), response::VARCHAR) AS answer
+FROM ducklake_rest_request(getvariable('rest_listen_uri'), 'POST', '/v1/' || prefix || path, body)
+
+query II
+FROM request('/branches/merge-conflicts',
+    json_object('branch_name', 'side', 'ducklake', getvariable('ducklake'), 'into_branch', 'MAIN'))
+----
+200	{"branch":{"branch_id":2,"branch_name":"side","parent_id":0,"parent_branch_snapshot":3},"conflicts":[{"unit":"table","table_id":2,"rule":"attempting to insert into table with index \"2\" - but another transaction has deleted from it","branch_change":"inserted_into_table","main_change":"deleted_from_table","first_source_snapshot":4,"main_snapshot":7,"snapshots":1,"answers":["main","both"],"tables_in_same_snapshots":[],"left_out_snapshots":1,"left_out_data_files":1,"left_out_delete_files":0},{"unit":"other","rule":"attempting to create table \"v\" in schema \"main\" - but this table has been created by another transaction already","first_source_snapshot":4,"main_snapshot":8,"snapshots":1,"answers":[],"tables_in_same_snapshots":[],"left_out_snapshots":0,"left_out_data_files":0,"left_out_delete_files":0}],"dropped_tables":[{"table_id":3,"snapshot_id":9}]}
+
+# main expires the snapshot ahead of the drop, which held the name of the dropped table
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [8])
+
+query T
+SELECT list(table_name) FROM ducklake_merge_conflicts('client', 'dev')
+----
+[t, v, NULL]
+
+# the plan of a dry run without answers is no plan of the merge with them
+statement ok
+BEGIN
+
+query II
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('client', 'dev', dry_run => true)
+----
+3	3
+
+query IITT
+SELECT source_snapshot, snapshot, changes, resolved FROM ducklake_merge_branch('client', 'dev', keep_branch => true,
+    resolve_tables => MAP {1: 'both', 2: 'main', 3: 'main'})
+----
+4	11	{tables_inserted_into=[1]}	{both=[1]}
+5	12	{}	{main=[2]}
+6	13	{}	{main=[3]}
+
+statement ok
+COMMIT
+
+query TII
+SELECT changes, (SELECT list(i ORDER BY i) FROM client.t), (SELECT list(i ORDER BY i) FROM client.v)
+FROM ducklake_snapshots('client') ORDER BY snapshot_id DESC LIMIT 1
+----
+{branches_created=[dev], branches_merged=[dev], tables_resolved_main=[2, 3], tables_resolved_both=[1]}	[2, 3, 10]	[1, 3]
+
+# the kept dev has the id 3 and changes both tables in its snapshot 15
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+INSERT INTO dev.v VALUES (20)
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM lake.t WHERE i = 2
+
+# main alters a table without an answer behind a dry run, the call with the same answers lands what the dry run showed
+statement ok
+BEGIN
+
+query IT
+SELECT snapshot, resolved FROM ducklake_merge_branch('client', 'dev', dry_run => true, resolve_tables => MAP {1: 'both'})
+----
+16	{both=[1]}
+
+statement ok other_client
+ALTER TABLE lake.v ADD COLUMN j INTEGER
+
+query IT
+SELECT snapshot, resolved FROM ducklake_merge_branch('client', 'dev', resolve_tables => MAP {1: 'both'})
+----
+16	{both=[1]}
+
+statement error
+COMMIT
+----
+Table 2 had no conflict at the call. Run the dry run again, in a new transaction
+
+# a commit of the branch behind the call holds changes that no answer saw
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_branch('client', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})
+
+statement ok other_client
+INSERT INTO dev.t VALUES (21)
+
+statement error
+COMMIT
+----
+the branch has committed since the call, its newest snapshot was 15 and is 16. Run the dry run again, in a new transaction
+
+# the plan of the server names the tables of the answers by snapshot, a rebase takes no answers
+statement ok
+CREATE MACRO plan(members) AS TABLE FROM request('/branches/merge-plan', json_merge_patch(
+    json_object('branch_name', 'dev', 'ducklake', getvariable('ducklake')), members))
+
+query II
+SELECT status, answer->>'$.snapshots' FROM plan('{"resolve_tables": [{"table_id": 1, "answer": "both"}]}')
+UNION ALL FROM plan('{"resolve_tables": [{"table_id": 1, "answer": "main"}], "rebase": true}')
+ORDER BY ALL
+----
+200	[{"source_snapshot_id":15,"snapshot_id":17,"changes_made":"inserted_into_table:1,inserted_into_table:2","conflict":"snapshot 16 of main - attempting to insert into table with index \"2\" - but another transaction has altered it","rewritten_files":0,"resolved_both":[1]},{"source_snapshot_id":16,"snapshot_id":18,"changes_made":"inserted_into_table:1","conflict":"","rewritten_files":0,"resolved_both":[1]}]
+400	The plan of a rebase cannot have resolve_tables, a rebase takes no answers
+
+statement ok
+SET VARIABLE merge = (SELECT json_object('branch_name', 'dev', 'branch_id', 3, 'head_snapshot_id', 16,
+    'head_snapshot_time', answer->'$.head_snapshot_time', 'ducklake', getvariable('ducklake')) FROM plan('{}'))
+
+statement ok
+CREATE MACRO merge(answers, members := '{}', prefix := 'lake') AS TABLE
+FROM request('/transactions/commit', json_object('requests', [json_object('merge_with_answers', json_merge_patch(
+    getvariable('merge'), json_object('resolve_tables', answers::JSON), members))]), prefix := prefix)
+
+# a catalog at a snapshot is read only
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS pinned (METADATA_CATALOG 'meta', SNAPSHOT_VERSION 14)
+
+statement ok
+SELECT * FROM ducklake_rest_serve('pinned', port := getvariable('rest_port'))
+
+# the commit checks the answers as a call does, a request without an answer is a merge without them
+query II
+SELECT * FROM (FROM merge('[{"table_id": 1, "answer": "main"}, {"table_id": 1, "answer": "both"}]')
+    UNION ALL FROM merge('[{"table_id": 1, "answer": "main"}]')
+    UNION ALL FROM merge('[{"table_id": 3, "answer": "both"}]')
+    UNION ALL FROM merge('[{"table_id": 1, "answer": "none"}]')
+    UNION ALL FROM merge('[]')
+    UNION ALL FROM merge('[]', members := '{"ducklake": {"data_path": "another/"}}', prefix := 'pinned'))
+ORDER BY ALL
+----
+400	DuckLake REST: "none" is not a valid MergeAnswer (expected one of main, both)
+400	The DuckLake REST server serves another DuckLake under "pinned" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
+400	The resolve_tables of a merge must name each table once
+409	Cannot merge branch "dev", resolve_tables names table 3, which has no conflict in this merge
+409	Cannot merge branch "dev", table 1 cannot take main alone: snapshot 15 of the branch also changed table 2, which has no answer 'main'
+409	Transaction conflict - attempting to merge branch "dev" - but its snapshot 15 meets snapshot 15 of main - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+# another branch takes a name that the transaction listed
+statement ok
+BEGIN
+
+statement ok
+FROM ducklake_branches('client')
+
+statement ok other_client
+CALL ducklake_drop_branch('lake', 'side')
+
+statement ok other_client
+CALL ducklake_create_branch('lake', 'side')
+
+statement error
+FROM ducklake_merge_conflicts('client', 'side')
+----
+Transaction conflict - attempting to merge branch with name side - but another transaction has dropped, merged, rebased or reset it already
+
+statement ok
+ROLLBACK
+
+# the conflicts of a merge into a branch other than main have no list and no answers
+statement ok
+CALL ducklake_create_branch('lake', 'kid', from_branch => 'dev')
+
+statement error
+FROM ducklake_merge_conflicts('client', 'kid', into_branch => 'dev')
+----
+Cannot merge branch "kid" yet, its conflicts are listed and resolved only for a branch that continues from main
+
+statement error
+CALL ducklake_merge_branch('client', 'kid', into_branch => 'dev', resolve_tables => MAP {1: 'main'})
+----
+Cannot merge branch "kid" yet, its conflicts are listed and resolved only for a branch that continues from main
+
+statement ok
+DETACH client
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))

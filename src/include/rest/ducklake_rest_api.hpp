@@ -81,6 +81,22 @@ struct RESTMacroTypeCodec : public RESTCodec<RESTMacroTypeCodec> {
 	static void Read(RESTJsonIn in, string &result);
 };
 
+//! An answer to the conflicts of a merge with a table.
+struct RESTMergeAnswerCodec : public RESTCodec<RESTMergeAnswerCodec> {
+	static const char *ToString(DuckLakeMergeAnswer value);
+	static DuckLakeMergeAnswer FromString(const string &value);
+	static JSONMutableValue Write(JSONWriter &writer, DuckLakeMergeAnswer value);
+	static void Read(RESTJsonIn in, DuckLakeMergeAnswer &result);
+};
+
+//! What a conflict of a merge is about.
+struct RESTMergeConflictUnitCodec : public RESTCodec<RESTMergeConflictUnitCodec> {
+	static const char *ToString(DuckLakeMergeConflictUnit value);
+	static DuckLakeMergeConflictUnit FromString(const string &value);
+	static JSONMutableValue Write(JSONWriter &writer, DuckLakeMergeConflictUnit value);
+	static void Read(RESTJsonIn in, DuckLakeMergeConflictUnit &result);
+};
+
 //! Where a sort key orders `NULL` values.
 struct RESTNullOrderCodec : public RESTCodec<RESTNullOrderCodec> {
 	static const char *ToString(OrderByNullType value);
@@ -174,6 +190,8 @@ struct RESTGetMetadataRequest;
 struct RESTGetSnapshotAtRequest;
 struct RESTListBranchesRequest;
 struct RESTListBranchesResponse;
+struct RESTListMergeConflictsRequest;
+struct RESTListMergeConflictsResponse;
 struct RESTListSnapshotsRequest;
 struct RESTListSnapshotsResponse;
 struct RESTPlanBranchMergeRequest;
@@ -199,6 +217,7 @@ struct RESTDropBranchRequest;
 struct RESTMergeBranchRequest;
 struct RESTMergeAndKeepBranchRequest;
 struct RESTMergeIntoBranchRequest;
+struct RESTMergeWithAnswersRequest;
 struct RESTRebaseBranchRequest;
 struct RESTVerifyCatalogRequest;
 
@@ -294,6 +313,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeMacroImplementation &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeMacroInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeMacroParameters &value);
+	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeMergeConflict &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeMergedSnapshot &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeMetadata &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeColumnMappingInfo &value);
@@ -337,6 +357,8 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTGetSnapshotAtRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListBranchesRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListBranchesResponse &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTListMergeConflictsRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTListMergeConflictsResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListSnapshotsRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListSnapshotsResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTPlanBranchMergeRequest &value);
@@ -362,6 +384,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTMergeBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTMergeAndKeepBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTMergeIntoBranchRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTMergeWithAnswersRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTRebaseBranchRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTVerifyCatalogRequest &value);
 };
@@ -440,6 +463,8 @@ template <>
 DuckLakeMacroInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeMacroParameters DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+DuckLakeMergeConflict DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeMergedSnapshot DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -527,6 +552,10 @@ RESTListBranchesRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTListBranchesResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
+RESTListMergeConflictsRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTListMergeConflictsResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
 RESTListSnapshotsRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTListSnapshotsResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
@@ -576,6 +605,8 @@ template <>
 RESTMergeAndKeepBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTMergeIntoBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTMergeWithAnswersRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTRebaseBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -637,6 +668,7 @@ enum class RESTCommitRequestType : uint8_t {
 	MERGE_BRANCH,
 	MERGE_AND_KEEP_BRANCH,
 	MERGE_INTO_BRANCH,
+	MERGE_WITH_ANSWERS,
 	REBASE_BRANCH,
 	VERIFY_CATALOG,
 };
@@ -1219,6 +1251,24 @@ struct RESTListBranchesResponse {
 	vector<DuckLakeBranchInfo> branches;
 };
 
+struct RESTListMergeConflictsRequest {
+	//! The name of the branch.
+	string branch_name;
+	//! The DuckLake that the client is attached to.
+	RESTDuckLakeReference ducklake;
+	//! The name of the branch to merge into, the option `into_branch` of the function. It is `main` if absent.
+	string into_branch;
+};
+
+struct RESTListMergeConflictsResponse {
+	//! The branch.
+	DuckLakeBranchInfo branch;
+	//! The conflicts, in the order of the function.
+	vector<DuckLakeMergeConflict> conflicts;
+	//! The tables that `main` dropped since the fork of the branch, each with the snapshot of the drop.
+	map<TableIndex, idx_t> dropped_tables;
+};
+
 struct RESTListSnapshotsRequest {
 	//! Exclude the latest snapshot.
 	bool exclude_latest = false;
@@ -1248,6 +1298,8 @@ struct RESTPlanBranchMergeRequest {
 	bool rebase = false;
 	//! The name of the branch to merge into, the option `into_branch` of the function. It is `main` if absent.
 	string into_branch;
+	//! The answers to conflicts of the merge, the option `resolve_tables` of the function.
+	multimap<TableIndex, DuckLakeMergeAnswer> resolve_tables;
 };
 
 struct RESTPlanBranchMergeResponse {
@@ -1598,6 +1650,19 @@ struct RESTMergeIntoBranchRequest : public RESTReplayedBranch, public RESTCommit
 	bool keep_branch = false;
 };
 
+//! The `merge_with_answers` request of a commit.
+struct RESTMergeWithAnswersRequest : public RESTReplayedBranch, public RESTCommitRequest {
+	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::MERGE_WITH_ANSWERS;
+
+	RESTMergeWithAnswersRequest() : RESTCommitRequest(TYPE) {
+	}
+
+	//! The answers, as `plan_branch_merge` took them.
+	multimap<TableIndex, DuckLakeMergeAnswer> resolve_tables;
+	//! Keep the name of the branch, as `merge_and_keep_branch` does.
+	bool keep_branch = false;
+};
+
 //! The `rebase_branch` request of a commit.
 struct RESTRebaseBranchRequest : public RESTReplayedBranch, public RESTCommitRequest {
 	static constexpr const RESTCommitRequestType TYPE = RESTCommitRequestType::REBASE_BRANCH;
@@ -1634,6 +1699,9 @@ struct DuckLakeRESTEndpoints {
 	//! Returns the branches of the DuckLake.
 	static RESTListBranchesResponse ListBranches(DuckLakeRESTRequest &request,
 	                                             const RESTListBranchesRequest &parameters);
+	//! Returns the conflicts of a merge of a branch into `main`.
+	static RESTListMergeConflictsResponse ListMergeConflicts(DuckLakeRESTRequest &request,
+	                                                         const RESTListMergeConflictsRequest &parameters);
 	//! Returns the snapshots, optionally filtered.
 	static RESTListSnapshotsResponse ListSnapshots(DuckLakeRESTRequest &request,
 	                                               const RESTListSnapshotsRequest &parameters);
@@ -1680,6 +1748,7 @@ protected:
 	virtual void MergeBranch(RESTMergeBranchRequest &request) = 0;
 	virtual void MergeAndKeepBranch(RESTMergeAndKeepBranchRequest &request) = 0;
 	virtual void MergeIntoBranch(RESTMergeIntoBranchRequest &request) = 0;
+	virtual void MergeWithAnswers(RESTMergeWithAnswersRequest &request) = 0;
 	virtual void RebaseBranch(RESTRebaseBranchRequest &request) = 0;
 	virtual void VerifyCatalog(RESTVerifyCatalogRequest &request) = 0;
 };
@@ -1753,6 +1822,8 @@ public:
 	RESTSnapshotData GetSnapshotAt(const RESTGetSnapshotAtRequest &request);
 	//! Returns the branches of the DuckLake.
 	RESTListBranchesResponse ListBranches(const RESTListBranchesRequest &request);
+	//! Returns the conflicts of a merge of a branch into `main`.
+	RESTListMergeConflictsResponse ListMergeConflicts(const RESTListMergeConflictsRequest &request);
 	//! Returns the snapshots, optionally filtered.
 	RESTListSnapshotsResponse ListSnapshots(const RESTListSnapshotsRequest &request);
 	//! Returns what a merge of a branch into `main` or into its parent branch, or a rebase of it onto `main`, does.

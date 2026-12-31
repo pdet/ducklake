@@ -732,12 +732,21 @@ vector<DuckLakeBranchInfo> RESTMetadataManager::LoadBranches() {
 	return branches;
 }
 
-DuckLakeBranchMerge RESTMetadataManager::LoadReplayPlan(const string &name, bool rebase, const string &into_branch) {
+void RESTMetadataManager::VerifyListedBranch(const string &name, const DuckLakeBranchInfo &branch, bool rebase) {
+	lock_guard<mutex> guard(cache_lock);
+	auto listed = listed_branches.find(name);
+	if (listed != listed_branches.end()) {
+		DuckLakeTransactionState::CheckMergedBranchRow({branch}, listed->second, rebase, false);
+	}
+}
+
+DuckLakeBranchMerge RESTMetadataManager::LoadReplayPlan(const string &name, bool rebase, const string &into_branch,
+                                                        const map<TableIndex, DuckLakeMergeAnswer> &answers) {
 	auto &plans = rebase ? rebase_plans : merge_plans;
 	{
 		lock_guard<mutex> guard(cache_lock);
 		auto entry = plans.find(name);
-		if (entry != plans.end()) {
+		if (entry != plans.end() && entry->second.answers == answers) {
 			return entry->second;
 		}
 	}
@@ -746,12 +755,19 @@ DuckLakeBranchMerge RESTMetadataManager::LoadReplayPlan(const string &name, bool
 	request.ducklake = GetClient().GetDuckLake();
 	request.rebase = rebase;
 	request.into_branch = into_branch;
+	request.resolve_tables.insert(answers.begin(), answers.end());
 	auto response = GetClient().PlanBranchMerge(request);
-	lock_guard<mutex> guard(cache_lock);
-	auto listed = listed_branches.find(name);
-	if (listed != listed_branches.end()) {
-		// another branch can have taken the name since the transaction listed it
-		DuckLakeTransactionState::CheckMergedBranchRow({response.branch}, listed->second, rebase, false);
+	VerifyListedBranch(name, response.branch, rebase);
+	set<TableIndex> resolved;
+	for (auto &snapshot : response.snapshots) {
+		resolved.insert(snapshot.resolved_main.begin(), snapshot.resolved_main.end());
+		resolved.insert(snapshot.resolved_both.begin(), snapshot.resolved_both.end());
+	}
+	if (resolved.size() != answers.size()) {
+		// LCOV_EXCL_START
+		// an older server plans the merge without the answers
+		throw NotImplementedException("The DuckLake REST server does not support the resolve_tables option");
+		// LCOV_EXCL_STOP
 	}
 	DuckLakeBranchMerge merge;
 	merge.branch = std::move(response.branch);
@@ -760,7 +776,24 @@ DuckLakeBranchMerge RESTMetadataManager::LoadReplayPlan(const string &name, bool
 	merge.head = response.head_snapshot_id;
 	merge.head_time = response.head_snapshot_time;
 	merge.snapshots = std::move(response.snapshots);
-	return plans.emplace(name, std::move(merge)).first->second;
+	merge.answers = answers;
+	lock_guard<mutex> guard(cache_lock);
+	return plans[name] = std::move(merge);
+}
+
+DuckLakeBranchMerge RESTMetadataManager::LoadMergeConflicts(const string &name, const string &into_branch) {
+	RESTListMergeConflictsRequest request;
+	request.branch_name = name;
+	request.ducklake = GetClient().GetDuckLake();
+	request.into_branch = into_branch;
+	auto response = GetClient().ListMergeConflicts(request);
+	VerifyListedBranch(name, response.branch, false);
+	DuckLakeBranchMerge merge;
+	merge.branch = std::move(response.branch);
+	merge.target_name = into_branch;
+	merge.conflicts = std::move(response.conflicts);
+	merge.dropped_tables = std::move(response.dropped_tables);
+	return merge;
 }
 
 vector<DuckLakeFileForCleanup> RESTMetadataManager::GetOldFilesForCleanup(ClientContext &, const string &) {
@@ -1258,6 +1291,11 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 		AddReplays<RESTMergeIntoBranchRequest>(flush_transaction, false, requests);
 		auto &merge = requests.back()->Cast<RESTMergeIntoBranchRequest>();
 		merge.into_branch_id = merges[0].branch.parent_id.GetIndex();
+		merge.keep_branch = flush_transaction.KeepsMergedBranch();
+	} else if (!merges.empty() && !merges[0].answers.empty()) {
+		AddReplays<RESTMergeWithAnswersRequest>(flush_transaction, false, requests);
+		auto &merge = requests.back()->Cast<RESTMergeWithAnswersRequest>();
+		merge.resolve_tables.insert(merges[0].answers.begin(), merges[0].answers.end());
 		merge.keep_branch = flush_transaction.KeepsMergedBranch();
 	} else if (flush_transaction.KeepsMergedBranch()) {
 		AddReplays<RESTMergeAndKeepBranchRequest>(flush_transaction, false, requests);

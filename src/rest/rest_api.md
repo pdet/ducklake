@@ -174,8 +174,12 @@ if the branch has the same newest snapshot there. A DuckLake that is attached ag
 path counts as another one. Behind the commit the prefix of the branch fails as described above, also for a client that
 attaches again: it is stopped, and a rebased or a kept branch is attached and served again. A merge with the option
 `keep_branch` travels as `merge_and_keep_branch`. A merge into a branch other than `main` travels as
-`merge_into_branch`, which holds the id of that branch and fails with a `409` if that branch was reset by then. An older
-server refuses both.
+`merge_into_branch`, which holds the id of that branch and fails with a `409` if that branch was reset by then. A merge
+with the option `resolve_tables` travels as `merge_with_answers`, which holds the answers that the plan took. An older
+server refuses the three.
+
+A client of a catalog at `main` lists the conflicts of a merge with `ducklake_merge_conflicts`. The server returns the
+ids of the tables (`POST /v1/branches/merge-conflicts`), the client finds their names in the catalog.
 
 ### Commit scheduling
 
@@ -445,6 +449,31 @@ Response:
 |-------|------|-------------|
 | `branches` | list of [`BranchInfo`](#branchinfo) (default `[]`) | The branches, ordered by their ids. |
 
+### `list_merge_conflicts`
+
+Returns the conflicts of a merge of a branch into `main`.
+
+The conflicts are the rows of `ducklake_merge_conflicts` without the names of the tables, planned at the latest
+snapshot of `main`. The request fails for a branch that the function refuses, with its error.
+
+`POST /v1/branches/merge-conflicts`
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branch_name` | `string` | The name of the branch. |
+| `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
+| `into_branch` | `string` (optional) | The name of the branch to merge into, the option `into_branch` of the function. It is `main` if absent. |
+
+Response:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branch` | [`BranchInfo`](#branchinfo) | The branch. |
+| `conflicts` | list of [`MergeConflict`](#mergeconflict) (default `[]`) | The conflicts, in the order of the function. |
+| `dropped_tables` | list of `uint64` (default `[]`) | Entries of `table_id` and `snapshot_id`. The tables that `main` dropped since the fork of the branch, each with the snapshot of the drop. |
+
 ### `list_snapshots`
 
 Returns the snapshots, optionally filtered.
@@ -477,8 +506,8 @@ Returns what a merge of a branch into `main` or into its parent branch, or a reb
 The snapshots are the rows that a dry run of `ducklake_merge_branch` or `ducklake_rebase_branch` returns, planned at
 the latest snapshot of `main` or of that parent. The request commits nothing. A client that goes on sends the branch
 and its newest snapshot back in the `merge_branch`, the `merge_and_keep_branch` or the `rebase_branch` of a commit,
-or together with the id of a parent other than `main` in the `merge_into_branch`. The request fails for a branch
-that the functions refuse, with their error.
+or together with the id of a parent other than `main` in the `merge_into_branch`, or together with its answers in the
+`merge_with_answers`. The request fails for a branch that the functions refuse, with their error.
 
 `POST /v1/branches/merge-plan`
 
@@ -490,6 +519,7 @@ Request:
 | `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
 | `rebase` | `bool` (default `false`) | Plan a rebase of the branch instead of a merge. |
 | `into_branch` | `string` (optional) | The name of the branch to merge into, the option `into_branch` of the function. It is `main` if absent. |
+| `resolve_tables` | list of [`MergeAnswer`](#mergeanswer) (optional) | Entries of `table_id` and `answer`. The answers to conflicts of the merge, the option `resolve_tables` of the function. |
 
 Response:
 
@@ -932,6 +962,26 @@ Request:
 | `head_snapshot_time` | `timestamp` | When that snapshot was committed, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can. |
 | `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
 | `into_branch_id` | `uint64` | The id of the branch to merge into, the parent that `plan_branch_merge` returns. The commit fails with a `409` if that branch is gone or was reset. |
+| `keep_branch` | `bool` (default `false`) | Keep the name of the branch, as `merge_and_keep_branch` does. |
+
+Response: as for [`commit_transaction`](#commit_transaction).
+
+### `merge_with_answers`
+
+Merges a branch into `main` with answers to its conflicts, as `merge_branch` merges one without answers.
+
+The commit fails with a `409` on a conflict that has no answer.
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `branch_name` | `string` | The name of the branch, as `plan_branch_merge` returns it. |
+| `branch_id` | `uint64` | The id of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the name no longer names this branch. |
+| `head_snapshot_id` | `uint64` | The newest snapshot of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another newest snapshot. |
+| `head_snapshot_time` | `timestamp` | When that snapshot was committed, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can. |
+| `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
+| `resolve_tables` | list of [`MergeAnswer`](#mergeanswer) | Entries of `table_id` and `answer`. The answers, as `plan_branch_merge` took them. |
 | `keep_branch` | `bool` (default `false`) | Keep the name of the branch, as `merge_and_keep_branch` does. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
@@ -1544,6 +1594,46 @@ The type of a macro.
 | `scalar` | A scalar macro. |
 | `table` | A table macro. |
 
+### `MergeAnswer`
+
+An answer to the conflicts of a merge with a table.
+
+| Value | Description |
+|-------|-------------|
+| `main` | The table stays as `main` has it, the merge leaves out what the branch changed. |
+| `both` | The merge keeps the rows of both sides. |
+
+### `MergeConflict`
+
+A conflict of a merge, a row of `ducklake_merge_conflicts`.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `unit` | [`MergeConflictUnit`](#mergeconflictunit) | What the conflict is about. |
+| `table_id` | `uint64` (optional) | The table, absent for the unit `other`. |
+| `data_file_id` | `uint64` (optional) | The data file, only for the unit `data_file`. |
+| `rule` | `string` | The text of the conflict. |
+| `branch_change` | `string` (optional) | The change of the branch, only for the unit `table`. |
+| `main_change` | `string` (optional) | The change of `main`, only for the unit `table`. |
+| `first_source_snapshot` | `uint64` | The first snapshot of the branch that has the conflict. |
+| `main_snapshot` | `uint64` | The first snapshot of `main` that it conflicts with. |
+| `snapshots` | `uint64` | The number of snapshots of the branch that have the conflict. |
+| `answers` | list of `string` (default `[]`) | The answers that the table can take. |
+| `tables_in_same_snapshots` | list of `uint64` (default `[]`) | The other tables in the same snapshots of the branch. The table takes `main` only together with them. |
+| `left_out_snapshots` | `uint64` (default `0`) | The number of snapshots of the branch that changed the table or one of those. |
+| `left_out_data_files` | `uint64` (default `0`) | The number of data files that the branch added to them. |
+| `left_out_delete_files` | `uint64` (default `0`) | The number of delete files that the branch added to them. |
+
+### `MergeConflictUnit`
+
+What a conflict of a merge is about.
+
+| Value | Description |
+|-------|-------------|
+| `table` | A table. |
+| `data_file` | A data file of a table. |
+| `other` | Something else, which has no answer. |
+
 ### `MergedSnapshot`
 
 A snapshot of a branch and the snapshot that a merge or a rebase makes of it.
@@ -1555,6 +1645,8 @@ A snapshot of a branch and the snapshot that a merge or a rebase makes of it.
 | `changes_made` | `string` (default `""`) | The changes of the snapshot, as in `ducklake_snapshot_changes`. |
 | `conflict` | `string` (default `""`) | The first snapshot of `main` that the snapshot conflicts with and the conflict, empty without one. |
 | `rewritten_files` | `uint64` (default `0`) | The number of files of the snapshot that the merge or the rebase writes again. |
+| `resolved_main` | list of `uint64` (optional) | The tables that the snapshot changed and that have the answer `main`. |
+| `resolved_both` | list of `uint64` (optional) | The tables that the snapshot changed and that have the answer `both`. |
 
 ### `Metadata`
 

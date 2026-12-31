@@ -1025,6 +1025,86 @@ structure MergedSnapshot {
 
     /// The number of files of the snapshot that the merge or the rebase writes again.
     rewritten_files: UInt64 = 0
+
+    /// The tables that the snapshot changed and that have the answer `main`.
+    resolved_main: UInt64List
+
+    /// The tables that the snapshot changed and that have the answer `both`.
+    resolved_both: UInt64List
+}
+
+/// An answer to the conflicts of a merge with a table.
+@cppClass("DuckLakeMergeAnswer")
+enum MergeAnswer {
+    /// The table stays as `main` has it, the merge leaves out what the branch changed.
+    MAIN = "main"
+
+    /// The merge keeps the rows of both sides.
+    BOTH = "both"
+}
+
+/// What a conflict of a merge is about.
+@cppClass("DuckLakeMergeConflictUnit")
+enum MergeConflictUnit {
+    /// A table.
+    TABLE = "table"
+
+    /// A data file of a table.
+    DATA_FILE = "data_file"
+
+    /// Something else, which has no answer.
+    OTHER = "other"
+}
+
+/// A conflict of a merge, a row of `ducklake_merge_conflicts`.
+@cppClass("DuckLakeMergeConflict")
+structure MergeConflict {
+    /// What the conflict is about.
+    @required
+    unit: MergeConflictUnit
+
+    /// The table, absent for the unit `other`.
+    table_id: UInt64
+
+    /// The data file, only for the unit `data_file`.
+    data_file_id: UInt64
+
+    /// The text of the conflict.
+    @required
+    rule: String
+
+    /// The change of the branch, only for the unit `table`.
+    branch_change: String
+
+    /// The change of `main`, only for the unit `table`.
+    main_change: String
+
+    /// The first snapshot of the branch that has the conflict.
+    @required
+    first_source_snapshot: UInt64
+
+    /// The first snapshot of `main` that it conflicts with.
+    @required
+    main_snapshot: UInt64
+
+    /// The number of snapshots of the branch that have the conflict.
+    @required
+    snapshots: UInt64
+
+    /// The answers that the table can take.
+    answers: StringList = []
+
+    /// The other tables in the same snapshots of the branch. The table takes `main` only together with them.
+    tables_in_same_snapshots: UInt64List = []
+
+    /// The number of snapshots of the branch that changed the table or one of those.
+    left_out_snapshots: UInt64 = 0
+
+    /// The number of data files that the branch added to them.
+    left_out_data_files: UInt64 = 0
+
+    /// The number of delete files that the branch added to them.
+    left_out_delete_files: UInt64 = 0
 }
 
 /// The commit information of a transaction.
@@ -1124,6 +1204,22 @@ structure FileColumnStatsEntry with [FileColumnStats] {
     column_id: UInt64
 }
 
+structure MergeAnswerEntry {
+    @required
+    table_id: UInt64
+
+    @required
+    answer: MergeAnswer
+}
+
+structure DroppedTableEntry {
+    @required
+    table_id: UInt64
+
+    @required
+    snapshot_id: UInt64
+}
+
 structure InlinedFileDeletionsEntry {
     @required
     row_id: UInt64
@@ -1174,6 +1270,10 @@ list DeleteScanEntryList {
 
 list DroppedFileList {
     member: DroppedFile
+}
+
+list DroppedTableEntryList {
+    member: DroppedTableEntry
 }
 
 list EarlierDeleteFileList {
@@ -1230,6 +1330,14 @@ list MacroInfoList {
 
 list MacroParameterList {
     member: MacroParameter
+}
+
+list MergeAnswerEntryList {
+    member: MergeAnswerEntry
+}
+
+list MergeConflictList {
+    member: MergeConflict
 }
 
 list MergedSnapshotList {

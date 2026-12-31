@@ -2832,6 +2832,12 @@ void DuckLakeTransaction::ReplayPlannedBranch(DuckLakeBranchMerge planned,
 		CheckIntoBranch(committed, *DuckLakeBranchChain::FindNamedParent(branches, committed), into_branch);
 	}
 	QueueReplay(merge.branch, planned.rebase, changes_made);
+	if (!planned.answers.empty()) {
+		// every attempt plans with the answers of the request, on the head that its plan read
+		auto &call = state->merge_calls[branch_id];
+		call.answers = planned.answers;
+		call.head = planned.head;
+	}
 	state->planned_merges[branch_id] = std::move(planned);
 	state->verify_planned_merge = std::move(verify);
 }
@@ -2858,7 +2864,8 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayBranch(const string &name, bool c
 	}
 	if (GetMetadataManager().IsRemote()) {
 		// the server finds the branch, refuses it with the texts of a direct attach and plans at the head it serves
-		auto merge = GetMetadataManager().LoadReplayPlan(name, rebase, into_branch);
+		auto merge = collect_conflicts ? GetMetadataManager().LoadMergeConflicts(name, into_branch)
+		                               : GetMetadataManager().LoadReplayPlan(name, rebase, into_branch, answers);
 		if (DuckLakeBranchChain::FindBranch(state->dropped_branches, merge.branch.branch_id)) {
 			throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
 		}

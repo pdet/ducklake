@@ -992,10 +992,6 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(
 		result->ThrowIfError("Failed to read the newest snapshot of a merged branch from DuckLake: ");
 		DuckLakeMetadataManager::ReadBranchHead(merge, *result);
 		merge.rebase = rebase;
-		if (verify_planned_merge) {
-			// a REST client lands the commits that its call showed and no other
-			verify_planned_merge(merge);
-		}
 		auto call = merge_calls.find(branch.branch_id);
 		if (call != merge_calls.end()) {
 			if (merge.head != call->second.head) {
@@ -1008,6 +1004,10 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(
 			// every attempt plans with the answers the call applied
 			merge.answers = call->second.answers;
 			merge.commit_attempt = true;
+		}
+		if (verify_planned_merge) {
+			// a REST client lands the commits that its call showed and no other
+			verify_planned_merge(merge);
 		}
 		auto target_head = main_head;
 		auto parent_id = merge.branch.parent_id.GetIndex();
@@ -1426,6 +1426,7 @@ void GroupMergeConflicts(vector<DuckLakeMergeConflict> &conflicts) {
 		row.main_snapshot = MinValue(row.main_snapshot, conflict.main_snapshot);
 		row.source_snapshots.push_back(conflict.first_source_snapshot);
 		row.snapshots++;
+		D_ASSERT(row.snapshots == row.source_snapshots.size());
 	}
 	std::sort(rows.begin(), rows.end(), [](const DuckLakeMergeConflict &left, const DuckLakeMergeConflict &right) {
 		return std::tie(left.first_source_snapshot, left.main_snapshot, left.unit, left.table_id, left.data_file_id,
@@ -2020,9 +2021,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	auto left_out = merge.LeftOutTables();
 	// the rows of a table that takes both are replayed, the rules that set them against rows of main are passed
 	auto passed = merge.TablesWithAnswer(DuckLakeMergeAnswer::BOTH);
-	// an attempt of a commit holds answers that its call checked against the same head of the branch
-	bool check_answers = answered && !merge.commit_attempt;
-	if (check_answers && (merge.snapshot_offset == 0 || merge.snapshots.empty())) {
+	if (answered && (merge.snapshot_offset == 0 || merge.snapshots.empty())) {
 		// nothing conflicts, so no answer names a conflict
 		CheckMergeAnswers(merge, MergedTableChanges(), {});
 	}
@@ -2623,9 +2622,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		}
 	};
 	if (answered) {
-		if (check_answers) {
-			CheckMergeAnswers(merge, table_changes, conflict_tables);
-		}
+		// a request of a REST client brings answers that no call on the server checked
+		CheckMergeAnswers(merge, table_changes, conflict_tables);
 		// a table takes both in the call and in every attempt of its commit, main may have committed between them
 		for (auto &table_id : passed) {
 			auto dropped = passed_drops.find(table_id);

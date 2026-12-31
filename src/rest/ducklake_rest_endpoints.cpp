@@ -725,24 +725,57 @@ static timestamp_tz_t GetHeadTime(DuckLakeRESTRequest &request, const DuckLakeBr
 	return metadata_manager.GetSnapshotTime(branch_id, merge.head);
 }
 
-RESTPlanBranchMergeResponse DuckLakeRESTEndpoints::PlanBranchMerge(DuckLakeRESTRequest &request,
-                                                                   const RESTPlanBranchMergeRequest &parameters) {
+//! Checks that a client of main reaches its DuckLake, returns the name of the branch to merge
+static string VerifyMergedBranch(DuckLakeRESTRequest &request, const string &branch_name,
+                                 const RESTDuckLakeReference &ducklake) {
 	// a client of main has no token, the prefix can serve a branch of the same DuckLake by now
 	request.VerifyCatalogToken(string());
-	VerifyServedDuckLake(request, parameters.ducklake);
+	VerifyServedDuckLake(request, ducklake);
 	VerifySupportsBranches(request);
-	auto name = DuckLakeTableFunctionUtil::NameFromInput(Value(parameters.branch_name), "Branch");
+	return DuckLakeTableFunctionUtil::NameFromInput(Value(branch_name), "Branch");
+}
+
+//! The answers of a request by table, which names each table once as a call does
+static map<TableIndex, DuckLakeMergeAnswer>
+GetMergeAnswers(const multimap<TableIndex, DuckLakeMergeAnswer> &resolve_tables) {
+	map<TableIndex, DuckLakeMergeAnswer> answers(resolve_tables.begin(), resolve_tables.end());
+	if (answers.size() != resolve_tables.size()) {
+		throw InvalidInputException("The resolve_tables of a merge must name each table once");
+	}
+	return answers;
+}
+
+RESTPlanBranchMergeResponse DuckLakeRESTEndpoints::PlanBranchMerge(DuckLakeRESTRequest &request,
+                                                                   const RESTPlanBranchMergeRequest &parameters) {
+	auto name = VerifyMergedBranch(request, parameters.branch_name, parameters.ducklake);
 	if (parameters.rebase && !parameters.into_branch.empty()) {
 		throw InvalidInputException("The plan of a rebase cannot name an into_branch, a branch is rebased onto main");
 	}
+	if (parameters.rebase && !parameters.resolve_tables.empty()) {
+		throw InvalidInputException("The plan of a rebase cannot have resolve_tables, a rebase takes no answers");
+	}
 	// main in any spelling is the target of a merge that names no branch
 	auto into_branch = StringUtil::CIEquals(parameters.into_branch, "main") ? string() : parameters.into_branch;
-	auto merge = request.transaction->ReplayBranch(name, true, false, parameters.rebase, into_branch);
+	auto merge = request.transaction->ReplayBranch(name, true, false, parameters.rebase, into_branch,
+	                                               GetMergeAnswers(parameters.resolve_tables));
 	RESTPlanBranchMergeResponse result;
 	result.head_snapshot_id = merge.head;
 	result.head_snapshot_time = GetHeadTime(request, merge);
 	result.branch = std::move(merge.branch);
 	result.snapshots = std::move(merge.snapshots);
+	return result;
+}
+
+RESTListMergeConflictsResponse
+DuckLakeRESTEndpoints::ListMergeConflicts(DuckLakeRESTRequest &request,
+                                          const RESTListMergeConflictsRequest &parameters) {
+	auto name = VerifyMergedBranch(request, parameters.branch_name, parameters.ducklake);
+	auto into_branch = StringUtil::CIEquals(parameters.into_branch, "main") ? string() : parameters.into_branch;
+	auto merge = request.transaction->MergeConflicts(name, into_branch);
+	RESTListMergeConflictsResponse result;
+	result.branch = std::move(merge.branch);
+	result.conflicts = std::move(merge.conflicts);
+	result.dropped_tables = std::move(merge.dropped_tables);
 	return result;
 }
 
@@ -928,6 +961,7 @@ protected:
 	void MergeBranch(RESTMergeBranchRequest &parameters) override;
 	void MergeAndKeepBranch(RESTMergeAndKeepBranchRequest &parameters) override;
 	void MergeIntoBranch(RESTMergeIntoBranchRequest &parameters) override;
+	void MergeWithAnswers(RESTMergeWithAnswersRequest &parameters) override;
 	void RebaseBranch(RESTRebaseBranchRequest &parameters) override;
 	void VerifyCatalog(RESTVerifyCatalogRequest &parameters) override {
 		// the catalog is verified ahead of the changes
@@ -937,7 +971,8 @@ private:
 	//! Checks the version, the writable attach at main and the name as the branch binds do, returns the name
 	string VerifyBranchChange(const string &branch_name);
 	//! Lists the branch of the request for the commit, which plans its merge or its rebase again
-	void ReplayBranch(const RESTReplayedBranch &parameters, bool rebase, idx_t into_branch_id = 0);
+	void ReplayBranch(const RESTReplayedBranch &parameters, bool rebase, idx_t into_branch_id = 0,
+	                  const multimap<TableIndex, DuckLakeMergeAnswer> &resolve_tables = {});
 	void RemapNameMap(DuckLakeDataFile &file);
 	//! Deletes inlined rows, which are in the inlined data of any schema version of the table
 	void AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids);
@@ -1538,7 +1573,8 @@ void DuckLakeRESTCommit::DropBranch(RESTDropBranchRequest &parameters) {
 	transaction.DropBranch(name, parameters.branch_id);
 }
 
-void DuckLakeRESTCommit::ReplayBranch(const RESTReplayedBranch &parameters, bool rebase, idx_t into_branch_id) {
+void DuckLakeRESTCommit::ReplayBranch(const RESTReplayedBranch &parameters, bool rebase, idx_t into_branch_id,
+                                      const multimap<TableIndex, DuckLakeMergeAnswer> &resolve_tables) {
 	VerifyServedDuckLake(request, parameters.ducklake);
 	DuckLakeTableFunctionUtil::RefuseReplayOnBranch(catalog, rebase);
 	DuckLakeBranchMerge planned;
@@ -1548,6 +1584,7 @@ void DuckLakeRESTCommit::ReplayBranch(const RESTReplayedBranch &parameters, bool
 	planned.rebase = rebase;
 	planned.head = parameters.head_snapshot_id;
 	planned.head_time = parameters.head_snapshot_time;
+	planned.answers = GetMergeAnswers(resolve_tables);
 	transaction.ReplayPlannedBranch(std::move(planned), [this, &parameters](const DuckLakeBranchMerge &merge) {
 		// a retry finds the metadata by name, which another DuckLake can have taken
 		VerifyServedDuckLake(request, parameters.ducklake);
@@ -1578,6 +1615,13 @@ void DuckLakeRESTCommit::MergeAndKeepBranch(RESTMergeAndKeepBranchRequest &param
 
 void DuckLakeRESTCommit::MergeIntoBranch(RESTMergeIntoBranchRequest &parameters) {
 	ReplayBranch(parameters, false, parameters.into_branch_id);
+	if (parameters.keep_branch) {
+		transaction.KeepMergedBranch();
+	}
+}
+
+void DuckLakeRESTCommit::MergeWithAnswers(RESTMergeWithAnswersRequest &parameters) {
+	ReplayBranch(parameters, false, 0, parameters.resolve_tables);
 	if (parameters.keep_branch) {
 		transaction.KeepMergedBranch();
 	}
@@ -1628,7 +1672,8 @@ void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &param
 		auto type = requests[i]->type;
 		if (type != RESTCommitRequestType::CREATE_BRANCH && type != RESTCommitRequestType::DROP_BRANCH &&
 		    type != RESTCommitRequestType::MERGE_BRANCH && type != RESTCommitRequestType::MERGE_AND_KEEP_BRANCH &&
-		    type != RESTCommitRequestType::MERGE_INTO_BRANCH && type != RESTCommitRequestType::REBASE_BRANCH) {
+		    type != RESTCommitRequestType::MERGE_INTO_BRANCH && type != RESTCommitRequestType::MERGE_WITH_ANSWERS &&
+		    type != RESTCommitRequestType::REBASE_BRANCH) {
 			// a change of a branch checks the version ahead of this
 			catalog.VerifyWritable();
 		}

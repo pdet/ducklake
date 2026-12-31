@@ -5,6 +5,7 @@ $operationOutputSuffix: "Response"
 namespace ducklake.rest
 
 use ducklake.rest.codegen#arrowOnly
+use ducklake.rest.codegen#cppMap
 use ducklake.rest.codegen#cppType
 use ducklake.rest.codegen#noPrefix
 
@@ -299,8 +300,8 @@ operation ListBranches {
 /// The snapshots are the rows that a dry run of `ducklake_merge_branch` or `ducklake_rebase_branch` returns, planned at
 /// the latest snapshot of `main` or of that parent. The request commits nothing. A client that goes on sends the branch
 /// and its newest snapshot back in the `merge_branch`, the `merge_and_keep_branch` or the `rebase_branch` of a commit,
-/// or together with the id of a parent other than `main` in the `merge_into_branch`. The request fails for a branch
-/// that the functions refuse, with their error.
+/// or together with the id of a parent other than `main` in the `merge_into_branch`, or together with its answers in the
+/// `merge_with_answers`. The request fails for a branch that the functions refuse, with their error.
 @http(method: "POST", uri: "/v1/branches/merge-plan")
 @readonly
 operation PlanBranchMerge {
@@ -318,6 +319,11 @@ operation PlanBranchMerge {
 
         /// The name of the branch to merge into, the option `into_branch` of the function. It is `main` if absent.
         into_branch: String
+
+        /// The answers to conflicts of the merge, the option `resolve_tables` of the function.
+        @cppType("multimap<TableIndex, DuckLakeMergeAnswer>")
+        @cppMap(keyField: "table_id", valueField: "answer")
+        resolve_tables: MergeAnswerEntryList
     }
 
     output := {
@@ -335,6 +341,41 @@ operation PlanBranchMerge {
 
         /// The snapshots of the branch, oldest first.
         snapshots: MergedSnapshotList = []
+    }
+}
+
+/// Returns the conflicts of a merge of a branch into `main`.
+///
+/// The conflicts are the rows of `ducklake_merge_conflicts` without the names of the tables, planned at the latest
+/// snapshot of `main`. The request fails for a branch that the function refuses, with its error.
+@http(method: "POST", uri: "/v1/branches/merge-conflicts")
+@readonly
+operation ListMergeConflicts {
+    input := {
+        /// The name of the branch.
+        @required
+        branch_name: String
+
+        /// The DuckLake that the client is attached to.
+        @required
+        ducklake: DuckLakeReference
+
+        /// The name of the branch to merge into, the option `into_branch` of the function. It is `main` if absent.
+        into_branch: String
+    }
+
+    output := {
+        /// The branch.
+        @required
+        branch: BranchInfo
+
+        /// The conflicts, in the order of the function.
+        conflicts: MergeConflictList = []
+
+        /// The tables that `main` dropped since the fork of the branch, each with the snapshot of the drop.
+        @cppType("map<TableIndex, idx_t>")
+        @cppMap(keyField: "table_id", valueField: "snapshot_id")
+        dropped_tables: DroppedTableEntryList = []
     }
 }
 

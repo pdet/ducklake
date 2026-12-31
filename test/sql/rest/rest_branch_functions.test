@@ -82,17 +82,32 @@ resolved	MAP(VARCHAR, VARCHAR[])
 statement error
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-DuckLake REST catalogs do not support branches
+A branch with the name "dev" does not exist
 
 statement error
 CALL ducklake_cherry_pick('dl', 'dev', 1)
 ----
 DuckLake REST catalogs do not support branches
 
-statement error
-DESCRIBE SELECT * FROM ducklake_merge_conflicts('dl', 'dev')
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_merge_conflicts('dl', 'dev'))
 ----
-DuckLake REST catalogs do not support branches
+unit	VARCHAR
+table_id	BIGINT
+schema_name	VARCHAR
+table_name	VARCHAR
+data_file_id	BIGINT
+rule	VARCHAR
+branch_change	VARCHAR
+main_change	VARCHAR
+first_source_snapshot	BIGINT
+main_snapshot	BIGINT
+snapshots	BIGINT
+answers	VARCHAR[]
+tables_in_same_snapshots	BIGINT[]
+left_out_snapshots	BIGINT
+left_out_data_files	BIGINT
+left_out_delete_files	BIGINT
 
 # the server finds no branch of the name
 statement error
