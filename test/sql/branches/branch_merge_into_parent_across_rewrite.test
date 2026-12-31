@@ -1,0 +1,120 @@
+# name: test/sql/branches/branch_merge_into_parent_across_rewrite.test
+# description: a merge into the branch it continues from moves the deletions from data files that branch rewrote
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+# dev adds a data file to each table and deletes the last row of it
+foreach tbl t u
+
+statement ok
+INSERT INTO dev.{tbl} SELECT range::INTEGER FROM range(10, 16)
+
+statement ok
+DELETE FROM dev.{tbl} WHERE i = 15
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'kid')
+
+# dev rewrites both files, kid deletes from the old ones and ends that of u
+statement ok
+CALL ducklake_rewrite_data_files('dev', 't', delete_threshold => 0)
+
+statement ok
+CALL ducklake_rewrite_data_files('dev', 'u', delete_threshold => 0)
+
+statement ok
+DELETE FROM kid.t WHERE i = 10
+
+statement ok
+DELETE FROM kid.t WHERE i = 11
+
+statement ok
+DELETE FROM kid.u WHERE i = 10
+
+statement ok
+DELETE FROM kid.u
+
+statement ok
+DETACH kid
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+7	10	NULL
+8	11	NULL
+9	12	NULL
+10	13	NULL
+
+# the first deletion from each file, then all of them
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 10)),
+    (SELECT list(i ORDER BY i) FROM dev.u AT (VERSION => 12))
+----
+[11, 12, 13, 14]	[11, 12, 13, 14]
+
+query TI
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT count(*) FROM dev.u)
+----
+[12, 13, 14]	0
+
+# the delete files and the end stand under dev where the deletions of kid landed
+query IIII
+SELECT event.table_id, event.branch_id, event.snapshot_id, file.partial_max
+FROM meta.ducklake_delete_file_visibility event
+JOIN meta.ducklake_delete_file file ON file.delete_file_id = event.delete_file_id
+WHERE NOT event.is_delete AND event.snapshot_id > 9
+ORDER BY event.table_id
+----
+1	1	10	11
+2	1	12	NULL
+
+query III
+SELECT table_id, branch_id, snapshot_id FROM meta.ducklake_file_visibility WHERE is_delete AND snapshot_id > 9
+----
+2	1	13
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query TI
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT count(*) FROM dl.u)
+----
+[12, 13, 14]	0
+
+statement ok
+DETACH dl
