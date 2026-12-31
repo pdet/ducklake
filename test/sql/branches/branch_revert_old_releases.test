@@ -153,6 +153,40 @@ f	[(1, 11), (3, 30), (4, 40), (5, 51), (6, 60), (7, 70)]
 k	[(1, 10), (2, 20), (3, 30), (4, 40)]
 r	[(1, 10), (3, 30), (4, 40)]
 
+# a compaction of r behind a commit of r and k, set by hand, holds back what the commit did to r alone
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.r WHERE i = 3
+
+statement ok
+INSERT INTO lake.k VALUES (7, 70)
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.f VALUES (9, 90)
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = changes_made || ',compacted_table:1' WHERE snapshot_id = 28
+
+statement error
+CALL ducklake_revert('lake', 27)
+----
+snapshot 27 of branch "main": the rows it changed are no longer known, since snapshot 28 compacted table "r" with
+
+statement error
+CALL ducklake_revert('lake', 27, tables => [1])
+----
+for the named tables, the rows it changed are no longer known, since snapshot 28 compacted table "r" with DuckDB 1.4
+
+query TTIII
+CALL ducklake_revert('lake', 27, tables => [2])
+----
+main	k	0	0	1
+
 # DuckDB 1.5 lists a flush and a compaction by these names, and DuckDB 1.4 no longer opens a catalog that it wrote to
 foreach change inline_flush merge_adjacent rewrite_delete
 

@@ -33,6 +33,7 @@ enum class ChangeType {
 	DROPPED_BRANCH,
 	MERGED_BRANCH,
 	EXPIRED_SNAPSHOT,
+	PARTLY_REVERTED_SNAPSHOT,
 	REVERTED_SNAPSHOT
 };
 
@@ -65,6 +66,7 @@ constexpr StringUtil::EnumStringLiteral CHANGE_TYPE_NAMES[] = {
     {static_cast<uint32_t>(ChangeType::DROPPED_BRANCH), "dropped_branch"},
     {static_cast<uint32_t>(ChangeType::MERGED_BRANCH), "merged_branch"},
     {static_cast<uint32_t>(ChangeType::EXPIRED_SNAPSHOT), "expired_snapshot"},
+    {static_cast<uint32_t>(ChangeType::PARTLY_REVERTED_SNAPSHOT), "partly_reverted_snapshot"},
     {static_cast<uint32_t>(ChangeType::REVERTED_SNAPSHOT), "reverted_snapshot"}};
 
 //! A change that names a table or view by its id, with the set that collects it
@@ -178,6 +180,7 @@ bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, 
 		    !StringUtil::StartsWith(entry, "deleted_from_table:") &&
 		    !StringUtil::StartsWith(entry, "delete_attempted_on_table:") &&
 		    !StringUtil::StartsWith(entry, "reverted_snapshot:") &&
+		    !StringUtil::StartsWith(entry, "partly_reverted_snapshot:") &&
 		    !(inlined_rows &&
 		      (StringUtil::StartsWith(entry, "inlined_insert:") || StringUtil::StartsWith(entry, "inlined_delete:")))) {
 			return true;
@@ -248,11 +251,23 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 			result.expired_snapshots.insert(StringUtil::ToUnsigned(entry.change_value));
 			break;
 		case ChangeType::REVERTED_SNAPSHOT:
-			result.reverted_snapshots.insert(StringUtil::ToUnsigned(entry.change_value));
+			result.reverted_snapshots.emplace(TableIndex(), StringUtil::ToUnsigned(entry.change_value));
 			break;
+		case ChangeType::PARTLY_REVERTED_SNAPSHOT: {
+			auto ids = StringUtil::Split(entry.change_value, ':');
+			if (ids.size() != 2) {
+				throw InvalidInputException("Unsupported change partly_reverted_snapshot:%s", entry.change_value);
+			}
+			result.reverted_snapshots.emplace(StringUtil::ToUnsigned(ids[1]), StringUtil::ToUnsigned(ids[0]));
+			break;
+		}
 		default:
 			ChangedTables(result, entry.change_type).insert(TableIndex(StringUtil::ToUnsigned(entry.change_value)));
 		}
+	}
+	result.row_changes = result.inserted_tables;
+	for (auto tables : {&result.tables_deleted_from, &result.tables_inserted_inlined, &result.tables_deleted_inlined}) {
+		result.row_changes.insert(tables->begin(), tables->end());
 	}
 	return result;
 }
@@ -261,7 +276,7 @@ string SnapshotChangeInformation::OfTables(const string &changes_made, const set
 	vector<string> result;
 	for (idx_t start = 0, pos = 0; pos < changes_made.size(); start = ++pos) {
 		auto entry = ParseChangeEntry(changes_made, pos);
-		bool by_id = entry.change_value[0] != '"' && entry.change_type != ChangeType::EXPIRED_SNAPSHOT;
+		bool by_id = entry.change_value[0] != '"' && entry.change_type < ChangeType::EXPIRED_SNAPSHOT;
 		if (by_id && entry.change_type != ChangeType::DELETE_ATTEMPTED_ON_TABLE &&
 		    tables.count(TableIndex(StringUtil::ToUnsigned(entry.change_value))) > 0) {
 			result.push_back(changes_made.substr(start, pos - start));

@@ -170,7 +170,15 @@ Value DuckLakeSnapshotsFunction::ChangesMadeToValue(const string &changes_made) 
 	PushNameChangeList(change_keys, change_values, other_changes.dropped_branches, "branches_dropped");
 	PushNameChangeList(change_keys, change_values, other_changes.merged_branches, "branches_merged");
 	PushSnapshotChangeList(change_keys, change_values, other_changes.expired_snapshots, "snapshots_expired");
-	PushSnapshotChangeList(change_keys, change_values, other_changes.reverted_snapshots, "snapshots_reverted");
+	map<string, vector<Value>> reverted;
+	for (auto &id : other_changes.reverted_snapshots) {
+		auto &list = reverted[id.first.IsValid() ? "snapshots_partly_reverted" : "snapshots_reverted"];
+		list.emplace_back(std::to_string(id.second) + (id.first.IsValid() ? ":" + std::to_string(id.first.index) : ""));
+	}
+	for (auto &entry : reverted) {
+		change_keys.emplace_back(entry.first);
+		change_values.push_back(Value::LIST(LogicalType::VARCHAR, std::move(entry.second)));
+	}
 
 	return Value::MAP(LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR), std::move(change_keys),
 	                  std::move(change_values));

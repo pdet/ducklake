@@ -323,5 +323,21 @@ SELECT count(*) FROM lake.e
 ----
 0
 
+# 20 undoes what snapshot 7 did to u in files, its inlined rows of t still hold back the whole commit
+query TTIII
+CALL ducklake_revert('lake', 7, tables => [2])
+----
+main	u	11	0	12
+
+query T
+SELECT changes FROM ducklake_snapshots('lake') WHERE snapshot_id = 20
+----
+{tables_inserted_into=[2], tables_deleted_from=[2], snapshots_partly_reverted=['7:2']}
+
+statement error
+CALL ducklake_revert('lake', 7)
+----
+<REGEX>:.*"main": it holds the change inlined_insert:1, a commit with inlined rows is not reverted.*yet\n
+
 statement ok
 DETACH lake

@@ -122,8 +122,10 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t dropped_branches;
 	case_insensitive_set_t merged_branches;
 	set<idx_t> expired_snapshots;
-	//! The snapshots whose commits the reverts of the commit undid
-	set<idx_t> reverted_snapshots;
+	//! The snapshots whose commits the reverts of the commit undid, each behind a table or none for all of its tables
+	set<pair<TableIndex, idx_t>> reverted_snapshots;
+	//! The tables whose rows the commit inserted or deleted
+	set<TableIndex> row_changes;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
 	//! Finds the first entry a pick or a revert does not take, a revert takes the inlined kinds with inlined_rows
 	static bool FindChangeNotPicked(const string &changes_made, bool inlined_rows, string &entry);

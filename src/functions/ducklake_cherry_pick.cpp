@@ -870,6 +870,12 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	tables.insert(deleted_tables.begin(), deleted_tables.end());
 	DuckLakeBranchSide side(commit->chain, 0, commit->snapshot.snapshot_id - 1, commit->Last().snapshot.snapshot_id);
 	auto versions = created ? transaction.GetMetadataManager().LoadTableVersions(side) : vector<DuckLakeTableVersion>();
+	for (auto &version : versions) {
+		if (commit->revert && version.at_head && !version.at_shared && commit->tables->count(version.table_id) > 0) {
+			DuckLakeTransaction::ThrowCannotCherryPick(*commit, "it created or renamed table \"" + version.table_name +
+			                                                        "\", which a revert does not undo yet");
+		}
+	}
 	for (auto &from : versions) {
 		for (auto &to : versions) {
 			if (from.at_shared && to.at_head && from.table_id == to.table_id && from.table_name != to.table_name &&
@@ -1003,6 +1009,8 @@ DuckLakeRevertFunction::DuckLakeRevertFunction()
                         .AddPositionalOnly("snapshot_id", LogicalType::BIGINT),
                     nullptr, nullptr, nullptr) {
 	bind_operator = RevertBind;
+	GetSignature().WithTypedKwargs(
+	    "options", [&](TypedKwargs &options) { options.Add("tables", LogicalType::LIST(LogicalType::BIGINT)); });
 }
 
 } // namespace duckdb

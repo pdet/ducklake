@@ -455,10 +455,12 @@ void DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformat
                                                  const SnapshotChangeInformation &other_changes,
                                                  const DuckLakeCommitContext &context) const {
 	for (auto &commit : picked_commits) {
-		for (auto &reverted_id : other_changes.reverted_snapshots) {
+		bool named = !commit.standing_reverts.empty() && commit.standing_reverts.begin()->first.IsValid();
+		for (auto &reverted : other_changes.reverted_snapshots) {
 			// a revert of a revert brings back what that one had undone
-			if (commit.standing_reverts.find(reverted_id) != commit.standing_reverts.end()) {
-				ThrowPickConflict(commit, StringUtil::Format("reverted snapshot %d", reverted_id));
+			if (commit.standing_reverts.count({named ? reverted.first : TableIndex(), reverted.second}) > 0) {
+				auto table = reverted.first.IsValid() ? " for table " + to_string(reverted.first.index) : string();
+				ThrowPickConflict(commit, StringUtil::Format("reverted snapshot %d%s", reverted.second, table));
 			}
 		}
 	}
@@ -2265,8 +2267,9 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 		changes_made.push_back("expired_snapshot:" + to_string(snapshot_id));
 	}
 	for (auto &commit : picked_commits) {
-		if (commit.revert) {
-			changes_made.push_back("reverted_snapshot:" + to_string(commit.snapshot.snapshot_id));
+		for (auto &table : commit.revert ? commit.tables.value_or(set<TableIndex> {TableIndex()}) : set<TableIndex>()) {
+			auto entry = "reverted_snapshot:" + to_string(commit.snapshot.snapshot_id);
+			changes_made.push_back(table.IsValid() ? "partly_" + entry + ":" + to_string(table.index) : entry);
 		}
 	}
 	SnapshotChangeInfo change_info;

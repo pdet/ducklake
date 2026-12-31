@@ -3071,18 +3071,45 @@ void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit, optiona
 }
 
 void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
-	auto snapshot_id = commit.snapshot.snapshot_id;
 	auto commits = GetMetadataManager().ReadRevertsAndCompactions(commit, GetSnapshot().snapshot_id);
 	{
 		lock_guard<mutex> guard(snapshot_tag_lock);
 		for (auto &other : state->picked_commits) {
-			if (other.revert) {
+			for (auto &id : other.revert ? other.tables.value_or(set<TableIndex> {TableIndex()}) : set<TableIndex>()) {
 				// the reverts of this transaction are the newest
-				commits[DConstants::INVALID_INDEX].reverted_snapshots.insert(other.snapshot.snapshot_id);
+				commits[DConstants::INVALID_INDEX].reverted_snapshots.emplace(id, other.snapshot.snapshot_id);
 			}
 		}
 	}
-	commit.standing_reverts.insert(snapshot_id);
+	// while neither the call nor a revert names a table one walk without a table answers for all of them
+	bool named = commit.tables.has_value();
+	for (auto &other : commits) {
+		named |= !other.second.reverted_snapshots.empty() && other.second.reverted_snapshots.begin()->first.IsValid();
+	}
+	auto changes_made =
+	    commit.tables ? SnapshotChangeInformation::OfTables(commit.changes_made, *commit.tables) : commit.changes_made;
+	if (string entry; named && SnapshotChangeInformation::FindChangeNotPicked(
+	                               changes_made, !GetMetadataManager().CommitsEachStatement(), entry)) {
+		return; // the list of the commit refuses the call
+	}
+	auto tables =
+	    named ? SnapshotChangeInformation::ParseChangesMade(changes_made).row_changes : set<TableIndex> {TableIndex()};
+	string held;
+	set<string> answers;
+	for (auto &table : tables) {
+		auto &answer = *answers.insert(HeldBy(commit, commits, table)).first;
+		held = answer.empty() || !held.empty() ? held : answer + " for table " + to_string(table.index);
+	}
+	if (!held.empty()) {
+		held += answers.count("") > 0 ? ", the option tables can take the others" : "";
+		ThrowCannotCherryPick(commit, answers.size() == 1 ? *answers.begin() : held);
+	}
+}
+
+string DuckLakeTransaction::HeldBy(DuckLakePickedCommit &commit, const map<idx_t, SnapshotChangeInformation> &commits,
+                                   TableIndex table) {
+	auto snapshot_id = commit.snapshot.snapshot_id;
+	commit.standing_reverts.insert({{table, snapshot_id}, {TableIndex(), snapshot_id}});
 	map<idx_t, idx_t> reverted_by;
 	for (auto entry = commits.rbegin(); entry != commits.rend(); ++entry) {
 		auto other_id = entry->first;
@@ -3091,12 +3118,25 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 				commit.compacted_tables[table_id] = other_id;
 			}
 		}
-		if (other_id == snapshot_id || reverted_by.find(other_id) != reverted_by.end()) {
+		if (other_id == snapshot_id || reverted_by.find(other_id) != reverted_by.end() ||
+		    (table.IsValid() && other_id != DConstants::INVALID_INDEX && entry->second.row_changes.count(table) == 0)) {
 			// a revert stands until a newer one that stands undoes it, the one of this call undoes its own snapshot
+			// a commit that changed no row of the table undid nothing in it
 			continue;
 		}
-		for (auto &reverted_id : entry->second.reverted_snapshots) {
+		for (auto &reverted : entry->second.reverted_snapshots) {
+			if (reverted.first.IsValid() && reverted.first != table) {
+				continue;
+			}
+			auto reverted_id = reverted.second;
 			auto standing_id = reverted_by.emplace(reverted_id, other_id).first->second;
+			if (standing_id != other_id && table.IsValid()) {
+				// two reverts of one snapshot meet in the tables whose rows it changed
+				auto undone = GetMetadataManager().ReadPickedCommits(commit, reverted_id, reverted_id).at(reverted_id);
+				if (SnapshotChangeInformation::ParseChangesMade(undone.changes_made).row_changes.count(table) == 0) {
+					continue;
+				}
+			}
 			if (reverted_id == snapshot_id || standing_id != other_id) {
 				auto reason = standing_id == DConstants::INVALID_INDEX ? "this transaction"
 				                                                       : StringUtil::Format("snapshot %d", standing_id);
@@ -3104,12 +3144,13 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 				reason += standing_id == other_id ? StringUtil::Format(" has reverted snapshot %d already", reverted_id)
 				                                  : StringUtil::Format(" and snapshot %d would both revert snapshot %d",
 				                                                       other_id, reverted_id);
-				ThrowCannotCherryPick(commit, reason);
+				return reason;
 			}
-			commit.standing_reverts.insert(other_id);
-			commit.standing_reverts.insert(reverted_id);
+			commit.standing_reverts.insert({{table, other_id}, {TableIndex(), other_id}});
+			commit.standing_reverts.insert({{table, reverted_id}, {TableIndex(), reverted_id}});
 		}
 	}
+	return string();
 }
 
 void DuckLakeTransaction::ReadPickedRange(DuckLakePickedCommit &commit, idx_t end_snapshot_id) {
