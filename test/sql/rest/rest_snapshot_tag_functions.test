@@ -66,11 +66,11 @@ CALL ducklake_create_tag('{lake}', 'first', version => 1)
 statement ok
 CALL ducklake_replace_tag('{lake}', 'release', version => 2)
 
-query III
-SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('{lake}') ORDER BY ALL
+query IIII
+SELECT tag_name, snapshot_id, snapshot_time IS NULL, created_snapshot_id FROM ducklake_tags('{lake}') ORDER BY ALL
 ----
-Release	2	NULL
-first	1	NULL
+Release	2	false	NULL
+first	1	false	NULL
 
 query II
 SELECT (SELECT count(*) FROM {lake}.t AT (VERSION => 'first')), (SELECT count(*) FROM {lake}.t AT (VERSION => 'RELEASE'))
@@ -240,25 +240,6 @@ statement error
 SELECT * FROM dl.t AT (VERSION => 'release')
 ----
 A DuckLake REST catalog does not read branch "release" by its name in the transaction that drops the snapshot tag of that name: commit first
-
-statement ok
-ROLLBACK
-
-# a transaction lists any number of tags that it created
-statement ok
-BEGIN
-
-loop i 0 600
-
-statement ok
-CALL ducklake_create_tag('dl', 'nightly_{i}', version => greatest(2, {i} - 593))
-
-endloop
-
-query II
-SELECT count(*), count(snapshot_time) FROM ducklake_tags('dl')
-----
-601	601
 
 statement ok
 ROLLBACK

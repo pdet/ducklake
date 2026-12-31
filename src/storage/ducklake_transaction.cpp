@@ -3299,9 +3299,9 @@ vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTagsInternal(boo
 	if (state->new_snapshot_tags.empty()) {
 		return result;
 	}
-	// the times of the snapshots this transaction tagged, which the view of the attached branch holds
+	// the times of the snapshots this transaction tagged, a REST client read them at its calls
 	map<idx_t, Value> snapshot_times;
-	if (with_snapshot_time) {
+	if (with_snapshot_time && !metadata_manager.IsRemote()) {
 		DuckLakeSnapshotFilter filter;
 		filter.has_snapshot_ids = true;
 		filter.chain_only = true;
@@ -3315,7 +3315,9 @@ vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTagsInternal(boo
 	for (auto &tag : state->new_snapshot_tags) {
 		auto info = tag.second;
 		auto time = snapshot_times.find(info.snapshot_id);
-		info.snapshot_time = time == snapshot_times.end() ? Value(LogicalType::TIMESTAMP_TZ) : time->second;
+		if (time != snapshot_times.end()) {
+			info.snapshot_time = time->second;
+		}
 		result.push_back(std::move(info));
 	}
 	return result;

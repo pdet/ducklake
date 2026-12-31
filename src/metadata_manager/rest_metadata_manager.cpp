@@ -689,20 +689,6 @@ vector<DuckLakeInlinedTableInfo> RESTMetadataManager::GetInlinedDataTables(const
 }
 
 vector<DuckLakeSnapshotInfo> RESTMetadataManager::GetAllSnapshots(const DuckLakeSnapshotFilter &filter) {
-	static constexpr const idx_t SNAPSHOT_IDS_PER_REQUEST = 100;
-	if (filter.snapshot_ids.size() > SNAPSHOT_IDS_PER_REQUEST) {
-		// each id is a parameter of the URL, whose length the server limits
-		vector<DuckLakeSnapshotInfo> result;
-		auto part = filter;
-		for (idx_t start = 0; start < filter.snapshot_ids.size(); start += SNAPSHOT_IDS_PER_REQUEST) {
-			auto first = filter.snapshot_ids.begin() + NumericCast<int64_t>(start);
-			auto count = MinValue<idx_t>(SNAPSHOT_IDS_PER_REQUEST, filter.snapshot_ids.size() - start);
-			part.snapshot_ids.assign(first, first + NumericCast<int64_t>(count));
-			auto snapshots = GetAllSnapshots(part);
-			std::move(snapshots.begin(), snapshots.end(), std::back_inserter(result));
-		}
-		return result;
-	}
 	// the chain restriction of the filter stays unsent, the server applies the lineage of its catalog
 	RESTListSnapshotsRequest request;
 	request.exclude_latest = filter.exclude_latest;
