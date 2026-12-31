@@ -2911,11 +2911,6 @@ vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayCommittedBranch(
 	}
 	auto merge = DuckLakeMetadataManager::NewBranchMerge(remaining, committed);
 	auto merges = DuckLakeMetadataManager::NewBranchMerges(remaining, committed, rebase);
-	if (!answers.empty() && merges.size() > 1) {
-		// the changes a branch below read may be left out
-		throw NotImplementedException("Cannot merge branch \"%s\" with answers yet, branch \"%s\" moves with it",
-		                              committed.name, merges[1].ReaderOf(merges[1].head));
-	}
 	vector<idx_t> moved_rows;
 	for (auto &moved : merges) {
 		if (state->ResetsBranch(moved.branch.branch_id)) {
@@ -2932,6 +2927,11 @@ vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayCommittedBranch(
 			                              "for a branch that continues from main",
 			                              committed.name);
 		}
+	}
+	if (merges.size() > 1 && (collect_conflicts || !answers.empty())) {
+		throw NotImplementedException("Cannot merge branch \"%s\" yet, its conflicts are listed and resolved only "
+		                              "for a branch whose commits no other branch reads",
+		                              committed.name);
 	}
 	for (auto &moved : merges) {
 		GetMetadataManager().LoadBranchHead(moved);
@@ -2974,9 +2974,9 @@ vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayCommittedBranch(
 		}
 		plan_head = *parent_head;
 	}
-	merges[0].collect_conflicts = collect_conflicts;
 	merges[0].answers = answers;
 	for (auto &moved : merges) {
+		moved.collect_conflicts = collect_conflicts;
 		DuckLakeTransactionState::PlanBranchMerge(
 		    moved, plan_head, merges, [&]() { return GetMetadataManager().ListInlinedTables({}); },
 		    [&](string query) { return GetMetadataManager().Query(std::move(query)); },
@@ -3060,14 +3060,7 @@ DuckLakeBranchMerge DuckLakeTransaction::MergeConflicts(ClientContext &context, 
 	// an attach at a snapshot name takes the tag lock to resolve the name
 	auto target_head = GetSnapshot();
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	auto merges = ReplayBranch(context, name, true, false, false, target_head, {}, false, into_branch);
-	if (merges.size() > 1) {
-		// a merge takes no answers yet while another branch moves with it
-		for (auto &conflict : merges[0].conflicts) {
-			conflict.answers.clear();
-		}
-	}
-	return std::move(merges[0]);
+	return std::move(ReplayBranch(context, name, true, false, false, target_head, {}, false, into_branch)[0]);
 }
 
 void DuckLakeTransaction::ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason) {

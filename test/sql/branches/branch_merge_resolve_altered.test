@@ -96,8 +96,8 @@ SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run
 15	NULL
 
 query IITTIT
-SELECT * FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both', 4: 'both',
-    5: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both',
+    3: 'both', 4: 'both', 5: 'both'})
 ----
 11	17	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	0	{both=[1]}
 12	18	{tables_inserted_into=[2], tables_deleted_from=[2]}	NULL	0	{both=[2]}
