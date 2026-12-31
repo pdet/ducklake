@@ -198,7 +198,7 @@ concurrentloop i 0 2
 
 onlyif i=0
 statement ok
-SELECT sleep_ms(200)
+SELECT sleep_ms(1000)
 
 onlyif i=0
 statement ok
@@ -214,7 +214,7 @@ UPDATE meta.ducklake_id_counter SET next_file_id = next_file_id
 
 onlyif i=1
 statement ok
-SELECT sleep_ms(600)
+SELECT sleep_ms(1500)
 
 onlyif i=1
 statement ok

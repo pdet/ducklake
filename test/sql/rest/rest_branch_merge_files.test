@@ -112,6 +112,19 @@ SELECT list(i ORDER BY i) FROM client.t
 ----
 [3, 12]
 
+# a merge keeps a branch on this metadata catalog too, the new one continues from the snapshot of the merge
+statement ok
+CALL ducklake_create_branch('client', 'dev')
+
+statement ok
+CALL ducklake_merge_branch('client', 'dev', keep_branch => true)
+
+query IIII
+FROM ducklake_branches('client')
+----
+0	main	NULL	NULL
+3	dev	0	10
+
 include test/template/branch_write_invariants.test_template
 
 statement ok
