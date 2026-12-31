@@ -238,6 +238,12 @@ CALL ducklake_cherry_pick('dev', 'main', 9, end_snapshot => 10, tables => [1, 3]
 ----
 Cannot cherry pick snapshot 9 of branch "main": for the named tables, its range to snapshot 10 renamed table "notes"
 
+# the name ahead of the range is the one that 10 gave
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 11, end_snapshot => 12, tables => [3])
+----
+Cannot cherry pick snapshot 11 of branch "main": for the named tables, its range to snapshot 12 renamed table "Notes"
+
 query TTIII
 CALL ducklake_cherry_pick('dev', 'main', 10, tables => [1])
 ----
