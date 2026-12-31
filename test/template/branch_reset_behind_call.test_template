@@ -76,6 +76,19 @@ SELECT list(i ORDER BY i) FROM at_dev.t
 statement ok
 DETACH at_dev
 
+# a reset lands behind the dry run that read the branch
+statement ok con_reset
+BEGIN
+
+statement ok con_reset
+CALL ducklake_merge_branch('{caller}', 'dev', dry_run => true)
+
+statement ok con_reset
+CALL ducklake_reset_branch('{caller}', 'dev', version => 4)
+
+statement ok con_reset
+COMMIT
+
 # another branch takes the name behind the creation that read it
 statement ok con_reset
 BEGIN
