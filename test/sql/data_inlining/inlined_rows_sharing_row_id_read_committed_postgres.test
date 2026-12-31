@@ -55,7 +55,7 @@ CALL postgres_execute('meta', 'CREATE OR REPLACE VIEW ducklake_inlined_data_3_3 
     WHERE (SELECT nextval(''reads'')) = 1')
 
 statement error
-SELECT note, home, away FROM ducklake.scores ORDER BY away DESC, home DESC LIMIT 1
+DELETE FROM ducklake.scores WHERE away = 2
 ----
 Transaction conflict - the inlined data of table "scores" moved to files while it was read
 
