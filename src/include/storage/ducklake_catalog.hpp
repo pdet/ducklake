@@ -592,7 +592,8 @@ private:
 	shared_ptr<DuckLakeTableStatsCacheEntry> LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                                        TableIndex table_id, DuckLakeCatalogSet &catalog_set,
 	                                                        optional_ptr<const vector<TableIndex>> load_tables);
-	void LoadNameMaps(DuckLakeTransaction &transaction);
+	//! Loads the name maps that are new to the snapshot, and the given one if it is not loaded
+	void LoadNameMaps(DuckLakeTransaction &transaction, optional_idx mapping_id = optional_idx());
 	//! Requires name_maps_lock
 	void AddNameMapsInternal(vector<DuckLakeColumnMappingInfo> column_mappings);
 	string StatsCacheKey(idx_t next_file_id, TableIndex table_id) const;

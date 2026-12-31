@@ -1139,12 +1139,17 @@ void DuckLakeCatalog::AddNameMapsInternal(vector<DuckLakeColumnMappingInfo> colu
 	}
 }
 
-void DuckLakeCatalog::LoadNameMaps(DuckLakeTransaction &transaction) {
+void DuckLakeCatalog::LoadNameMaps(DuckLakeTransaction &transaction, optional_idx mapping_id) {
 	auto snapshot = transaction.GetSnapshot();
+	// a file that another branch committed can have a name map behind the snapshot
+	auto needed_index = snapshot.next_file_id;
+	if (mapping_id.IsValid()) {
+		needed_index = MaxValue(needed_index, mapping_id.GetIndex() + 1);
+	}
 	optional_idx start_from;
 	{
 		lock_guard<mutex> guard(name_maps_lock);
-		if (loaded_name_map_index.IsValid() && snapshot.next_file_id <= loaded_name_map_index.GetIndex()) {
+		if (loaded_name_map_index.IsValid() && needed_index <= loaded_name_map_index.GetIndex()) {
 			// we have already loaded all name maps that could be relevant for this snapshot
 			return;
 		}
@@ -1170,7 +1175,7 @@ shared_ptr<const DuckLakeNameMap> DuckLakeCatalog::TryGetMappingById(DuckLakeTra
 			return entry->second;
 		}
 	}
-	LoadNameMaps(transaction);
+	LoadNameMaps(transaction, mapping_id.index);
 	// try to fetch the name map again
 	lock_guard<mutex> guard(name_maps_lock);
 	auto entry = name_maps.name_maps.find(mapping_id);

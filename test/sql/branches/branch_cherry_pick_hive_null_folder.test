@@ -1,0 +1,76 @@
+# name: test/sql/branches/branch_cherry_pick_hive_null_folder.test
+# description: A cherry pick of an added file whose name map lies behind the head of the attached branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t(id INTEGER, k VARCHAR)
+
+statement ok
+COPY (SELECT 1 AS id, 'main' AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_main.parquet' (FORMAT parquet)
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_main.parquet')
+
+foreach branch other dev
+
+statement ok
+CALL ducklake_create_branch('lake', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+# the read loads the name maps up to the head of the branch
+query II
+SELECT id, k FROM {branch}.t
+----
+1	main
+
+endloop
+
+query II
+SELECT id, k FROM lake.t
+----
+1	main
+
+statement ok
+COPY (SELECT unnest([2, 3]) AS id, 'NULL' AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_dev' (FORMAT parquet, PARTITION_BY (k))
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{TEST_DIR}/{BASE_TEST_NAME}_dev/*/*.parquet', hive_partitioning => true)
+
+statement ok
+SET VARIABLE added = (SELECT max(snapshot_id) FROM ducklake_snapshots('dev'))
+
+statement ok
+DELETE FROM dev.t WHERE id = 3
+
+statement ok
+SET VARIABLE deleted = (SELECT max(snapshot_id) FROM ducklake_snapshots('dev'))
+
+statement ok
+CALL ducklake_cherry_pick('other', 'dev', getvariable('added'))
+
+query III
+SELECT id, k, k IS NULL FROM other.t ORDER BY id
+----
+1	main	false
+2	NULL	false
+3	NULL	false
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', getvariable('added'), end_snapshot => getvariable('deleted'))
+
+query III
+SELECT id, k, k IS NULL FROM lake.t ORDER BY id
+----
+1	main	false
+2	NULL	false
