@@ -188,14 +188,38 @@ CALL ducklake_cherry_pick('dl', 'dev', 6)
 ----
 It is unknown whether the transaction was committed, its commit was sent and failed without a rejection: the reply was lost
 
+query IT
+FROM raw_pick('rest_lake', '{"branch_name": "dev", "snapshot_id": 6}')
+----
+500	<REGEX>:(.|\n)*It is unknown whether the transaction was committed, its commit was sent and failed without a rejection: the reply was lost
+
 statement ok rest_db:rest_server_con
 RESET ducklake_debug_commit_reply_error
+
+# a pick that ends in a conflict answers as one and lands nowhere
+statement ok rest_db:writer_con
+BEGIN;
+UPDATE __ducklake_metadata_rest_lake.ducklake_id_counter SET next_file_id = next_file_id + 1;
+
+statement ok rest_db:rest_server_con
+SET ducklake_max_retry_count = 0
+
+query IT
+FROM raw_pick('rest_lake', '{"branch_name": "dev", "snapshot_id": 6}')
+----
+409	<REGEX>:Failed to commit: Failed to commit DuckLake transaction(.|\n)*Conflict on update!
+
+statement ok rest_db:rest_server_con
+RESET ducklake_max_retry_count
+
+statement ok rest_db:writer_con
+ROLLBACK
 
 # each of these calls landed once, the refused ones never
 query II
 SELECT i, count(*) FROM dl.t WHERE i > 5 GROUP BY i
 ----
-6	5
+6	6
 
 # a client at a branch picks onto that branch
 statement ok
@@ -220,7 +244,7 @@ FROM raw_pick('rest_lake', '{"branch_name": "dev", "snapshot_id": 6, "catalog_to
 query II rest_db:rest_server_con
 SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), (SELECT list(i ORDER BY i) FROM rest_lake.t)
 ----
-[1, 3, 4, 5, 6, 6]	[1, 3, 4, 5, 6, 6, 6, 6, 6]
+[1, 3, 4, 5, 6, 6]	[1, 3, 4, 5, 6, 6, 6, 6, 6, 6]
 
 # a server refuses the pick at a DuckLake that is on another server
 statement ok relay_db:relay_con

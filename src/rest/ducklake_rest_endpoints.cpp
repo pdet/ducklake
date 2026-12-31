@@ -849,7 +849,12 @@ RESTCherryPickResponse DuckLakeRESTEndpoints::CherryPick(DuckLakeRESTRequest &re
 		response.tables.push_back(std::move(table));
 	}
 	auto transaction = request.transaction->shared_from_this();
-	request.connection.Commit();
+	try {
+		request.connection.Commit();
+	} catch (std::exception &ex) {
+		// a pick that is published, or that can be, fails with an IO error as a commit does
+		ErrorOfCommitOutcome(transaction->GetCommitOutcome(), ErrorData(ex)).Throw();
+	}
 	response.snapshot_id = transaction->GetCommittedSnapshot().snapshot_id;
 	return response;
 }
