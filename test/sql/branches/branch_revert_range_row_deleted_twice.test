@@ -1,0 +1,55 @@
+# name: test/sql/branches/branch_revert_range_row_deleted_twice.test
+# description: a revert of a range takes a row that is deleted in two places at the earlier snapshot
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT i, i AS v FROM range(20) r(i)
+
+statement ok
+DELETE FROM lake.t WHERE i = 7
+
+statement ok
+UPDATE lake.t SET v = v + 100 WHERE i < 3
+
+# DuckDB 1.5.1 could leave two delete files on a data file
+statement ok
+DELETE FROM meta.ducklake_delete_file_visibility WHERE is_delete
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+DELETE FROM lake.t WHERE i = 5
+
+# a reader of one delete file still showed row 0, the next DELETE then named it again
+statement ok
+INSERT INTO meta.ducklake_inlined_delete_1 BY NAME
+    (SELECT * REPLACE (0 AS row_id) FROM meta.ducklake_inlined_delete_1)
+
+query III
+SELECT (SELECT sum(v) FROM lake.t AT (VERSION => 2)), (SELECT sum(v) FROM lake.t AT (VERSION => 3)),
+    (SELECT sum(v) FROM lake.t)
+----
+183	483	478
+
+query TTIII
+CALL ducklake_revert('lake', 3, end_snapshot => 4)
+----
+main	t	1	3	0
+
+query II
+SELECT count(*), sum(v) FROM lake.t
+----
+19	183

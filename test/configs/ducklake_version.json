@@ -448,6 +448,7 @@
         "test/sql/data_inlining/inlined_ends_expire.test",
         "test/sql/data_inlining/inlined_end_sweep_table_groups.test",
         "test/sql/data_inlining/inlined_expire_payload_groups.test_slow",
+        "test/sql/table_changes/table_deletions_two_delete_files.test",
         "test/sql/deletion_inlining/inlined_deletion_table_branch.test",
         "test/sql/deletion_inlining/inlined_delete_ends_without_probe.test",
         "test/sql/deletion_inlining/inlined_file_delete_branch_column.test",
@@ -901,6 +902,7 @@
         "test/sql/branches/branch_rebase_delete_files_retried_read_committed_postgres.test",
         "test/sql/branches/branch_several_delete_files.test",
         "test/sql/branches/branch_several_delete_files_feed.test",
+        "test/sql/branches/branch_table_deletions_row_deleted_ahead.test",
         "test/sql/branches/branch_several_delete_files_release.test",
         "test/sql/branches/branch_rebase_encrypted.test",
         "test/sql/branches/branch_rebase_expired_changes.test",
@@ -1411,6 +1413,7 @@
         "test/sql/branches/branch_revert_refusals.test",
         "test/sql/branches/branch_revert_refusals_table.test",
         "test/sql/branches/branch_revert_scale.test",
+        "test/sql/branches/branch_revert_several_delete_files.test",
         "test/sql/branches/branch_revert_statement.test",
         "test/sql/branches/branch_revert_transaction.test",
         "test/sql/branches/branch_revert_twice.test",
@@ -1423,6 +1426,9 @@
         "test/sql/branches/branch_revert_end_snapshot_merge.test",
         "test/sql/branches/branch_revert_end_snapshot_older_files.test",
         "test/sql/branches/branch_revert_end_snapshot_refusals.test",
+        "test/sql/branches/branch_revert_end_snapshot_several_delete_files.test",
+        "test/sql/branches/branch_revert_range_ended_file.test",
+        "test/sql/branches/branch_revert_range_row_deleted_twice.test",
         "test/sql/branches/branch_revert_end_snapshot_twice.test"
       ]
     }

@@ -933,8 +933,8 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
 		                                       read_info.include_local_changes, GetProjection(), read_info.chain.get());
 		MergeDeleteFiles(delete_scans);
-		if (read_info.chain) {
-			// a pick takes the range as a whole, the change feed lists what each snapshot deleted
+		if (read_info.chain || read_info.dated_by_earlier_files) {
+			// a pick or a revert takes the range as a whole, the change feed lists what each snapshot deleted
 			TakeWholeRange(delete_scans);
 		}
 		for (auto &file : delete_scans) {
