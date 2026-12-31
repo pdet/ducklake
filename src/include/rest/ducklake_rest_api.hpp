@@ -1323,9 +1323,9 @@ struct RESTCompactResponse {
 };
 
 struct RESTRevertRequest {
-	//! The snapshot of the commit.
+	//! The snapshot of the commit, the first one of a range.
 	idx_t snapshot_id = 0;
-	//! The options of `ducklake_revert` as text.
+	//! The options of `ducklake_revert` as text, e.g. `{"end_snapshot": "12"}`.
 	map<string, string> options;
 	//! The `catalog_token` that `config` returned, absent for `main`.
 	string catalog_token;
@@ -1587,7 +1587,7 @@ struct DuckLakeRESTEndpoints {
 	static RESTCherryPickResponse CherryPick(DuckLakeRESTRequest &request, const RESTCherryPickRequest &parameters);
 	//! Compacts the DuckLake on the server.
 	static RESTCompactResponse Compact(DuckLakeRESTRequest &request, const RESTCompactRequest &parameters);
-	//! Reverts a commit of `main` on the server.
+	//! Reverts a commit of `main`, or a range of commits, on the server.
 	static RESTCherryPickResponse Revert(DuckLakeRESTRequest &request, const RESTRevertRequest &parameters);
 	//! Commits a set of changes atomically.
 	static RESTCommitTransactionResponse CommitTransaction(DuckLakeRESTRequest &request,
@@ -1701,7 +1701,7 @@ public:
 	RESTCherryPickResponse CherryPick(const RESTCherryPickRequest &request);
 	//! Compacts the DuckLake on the server.
 	RESTCompactResponse Compact(const RESTCompactRequest &request);
-	//! Reverts a commit of `main` on the server.
+	//! Reverts a commit of `main`, or a range of commits, on the server.
 	RESTCherryPickResponse Revert(const RESTRevertRequest &request);
 	//! Commits a set of changes atomically.
 	RESTCommitTransactionResponse CommitTransaction(const RESTCommitTransactionRequest &request);

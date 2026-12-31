@@ -39,18 +39,18 @@ operation CherryPick {
     output: CherryPickResponse
 }
 
-/// Reverts a commit of `main` on the server.
+/// Reverts a commit of `main`, or a range of commits, on the server.
 ///
 /// The server runs `ducklake_revert` on the catalog that it serves, as `cherry_pick` runs a pick. A revert fails while an
-/// earlier revert of the same commit stands, so a request that is sent again lands no second one.
+/// earlier revert of one of the commits stands, so a request that is sent again lands no second one.
 @http(method: "POST", uri: "/v1/reverts")
 operation Revert {
     input := {
-        /// The snapshot of the commit.
+        /// The snapshot of the commit, the first one of a range.
         @required
         snapshot_id: UInt64
 
-        /// The options of `ducklake_revert` as text.
+        /// The options of `ducklake_revert` as text, e.g. `{"end_snapshot": "12"}`.
         /// The request fails if the server does not know an option.
         options: StringMap = {}
 

@@ -163,7 +163,7 @@ reads `main`, a snapshot tag or a branch by its name wherever it names a version
 a branch in the transaction that creates or drops the branch, until that transaction commits.
 
 A client picks commits of a branch with `ducklake_cherry_pick`, onto `main` or onto the branch that it is attached at.
-The server runs the pick and commits it (`POST /v1/cherry-picks`). A client at `main` reverts a commit with
+The server runs the pick and commits it (`POST /v1/cherry-picks`). A client at `main` reverts commits with
 `ducklake_revert`, which the server runs in the same way (`POST /v1/reverts`).
 
 ### Commit scheduling
@@ -628,10 +628,10 @@ Response:
 
 ### `revert`
 
-Reverts a commit of `main` on the server.
+Reverts a commit of `main`, or a range of commits, on the server.
 
 The server runs `ducklake_revert` on the catalog that it serves, as `cherry_pick` runs a pick. A revert fails while an
-earlier revert of the same commit stands, so a request that is sent again lands no second one.
+earlier revert of one of the commits stands, so a request that is sent again lands no second one.
 
 `POST /v1/reverts`
 
@@ -639,8 +639,8 @@ Request:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `snapshot_id` | `uint64` | The snapshot of the commit. |
-| `options` | object of `string` (default `{}`) | The options of `ducklake_revert` as text. The request fails if the server does not know an option. |
+| `snapshot_id` | `uint64` | The snapshot of the commit, the first one of a range. |
+| `options` | object of `string` (default `{}`) | The options of `ducklake_revert` as text, e.g. `{"end_snapshot": "12"}`. The request fails if the server does not know an option. |
 | `catalog_token` | `string` (optional) | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. |
 
 Response: [`CherryPickResponse`](#cherrypickresponse).
