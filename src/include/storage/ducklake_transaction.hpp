@@ -453,7 +453,9 @@ public:
 		return result;
 	}
 
-	void CreateSnapshotTag(const string &name, idx_t snapshot_id, const Value &expires_at);
+	//! Creates a tag of the snapshot, the server passes the time of the snapshot that a REST client read
+	void CreateSnapshotTag(const string &name, idx_t snapshot_id, const Value &expires_at,
+	                       const Value &snapshot_time = Value());
 	void DropSnapshotTag(const string &name);
 	//! Drops the tag that a REST client read, the commit fails when its name names another tag or none by now
 	void DropSnapshotTag(const DuckLakeSnapshotTagInfo &read_tag);

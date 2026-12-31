@@ -1293,6 +1293,7 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 		auto &create_tag = AddRequest<RESTCreateTagRequest>(requests);
 		create_tag.tag_name = entry.first;
 		create_tag.snapshot_id = entry.second.snapshot_id;
+		create_tag.snapshot_time = entry.second.snapshot_time;
 		create_tag.expires_at = entry.second.expires_at;
 		create_tag.ducklake = GetClient().GetDuckLake();
 	}

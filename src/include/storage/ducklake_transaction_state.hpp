@@ -45,6 +45,8 @@ struct DuckLakeCommitContext {
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &, const map<idx_t, idx_t> &)> list_branch_files;
 	//! Returns the latest snapshot for the first commit attempt.
 	std::function<DuckLakeSnapshot()> get_snapshot;
+	//! When a snapshot of a branch was committed
+	std::function<timestamp_tz_t(idx_t, idx_t)> get_snapshot_time;
 	//! What the expiries of the transaction delete in the commit attempt, read after the latest snapshot
 	std::function<DuckLakeExpiry(idx_t, idx_t)> get_expired_snapshots = [](idx_t, idx_t) {
 		return DuckLakeExpiry();
@@ -326,7 +328,7 @@ public:
 	static void CheckRenameConflicts(const string &kind, const set<TableIndex> &renamed, const set<TableIndex> &dropped,
 	                                 const set<TableIndex> &dropped_by_others, const set<TableIndex> &altered_by_others,
 	                                 const set<TableIndex> &renamed_by_others);
-	//! Fails when a snapshot tagged by this transaction is gone, by an expiry, a drop, a reset or a merge of its branch
+	//! Fails when a snapshot tagged by this transaction is gone or holds another commit than a REST client read
 	void CheckTaggedSnapshotsExist(const DuckLakeCommitContext &context) const;
 	//! The snapshot of a picked commit, then the snapshot before it in its lineage if it has one, each with its branch
 	static vector<pair<idx_t, idx_t>> PickedSnapshots(const DuckLakePickedCommit &commit);

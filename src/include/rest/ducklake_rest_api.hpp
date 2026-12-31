@@ -1558,6 +1558,8 @@ struct RESTCreateTagRequest : public RESTCommitRequest {
 	string tag_name;
 	//! The snapshot that the tag names.
 	idx_t snapshot_id = 0;
+	//! When that snapshot was committed, as `list_snapshots` returns it.
+	Value snapshot_time;
 	//! When the tag expires, absent if it does not.
 	Value expires_at;
 	//! The DuckLake that the client is attached to.

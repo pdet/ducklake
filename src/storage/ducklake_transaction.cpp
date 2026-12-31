@@ -1889,6 +1889,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.list_branch_files = [&](const vector<idx_t> &branch_ids, const map<idx_t, idx_t> &kept) {
 		return metadata_manager->ListBranchFiles(branch_ids, kept);
 	};
+	context.get_snapshot_time = [&](idx_t branch_id, idx_t snapshot_id) {
+		return metadata_manager->GetSnapshotTime(branch_id, snapshot_id);
+	};
 	context.get_snapshot = [&]() {
 		return GetSnapshot();
 	};
@@ -2434,7 +2437,8 @@ void DuckLakeTransaction::CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &
 	}
 }
 
-void DuckLakeTransaction::CreateSnapshotTag(const string &name, idx_t snapshot_id, const Value &expires_at) {
+void DuckLakeTransaction::CreateSnapshotTag(const string &name, idx_t snapshot_id, const Value &expires_at,
+                                            const Value &snapshot_time) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	// the name of a tag that an expiry of this transaction drops stays taken until the commit, as on Quack
 	if (!FindSnapshotTag(name).empty() || state->expired_snapshot_tags.count(name)) {
@@ -2449,9 +2453,9 @@ void DuckLakeTransaction::CreateSnapshotTag(const string &name, idx_t snapshot_i
 	tag.name = name;
 	tag.snapshot_id = snapshot_id;
 	tag.snapshot_branch_id = ducklake_catalog.AttachedChain().OwnerOf(snapshot_id);
+	tag.snapshot_time = snapshot_time;
 	tag.expires_at = expires_at;
-	CheckSnapshotTagBranch(tag);
-	state->new_snapshot_tags[name] = std::move(tag);
+	ChangeSnapshotTag(tag, tag);
 }
 
 void DuckLakeTransaction::CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action) {
@@ -2498,6 +2502,12 @@ DuckLakeSnapshotTagInfo DuckLakeTransaction::LiveSnapshotTag(const string &name)
 
 void DuckLakeTransaction::ChangeSnapshotTag(const DuckLakeSnapshotTagInfo &tag, DuckLakeSnapshotTagInfo changed) {
 	CheckSnapshotTagBranch(changed);
+	auto &metadata_manager = GetMetadataManager();
+	if (metadata_manager.IsRemote() && changed.snapshot_time.IsNull()) {
+		// the server compares it with the time of the snapshot that has the id at the commit
+		changed.snapshot_time =
+		    Value::TIMESTAMPTZ(metadata_manager.GetSnapshotTime(changed.snapshot_branch_id, changed.snapshot_id));
+	}
 	if (tag.created_snapshot_id.IsValid()) {
 		// a new row also when nothing changes, so that the commit conflicts with every concurrent change of the tag
 		state->dropped_snapshot_tags[tag.name] = tag;
@@ -2519,6 +2529,7 @@ void DuckLakeTransaction::ReplaceSnapshotTag(const string &name, idx_t snapshot_
 	auto changed = tag;
 	changed.snapshot_id = snapshot_id;
 	changed.snapshot_branch_id = ducklake_catalog.AttachedChain().OwnerOf(snapshot_id);
+	changed.snapshot_time = Value();
 	ChangeSnapshotTag(tag, std::move(changed));
 	ExpireReleasedSnapshots();
 }

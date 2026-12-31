@@ -2544,6 +2544,7 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCre
 	auto result = writer.CreateObject();
 	result.Add("tag_name", RESTWriteValue<RESTStringCodec>(writer, value.tag_name));
 	result.Add("snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.snapshot_id));
+	result.Add("snapshot_time", RESTWriteValue<RESTTimestampCodec>(writer, value.snapshot_time));
 	RESTWriteOptional<RESTTimestampCodec>(writer, result, "expires_at", value.expires_at,
 	                                      !RESTIsNull(value.expires_at));
 	result.Add("ducklake", RESTWriteValue<RESTObjectCodec<RESTDuckLakeReference>>(writer, value.ducklake));
@@ -2556,6 +2557,7 @@ RESTCreateTagRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTCreateTagRequest result;
 	RESTReadValue<RESTStringCodec>(in.Get("tag_name"), result.tag_name);
 	RESTReadValue<RESTUInt64Codec>(in.Get("snapshot_id"), result.snapshot_id);
+	RESTReadValue<RESTTimestampCodec>(in.Get("snapshot_time"), result.snapshot_time);
 	RESTReadOptional<RESTTimestampCodec>(in, "expires_at", result.expires_at);
 	RESTReadValue<RESTObjectCodec<RESTDuckLakeReference>>(in.Get("ducklake"), result.ducklake);
 	return result;

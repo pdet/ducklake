@@ -313,6 +313,12 @@ structure CreateTagRequest {
     @required
     snapshot_id: UInt64
 
+    /// When that snapshot was committed, as `list_snapshots` returns it.
+    /// The commit fails with a `409` if the DuckLake has another commit under the same id, as a copy of it can.
+    @required
+    @cppType("Value")
+    snapshot_time: Timestamp
+
     /// When the tag expires, absent if it does not.
     /// The client refuses a time that has passed, the server takes it.
     @cppType("Value")

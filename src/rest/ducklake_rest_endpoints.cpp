@@ -1542,7 +1542,7 @@ void DuckLakeRESTCommit::CreateTag(RESTCreateTagRequest &parameters) {
 	if (!parameters.expires_at.IsNull()) {
 		DuckLakeTableFunctionUtil::CheckTimestampOption("expires_at", parameters.expires_at);
 	}
-	transaction.CreateSnapshotTag(name, parameters.snapshot_id, parameters.expires_at);
+	transaction.CreateSnapshotTag(name, parameters.snapshot_id, parameters.expires_at, parameters.snapshot_time);
 }
 
 void DuckLakeRESTCommit::DropTag(RESTDropTagRequest &parameters) {

@@ -181,9 +181,12 @@ travel in its commit (`create_tag`, `drop_tag`): a tag that gets another snapsho
 created again. The first of these calls in a transaction reads the newest tags of the server. The later ones and a read
 by the name of a listed tag use that list. A `drop_tag` names the tag that the client read by the snapshot and the
 branch that created it, so the commit fails with a `409` if another transaction dropped or changed that tag since, as
-it does if a tagged snapshot is gone. Both changes name the DuckLake that the client is attached to, as a merge does,
-and fail with a `400` if the prefix serves another one by then, or with a `409` if the commit finds another one in a
-retry. The client compares an expiry time with the start of its transaction, the server does not compare it again.
+it does if a tagged snapshot is gone. A `create_tag` also names when its snapshot was committed, which a new and a
+moved tag ask the server for at the call (`GET /v1/snapshots`). The commit fails with a `409` if the DuckLake has
+another commit under the id of the snapshot by then, as a copy of it can. Both changes name the DuckLake that the client
+is attached to, as a merge does, and fail with a `400` if the prefix serves another one by then, or with a `409` if the
+commit finds another one in a retry. The client compares an expiry time with the start of its transaction, the server
+does not compare it again.
 
 A catalog at a branch lists the tags that the branch reads, and takes tags of the snapshots of the branch and of those
 that the branch continues from. The list carries the `catalog_token` as a read of a snapshot does, and fails for a
@@ -896,6 +899,7 @@ Request:
 |-------|------|-------------|
 | `tag_name` | `string` | The name of the tag. The commit fails with a `409` if another transaction created a tag of the name since the snapshot of the commit. |
 | `snapshot_id` | `uint64` | The snapshot that the tag names. The commit fails with a `409` if the snapshot is gone. |
+| `snapshot_time` | `timestamp` | When that snapshot was committed, as `list_snapshots` returns it. The commit fails with a `409` if the DuckLake has another commit under the same id, as a copy of it can. |
 | `expires_at` | `timestamp` (optional) | When the tag expires, absent if it does not. The client refuses a time that has passed, the server takes it. |
 | `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
 

@@ -21,6 +21,26 @@ CALL ducklake_create_tag('{name}', 'v1')
 
 endloop
 
+# copied has the uuid and the data path of lake, late names another commit under the same id in it
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_copied.db' AS __ducklake_metadata_copied
+
+statement ok
+COPY FROM DATABASE __ducklake_metadata_lake TO __ducklake_metadata_copied
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_copied.db' AS copied (METADATA_CATALOG '__ducklake_metadata_copied')
+
+foreach name lake other copied
+
+statement ok
+INSERT INTO {name}.t VALUES (1)
+
+statement ok
+CALL ducklake_create_tag('{name}', 'late')
+
+endloop
+
 statement ok
 SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
 
@@ -53,6 +73,49 @@ statement ok
 SELECT * FROM ducklake_rest_serve('lake', port := getvariable('rest_port'))
 
 endloop
+
+# the prefix serves copied between the call and the COMMIT, the tag would name a commit that the call did not read
+foreach call create_tag('client','x',version=>3) replace_tag('client','v1',version=>3)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_{call}
+
+statement ok
+SELECT * FROM ducklake_rest_serve('copied', prefix := 'lake', port := getvariable('rest_port'))
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*to create tag with name (x|v1) - but another transaction has replaced snapshot 3 since the call: call it again.*
+
+statement ok
+SELECT * FROM ducklake_rest_serve('lake', port := getvariable('rest_port'))
+
+endloop
+
+# a new expiry time leaves the tag at the commit that the list read
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_tags('client')
+
+statement ok
+SELECT * FROM ducklake_rest_serve('copied', prefix := 'lake', port := getvariable('rest_port'))
+
+statement ok con1
+CALL ducklake_set_tag_expiry('client', 'late', NULL)
+
+statement error con1
+COMMIT
+----
+attempting to create tag with name late - but another transaction has replaced snapshot 3 since the call: call it again
+
+statement ok
+SELECT * FROM ducklake_rest_serve('lake', port := getvariable('rest_port'))
 
 # other takes the name lake while the commit waits for its retry, its first attempt fails on the table that holder alters
 statement ok
@@ -101,10 +164,15 @@ foreach name lake other
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{name}.db' AS {name}
 
+endloop
+
+foreach name lake other copied
+
 query III
 SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('{name}')
 ----
 v1	1	2
+late	3	4
 
 endloop
 

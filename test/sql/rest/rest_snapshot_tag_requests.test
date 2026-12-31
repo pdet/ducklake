@@ -19,6 +19,13 @@ SET VARIABLE ducklake_value = (SELECT json_object('main_schema_uuid', schema_uui
 
 set variable ducklake <variable:ducklake_value>
 
+# when snapshot 2 was committed, as the server lists it
+statement ok
+SET VARIABLE time_value = (SELECT response->>'$.snapshots[0].snapshot_time'
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots?snapshot_id=2', ''))
+
+set variable time <variable:time_value>
+
 statement ok rest_db:rest_server_con
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
@@ -28,7 +35,8 @@ CALL ducklake_create_tag('native_lake', 'v1', version => 2)
 query II
 SELECT status, response->'$.snapshot.snapshot_id'
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-'{"requests": [{"create_tag": {"tag_name": "v1", "snapshot_id": 2, "ducklake": {ducklake}}}]}')
+'{"requests": [{"create_tag": {"tag_name": "v1", "snapshot_id": 2, "snapshot_time": "{time}",
+    "ducklake": {ducklake}}}]}')
 ----
 200	4
 
@@ -67,7 +75,7 @@ query II
 SELECT status, response->>'$.error.message' LIKE '%attempting to create tag with name v1 - but another transaction has dropped a tag with this name'
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
 '{"requests": [{"drop_tag": {"tag_name": "v1", {born}, "ducklake": {ducklake}}},
-    {"create_tag": {"tag_name": "v1", "snapshot_id": 1, "ducklake": {ducklake}}}]}')
+    {"create_tag": {"tag_name": "v1", "snapshot_id": 2, "snapshot_time": "{time}", "ducklake": {ducklake}}}]}')
 ----
 409	true
 
@@ -77,14 +85,16 @@ endloop
 query II
 SELECT status, response->>'$.error.message' LIKE '%attempting to create tag v2 for snapshot 9 - but another transaction has expired the snapshot'
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-'{"requests": [{"create_tag": {"tag_name": "v2", "snapshot_id": 9, "ducklake": {ducklake}}}]}')
+'{"requests": [{"create_tag": {"tag_name": "v2", "snapshot_id": 9, "snapshot_time": "{time}",
+    "ducklake": {ducklake}}}]}')
 ----
 409	true
 
 query II
 SELECT status, response->>'$.error.message' LIKE '%attempting to create tag with name V1 - but another transaction has created a tag with this name already'
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-'{"snapshot_id": 3, "requests": [{"create_tag": {"tag_name": "V1", "snapshot_id": 1, "ducklake": {ducklake}}}]}')
+'{"snapshot_id": 3, "requests": [{"create_tag": {"tag_name": "V1", "snapshot_id": 2, "snapshot_time": "{time}",
+    "ducklake": {ducklake}}}]}')
 ----
 409	true
 
@@ -121,15 +131,18 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('rest_lake') WHERE snapshot_
 # a creation and a drop by hand, their members replace those of the requests
 statement ok
 CREATE MACRO change(request, members, prefix := 'rest_lake') AS TABLE
-SELECT status, response->>'$.error.message' AS message
-FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/' || prefix || '/transactions/commit', json_object('requests',
-    [json_object(request, json_merge_patch('{"tag_name": "x", "ducklake": {ducklake}}', members))]))
+SELECT status, regexp_extract(response->>'$.error.message', '[^\n]*$') AS message
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/' || prefix || '/transactions/commit',
+    json_object('requests', [json_object(request, json_merge_patch('{"tag_name": "x", "snapshot_time": "{time}",
+        "ducklake": {ducklake}}', members))]))
 
 # the server takes an expiry time that has passed, the client compared it with the start of its transaction
 query III
 SELECT status, message, count(*)
 FROM (FROM change('create_tag', '{"snapshot_id": 2, "expires_at": "infinity"}')
     UNION ALL FROM change('create_tag', '{"snapshot_id": 2, "expires_at": "2020-01-01 00:00:00+00"}')
+    UNION ALL FROM change('create_tag', '{"snapshot_id": 1, "tag_name": "y"}')
+    UNION ALL FROM change('create_tag', '{"snapshot_id": 2, "snapshot_time": null}')
     UNION ALL FROM change('create_tag', '{"snapshot_id": 2, "tag_name": ""}')
     UNION ALL FROM change('create_tag', '{"snapshot_id": 2, "tag_name": "2"}')
     UNION ALL FROM change('create_tag', '{"snapshot_id": 2, "ducklake": {"data_path": "another/"}}')
@@ -139,9 +152,11 @@ GROUP BY ALL ORDER BY ALL
 ----
 200	NULL	1
 400	A snapshot tag cannot be named like a snapshot id, got "2"	1
+400	DuckLake REST: missing required field "snapshot_time"	1
 400	Tag name cannot be NULL or empty	1
 400	The DuckLake REST server serves another DuckLake under "rest_lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again	2
 400	The expires_at option must be a finite timestamp in the year 1 or later, not 'infinity'	1
+409	Transaction conflict - attempting to create tag with name y - but another transaction has replaced snapshot 1 since the call: call it again	1
 
 # a DuckLake before 2.0 lists no tags and takes none
 statement ok rest_db:rest_server_con

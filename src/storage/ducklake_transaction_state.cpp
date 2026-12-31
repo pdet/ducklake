@@ -541,6 +541,12 @@ void DuckLakeTransactionState::CheckTaggedSnapshotsExist(const DuckLakeCommitCon
 			                           " - but another transaction has expired the snapshot",
 			                           tag.first, tag.second.snapshot_id);
 		}
+		if (verify_ducklake && context.get_snapshot_time(target.first, target.second) !=
+		                           tag.second.snapshot_time.GetValue<timestamp_tz_t>()) {
+			// a copy of the DuckLake can hold another commit under the id that the REST client read
+			auto conflict = StringUtil::Format("replaced snapshot %d since the call: call it again", target.second);
+			ThrowNameConflict(tag.first, "create tag", conflict.c_str());
+		}
 	}
 }
 
