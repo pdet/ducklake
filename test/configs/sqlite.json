@@ -29,7 +29,6 @@
       "reason": "Puts a view with a DuckDB function in the place of a metadata table, which only a DuckDB catalog runs",
       "paths": [
         "test/sql/branches/branch_revert_failed_read.test",
-        "test/sql/branches/branch_merge_conflicts_failed_listing.test",
         "test/sql/branches/branch_merge_failed_listing.test",
         "test/sql/branches/branch_merge_inlined_rows_left.test",
         "test/sql/branches/branch_merge_resolve_both_two_reads.test",
@@ -38,7 +37,8 @@
         "test/sql/branches/branch_merge_failed_read.test",
         "test/sql/branches/branch_revert_range_failed_read.test",
         "test/sql/branches/branch_merge_inlined_table_gone.test",
-        "test/sql/branches/branch_merge_inlined_table_gone_failed_listing.test"
+        "test/sql/branches/branch_merge_inlined_table_gone_failed_listing.test",
+        "test/sql/branches/branch_merge_conflicts_failed_listing.test"
       ]
     },
     {
@@ -330,11 +330,11 @@
         "test/sql/branches/postgres_branch_merge_held_read.test",
         "test/sql/partitioning/postgres_identity_partition_lookup.test",
         "test/sql/rest/rest_branch_write_read_committed_postgres.test",
+        "test/sql/branches/postgres_branch_ddl_read_committed.test",
         "test/sql/branches/branch_merge_inlined_ddl_held_postgres.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_read.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_call.test",
-        "test/sql/branches/postgres_branch_merge_resolve_held_listing.test",
-        "test/sql/branches/postgres_branch_ddl_read_committed.test"
+        "test/sql/branches/postgres_branch_merge_resolve_held_listing.test"
       ]
     },
     {
@@ -473,21 +473,6 @@
         "test/sql/branches/branch_merge_resolve_altered_inlined_commit.test",
         "test/sql/branches/branch_merge_across_rewrite_inlined_retried.test",
         "test/sql/branches/branch_merge_resolve_across_rewrite_twice_retried.test",
-        "test/sql/branches/branch_merge_resolve_both_commit.test",
-        "test/sql/branches/branch_merge_resolve_both_delete_file_commit.test",
-        "test/sql/branches/branch_merge_resolve_both_delete_files_commit.test",
-        "test/sql/branches/branch_merge_resolve_both_ended_commit.test",
-        "test/sql/branches/branch_merge_resolve_both_ended_commit_cleanup.test",
-        "test/sql/branches/branch_merge_resolve_both_inlined_deletions_commit.test",
-        "test/sql/branches/branch_merge_resolve_maintained_commit.test",
-        "test/sql/branches/branch_merge_resolve_rows_commit.test",
-        "test/sql/branches/branch_merge_attempt_file_gone.test",
-        "test/sql/branches/branch_merge_resolve_both_inlined_deletions_delete_file_commit.test",
-        "test/sql/branches/branch_merge_resolve_commit_answered_table.test",
-        "test/sql/branches/branch_merge_resolve_commit_attempts.test",
-        "test/sql/branches/branch_merge_resolve_commit_branch_moved.test",
-        "test/sql/branches/branch_merge_resolve_commit_new_table.test",
-        "test/sql/branches/branch_merge_resolve_main_open_transaction.test",
         "test/sql/branches/branch_merge_stats_late_inlined_only.test",
         "test/sql/branches/branch_merge_stats_late_inlined_table.test",
         "test/sql/branches/branch_merge_beside_open_main.test",
@@ -583,8 +568,23 @@
         "test/sql/branches/branch_merge_inlined_failed_table_read.test",
         "test/sql/branches/branch_merge_inlined_branch_reset.test",
         "test/sql/branches/branch_merge_resolve_inlined_main_row_end_commit.test",
-        "test/sql/branches/branch_merge_resolve_reset_concurrent.test",
-        "test/sql/branches/branch_merge_inlined_ddl_retried.test"
+        "test/sql/branches/branch_merge_inlined_ddl_retried.test",
+        "test/sql/branches/branch_merge_resolve_both_commit.test",
+        "test/sql/branches/branch_merge_resolve_both_delete_file_commit.test",
+        "test/sql/branches/branch_merge_resolve_both_delete_files_commit.test",
+        "test/sql/branches/branch_merge_resolve_both_ended_commit.test",
+        "test/sql/branches/branch_merge_resolve_both_ended_commit_cleanup.test",
+        "test/sql/branches/branch_merge_resolve_both_inlined_deletions_commit.test",
+        "test/sql/branches/branch_merge_resolve_maintained_commit.test",
+        "test/sql/branches/branch_merge_resolve_rows_commit.test",
+        "test/sql/branches/branch_merge_attempt_file_gone.test",
+        "test/sql/branches/branch_merge_resolve_both_inlined_deletions_delete_file_commit.test",
+        "test/sql/branches/branch_merge_resolve_commit_answered_table.test",
+        "test/sql/branches/branch_merge_resolve_commit_attempts.test",
+        "test/sql/branches/branch_merge_resolve_commit_branch_moved.test",
+        "test/sql/branches/branch_merge_resolve_commit_new_table.test",
+        "test/sql/branches/branch_merge_resolve_main_open_transaction.test",
+        "test/sql/branches/branch_merge_resolve_reset_concurrent.test"
       ]
     }
   ]
