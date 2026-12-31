@@ -478,8 +478,8 @@ public:
 	DuckLakeBranchMerge MergeConflicts(const string &name, const string &into_branch);
 	//! Whether the transaction changed or is to change anything besides the branches it merges or rebases
 	bool ChangesMadeBesidesMerges() const;
-	//! Fails unless main was at the snapshot when a merge or a rebase was planned, its commit checks that again
-	void ExpectMainSnapshot(idx_t snapshot_id, bool dry_run);
+	//! Fails unless the target of a merge or a rebase was at the snapshot in its plan, its commit checks that again
+	void ExpectTargetSnapshot(const string &into_branch, idx_t snapshot_id, bool dry_run);
 	//! Gives the name of the branch this transaction merges to a new branch where the merge lands
 	void KeepMergedBranch();
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates

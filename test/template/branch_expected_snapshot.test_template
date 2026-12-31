@@ -1,4 +1,4 @@
-# A rebase and a merge that name the snapshot main is expected to be at, needs dl and {writer_catalog}
+# A rebase and a merge that name the snapshot their target is expected to be at, needs dl and {writer_catalog}
 statement ok
 CREATE TABLE dl.expected (i INTEGER)
 
@@ -185,3 +185,110 @@ SELECT getvariable('first_merged') - getvariable('head'),
     (SELECT id FROM dl.current_snapshot()) - getvariable('head')
 ----
 1	4
+
+# dev continues from main, kid and idle from dev, idle has no commit, main moves once more than dev
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS on_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO on_dev.expected VALUES (10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'idle', from_branch => 'dev')
+
+statement ok
+DETACH on_dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS on_kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO on_kid.expected VALUES (11)
+
+statement ok
+DETACH on_kid
+
+statement ok other
+INSERT INTO dl.expected VALUES (12)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS on_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# a merge into dev asks the head of dev, that of a branch without a commit too
+statement ok caller
+SET VARIABLE head = (SELECT id FROM on_dev.current_snapshot())
+
+statement error caller
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true,
+    expected_snapshot => getvariable('head') + 1)
+----
+<REGEX>:.*Branch "dev" is at snapshot \d+, not the expected snapshot \d+.*
+
+statement error caller
+CALL ducklake_merge_branch('dl', 'idle', into_branch => 'dev', expected_snapshot => getvariable('head') - 1)
+----
+<REGEX>:.*Branch "dev" is at snapshot \d+, not the expected snapshot \d+.*
+
+# dev commits between the call of a merge and its commit
+foreach name,snapshots kid,1 idle,0
+
+statement ok caller
+SET VARIABLE head = (SELECT id FROM on_dev.current_snapshot())
+
+statement ok caller
+BEGIN
+
+query I caller
+SELECT count(*) = {snapshots}
+FROM ducklake_merge_branch('dl', '{name}', into_branch => 'dev', expected_snapshot => getvariable('head'))
+----
+true
+
+statement ok
+INSERT INTO on_dev.expected VALUES (13 + {snapshots})
+
+statement error caller
+COMMIT
+----
+<REGEX>:.*attempting to merge branch "(kid|idle)" - but branch "dev" is at snapshot \d+, not the expected snapshot \d+.*
+
+endloop
+
+# a commit of main moves no snapshot of dev
+statement ok caller
+SET VARIABLE head = (SELECT id FROM on_dev.current_snapshot())
+
+statement ok caller
+BEGIN
+
+statement ok caller
+CREATE TEMP TABLE landed AS SELECT snapshot
+FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', expected_snapshot => getvariable('head'))
+
+statement ok other
+INSERT INTO dl.expected VALUES (15)
+
+statement ok caller
+COMMIT
+
+query I caller
+SELECT list(snapshot - getvariable('head')) FROM landed
+----
+[1]
+
+query I
+SELECT list(i ORDER BY i) FROM on_dev.expected
+----
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14]
+
+statement ok
+DETACH on_dev

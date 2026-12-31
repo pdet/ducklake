@@ -630,8 +630,10 @@ public:
 	vector<DuckLakeBranchInfo> rebased_branches;
 	//! What the commit attempt read of the branches it merges or rebases
 	vector<DuckLakeBranchMerge> branch_merges;
-	//! The snapshot main has to be at when the merge or the rebase commits, unset if its call named none
-	optional_idx expected_main_snapshot;
+	//! The snapshot the target has to be at when the merge or the rebase commits, unset if its call named none
+	optional_idx expected_target_snapshot;
+	//! The newest snapshot of the branch that the last call of a merge into a branch other than main was planned on
+	optional_idx planned_parent_head;
 	//! The lineage of every branch the commit attempt merges or rebases, by the id of the branch
 	map<idx_t, DuckLakeBranchChain> merged_chains;
 	//! The newest snapshot the merges of the commit attempt take from each row without a name, by the id of the row

@@ -151,7 +151,7 @@ struct DuckLakeMergeBranchData : public TableFunctionData {
 	map<TableIndex, DuckLakeMergeAnswer> answers;
 	//! Whether the transaction held another change when the statement was bound
 	bool changes_made = false;
-	//! The newest snapshot main is expected to have, unset if the caller names none
+	//! The newest snapshot the target is expected to have, unset if the caller names none
 	optional_idx expected_snapshot_id;
 	//! Whether the function rebases the branch, it merges the branch otherwise
 	bool rebase = false;
@@ -297,7 +297,7 @@ static void MergeBranchExecute(ClientContext &context, TableFunctionInput &data_
 			state.rows.push_back(std::move(row));
 		}
 		if (data.expected_snapshot_id.IsValid()) {
-			transaction.ExpectMainSnapshot(data.expected_snapshot_id.GetIndex(), data.dry_run);
+			transaction.ExpectTargetSnapshot(data.into_branch, data.expected_snapshot_id.GetIndex(), data.dry_run);
 		}
 	}
 	DuckLakeBaseMetadataFunction::ScanRows(state.rows, state.offset, output);

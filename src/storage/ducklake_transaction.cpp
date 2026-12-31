@@ -1039,7 +1039,7 @@ void DuckLakeTransaction::Rollback() {
 	state->merged_branches.clear();
 	state->merge_calls.clear();
 	state->rebased_branches.clear();
-	state->expected_main_snapshot = optional_idx();
+	state->expected_target_snapshot = optional_idx();
 	state->picked_commits.clear();
 	state->picks_in_flight.clear();
 	state->keeps_merged_branch = false;
@@ -1181,13 +1181,14 @@ bool DuckLakeTransaction::ChangesMadeBesidesMerges() const {
 	       removed_scheduled_files || HasPickedCommits();
 }
 
-void DuckLakeTransaction::ExpectMainSnapshot(idx_t snapshot_id, bool dry_run) {
-	auto head = GetSnapshot().snapshot_id;
+void DuckLakeTransaction::ExpectTargetSnapshot(const string &into_branch, idx_t snapshot_id, bool dry_run) {
+	auto head = into_branch.empty() ? GetSnapshot().snapshot_id : state->planned_parent_head.GetIndex();
 	if (head != snapshot_id) {
-		throw InvalidInputException("Main is at snapshot %d, not the expected snapshot %d", head, snapshot_id);
+		auto target = into_branch.empty() ? "Main" : StringUtil::Format("Branch \"%s\"", into_branch);
+		throw InvalidInputException("%s is at snapshot %d, not the expected snapshot %d", target, head, snapshot_id);
 	}
 	if (!dry_run) {
-		state->expected_main_snapshot = snapshot_id;
+		state->expected_target_snapshot = snapshot_id;
 	}
 }
 
@@ -2952,6 +2953,7 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayCommittedBranch(const vector<Duck
 		if (!parent_head) {
 			DuckLakeTransactionState::ThrowMergeForkMissing(merge);
 		}
+		state->planned_parent_head = parent_head->snapshot_id;
 		plan_head = *parent_head;
 	}
 	merge.collect_conflicts = collect_conflicts;

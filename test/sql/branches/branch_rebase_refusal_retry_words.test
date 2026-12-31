@@ -74,5 +74,36 @@ COMMIT
 ----
 <REGEX>:.*transaction\.\nTransaction conflict - .* but main is at snapshot 23, not the expected snapshot 22.*
 
+# nor does it hold for a merge into a branch that expects this branch at another snapshot
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS on_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_conflict_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO on_dev.t VALUES (5)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev', expected_snapshot => 25)
+
+statement ok con2
+INSERT INTO on_dev.t VALUES (6)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*transaction\.\nTransaction conflict - .* but branch "dev" is at snapshot 26, not the expected snapshot 25.*
+
+statement ok
+DETACH on_dev
+
 statement ok
 DETACH dl

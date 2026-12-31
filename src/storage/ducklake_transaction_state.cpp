@@ -729,15 +729,25 @@ void DuckLakeTransactionState::PrepareBranchChanges(const DuckLakeCommitContext 
 	auto branches = DuckLakeMetadataManager::ReadBranches(*result);
 	auto continuing = ContinuingBranches(branches);
 	CheckBranchConflicts(branches, continuing);
-	if (expected_main_snapshot.IsValid() && expected_main_snapshot.GetIndex() != latest_snapshot.snapshot_id) {
+	if (expected_target_snapshot.IsValid()) {
 		// a transaction holds one merge or one rebase, the text holds the name of its branch
-		merge_refused = true;
 		const bool rebase = merged_branches.empty();
 		auto &branch = rebase ? rebased_branches.front() : merged_branches.front();
-		throw TransactionException("Transaction conflict - attempting to %s branch \"%s\" - but main is at snapshot "
-		                           "%d, not the expected snapshot %d",
-		                           DuckLakeBranchMerge::Verb(rebase), branch.name, latest_snapshot.snapshot_id,
-		                           expected_main_snapshot.GetIndex());
+		auto target_id = branch.parent_id.GetIndex();
+		optional_ptr<const DuckLakeSnapshot> target_head = &latest_snapshot;
+		string target = "main";
+		if (target_id != 0) {
+			target_head = parent_heads[target_id].get();
+			target = "branch \"" + DuckLakeBranchChain::FindBranch(branches, target_id)->name + "\"";
+		}
+		// the plan of the attempt fails for a target without a snapshot
+		if (target_head && target_head->snapshot_id != expected_target_snapshot.GetIndex()) {
+			merge_refused = true;
+			throw TransactionException("Transaction conflict - attempting to %s branch \"%s\" - but %s is at snapshot "
+			                           "%d, not the expected snapshot %d",
+			                           DuckLakeBranchMerge::Verb(rebase), branch.name, target, target_head->snapshot_id,
+			                           expected_target_snapshot.GetIndex());
+		}
 	}
 	CheckBranchForksExist(context);
 	parent_records = ParentRecords(branches, parent_heads);
