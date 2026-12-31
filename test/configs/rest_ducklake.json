@@ -1903,6 +1903,7 @@
         "test/sql/branches/branch_merge_reset_concurrent_flush.test",
         "test/sql/branches/branch_merge_reset_conflict.test",
         "test/sql/branches/branch_merge_reset_data_file.test",
+        "test/sql/branches/branch_merge_reset_data_file_altered.test",
         "test/sql/branches/branch_merge_reset_data_file_deletes.test",
         "test/sql/branches/branch_merge_reset_data_file_encrypted.test",
         "test/sql/branches/branch_merge_reset_data_file_ended.test",
