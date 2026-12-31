@@ -130,6 +130,12 @@ branch "path" - but its snapshot 12 meets snapshot 12 of main - attempting to al
 
 endloop
 
+# the list of the conflicts holds it without a table, so no answer takes it
+query TIIITI
+SELECT unit, table_id, first_source_snapshot, main_snapshot, rule, len(answers) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+other	NULL	13	12	attempting to alter table with index "1" - but another transaction has compacted it	0
+
 statement ok
 CALL ducklake_merge_branch('dl', 'renamed')
 
