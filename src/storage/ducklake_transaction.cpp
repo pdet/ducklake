@@ -4420,19 +4420,19 @@ shared_ptr<const DuckLakeNameMap> DuckLakeTransaction::GetMappingById(MappingInd
 	}
 	// search the catalog name maps
 	auto name_map = ducklake_catalog.TryGetMappingById(*this, mapping_id);
-	if (name_map) {
-		return name_map;
-	}
-	if (!metadata_manager->IsRemote()) {
-		// behind an expiry the catalog can lack a map that this transaction still sees
+	if (!name_map && !metadata_manager->IsRemote()) {
+		// an expiry took the map out of the catalog, which must not offer it to a new file again
 		auto column_mappings = metadata_manager->GetColumnMappings(set<idx_t> {mapping_id.index});
 		if (!column_mappings.empty()) {
-			auto read_name_map = DuckLakeNameMap::FromColumnMapping(std::move(column_mappings[0]));
-			lock_guard<mutex> guard(name_map_lock);
-			return read_name_maps.emplace(mapping_id, std::move(read_name_map)).first->second;
+			name_map = DuckLakeNameMap::FromColumnMapping(std::move(column_mappings[0]));
 		}
 	}
-	throw InvalidInputException("Unknown name map id %d when trying to map file", mapping_id.index);
+	if (!name_map) {
+		throw InvalidInputException("Unknown name map id %d when trying to map file", mapping_id.index);
+	}
+	// kept, an expiry can take the map out of the catalog before a scan opens its files
+	lock_guard<mutex> guard(name_map_lock);
+	return read_name_maps.emplace(mapping_id, std::move(name_map)).first->second;
 }
 
 string DuckLakeTransaction::GenerateUUIDv7() {

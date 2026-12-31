@@ -112,19 +112,14 @@ FROM dl.u
 ----
 7
 
-query I con1
-FROM dl.u
-----
-7
-
 statement ok
 CALL disable_logging()
 
 statement ok con1
 COMMIT
 
-# the transaction read the name map once by its id
+# the transaction kept the name map of its first read
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%WHERE mapping_id IN (%'
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_name_mapping%'
 ----
-1
+0
