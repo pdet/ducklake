@@ -278,6 +278,17 @@ Transaction conflict - attempting to merge branch with name side - but another t
 statement ok
 ROLLBACK
 
+# a branch without a commit has no conflict that an answer could name
+statement ok
+SET VARIABLE side = (SELECT json_object('branch_name', 'side', 'branch_id', answer->'$.branch.branch_id',
+    'head_snapshot_id', answer->'$.head_snapshot_id', 'head_snapshot_time', answer->'$.head_snapshot_time')
+    FROM plan('{"branch_name": "side"}'))
+
+query II
+FROM merge('[{"table_id": 1, "answer": "main"}]', members := getvariable('side'))
+----
+409	Cannot merge branch "side", resolve_tables names table 1, which has no conflict in this merge
+
 # the conflicts of a merge into a branch other than main have no list and no answers
 statement ok
 CALL ducklake_create_branch('lake', 'kid', from_branch => 'dev')

@@ -790,7 +790,6 @@ DuckLakeBranchMerge RESTMetadataManager::LoadMergeConflicts(const string &name, 
 	VerifyListedBranch(name, response.branch, false);
 	DuckLakeBranchMerge merge;
 	merge.branch = std::move(response.branch);
-	merge.target_name = into_branch;
 	merge.conflicts = std::move(response.conflicts);
 	merge.dropped_tables = std::move(response.dropped_tables);
 	return merge;
