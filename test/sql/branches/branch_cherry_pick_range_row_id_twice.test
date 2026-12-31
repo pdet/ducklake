@@ -146,6 +146,16 @@ CALL ducklake_cherry_pick('old', 'main', 4, end_snapshot => 5)
 ----
 Cannot cherry pick snapshot 4 of branch "main": several rows of table "t" have the row id 0
 
+statement ok
+DETACH old
+
+endloop
+
+# the other calls on the lake of DuckDB 1.5.6
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
 statement error
 CALL ducklake_cherry_pick('old', 'main', 6, end_snapshot => 8)
 ----
@@ -173,8 +183,6 @@ Cannot cherry pick snapshot 18 of branch "main": row 1000000000000000000 of tabl
 
 statement ok
 DETACH old
-
-endloop
 
 # a range of reverts takes its net change by the same row ids
 statement ok
