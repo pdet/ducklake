@@ -95,7 +95,7 @@ statement ok
 CREATE MACRO request_name(query) AS CASE
     WHEN query LIKE '%BEGIN TRANSACTION;%COMMIT;%' THEN 'batch'
     WHEN query LIKE '%STRING_AGG(changes_made%' THEN 'conflict read'
-    WHEN query LIKE '%WHERE (branch_id = 0) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %' THEN 'head of main'
+    WHEN regexp_matches(query, 'WHERE \(branch_id = 0\) AND snapshot_id (= \(SELECT MAX|>= \d+;)') THEN 'head of main'
     WHEN query LIKE '%SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,%' THEN 'commit'
     WHEN query LIKE '%SELECT snapshot_id, branch_id FROM %ducklake_snapshot WHERE (branch_id = %' THEN 'snapshot rows'
     WHEN query LIKE '%SELECT snapshot_id, changes_made%reverted_snapshot:%' THEN 'reverts'
@@ -495,7 +495,7 @@ batch
 # the read of the commit of t1 waits, the row of the snapshot before it goes by hand
 set variable held ducklake_snapshot
 
-set variable read 3
+set variable read 2
 
 include test/template/branch_revert_held_read_round.test_template
 
@@ -600,7 +600,7 @@ columns 1
 # the read of the two snapshot rows of the commit of t3 waits, the row of the commit goes by hand
 set variable held ducklake_snapshot
 
-set variable read 4
+set variable read 3
 
 include test/template/branch_revert_held_read_round.test_template
 
@@ -664,7 +664,7 @@ CALL ducklake_revert('lake', 2)
 # the read of the two snapshot rows of a call for snapshot 2 waits, the row of snapshot 1 goes by hand
 set variable held ducklake_snapshot
 
-set variable read 4
+set variable read 3
 
 include test/template/branch_revert_held_read_round.test_template
 
@@ -931,7 +931,7 @@ head of main 1
 # the conflict read of the commit of the revert of t13 waits, main deletes a row the commit inserted
 set variable held ducklake_snapshot
 
-set variable read 6
+set variable read 5
 
 include test/template/branch_revert_held_read_round.test_template
 

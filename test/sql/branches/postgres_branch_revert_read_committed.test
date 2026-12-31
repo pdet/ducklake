@@ -130,7 +130,7 @@ include test/template/branch_lake_state.test_template
 # what a statement of a call reads, the statement itself when it is none of the two reads
 statement ok
 CREATE MACRO call_read(query) AS CASE
-    WHEN query LIKE '%WHERE (branch_id = 0) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %' THEN 'head of main'
+    WHEN regexp_matches(query, 'WHERE \(branch_id = 0\) AND snapshot_id (= \(SELECT MAX|>= \d+;)') THEN 'head of main'
     WHEN query LIKE '%SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,%' THEN 'commit'
     ELSE query END
 
