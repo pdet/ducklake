@@ -369,7 +369,7 @@ DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const Mul
 	for (idx_t i = 0; i < inlined_tables.size(); i++) {
 		auto file_index = multi_file_list.GetInlinedDataFileStart() + i;
 		auto &committed_rows = multi_file_list.GetFileEntry(file_index).inlined_rows;
-		if (committed_rows) {
+		if (committed_rows && !committed_rows->table_columns.empty()) {
 			result->inlined_table_columns[i] = committed_rows->table_columns;
 			continue;
 		}

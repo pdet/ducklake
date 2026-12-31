@@ -39,7 +39,7 @@ struct DuckLakeInlinedData {
 
 //! The committed rows of an inlined table, read before the file list of a scan
 struct DuckLakeCommittedInlinedRows {
-	//! The columns of the inlined table, looked up while it stands since a flush can drop it before the scan
+	//! The columns of the inlined table if they were looked up with the rows, a flush can drop it before the scan
 	vector<MultiFileColumnDefinition> table_columns;
 	//! The column each inlined data reader selects, in the order of the columns of the rows
 	vector<string> columns;
