@@ -828,6 +828,7 @@ PhysicalOperator &DuckLakeDelete::PlanDelete(ClientContext &context, PhysicalPla
                                              DuckLakeTableEntry &table, PhysicalOperator &child_plan,
                                              vector<idx_t> row_id_indexes, string encryption_key,
                                              bool allow_duplicates) {
+	DuckLakeTransaction::Get(context, table.catalog).UnmarkTableScanned(table.GetTableId());
 	vector<reference<PhysicalTableScan>> delete_sources;
 	FindDeleteSources(child_plan, table, delete_sources);
 	auto delete_map = make_shared_ptr<DuckLakeDeleteMap>();

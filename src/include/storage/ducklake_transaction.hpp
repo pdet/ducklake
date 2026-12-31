@@ -371,8 +371,10 @@ public:
 	void MarkDeleteAttempted(TableIndex table_id);
 	//! Record that a statement binds a scan of the current rows of a table
 	void MarkTableScanned(TableIndex table_id);
-	//! Record the removal of a table or a column, as an attempted delete if a statement scanned the table before
-	void MarkValuesRemoved(TableIndex table_id);
+	//! Take back the scan of a delete or an update, whose rows do not leave the table
+	void UnmarkTableScanned(TableIndex table_id);
+	//! Record the removal of a column, as an attempted delete if a statement read the table before
+	void MarkColumnRemoved(TableIndex table_id);
 
 	//! The snapshots the criterion selects that no tag protects, as the transaction sees them
 	vector<DuckLakeSnapshotInfo> ExpirableSnapshots(const DuckLakeSnapshotFilter &filter);

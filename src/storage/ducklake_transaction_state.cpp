@@ -143,7 +143,12 @@ void DuckLakeTransactionState::CleanupFiles() {
 void DuckLakeTransactionState::AddDataChanges(TransactionChangeInformation &changes,
                                               optional_ptr<const DuckLakeCommitState> commit_state) const {
 	changes.tables_deleted_from = tables_deleted_from;
-	changes.AddDeleteAttempts(tables_delete_attempted);
+	changes.tables_delete_attempted = tables_delete_attempted;
+	for (auto &table_id : dropped_tables) {
+		if (table_scans.find(table_id) != table_scans.end()) {
+			changes.tables_dropped_after_read.insert(table_id);
+		}
+	}
 	for (auto &entry : local_changes.Changes()) {
 		auto table_id = commit_state ? commit_state->GetTableId(entry.first) : entry.first;
 		if (IsTransactionLocal(table_id)) {
@@ -1382,7 +1387,11 @@ TransactionChangeInformation MergedSnapshotChanges(const MergeSideSnapshot &snap
 	result.dropped_table_macros = changes.dropped_table_macros;
 	result.tables_inserted_into = changes.inserted_tables;
 	result.tables_deleted_from = changes.tables_deleted_from;
-	result.AddDeleteAttempts(changes.tables_delete_attempted);
+	for (auto &table_id : changes.tables_delete_attempted) {
+		// a commit lists a table that it read and dropped like one that it tried to delete from
+		bool dropped = changes.dropped_tables.find(table_id) != changes.dropped_tables.end();
+		(dropped ? result.tables_dropped_after_read : result.tables_delete_attempted).insert(table_id);
+	}
 	result.tables_inserted_inlined = changes.tables_inserted_inlined;
 	result.tables_deleted_inlined = changes.tables_deleted_inlined;
 	result.tables_flushed_inlined = changes.tables_flushed_inlined;

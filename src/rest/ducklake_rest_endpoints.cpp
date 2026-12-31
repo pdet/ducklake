@@ -1364,6 +1364,8 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 	}
 	if (parameters.delete_attempted) {
 		transaction.MarkDeleteAttempted(table_id);
+		// a client that drops the table as well read it before
+		transaction.MarkTableScanned(table_id);
 	}
 }
 

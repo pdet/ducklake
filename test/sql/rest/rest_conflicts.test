@@ -46,12 +46,12 @@ COMMIT
 ----
 conflict
 
-# a drop after a delete conflicts with rows that another client inserted, as the delete alone does
+# a drop after a read conflicts with rows that another client inserted
 statement ok con1
 BEGIN
 
 statement ok con1
-DELETE FROM dl.t
+CREATE TABLE dl.copy AS FROM dl.t
 
 statement ok con1
 DROP TABLE dl.t

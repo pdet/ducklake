@@ -267,6 +267,53 @@ SELECT note FROM lake.s.old WHERE i = 100
 ----
 inserted
 
+# the rows that a delete reads of its table go nowhere else, so on its own it is no read ahead of the drop
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 0)
+
+foreach read none copy
+
+foreach change delete merge
+
+statement ok
+CREATE OR REPLACE TABLE lake.s.t AS SELECT range::INTEGER AS i FROM range(3);
+INSERT INTO lake.s.t VALUES (10), (11), (12)
+
+statement ok con1
+BEGIN
+
+onlyif read=copy
+statement ok con1
+CREATE TABLE lake.s.copy AS FROM lake.s.t
+
+onlyif change=delete
+statement ok con1
+DELETE FROM lake.s.t WHERE i = 11
+
+onlyif change=merge
+statement ok con1
+MERGE INTO lake.s.t USING (SELECT 11 AS i) USING (i) WHEN MATCHED THEN DELETE
+
+statement ok con1
+DROP TABLE lake.s.t
+
+statement ok
+DELETE FROM lake.s.t WHERE i = 1
+
+onlyif read=none
+statement ok con1
+COMMIT
+
+onlyif read=copy
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to drop table with index .* - but another transaction has deleted from it.*
+
+endloop
+
+endloop
+
 # a drop by the other connection comes ahead of the insert it made before
 statement ok con1
 BEGIN;

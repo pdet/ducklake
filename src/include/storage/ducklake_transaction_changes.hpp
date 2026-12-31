@@ -85,14 +85,6 @@ struct TransactionChangeInformation {
 		       (admits_flush || tables_flushed_inlined.empty());
 	}
 
-	//! Adds the marks of attempted deletes, those of dropped tables to the set of their own
-	void AddDeleteAttempts(const set<TableIndex> &tables) {
-		for (auto &table_id : tables) {
-			bool dropped = dropped_tables.find(table_id) != dropped_tables.end();
-			(dropped ? tables_dropped_after_read : tables_delete_attempted).insert(table_id);
-		}
-	}
-
 	//! The tables whose data or schema the transaction changes
 	vector<TableIndex> GetChangedTables() const {
 		set<TableIndex> result;
