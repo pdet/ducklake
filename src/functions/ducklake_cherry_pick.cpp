@@ -659,6 +659,8 @@ static void AddCancelledRows(ClientContext &context, Binder &binder, DuckLakeTra
 		verdicts.push_back(make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(verdict)));
 		verdicts.back()->children.push_back(std::move(unpaired));
 	}
+	// the scans listed their files one after the other, a drop, a reset, a merge or an expiry since is told first
+	transaction.CheckPickedSource(commit);
 }
 
 static unique_ptr<Expression> IsNotNull(unique_ptr<Expression> child) {
