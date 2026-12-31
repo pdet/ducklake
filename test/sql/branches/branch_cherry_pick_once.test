@@ -296,7 +296,7 @@ CALL ducklake_expire_snapshots('lake', versions => [28])
 statement error
 CALL ducklake_cherry_pick('lake', 'late', 27)
 ----
-Cannot cherry pick snapshot 27 of branch "late": the attached branch may hold it already by snapshot 28, which was expired
+<REGEX>:.*Cannot cherry pick snapshot 27 of branch "late": the attached branch holds it already by snapshot 30\n
 
 # an inlined row that main updated beside the pick is none that snapshot 34 inserted
 statement ok

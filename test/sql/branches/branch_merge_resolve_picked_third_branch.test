@@ -1,0 +1,113 @@
+# name: test/sql/branches/branch_merge_resolve_picked_third_branch.test
+# description: a merge meets the cherry picked commits that an earlier merge with answers landed, not the ones left out
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# t is table 1 and u is table 2 with the rows 0 to 2 each, 2 is the head of main
+foreach name t u
+
+statement ok
+CREATE TABLE lake.{name} AS SELECT range::INTEGER AS i FROM range(3)
+
+endloop
+
+# src is branch 1 and dev is branch 2, both continue from snapshot 2 of main
+foreach name src dev
+
+statement ok
+CALL ducklake_create_branch('lake', '{name}', version => 2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# 3 and 4 of src insert into t and into u, 3 and 4 of dev pick them, 5 and 6 of dev insert into t and into u
+foreach name,version t,3 u,4
+
+statement ok
+INSERT INTO src.{name} VALUES (10)
+
+statement ok
+CALL ducklake_cherry_pick('dev', 'src', {version})
+
+endloop
+
+# 5 and 6 of main delete from t and from u
+foreach name t u
+
+statement ok
+INSERT INTO dev.{name} VALUES (20)
+
+statement ok
+DELETE FROM lake.{name} WHERE i = 0
+
+endloop
+
+# late is branch 3 and continues from snapshot 6 of main, its 7 to 10 pick 3 and 4 of src and 5 and 6 of dev
+statement ok
+CALL ducklake_create_branch('lake', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name,version src,3 src,4 dev,5 dev,6
+
+statement ok
+CALL ducklake_cherry_pick('late', '{name}', {version})
+
+endloop
+
+# the merge of dev leaves its inserts into t out and lands its inserts into u
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('lake', 'dev', resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+3	8
+4	9
+5	10
+6	11
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 7
+ORDER BY snapshot_id
+----
+8	NULL
+9	inserted_into_table:2,inserted_into_table:2:1.4
+10	NULL
+11	inserted_into_table:2
+12	merged_branch:"dev",resolved_main:1,resolved_both:2
+
+# late lands the commits that main left out, those it holds are met
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'late', dry_run => true)
+----
+7	13	NULL
+8	14	snapshot 9 of main - attempting to insert into table with index "2" - but another transaction has cherry picked this change already
+9	15	NULL
+10	16	snapshot 11 of main - attempting to insert into table with index "2" - but another transaction has made this change, which the branch cherry picked
+
+statement ok
+CALL ducklake_merge_branch('lake', 'late', resolve_tables => MAP {2: 'main'})
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT list(i ORDER BY i) FROM lake.u)
+----
+[1, 2, 10, 20]	[1, 2, 10, 20]
+
+include test/template/branch_write_invariants.test_template
+
+statement ok
+DETACH lake

@@ -281,7 +281,7 @@ FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 3 ORDER BY snapshot_id
 ----
 4	5	3	:-0.2,:-0.2,reverted_snapshot:2	NULL	NULL
 
-# ahead of the reverted snapshot it is the list of the pick of twin, both without the names of the commits they took
+# without the names of the commits they took and ahead of the reverted snapshot it is the list of the pick of twin
 query I
 SELECT (SELECT regexp_replace(changes_made, ',\w+:\d+:-?\d+\.\d+', '', 'g')
         FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 4)
