@@ -576,21 +576,16 @@ CALL ducklake_cherry_pick('tgt', 'main', 15, end_snapshot => 16)
 ----
 Cannot cherry pick snapshot 15 of branch "main": it holds the change inline_flush:2, only inserts
 
-# a commit whose list is empty or NULL refuses the range as its first commit, as its last and between two that hold rows
+# a range whose commits list no change, or a delete of no row, changed no rows
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 34, end_snapshot => 35)
 ----
-<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 34 of branch "dev": its change list is empty\n
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 34 of branch "dev": its range to snapshot 35 changed no rows\n
 
 statement error
 CALL ducklake_cherry_pick('tgt', 'dev', 28, end_snapshot => 29)
 ----
-<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 29 of branch "dev": its change list is empty\n
-
-statement error
-CALL ducklake_cherry_pick('tgt', 'dev', 27, end_snapshot => 30)
-----
-<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 29 of branch "dev": its change list is empty\n
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 28 of branch "dev": its range to snapshot 29 changed no rows\n
 
 # a pick of it alone changed no rows, also with its own number as the end
 statement error

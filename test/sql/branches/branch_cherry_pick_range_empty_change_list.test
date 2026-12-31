@@ -33,9 +33,12 @@ INSERT INTO lake.t VALUES (2), (3), (4)
 statement ok
 INSERT INTO lake.t VALUES (5)
 
-# by hand 3 and 6 list no change, as DuckDB 1.3 wrote them
+# by hand 3 and 6 list no change and DuckDB 1.3.2 created the lake, that release wrote such lists
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = NULL WHERE snapshot_id IN (3, 6)
+
+statement ok
+UPDATE meta.ducklake_metadata SET value = 'DuckDB 0b83e5d2f6' WHERE key = 'created_by'
 
 # the migration to 2.0 converts no inlined rows, the flush writes them to a file first
 statement ok
