@@ -732,7 +732,10 @@ RESTPlanBranchMergeResponse DuckLakeRESTEndpoints::PlanBranchMerge(DuckLakeRESTR
 	VerifyServedDuckLake(request, parameters.ducklake);
 	VerifySupportsBranches(request);
 	auto name = DuckLakeTableFunctionUtil::NameFromInput(Value(parameters.branch_name), "Branch");
-	// a merge that names main in any case is the one that names no branch
+	if (parameters.rebase && !parameters.into_branch.empty()) {
+		throw InvalidInputException("The plan of a rebase cannot name an into_branch, a branch is rebased onto main");
+	}
+	// main in any spelling is the target of a merge that names no branch
 	auto into_branch = StringUtil::CIEquals(parameters.into_branch, "main") ? string() : parameters.into_branch;
 	auto merge = request.transaction->ReplayBranch(name, true, false, parameters.rebase, into_branch);
 	RESTPlanBranchMergeResponse result;

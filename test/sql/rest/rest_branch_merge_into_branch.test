@@ -90,15 +90,20 @@ SET VARIABLE ducklake = (SELECT json_object('main_schema_uuid', getvariable('sch
     FROM ducklake_settings('lake'))
 
 statement ok
-CREATE MACRO plan(branch, target) AS TABLE
+CREATE MACRO plan(branch, target, rebase := false) AS TABLE
 SELECT status, response
 FROM ducklake_rest_request(getvariable('rest_listen_uri'), 'POST', '/v1/lake/branches/merge-plan',
-    json_object('branch_name', branch, 'into_branch', target, 'ducklake', getvariable('ducklake')))
+    json_object('branch_name', branch, 'into_branch', target, 'rebase', rebase, 'ducklake', getvariable('ducklake')))
 
 query II
 SELECT status, response->'$.branch' FROM plan('side', 'MAIN')
 ----
 200	{"branch_id":3,"branch_name":"side","parent_id":0,"parent_branch_snapshot":3}
+
+query II
+SELECT status, response->>'$.error.message' FROM plan('side', 'dev', rebase := true)
+----
+400	The plan of a rebase cannot name an into_branch, a branch is rebased onto main
 
 statement ok
 SET VARIABLE merge = (SELECT json_object('branch_name', 'kid', 'branch_id', 2, 'head_snapshot_id', 4,
