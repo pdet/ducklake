@@ -219,6 +219,22 @@ FROM {lake}_dev.t
 
 endloop
 
+# a direct attach names no time, so its creation reads the head of dev once
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_create_branch('native_dev', 'x')
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE contains(query, 'OR branch_id = 1) AND snapshot_id = (SELECT MAX(snapshot_id)')
+----
+1
+
 foreach lake dl_dev native_dev dl
 
 statement ok
