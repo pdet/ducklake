@@ -2028,7 +2028,8 @@ void DuckLakeTransactionState::CheckBranchForksExist(const DuckLakeCommitContext
 		if (branch.fork_time && context.get_snapshot_time(fork.first, fork.second) != *branch.fork_time) {
 			// a copy of the DuckLake can hold another commit under the id that the REST client read
 			auto conflict = StringUtil::Format("replaced snapshot %d since the call: call it again", fork.second);
-			ThrowNameConflict(branch.name, "create branch", conflict.c_str());
+			ThrowNameConflict(branch.name, ResetsBranch(branch.name) ? "reset branch" : "create branch",
+			                  conflict.c_str());
 		}
 	}
 }

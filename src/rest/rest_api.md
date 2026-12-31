@@ -165,11 +165,11 @@ A reset and a creation from another branch than `main` ask the server for the ne
 snapshot that the call names (`GET /v1/branches/{branch_id}/snapshot`), and the call fails as on the served DuckLake. A
 reset carries the newest snapshot of the branch that its transaction read first, be it for the reset, for a creation
 from the branch or for the plan of a merge or a rebase. The commit fails with a `409` if the branch has another newest
-snapshot by then, also one with the same id that was committed at another time, if the branch was dropped or reset, or
-if the snapshot that the call names expired. A creation fails with a `409` if the branch that it continues from was
-dropped or reset, if its snapshot expired or if another commit has the id of that snapshot by then. `reset_branch` and
-`create_branch_from` name the DuckLake that the client is attached to and fail as a merge does if the prefix serves
-another one by then. `create_branch` and `drop_branch` change the DuckLake that the prefix serves.
+snapshot by then, also one with the same id that was committed at another time, or if the branch was dropped or reset. A
+creation fails with a `409` if the branch that it continues from was dropped or reset. Both fail with a `409` if the
+snapshot that the call names expired or if another commit has its id by then. `reset_branch` and `create_branch_from`
+name the DuckLake that the client is attached to and fail as a merge does if the prefix serves another one by then.
+`create_branch` and `drop_branch` change the DuckLake that the prefix serves.
 
 A client of a catalog at `main` merges and rebases a branch with `ducklake_merge_branch` and `ducklake_rebase_branch`.
 The call asks the server for the plan (`POST /v1/branches/merge-plan`), returns its snapshots and fails on a conflict.
@@ -929,6 +929,7 @@ Request:
 | `head_snapshot_id` | `uint64` | The newest snapshot of the branch, as `get_branch_snapshot` returns it. The commit fails with a `409` if the branch holds snapshots of its own and the newest of them is another. |
 | `head_snapshot_time` | `timestamp` | When that snapshot was committed, as `get_branch_snapshot` returns it. The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can. |
 | `snapshot_id` | `uint64` | The snapshot that the branch is reset to. |
+| `snapshot_time` | `timestamp` | When that snapshot was committed, as `get_branch_snapshot` returns it. The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can. |
 | `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
 
 Response: as for [`commit_transaction`](#commit_transaction).

@@ -1303,8 +1303,9 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 		reset_branch.branch_name = branch.name;
 		reset_branch.branch_id = branch.branch_id;
 		reset_branch.head_snapshot_id = head->second.snapshot_id;
-		reset_branch.head_snapshot_time = head->second.snapshot_time;
+		reset_branch.head_snapshot_time = *head->second.snapshot_time;
 		reset_branch.snapshot_id = new_branches[added].parent_branch_snapshot.GetIndex();
+		reset_branch.snapshot_time = *new_branches[added].fork_time;
 		reset_branch.ducklake = GetClient().GetDuckLake();
 		added++;
 	}

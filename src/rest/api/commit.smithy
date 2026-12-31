@@ -368,6 +368,11 @@ structure ResetBranchRequest {
     @required
     snapshot_id: UInt64
 
+    /// When that snapshot was committed, as `get_branch_snapshot` returns it.
+    /// The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can.
+    @required
+    snapshot_time: Timestamp
+
     /// The DuckLake that the client is attached to.
     @required
     ducklake: DuckLakeReference

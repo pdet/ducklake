@@ -2570,6 +2570,7 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTRes
 	result.Add("head_snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.head_snapshot_id));
 	result.Add("head_snapshot_time", RESTWriteValue<RESTTimestampCodec>(writer, value.head_snapshot_time));
 	result.Add("snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.snapshot_id));
+	result.Add("snapshot_time", RESTWriteValue<RESTTimestampCodec>(writer, value.snapshot_time));
 	result.Add("ducklake", RESTWriteValue<RESTObjectCodec<RESTDuckLakeReference>>(writer, value.ducklake));
 	return result;
 }
@@ -2583,6 +2584,7 @@ RESTResetBranchRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadValue<RESTUInt64Codec>(in.Get("head_snapshot_id"), result.head_snapshot_id);
 	RESTReadValue<RESTTimestampCodec>(in.Get("head_snapshot_time"), result.head_snapshot_time);
 	RESTReadValue<RESTUInt64Codec>(in.Get("snapshot_id"), result.snapshot_id);
+	RESTReadValue<RESTTimestampCodec>(in.Get("snapshot_time"), result.snapshot_time);
 	RESTReadValue<RESTObjectCodec<RESTDuckLakeReference>>(in.Get("ducklake"), result.ducklake);
 	return result;
 }

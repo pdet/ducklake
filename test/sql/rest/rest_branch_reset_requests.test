@@ -87,10 +87,14 @@ SET VARIABLE ducklake = (SELECT json_object('main_schema_uuid', schema_uuid, 'da
           FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake/metadata', ''))
     WHERE tag.key = 'data_path')
 
-# the time of snapshot 4 of dev, which the commits below compare
+# the times of the snapshots 4 and 3 of dev, which the commits below compare
 statement ok
 SET VARIABLE head_time = (SELECT response->'$.head_snapshot_time'
     FROM ducklake_rest_request('{relay_server}', 'GET', '/v1/branches/1/snapshot', ''))
+
+statement ok
+SET VARIABLE own_time = (SELECT response->'$.snapshot_time'
+    FROM ducklake_rest_request('{relay_server}', 'GET', '/v1/branches/1/snapshot?unit=version&value=3', ''))
 
 statement ok
 CREATE MACRO create_from(name, id, parent) AS json_object('create_branch_from', json_object('branch_name', name,
@@ -99,8 +103,8 @@ CREATE MACRO create_from(name, id, parent) AS json_object('create_branch_from', 
 
 statement ok
 CREATE MACRO reset(name, branch, id, head := 4) AS json_object('reset_branch', json_object('branch_name', name,
-    'branch_id', branch, 'snapshot_id', id, 'head_snapshot_id', head, 'head_snapshot_time', getvariable('head_time'),
-    'ducklake', getvariable('ducklake')))
+    'branch_id', branch, 'snapshot_id', id, 'snapshot_time', getvariable('own_time'), 'head_snapshot_id', head,
+    'head_snapshot_time', getvariable('head_time'), 'ducklake', getvariable('ducklake')))
 
 # the same request for a DuckLake with another data path
 statement ok
@@ -125,7 +129,7 @@ SELECT * FROM (FROM raw_commit('{rest_server}', [create_from('42', 4, 1)])
         ['{"drop_branch": {"branch_name": "dev", "branch_id": 1}}'::JSON, reset('dev', 1, 3)])
     UNION ALL FROM raw_commit('{rest_server}', [reset('dev', 9, 3)])
     UNION ALL FROM raw_commit('{rest_server}', [reset('dev', 1, 5)])
-    UNION ALL FROM raw_commit('{rest_server}', [reset('dev', 1, 2, head := 3)]))
+    UNION ALL FROM raw_commit('{rest_server}', [reset('dev', 1, 3, head := 3)]))
 ORDER BY ALL
 ----
 400	A branch cannot be named like a snapshot id, got "42"
@@ -143,11 +147,13 @@ ORDER BY ALL
 # the relay compares the DuckLake itself and hands on the time of the snapshot, which its server compares
 query II
 SELECT * FROM (FROM raw_commit('{relay_server}', [elsewhere(reset('dev', 1, 3))])
-    UNION ALL FROM raw_commit('{relay_server}', [create_from('x', 3, 1)]))
+    UNION ALL FROM raw_commit('{relay_server}', [create_from('x', 3, 1)])
+    UNION ALL FROM raw_commit('{relay_server}', [reset('dev', 1, 2)]))
 ORDER BY ALL
 ----
 400	The DuckLake REST server serves another DuckLake under "relay" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
 409	Transaction conflict - attempting to create branch with name x - but another transaction has replaced snapshot 3 since the call: call it again
+409	Transaction conflict - attempting to reset branch with name dev - but another transaction has replaced snapshot 2 since the call: call it again
 
 # it passes both changes on, a reset keeps the name as the branch has it
 query II

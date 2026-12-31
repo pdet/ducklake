@@ -522,7 +522,7 @@ public:
 	//! Creates a branch at the snapshot of the parent that a REST client found
 	void CreateBranch(const string &name, const DuckLakeBranchSnapshot &fork, bool parent_named);
 	//! Resets a branch to the snapshot that a REST client found, at the head that the client read
-	void ResetBranch(const string &name, const DuckLakeBranchSnapshot &head, idx_t snapshot_id);
+	void ResetBranch(const string &name, const DuckLakeBranchSnapshot &head, DuckLakeBranchSnapshot target);
 	//! Verifies the DuckLake of a REST client in every attempt of the commit
 	void VerifyDuckLakeOnCommit(std::function<void()> verify);
 
@@ -638,7 +638,7 @@ private:
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
 	//! Queues a branch that continues from the snapshot of its parent and notes whether that parent holds a name
-	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot,
+	void QueueNewBranch(const string &name, const DuckLakeBranchSnapshot &fork,
 	                    const vector<DuckLakeBranchInfo> &branches);
 	//! Reads the head of the chain of a branch and returns the snapshot an AT clause names in it, else that head
 	unique_ptr<DuckLakeSnapshot> FindBranchSnapshot(const DuckLakeBranchChain &chain, const string &branch_name,
@@ -655,8 +655,8 @@ private:
 	                                          optional_ptr<const BoundAtClause> at_clause, const char *action,
 	                                          DuckLakeBranchSnapshot &head);
 	//! Queues the reset of a branch to the snapshot of its parent, at the head that was read of it
-	void QueueReset(const vector<DuckLakeBranchInfo> &branches, DuckLakeBranchInfo branch, idx_t parent_id,
-	                idx_t parent_branch_snapshot, const DuckLakeBranchSnapshot &head);
+	void QueueReset(const vector<DuckLakeBranchInfo> &branches, DuckLakeBranchInfo branch,
+	                const DuckLakeBranchSnapshot &target, const DuckLakeBranchSnapshot &head);
 	//! Reads the head and the target of a listed branch over its chain and queues its reset, or refuses it
 	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
 	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);

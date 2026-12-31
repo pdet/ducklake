@@ -1607,6 +1607,8 @@ struct RESTResetBranchRequest : public RESTCommitRequest {
 	timestamp_tz_t head_snapshot_time;
 	//! The snapshot that the branch is reset to.
 	idx_t snapshot_id = 0;
+	//! When that snapshot was committed, as `get_branch_snapshot` returns it.
+	timestamp_tz_t snapshot_time;
 	//! The DuckLake that the client is attached to.
 	RESTDuckLakeReference ducklake;
 };

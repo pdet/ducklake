@@ -745,9 +745,9 @@ RESTGetBranchSnapshotResponse DuckLakeRESTEndpoints::GetBranchSnapshot(DuckLakeR
 	RESTGetBranchSnapshotResponse result;
 	result.branch_name = branch->name;
 	result.head_snapshot_id = head.snapshot_id;
-	result.head_snapshot_time = head.snapshot_time;
+	result.head_snapshot_time = *head.snapshot_time;
 	result.snapshot_id = snapshot.snapshot_id;
-	result.snapshot_time = snapshot.snapshot_time;
+	result.snapshot_time = *snapshot.snapshot_time;
 	return result;
 }
 
@@ -1575,7 +1575,7 @@ void DuckLakeRESTCommit::ResetBranch(RESTResetBranchRequest &parameters) {
 	VerifyDuckLake(parameters.ducklake);
 	auto name = VerifyBranchChange(parameters.branch_name);
 	DuckLakeBranchSnapshot head {parameters.branch_id, parameters.head_snapshot_id, parameters.head_snapshot_time};
-	transaction.ResetBranch(name, head, parameters.snapshot_id);
+	transaction.ResetBranch(name, head, {0, parameters.snapshot_id, parameters.snapshot_time});
 }
 
 void DuckLakeRESTCommit::DropBranch(RESTDropBranchRequest &parameters) {
