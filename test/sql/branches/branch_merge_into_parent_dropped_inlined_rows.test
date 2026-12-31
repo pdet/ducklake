@@ -1,0 +1,57 @@
+# name: test/sql/branches/branch_merge_into_parent_dropped_inlined_rows.test
+# description: a branch that inlined a row into a table of its parent and dropped it merges there behind an expiry
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO kid.t VALUES (2)
+
+statement ok
+DROP TABLE kid.t
+
+statement error
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+Cannot merge branch "kid" yet, it holds inlined rows
+
+statement ok
+CALL ducklake_expire_snapshots('kid', older_than => now())
+
+statement ok
+CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+
+query II
+SELECT (SELECT count(*) FROM ducklake_table_info('dl')), (SELECT count(*) FROM ducklake_table_info('dev'))
+----
+1	0
