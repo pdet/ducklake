@@ -65,7 +65,7 @@ query TITIIT
 SELECT table_name, len(tables_in_same_snapshots), answers, first_source_snapshot, main_snapshot, branch_name
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
 ----
-t	0	[main]	5	8	late
+t	0	[main, both]	5	8	late
 t	1	[main, both]	4	7	dev
 
 # the conflict stands under the branch that reads the commit
