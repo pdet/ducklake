@@ -66,8 +66,8 @@ private:
 
 	//! Whether the scan emits the row number at this position of its columns
 	bool IsRowNumber(const ColumnIndex &column_id) const;
-	//! Give the rows that share a row id row numbers of their own, which the scan emits
-	void NumberRows(ClientContext &context, vector<DuckLakeNumberedInlinedRow> &rows);
+	//! Give the rows that share a row id row numbers of their own, or return false when that takes all their values
+	bool NumberRows(ClientContext &context, vector<DuckLakeNumberedInlinedRow> &rows);
 
 	mutex lock;
 	DuckLakeFunctionInfo &read_info;
@@ -76,6 +76,8 @@ private:
 	shared_ptr<DuckLakeCommittedInlinedRows> committed_rows;
 	set<DuckLakeInlinedRowVersion> deleted_rows;
 	shared_ptr<DuckLakeDeleteMap> delete_map;
+	//! How many rows the scan read before it reads them with all columns, to tell rows of one version apart
+	optional_idx reread_row_count;
 	bool initialized_scan = false;
 	vector<InlinedVirtualColumn> virtual_columns;
 	int64_t file_row_number = 0;

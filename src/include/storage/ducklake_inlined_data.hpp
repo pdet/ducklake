@@ -45,6 +45,8 @@ using DuckLakeInlinedRowVersion = pair<int64_t, int64_t>;
 struct DuckLakeNumberedInlinedRow {
 	idx_t row_number;
 	DuckLakeInlinedRowVersion version;
+	//! A hash of all its values, set where rows of the scan share their version
+	hash_t value_hash = 0;
 };
 
 //! The committed rows of an inlined table, read before the file list of a scan

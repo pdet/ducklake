@@ -19,3 +19,56 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BAS
     META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
 
 include test/sql/data_inlining/inlined_rows_sharing_row_id.test_template
+
+# rows of one commit that share a row id are read once more with all their values, which alone decide their numbers
+statement ok
+CREATE TABLE ducklake.scores (note VARCHAR, home INTEGER, away INTEGER)
+
+statement ok
+INSERT INTO ducklake.scores VALUES ('x', 1, 2), ('x', 1, 1), ('x', 2, 1)
+
+statement ok
+UPDATE meta.ducklake_inlined_data_3_3 SET _ducklake_row_id = 7
+
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE ducklake_inlined_data_3_3 RENAME TO kept_rows')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE reads')
+
+# the two scans of a top N read the table twice each, the second scan gets the rows the other way round both times
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW ducklake_inlined_data_3_3 AS SELECT * FROM kept_rows
+    ORDER BY CASE WHEN (SELECT nextval(''reads'')) IN (1, 4) THEN home - away ELSE away - home END')
+
+query III
+SELECT note, home, away FROM ducklake.scores ORDER BY away DESC, home DESC LIMIT 1
+----
+x	1	2
+
+# a flush can have moved the rows in between
+statement ok
+CALL postgres_execute('meta', 'ALTER SEQUENCE reads RESTART')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE OR REPLACE VIEW ducklake_inlined_data_3_3 AS SELECT * FROM kept_rows
+    WHERE (SELECT nextval(''reads'')) = 1')
+
+statement error
+SELECT note, home, away FROM ducklake.scores ORDER BY away DESC, home DESC LIMIT 1
+----
+Transaction conflict - the inlined data of table "scores" moved to files while it was read
+
+statement ok
+CALL postgres_execute('meta', 'DROP VIEW ducklake_inlined_data_3_3')
+
+statement ok
+CALL postgres_execute('meta', 'DROP SEQUENCE reads')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE kept_rows RENAME TO ducklake_inlined_data_3_3')
+
+query III
+SELECT note, home, away FROM ducklake.scores ORDER BY away DESC, home DESC LIMIT 1
+----
+x	1	2

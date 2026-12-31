@@ -12,7 +12,7 @@ test-env DATA_PATH {TEST_DIR}
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta',
-    DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.0')
+    DATA_INLINING_ROW_LIMIT 50, DUCKLAKE_VERSION '1.0')
 
 statement ok
 CREATE TABLE ducklake.orders (id INTEGER, status VARCHAR)
@@ -27,10 +27,19 @@ statement ok
 INSERT INTO ducklake.flushed VALUES (1), (2), (3)
 
 statement ok
+CREATE TABLE ducklake.scores (score INTEGER, player VARCHAR, note VARCHAR)
+
+statement ok
+INSERT INTO ducklake.scores SELECT i * 7 % 48, 'player ' || (i * 7 % 48), 'note ' || (i * 7 % 48) FROM range(48) t(i)
+
+statement ok
 UPDATE meta.ducklake_inlined_data_1_1 SET row_id = 7
 
 statement ok
 UPDATE meta.ducklake_inlined_data_2_2 SET row_id = 7
+
+statement ok
+UPDATE meta.ducklake_inlined_data_3_3 SET row_id = row_id // 6
 
 statement ok
 CALL ducklake_flush_inlined_data('ducklake', table_name => 'flushed')
