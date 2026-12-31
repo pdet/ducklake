@@ -149,6 +149,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 	DuckLakeCherryPickFunction cherry_pick;
 	loader.RegisterFunction(cherry_pick);
 
+	DuckLakeRevertFunction revert;
+	loader.RegisterFunction(revert);
+
 	DuckLakeSharedSnapshotFunction shared_snapshot;
 	loader.RegisterFunction(shared_snapshot);
 
