@@ -151,9 +151,18 @@ SELECT * FROM lake.t, lake.n
 ----
 1	10	1
 
-# kid undoes a column of typed, a merge that landed on typed would have to ask what typed wrote since
+# kid undoes a column of calm, a merge into calm asks what calm wrote since
 statement ok
-CALL ducklake_create_branch('lake', 'kid', from_branch => 'typed', version => 4)
+CALL ducklake_create_branch('lake', 'calm', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS calm (METADATA_CATALOG 'meta', BRANCH 'calm', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE calm.t ADD COLUMN k INTEGER
+
+statement ok
+CALL ducklake_create_branch('lake', 'kid', from_branch => 'calm')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
@@ -167,16 +176,20 @@ WHERE branch_name = 'kid'
 ----
 delete_attempted_on_table:1,altered_table:1,reverted_snapshot:4
 
-foreach call ducklake_merge_branch ducklake_rebase_branch
+statement ok
+INSERT INTO calm.t VALUES (1, 10, 100)
 
 statement error
-CALL {call}('lake', 'kid')
+CALL ducklake_merge_branch('lake', 'kid', into_branch => 'calm')
 ----
-and it has to continue from main
+<REGEX>:.*attempting to delete from table with index "1" - but another transaction has inserted into it.*
 
-endloop
+query III
+SELECT * FROM calm.t
+----
+1	10	100
 
-foreach name kid wide tab col typed kept pair dev lake
+foreach name kid calm wide tab col typed kept pair dev lake
 
 statement ok
 DETACH {name}
