@@ -183,12 +183,12 @@ list, and so does each later read by the name of a listed tag. A catalog that is
 for the transaction.
 
 A `drop_tag` names the snapshot and the branch that created the tag, as the client read them. The commit fails with a
-`409` if another transaction dropped or changed the tag since, or if the snapshot of a `create_tag` is gone. A
-`create_tag` also names when its snapshot was committed, which the client asks the server for at the call that creates
-or moves the tag (`GET /v1/snapshots`). The commit fails with a `409` if the DuckLake has another commit under the same
-id by then, as a copy of it can. Both changes name the DuckLake that the client is attached to, as a merge does, and
-fail with a `400` if the prefix serves another one by then, or with a `409` if the commit finds another one in a retry.
-The client compares an expiry time with the start of its transaction, the server does not compare it again.
+`409` if another transaction dropped or changed the tag since, or if the snapshot of a `create_tag` is gone. Both also
+name when the snapshot of the tag was committed, as the list returned it, or as the client asks the server for it at the
+call that creates or moves the tag (`GET /v1/snapshots`). The commit fails with a `409` if the DuckLake has another
+commit under the same id by then, as a copy of it can. Both name the DuckLake that the client is attached to, as a merge
+does, and fail with a `400` if the prefix serves another one by then, or with a `409` if the commit finds another one in
+a retry. The client compares an expiry time with the start of its transaction, the server does not compare it again.
 
 A catalog at a branch lists the tags that the branch reads. It takes a tag of a snapshot of the branch or of one that
 the branch continues from, not of an older one. The request for the list carries the `catalog_token` as a read of a
