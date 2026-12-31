@@ -284,6 +284,12 @@ SELECT changes, author, commit_message FROM ducklake_snapshots('dev') WHERE snap
 ----
 {tables_inserted_into=[3]}	author 20	message 20
 
+# a branch takes a revert of one table as any other commit
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 17)
+----
+main	orders	1	0	0
+
 statement ok
 DETACH dev
 
