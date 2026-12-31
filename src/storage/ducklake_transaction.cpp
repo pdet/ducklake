@@ -4278,7 +4278,7 @@ void DuckLakeTransaction::MarkTableScanned(TableIndex table_id) {
 
 void DuckLakeTransaction::MarkValuesRemoved(TableIndex table_id) {
 	lock_guard<mutex> guard(delete_attempted_lock);
-	if (state->tables_scanned.find(table_id) != state->tables_scanned.end()) {
+	if (!IsTransactionLocal(table_id.index) && state->tables_scanned.find(table_id) != state->tables_scanned.end()) {
 		state->tables_delete_attempted.insert(table_id);
 	}
 }

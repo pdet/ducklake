@@ -245,14 +245,6 @@ constexpr TableRule DELETE_ATTEMPT_RULES[] = {
     {&SnapshotChangeInformation::tables_inserted_inlined, "delete from table", "inserted into it", "inlined_insert",
      true}};
 
-//! The rules for a table the commit dropped after it read the rows, which misses what others changed since its snapshot
-constexpr TableRule DROP_AFTER_READ_RULES[] = {
-    {&SnapshotChangeInformation::inserted_tables, "drop table", "inserted into it", "inserted_into_table", false},
-    {&SnapshotChangeInformation::tables_inserted_inlined, "drop table", "inserted into it", "inlined_insert", false},
-    {&SnapshotChangeInformation::tables_deleted_from, "drop table", "deleted from it", "deleted_from_table", false},
-    {&SnapshotChangeInformation::tables_deleted_inlined, "drop table", "deleted from it", "inlined_delete", false},
-    {&SnapshotChangeInformation::altered_tables, "drop table", "altered it", "altered_table", false}};
-
 //! Checks each table against the rules of an array in their order
 template <idx_t RULE_COUNT>
 void ConflictCheck(const set<TableIndex> &tables, const TableRule (&rules)[RULE_COUNT],
@@ -488,6 +480,15 @@ void DuckLakeTransactionState::CheckRenameConflicts(const string &kind, const se
 	    {{dropped_by_others, "dropped it"}, {altered_by_others, "altered it"}, {renamed_by_others, "renamed it"}});
 	ConflictCheck(dropped, drop_action.c_str(), {{renamed_by_others, "renamed it"}});
 }
+
+//! The rules for a table the commit dropped behind a read, which did not see what others changed since the snapshot
+constexpr TableRule DROP_AFTER_READ_RULES[] = {
+    {&SnapshotChangeInformation::inserted_tables, "drop table", "inserted into it", "inserted_into_table", false},
+    {&SnapshotChangeInformation::tables_inserted_inlined, "drop table", "inserted into it", "inlined_insert", false},
+    {&SnapshotChangeInformation::tables_deleted_from, "drop table", "deleted from it", "deleted_from_table", false},
+    {&SnapshotChangeInformation::tables_deleted_inlined, "drop table", "deleted inlined data from it", "inlined_delete",
+     false},
+    {&SnapshotChangeInformation::altered_tables, "drop table", "altered it", "altered_table", false}};
 
 void DuckLakeTransactionState::CheckChangeConflicts(const TransactionChangeInformation &changes,
                                                     const SnapshotChangeInformation &other_changes,

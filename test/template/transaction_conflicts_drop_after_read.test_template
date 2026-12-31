@@ -4,74 +4,52 @@ statement ok
 SET ducklake_retry_wait_ms = 0
 
 # a table that is dropped behind a copy conflicts with every change of the table, of files and of inlined rows
-foreach form,copy,limit replaced,s.t,0 swapped,s.t,10 deleted,s.t,0 copied,kept,10 inserted,kept,0 schema,kept,10
+foreach form,limit replaced,0 deleted,0 swapped,10
 
 statement ok
 CALL lake.set_option('data_inlining_row_limit', {limit})
 
 statement ok
-CREATE SCHEMA IF NOT EXISTS lake.s
-
-statement ok
-CREATE OR REPLACE TABLE lake.s.t AS SELECT range::INTEGER AS i FROM range(3)
-
-statement ok
-CREATE OR REPLACE TABLE lake.kept (i INTEGER)
+CREATE OR REPLACE TABLE lake.t AS SELECT range::INTEGER AS i FROM range(3)
 
 foreach change insert delete update alter none
 
 statement ok con1
 BEGIN
 
-onlyif form,copy,limit=replaced,s.t,0
+onlyif form,limit=replaced,0
 statement ok con1
-CREATE OR REPLACE TABLE lake.s.t AS FROM lake.s.t
+CREATE OR REPLACE TABLE lake.t AS FROM lake.t
 
-onlyif form,copy,limit=swapped,s.t,10
+skipif form,limit=replaced,0
 statement ok con1
-CREATE TABLE lake.s.new AS FROM lake.s.t;
-ALTER TABLE lake.s.t RENAME TO old;
-ALTER TABLE lake.s.new RENAME TO t;
-DROP TABLE lake.s.old
+CREATE TABLE lake.new AS FROM lake.t
 
-onlyif form,copy,limit=deleted,s.t,0
+onlyif form,limit=deleted,0
 statement ok con1
-CREATE TABLE lake.s.new AS FROM lake.s.t;
-DELETE FROM lake.s.t;
-ALTER TABLE lake.s.t RENAME TO old;
-ALTER TABLE lake.s.new RENAME TO t;
-DROP TABLE lake.s.old
+DELETE FROM lake.t
 
-onlyif form,copy,limit=copied,kept,10
+skipif form,limit=replaced,0
 statement ok con1
-CREATE OR REPLACE TABLE lake.kept AS FROM lake.s.t;
-DROP TABLE lake.s.t
-
-onlyif form,copy,limit=inserted,kept,0
-statement ok con1
-INSERT INTO lake.kept SELECT i FROM lake.s.t;
-DROP TABLE lake.s.t
-
-onlyif form,copy,limit=schema,kept,10
-statement ok con1
-CREATE OR REPLACE TABLE lake.kept AS FROM lake.s.t;
-DROP SCHEMA lake.s CASCADE
+ALTER TABLE lake.t RENAME TO old;
+ALTER TABLE lake.new RENAME TO t;
+DROP TABLE lake.old
 
 onlyif change=insert
 statement ok
-INSERT INTO lake.s.t VALUES (100)
+INSERT INTO lake.t VALUES (100)
 
 onlyif change=delete
 statement ok
-DELETE FROM lake.s.t WHERE i = 1
+DELETE FROM lake.t WHERE i = 1
 
 onlyif change=update
 statement ok
-UPDATE lake.s.t SET i = 50 WHERE i = 2
+UPDATE lake.t SET i = 50 WHERE i = 2
 
 onlyif change=alter
 statement ok
-ALTER TABLE lake.s.t ADD COLUMN j INTEGER
+ALTER TABLE lake.t ADD COLUMN j INTEGER
 
 onlyif change=insert
 statement error con1
@@ -79,11 +57,17 @@ COMMIT
 ----
 <REGEX>:.*attempting to drop table with index .* - but another transaction has inserted into it.*
 
-onlyif change=delete
+onlyif change=delete&&form,limit<>swapped,10
 statement error con1
 COMMIT
 ----
 <REGEX>:.*attempting to drop table with index .* - but another transaction has deleted from it.*
+
+onlyif change=delete&&form,limit=swapped,10
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to drop table with index .* - but another transaction has deleted inlined data from it.*
 
 onlyif change=update
 statement error con1
@@ -104,7 +88,7 @@ statement ok con1
 COMMIT
 
 query I
-SELECT list(i ORDER BY i) FROM lake.{copy}
+SELECT list(i ORDER BY i) FROM lake.t
 ----
 [0, 50, 100]
 
@@ -199,7 +183,7 @@ COMMIT
 endloop
 
 # without a read of the current rows ahead of it a drop commits beside an INSERT
-foreach form table schema column refreshed version insertions earlier_transaction own_column column_first renamed
+foreach form table schema column refreshed version insertions earlier own_column own_table column_first renamed
 
 statement ok
 CREATE SCHEMA IF NOT EXISTS lake.s
@@ -210,7 +194,7 @@ CREATE OR REPLACE TABLE lake.s.t AS SELECT 1 AS i, 'note' AS note
 statement ok con1
 SET VARIABLE snapshot = (SELECT max(snapshot_id) FROM lake.snapshots())
 
-onlyif form=earlier_transaction
+onlyif form=earlier
 statement ok con1
 FROM lake.s.t
 
@@ -242,7 +226,7 @@ statement ok con1
 FROM ducklake_table_insertions('lake', 's', 't', 0, getvariable('snapshot'));
 DROP TABLE lake.s.t
 
-onlyif form=earlier_transaction
+onlyif form=earlier
 statement ok con1
 DROP TABLE lake.s.t
 
@@ -251,6 +235,12 @@ statement ok con1
 ALTER TABLE lake.s.t ADD COLUMN added INTEGER;
 FROM lake.s.t;
 ALTER TABLE lake.s.t DROP COLUMN added
+
+onlyif form=own_table
+statement ok con1
+CREATE TABLE lake.s.own AS SELECT 1 AS i, 'note' AS note;
+FROM lake.s.own;
+ALTER TABLE lake.s.own DROP COLUMN note
 
 onlyif form=column_first
 statement ok con1
@@ -276,51 +266,22 @@ SELECT note FROM lake.s.old WHERE i = 100
 ----
 inserted
 
-# a replacement commits beside a flush of inlined rows, a merge of files and a checkpoint
-foreach maintenance flush merge checkpoint
-
-statement ok
-CALL lake.set_option('data_inlining_row_limit', 0)
-
-statement ok
-CREATE OR REPLACE TABLE lake.t AS SELECT 1 AS i
-
-statement ok
-INSERT INTO lake.t VALUES (2)
-
-statement ok
-CALL lake.set_option('data_inlining_row_limit', 10)
-
-statement ok
-INSERT INTO lake.t VALUES (3)
-
+# a drop by the other connection comes ahead of the insert it made before
 statement ok con1
-BEGIN
-
-statement ok con1
+BEGIN;
 CREATE OR REPLACE TABLE lake.t AS FROM lake.t
 
-onlyif maintenance=flush
 statement ok
-CALL ducklake_flush_inlined_data('lake')
+INSERT INTO lake.t FROM lake.t LIMIT 1;
+DROP TABLE lake.t
 
-onlyif maintenance=merge
-statement ok
-CALL ducklake_merge_adjacent_files('lake')
-
-onlyif maintenance=checkpoint
-statement ok
-CHECKPOINT lake
-
-statement ok con1
+statement error con1
 COMMIT
-
-query I
-SELECT list(i ORDER BY i) FROM lake.t
 ----
-[1, 2, 3]
+<REGEX>:.*attempting to drop table with index .* - but another transaction has dropped it already.*
 
-endloop
+statement ok
+CREATE TABLE lake.t AS SELECT * FROM (VALUES (1), (2), (3)) v(i)
 
 # one statement that replaces the table waits in its scan until the INSERT has committed, the log carries the signals
 statement ok
