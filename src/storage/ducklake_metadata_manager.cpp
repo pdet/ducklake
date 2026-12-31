@@ -2455,6 +2455,51 @@ WHERE %s AND fresh.nulls_allowed = FALSE AND COALESCE(replaced.nulls_allowed, TR
 	                          ChainConjunct(rows, "fresh", "begin_snapshot"));
 }
 
+string DuckLakeMetadataManager::TargetNotNullColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &source,
+                                                          const DuckLakeBranchChain &target, idx_t fork, idx_t head) {
+	// a file reads a column that main added behind the fork by its initial default
+	return StringUtil::Format(R"(
+SELECT col.column_name, col.column_type, MIN(added.data_file_id),
+       MIN(CASE WHEN COALESCE(stats.null_count, 1) > 0 THEN added.data_file_id END)
+FROM {METADATA_CATALOG}.ducklake_column col
+JOIN {METADATA_CATALOG}.ducklake_file_visibility added ON added.table_id = col.table_id
+LEFT JOIN (
+	SELECT col.column_id, col.nulls_allowed FROM {METADATA_CATALOG}.ducklake_column col WHERE col.table_id = %d AND %s
+) forked ON forked.column_id = col.column_id
+LEFT JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats
+    ON stats.data_file_id = added.data_file_id AND stats.table_id = col.table_id AND stats.column_id = col.column_id
+WHERE col.table_id = %d AND col.parent_column IS NULL AND col.nulls_allowed = FALSE AND %s
+  AND %s AND added.is_delete = FALSE AND COALESCE(forked.nulls_allowed, col.initial_default IS NULL)
+GROUP BY col.column_order, col.column_name, col.column_type
+ORDER BY col.column_order ASC;)",
+	                          table_id.index, RowVisibility(target, "col", RowKind("column"), to_string(fork)),
+	                          table_id.index, RowVisibility(target, "col", RowKind("column"), to_string(head)),
+	                          ChainConjunct(source, "added", "snapshot_id"));
+}
+
+string DuckLakeMetadataManager::TargetRetypedColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &target,
+                                                          idx_t fork, idx_t head) {
+	return StringUtil::Format(R"(
+SELECT col.column_id, forked.column_type, col.column_type
+FROM {METADATA_CATALOG}.ducklake_column col
+JOIN {METADATA_CATALOG}.ducklake_column forked ON forked.table_id = col.table_id AND forked.column_id = col.column_id
+WHERE col.table_id = %d AND forked.column_type <> col.column_type AND %s AND %s;)",
+	                          table_id.index, RowVisibility(target, "col", RowKind("column"), to_string(head)),
+	                          RowVisibility(target, "forked", RowKind("column"), to_string(fork)));
+}
+
+string DuckLakeMetadataManager::ClearMergedBoundsSql(const DuckLakeBranchMerge &merge) {
+	auto column_pairs = WriteColumnIdPairs(merge.target_altered_tables);
+	if (column_pairs.empty()) {
+		return string();
+	}
+	return StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_file_column_stats SET min_value = NULL, "
+	                          "max_value = NULL WHERE (table_id, column_id) IN (%s) AND data_file_id IN (SELECT "
+	                          "data_file_id FROM {METADATA_CATALOG}.ducklake_file_visibility WHERE is_delete = FALSE "
+	                          "AND %s);\n",
+	                          column_pairs, ChainConjunct(merge.source, "", "snapshot_id"));
+}
+
 string DuckLakeMetadataManager::MergedInlinedRowEndsQuery(const DuckLakeBranchChain &rows, idx_t fork) {
 	// the target reads no row that was born above the fork, so it can neither end nor flush one
 	return StringUtil::Format(
@@ -5291,6 +5336,11 @@ static string StatsColumn(const string &stats_alias, const string &stat) {
 	return stats_alias + "." + stat;
 }
 
+//! The column of a stats CTE that holds the value found in a list
+static string ListLookupName(idx_t list_index) {
+	return StringUtil::Format("list_%d", list_index);
+}
+
 //! Whether a NaN can satisfy the filter, checked without evaluating it on one particular NaN
 static bool FilterMayMatchNaN(const ExpressionFilter &filter, const LogicalType &type) {
 	auto nan = Value::DOUBLE(std::numeric_limits<double>::quiet_NaN()).DefaultCastAs(type);
@@ -5405,9 +5455,64 @@ string DuckLakeMetadataManager::GenerateConstantFilterDouble(ExpressionType comp
 	return GenerateConstantFilter(comparison_type, constant, type, referenced_stats, stats_alias);
 }
 
+//! A longer IN list is looked up once per file, which costs as much as comparing about this many values
+static constexpr idx_t MAX_COMPARED_LIST_VALUES = 20;
+//! Types that are compared as text need no casts, comparing this many of their values costs no more than a lookup
+static constexpr idx_t MAX_COMPARED_LIST_TEXTS = 50;
+//! The lists of one column that its CTE looks up, as each one takes time and memory for the values of all of them
+static constexpr idx_t MAX_LIST_LOOKUPS = 100;
+
+string DuckLakeMetadataManager::GenerateListFilter(const vector<Value> &values, CTERequirement &requirement,
+                                                   const string &stats_alias) {
+	string result;
+	try {
+		result = ListLookupCondition(values, requirement.lookups, stats_alias);
+	} catch (ConversionException &) {
+		// LCOV_EXCL_START
+		// a timestamp outside the range its type can print
+		return string();
+		// LCOV_EXCL_STOP
+	}
+	if (!result.empty()) {
+		requirement.referenced_stats.insert("min_value");
+		requirement.referenced_stats.insert("max_value");
+	}
+	return result;
+}
+
+string DuckLakeMetadataManager::ListLookupCondition(const vector<Value> &values, StatsListLookups &lookups,
+                                                    const string &stats_alias) {
+	if (lookups.type.id() == LogicalTypeId::BLOB) {
+		return string();
+	}
+	// numbers and infinity only have a common type as text
+	vector<string> constants;
+	for (auto &value : values) {
+		constants.push_back(SQLString::ToString(value.ToString()));
+	}
+	// DuckDB can repeat a list in several filters, with its values in another order
+	std::sort(constants.begin(), constants.end());
+	auto list = StringUtil::Join(constants, ", ");
+	if (list.find('\0') != string::npos) {
+		return string();
+	}
+	auto &lists = lookups.lists;
+	auto entry = std::find(lists.begin(), lists.end(), list);
+	auto index = NumericCast<idx_t>(entry - lists.begin());
+	if (entry == lists.end()) {
+		if (index == MAX_LIST_LOOKUPS) {
+			return string();
+		}
+		lists.push_back(std::move(list));
+	}
+	auto min_value = CastStatsToTarget(StatsColumn(stats_alias, "min_value"), lookups.type, StatsCastType::MIN);
+	return StringUtil::Format("%s >= %s", StatsColumn(stats_alias, ListLookupName(index)), min_value);
+}
+
 string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &expr, const LogicalType *type,
-                                                             unordered_set<string> &referenced_stats,
-                                                             const string &stats_alias, bool &complete) {
+                                                             CTERequirement &requirement, const string &stats_alias,
+                                                             bool &complete) {
+	auto &referenced_stats = requirement.referenced_stats;
 	auto constant_filter = [&](ExpressionType comparison_type, const Value &constant) {
 		const auto &target_type = type ? *type : constant.type();
 		switch (target_type.id()) {
@@ -5452,7 +5557,7 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 			    !ExpressionFilter::IsSimpleFilterColumnRef(*op_expr.GetChildren()[0])) {
 				return string();
 			}
-			string result;
+			vector<Value> values;
 			for (idx_t i = 1; i < op_expr.GetChildren().size(); i++) {
 				auto &child = *op_expr.GetChildren()[i];
 				if (child.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
@@ -5462,7 +5567,25 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 				if (constant_value.IsNull()) {
 					return string();
 				}
-				auto next_filter = constant_filter(ExpressionType::COMPARE_EQUAL, constant_value);
+				// the bounds leave NaN out, files with NaN are kept for the whole column filter
+				if (!constant_value.type().IsFloating() || !Value::IsNan(constant_value.GetValue<double>())) {
+					values.push_back(constant_value);
+				}
+			}
+			if (values.empty()) {
+				return "false";
+			}
+			const auto max_compared_values =
+			    RequiresValueComparison(requirement.lookups.type) ? MAX_COMPARED_LIST_VALUES : MAX_COMPARED_LIST_TEXTS;
+			if (values.size() > max_compared_values) {
+				auto list_filter = GenerateListFilter(values, requirement, stats_alias);
+				if (!list_filter.empty()) {
+					return list_filter;
+				}
+			}
+			string result;
+			for (auto &value : values) {
+				auto next_filter = constant_filter(ExpressionType::COMPARE_EQUAL, value);
 				if (next_filter.empty()) {
 					return string();
 				}
@@ -5481,10 +5604,15 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 		auto &conjunction = expr.Cast<BoundConjunctionExpression>();
 		string result;
 		const auto conjunction_type = expr.GetExpressionType();
+		auto outer_stats = referenced_stats;
+		const auto outer_list_count = requirement.lookups.lists.size();
 		for (auto &child : conjunction.GetChildren()) {
-			auto child_str = GenerateFilterFromExpression(*child, type, referenced_stats, stats_alias, complete);
+			auto child_str = GenerateFilterFromExpression(*child, type, requirement, stats_alias, complete);
 			if (child_str.empty()) {
 				if (conjunction_type == ExpressionType::CONJUNCTION_OR) {
+					// the other branches are left out as well and need nothing
+					referenced_stats = std::move(outer_stats);
+					requirement.lookups.lists.resize(outer_list_count);
 					return string();
 				}
 				complete = false;
@@ -5506,24 +5634,22 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 	}
 	case ExpressionClass::BOUND_FUNCTION: {
 		auto optional_child = ExpressionFilter::GetOptionalFilterChild(expr);
-		return optional_child
-		           ? GenerateFilterFromExpression(*optional_child, type, referenced_stats, stats_alias, complete)
-		           : string();
+		return optional_child ? GenerateFilterFromExpression(*optional_child, type, requirement, stats_alias, complete)
+		                      : string();
 	}
 	default:
 		return string();
 	}
 }
 
-string DuckLakeMetadataManager::GenerateFilterPushdown(const ExpressionFilter &filter,
-                                                       unordered_set<string> &referenced_stats,
+string DuckLakeMetadataManager::GenerateFilterPushdown(const ExpressionFilter &filter, CTERequirement &requirement,
                                                        const string &stats_alias, bool &complete) {
 	if (!filter.expr) {
 		// LCOV_EXCL_START
 		return string();
 		// LCOV_EXCL_STOP
 	}
-	return GenerateFilterFromExpression(*filter.expr, nullptr, referenced_stats, stats_alias, complete);
+	return GenerateFilterFromExpression(*filter.expr, nullptr, requirement, stats_alias, complete);
 }
 
 //! Register the stats a column CTE must project - a tree may reference the same column from several
@@ -5542,9 +5668,16 @@ string DuckLakeMetadataManager::GenerateColumnFilterCondition(const ColumnFilter
                                                               FilterSQLResult &result, bool &complete) {
 	auto cte_name = StatsCteName(column_filter.column_field_index);
 
-	unordered_set<string> referenced_stats;
+	CTERequirement requirement(column_filter.column_field_index, {});
+	auto &referenced_stats = requirement.referenced_stats;
+	// a copy, so that a condition that is left out adds no lists
+	auto entry = result.required_ctes.find(column_filter.column_field_index);
+	if (entry != result.required_ctes.end()) {
+		requirement.lookups = entry->second.lookups;
+	}
+	requirement.lookups.type = column_filter.column_type;
 	complete = true;
-	auto filter_condition = GenerateFilterPushdown(*column_filter.table_filter, referenced_stats, cte_name, complete);
+	auto filter_condition = GenerateFilterPushdown(*column_filter.table_filter, requirement, cte_name, complete);
 
 	if (filter_condition.empty()) {
 		return string();
@@ -5599,6 +5732,7 @@ string DuckLakeMetadataManager::GenerateColumnFilterCondition(const ColumnFilter
 	}
 
 	AddCTERequirement(result.required_ctes, column_filter.column_field_index, referenced_stats);
+	result.required_ctes.at(column_filter.column_field_index).lookups = std::move(requirement.lookups);
 	return condition;
 }
 
@@ -5612,12 +5746,17 @@ string DuckLakeMetadataManager::GenerateFilterTreeCondition(const DuckLakeFilter
 		return GenerateColumnFilterCondition(*node.column_filter, result, complete);
 	}
 	const bool is_or = node.type == DuckLakeFilterNodeType::CONJUNCTION_OR;
+	map<idx_t, CTERequirement> outer_ctes;
+	if (is_or) {
+		outer_ctes = result.required_ctes;
+	}
 	string condition;
 	for (const auto &child : node.children) {
 		auto child_condition = GenerateFilterTreeCondition(*child, result, child->type == node.type);
 		if (child_condition.empty()) {
-			// a branch we cannot express prunes nothing, so the whole disjunction prunes nothing
+			// a branch we cannot express prunes nothing, so the whole disjunction prunes nothing and needs no stats
 			if (is_or) {
+				result.required_ctes = std::move(outer_ctes);
 				return string();
 			}
 			continue;
@@ -5667,6 +5806,28 @@ FilterSQLResult DuckLakeMetadataManager::ConvertFilterPushdownToSQL(const Filter
 	return result;
 }
 
+//! Add the largest value of each list up to the maximum of a file, which the stats name bound
+static string AddListLookups(const string &stats, const StatsListLookups &lookups) {
+	string found_values;
+	vector<string> lists;
+	for (idx_t i = 0; i < lookups.lists.size(); i++) {
+		found_values +=
+		    StringUtil::Format(",\n    MAX(bound) FILTER (WHERE list = %d) OVER (ORDER BY bound ASC NULLS FIRST) AS %s",
+		                       i, ListLookupName(i));
+		lists.push_back(StringUtil::Format("(%d, [%s])", i, lookups.lists[i]));
+	}
+	auto list_type = RequiresValueComparison(lookups.type) ? lookups.type.ToString() : "VARCHAR";
+	// one sort of the values among the maximums serves all lists
+	return StringUtil::Format(R"(  SELECT *%s
+  FROM (
+%s  UNION ALL BY NAME
+  SELECT list, UNNEST(CAST(listed AS %s[])) AS bound
+  FROM (VALUES %s) lists(list, listed))
+  QUALIFY data_file_id IS NOT NULL
+)",
+	                          found_values, stats, list_type, StringUtil::Join(lists, ", "));
+}
+
 string DuckLakeMetadataManager::GenerateFileColumnStatsCTEBody(const CTERequirement &req, TableIndex table_id,
                                                                const string &metadata_table_prefix,
                                                                const string &file_ids) {
@@ -5680,11 +5841,16 @@ string DuckLakeMetadataManager::GenerateFileColumnStatsCTEBody(const CTERequirem
 		}
 		select_list += ", " + stat;
 	}
-	return StringUtil::Format("  SELECT %s\n"
-	                          "  FROM %s.ducklake_file_column_stats\n"
-	                          "  WHERE column_id = %d AND table_id = %d%s\n",
-	                          select_list, metadata_table_prefix, req.column_field_index, table_id.index,
-	                          FileIdFilter("data_file_id", file_ids));
+	auto &lookups = req.lookups;
+	if (!lookups.lists.empty()) {
+		select_list += ", " + CastStatsToTarget("max_value", lookups.type, StatsCastType::MAX) + " AS bound";
+	}
+	auto stats = StringUtil::Format("  SELECT %s\n"
+	                                "  FROM %s.ducklake_file_column_stats\n"
+	                                "  WHERE column_id = %d AND table_id = %d%s\n",
+	                                select_list, metadata_table_prefix, req.column_field_index, table_id.index,
+	                                FileIdFilter("data_file_id", file_ids));
+	return lookups.lists.empty() ? stats : AddListLookups(stats, lookups);
 }
 
 string DuckLakeMetadataManager::GenerateStatsJoinList(const map<idx_t, CTERequirement> &requirements) {
@@ -5700,17 +5866,25 @@ string DuckLakeMetadataManager::GenerateStatsJoinList(const map<idx_t, CTERequir
 string DuckLakeMetadataManager::GenerateCTESectionFromRequirements(const map<idx_t, CTERequirement> &requirements,
                                                                    TableIndex table_id,
                                                                    const string &metadata_table_prefix,
-                                                                   const PartitionFiles &partition_files) {
+                                                                   const PartitionFiles &partition_files,
+                                                                   const string &live_files) {
 	vector<string> ctes;
 	if (!partition_files.cte.empty()) {
 		ctes.push_back(partition_files.cte);
+	}
+	if (!live_files.empty()) {
+		ctes.push_back("live_files AS (\n" + live_files + ")");
 	}
 	// a single stats join is planned well either way
 	auto cte_keyword = requirements.size() > 1 && MaterializeStatsCTEs() ? " AS MATERIALIZED (\n" : " AS (\n";
 	for (const auto &entry : requirements) {
 		const auto &req = entry.second;
 		auto is_settled = partition_files.settled_columns.count(req.column_field_index) > 0;
-		auto &file_ids = is_settled ? partition_files.unsettled_file_ids : partition_files.file_ids;
+		auto file_ids = is_settled ? partition_files.unsettled_file_ids : partition_files.file_ids;
+		if (!req.lookups.lists.empty()) {
+			// the maximums of files that only older snapshots hold would be sorted as well
+			file_ids = "SELECT data_file_id FROM live_files WHERE TRUE" + FileIdFilter("data_file_id", file_ids);
+		}
 		ctes.push_back(StatsCteName(req.column_field_index) + cte_keyword +
 		               GenerateFileColumnStatsCTEBody(req, table_id, metadata_table_prefix, file_ids) + ")");
 	}
@@ -6296,8 +6470,21 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 		entry->second.referenced_stats.insert(order.use_max ? "max_value" : "min_value");
 		partition_files.settled_columns.erase(order.column_field_index);
 	}
+	auto data_files =
+	    DataFileSource(file_events, chain, metadata_table_prefix, table_id.index, partition_files.file_ids);
+	auto live_condition = StringUtil::Format("table_id=%d  AND {SNAPSHOT_ID} >= begin_snapshot\n"
+	                                         "          AND ({SNAPSHOT_ID} < end_snapshot OR end_snapshot IS NULL)",
+	                                         table_id.index);
+	string live_files;
+	const bool has_lookups =
+	    std::any_of(filter_result.required_ctes.begin(), filter_result.required_ctes.end(),
+	                [](const pair<const idx_t, CTERequirement> &entry) { return !entry.second.lookups.lists.empty(); });
+	if (has_lookups) {
+		live_files = StringUtil::Format("  SELECT *\n  FROM %s\n  WHERE %s\n", data_files, live_condition);
+		data_files = "live_files";
+	}
 	string query = GenerateCTESectionFromRequirements(filter_result.required_ctes, table_id, metadata_table_prefix,
-	                                                  partition_files);
+	                                                  partition_files, live_files);
 	// one join per column serves both the filter conditions and the runtime stats below
 	string stats_join_list = GenerateStatsJoinList(filter_result.required_ctes);
 
@@ -6339,10 +6526,7 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	}
 
 	// the live delete files of the table, on a branch one per data file
-	auto delete_filter = StringUtil::Format("table_id=%d  AND {SNAPSHOT_ID} >= begin_snapshot\n"
-	                                        "          AND ({SNAPSHOT_ID} < end_snapshot OR end_snapshot IS NULL)",
-	                                        table_id.index) +
-	                     FileIdFilter("data_file_id", partition_files.file_ids);
+	auto delete_filter = live_condition + FileIdFilter("data_file_id", partition_files.file_ids);
 	string delete_files;
 	if (catalog.OnBranch()) {
 		delete_files = ChosenDeleteFiles(
@@ -6363,9 +6547,7 @@ LEFT JOIN (
     ) del ON del.data_file_id = data.data_file_id
 WHERE data.table_id=%d AND {SNAPSHOT_ID} >= data.begin_snapshot AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL)
 		)",
-	    select_list,
-	    DataFileSource(file_events, chain, metadata_table_prefix, table_id.index, partition_files.file_ids),
-	    stats_join_list, delete_files, table_id.index);
+	    select_list, data_files, stats_join_list, delete_files, table_id.index);
 
 	if (!filter_result.where_conditions.empty()) {
 		query += "\nAND " + filter_result.where_conditions;
@@ -6586,8 +6768,7 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 	return files;
 }
 
-//! A delete file of main that begins in the range follows the one before it, which lists the rows both hold
-static void SetPreviousDeleteFiles(vector<DuckLakeDeleteScanEntry> &files) {
+void DuckLakeMetadataManager::SetPreviousDeleteFiles(vector<DuckLakeDeleteScanEntry> &files) {
 	// the delete files by their data file and their begin
 	multimap<pair<idx_t, idx_t>, reference<DuckLakeDeleteScanEntry>> delete_files;
 	for (auto &entry : files) {
@@ -6814,6 +6995,7 @@ FROM main_results
 	bool dates_copied_rows = read_chain && chain.OwnerOf(start_snapshot.snapshot_id) == 0;
 	// Build entries from the unified query result
 	vector<DuckLakeDeleteScanEntry> files;
+	unordered_set<idx_t> files_with_inlined_deletions;
 	vector<idx_t> copied_entries;
 	for (auto &row : *result) {
 		DuckLakeDeleteScanEntry entry;
@@ -6860,7 +7042,8 @@ FROM main_results
 		}
 
 		// Parse inlined file deletions from the LIST column (last column)
-		if (!row.IsNull(col_idx)) {
+		// a data file has an entry for each delete file, only one scans its inlined deletions
+		if (!row.IsNull(col_idx) && (entry.file_deleted || files_with_inlined_deletions.insert(file_id).second)) {
 			auto deletions_list = row.GetValue<Value>(col_idx);
 			auto &list_children = ListValue::GetChildren(deletions_list);
 			for (auto &child : list_children) {
@@ -6875,9 +7058,6 @@ FROM main_results
 	}
 	if (!copied_entries.empty()) {
 		ReadEarlierDeleteFiles(table, end_snapshot, files, copied_entries, chain);
-	}
-	if (dates_copied_rows && !on_branch) {
-		SetPreviousDeleteFiles(files);
 	}
 	if (!has_inlined_table) {
 		return files;
@@ -10572,7 +10752,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetHeadSnapshot(const Duck
 	return ParseSnapshot(*result);
 }
 
-//! The select list and the join a cherry pick reads a commit with, its changes row as c and its snapshot row as s
+//! The select list and the join a pick or a revert reads a commit with, its changes row as c, its snapshot row as s
 static constexpr const char *PICKED_COMMIT_COLUMNS =
     R"(c.changes_made, c.author, c.commit_message, c.commit_extra_info,
        s.snapshot_id, s.schema_version, s.next_catalog_id, s.next_file_id
@@ -10602,7 +10782,7 @@ bool DuckLakeMetadataManager::ReadPickedCommit(DuckLakePickedCommit &commit) {
 SELECT %s
 WHERE c.branch_id = %llu AND c.snapshot_id = %llu;)",
 	                             PICKED_COMMIT_COLUMNS, commit.snapshot.branch_id, commit.snapshot.snapshot_id));
-	result->ThrowIfError("Failed to read the commit of a cherry pick from DuckLake: ");
+	result->ThrowIfError(StringUtil::Format("Failed to read the commit of a %s from DuckLake: ", commit.Operation()));
 	bool found = false;
 	for (auto &row : *result) {
 		found = true;
@@ -10620,11 +10800,12 @@ WHERE c.snapshot_id >= %llu AND c.snapshot_id <= %llu%s
 ORDER BY c.snapshot_id ASC;)",
 	                                       PICKED_COMMIT_COLUMNS, first_snapshot_id, last_snapshot_id,
 	                                       BranchLineageFilter(commit.chain, "c")));
-	result->ThrowIfError("Failed to read the commits of a cherry pick from DuckLake: ");
+	result->ThrowIfError(StringUtil::Format("Failed to read the commits of a %s from DuckLake: ", commit.Operation()));
 	map<idx_t, DuckLakePickedCommit> commits;
 	for (auto &row : *result) {
-		// a commit of the call under the branch that owns it, with the name and the chain of the call
+		// a commit of the call under the branch that owns it, with the direction, the name and the chain of the call
 		DuckLakePickedCommit read;
+		read.revert = commit.revert;
 		read.branch_name = commit.branch_name;
 		read.chain = commit.chain;
 		read.snapshot.snapshot_id = row.GetValue<idx_t>(0);
@@ -10636,6 +10817,79 @@ ORDER BY c.snapshot_id ASC;)",
 		commits.emplace(read.snapshot.snapshot_id, std::move(read));
 	}
 	return commits;
+}
+
+//! Whether DuckDB 1.3.0 to 1.3.2 or, unless asked for these alone, 1.4.0 to 1.4.5 created the lake
+static bool CreatedByOldRelease(const DuckLakeCatalog &catalog, bool only_1_3 = false) {
+	static const unordered_set<string> SOURCES_1_3 {"DuckDB 71c5c07cdd", "DuckDB 2063dda3e6", "DuckDB 0b83e5d2f6"};
+	static const unordered_set<string> SOURCES_1_4 {"DuckDB b8a06e4a22", "DuckDB b390a7c376", "DuckDB 68d7555f68",
+	                                                "DuckDB d1dc88f950", "DuckDB 6ddac802ff", "DuckDB f31be57c18"};
+	auto created_by = catalog.GetConfigOption<string>("created_by", {}, "");
+	return SOURCES_1_3.count(created_by) > 0 || (!only_1_3 && SOURCES_1_4.count(created_by) > 0);
+}
+
+map<idx_t, SnapshotChangeInformation>
+DuckLakeMetadataManager::ReadRevertsAndCompactions(const DuckLakePickedCommit &commit, idx_t last_snapshot_id) {
+	auto snapshot_id = commit.snapshot.snapshot_id;
+	auto result = Query(StringUtil::Format(R"(
+SELECT snapshot_id, COALESCE(changes_made, ''), previous_id
+FROM (SELECT snapshot_id, changes_made, LAG(snapshot_id) OVER (ORDER BY snapshot_id) AS previous_id
+	FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id <= %llu%s) lineage_changes
+WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIKE '%%reverted_snapshot:%%'
+	OR changes_made LIKE '%%compacted_table:%%';)",
+	                                       last_snapshot_id, BranchLineageFilter(commit.chain), snapshot_id));
+	result->ThrowIfError("Failed to read the reverts and the compactions from DuckLake: ");
+	map<idx_t, SnapshotChangeInformation> changes;
+	for (auto &row : *result) {
+		auto other_id = row.GetValue<idx_t>(0);
+		if (other_id > snapshot_id && row.GetValue<idx_t>(2) + 1 != other_id &&
+		    CreatedByOldRelease(transaction.GetCatalog())) {
+			// an expiry ahead of version 2.0 removed the changes of its snapshot
+			DuckLakeTransaction::ThrowCannotCherryPick(
+			    commit,
+			    StringUtil::Format("the changes of snapshot %d are gone with its expiry, it can have compacted a table",
+			                       other_id - 1));
+		}
+		// the quoted names of the changes are parsed, so a table name cannot spoof a kind
+		changes.emplace(other_id, SnapshotChangeInformation::ParseChangesMade(row.GetValue<string>(1)));
+	}
+	return changes;
+}
+
+bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id, bool listed) {
+	// DuckDB 1.4 lists the changes of inlined rows by kinds of their own
+	if (!CreatedByOldRelease(transaction.GetCatalog(), !listed)) {
+		return false;
+	}
+	// DuckDB 1.4 opens no catalog that a later release wrote to, it uses none of these names and counts no row groups
+	auto marks = "SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE " +
+	             ChainView(commit.chain, "", "snapshot_id", "{SNAPSHOT_ID}") +
+	             R"( AND regexp_matches(regexp_replace(changes_made, '"[^"]*"', '', 'g'),
+	'inline_flush|merge_adjacent|rewrite_delete')
+UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file
+	WHERE row_group_count IS NOT NULL AND data_file_id < {NEXT_FILE_ID}
+UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file
+	WHERE row_group_count IS NOT NULL AND delete_file_id < {NEXT_FILE_ID})";
+	if (!listed) {
+		// DuckDB 1.3 lists no change of inlined rows as one, its clock counts whole milliseconds
+		marks += "\nUNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot WHERE " +
+		         ChainView(commit.chain, "", "snapshot_id", "{SNAPSHOT_ID}") +
+		         " AND snapshot_id = {SNAPSHOT_ID} AND epoch_us(snapshot_time::TIMESTAMPTZ) % 1000 <> 0";
+	}
+	// the migration to 2.0 keeps no inlined data table
+	vector<Identifier> inlined_tables {"ducklake_inlined_data_tables"};
+	// DuckDB 1.4 inlines no deletion of a row in a file
+	auto file_deletions = GetInlinedDeletionTableName(table_id, commit.snapshot, false);
+	if (!file_deletions.empty()) {
+		inlined_tables.push_back(file_deletions);
+	}
+	for (auto &inlined_table : inlined_tables) {
+		marks += StringUtil::Format("\nUNION ALL SELECT 1 FROM {METADATA_CATALOG}.%s WHERE %s", inlined_table,
+		                            ChainView(commit.chain, "", "begin_snapshot", "{SNAPSHOT_ID}"));
+	}
+	auto result = Query(commit.snapshot, "SELECT EXISTS (" + marks + ");");
+	result->ThrowIfError("Failed to look for the marks of later releases in DuckLake: ");
+	return !result->Fetch()->GetValue(0, 0).GetValue<bool>();
 }
 
 map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableIndex table_id,

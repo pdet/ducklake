@@ -82,12 +82,12 @@ SELECT DISTINCT table_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', '
 2	[both]
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'both'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main', 2: 'both'})
 ----
 Cannot merge branch "dev" yet, table 1 cannot take main: snapshot 6 of the branch changed a view, a schema or a macro beside it
 
 statement error
-SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'main'})
+SELECT * EXCLUDE (branch_name) FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'both', 2: 'main'})
 ----
 Cannot merge branch "dev" yet, table 2 cannot take main: snapshot 7 of the branch created or renamed it
 

@@ -35,7 +35,8 @@
         "test/sql/branches/branch_merge_failed_read.test",
         "test/sql/branches/branch_merge_inlined_table_gone.test",
         "test/sql/branches/branch_merge_inlined_table_gone_failed_listing.test",
-        "test/sql/branches/branch_merge_into_parent_failed_listing.test"
+        "test/sql/branches/branch_revert_failed_read.test",
+        "test/sql/branches/branch_revert_range_failed_read.test"
       ]
     },
     {
@@ -117,7 +118,9 @@
         "test/sql/branches/branch_cherry_pick_onto_branch_unknown_publication.test",
         "test/sql/remove_orphans/orphan_cleanup_head_error.test",
         "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow",
-        "test/sql/branches/branch_cherry_pick_range_statements.test"
+        "test/sql/branches/branch_cherry_pick_range_statements.test",
+        "test/sql/branches/branch_revert_oracle.test",
+        "test/sql/branches/branch_revert_unknown_publication.test"
       ]
     },
     {
@@ -337,7 +340,10 @@
         "test/sql/stats/file_list_read_committed_postgres.test",
         "test/sql/branches/postgres_branch_cherry_pick_range_read_committed.test",
         "test/sql/branches/branch_since_named_branch_held_listing_postgres.test",
-        "test/sql/rest/rest_branch_write_read_committed_postgres.test"
+        "test/sql/rest/rest_branch_write_read_committed_postgres.test",
+        "test/sql/branches/branch_merge_resolve_altered_read_committed_postgres.test",
+        "test/sql/branches/postgres_branch_revert_read_committed.test",
+        "test/sql/branches/postgres_branch_merge_attempt_parent_delete_held_read.test"
       ]
     },
     {
@@ -380,7 +386,16 @@
         "test/sql/branches/branch_cherry_pick_range_removed_file.test",
         "test/sql/branches/branch_cherry_pick_range_beside_inlined_target.test",
         "test/sql/branches/branch_cherry_pick_range_beside_maintenance.test",
-        "test/sql/branches/branch_cherry_pick_range_beside_rebase.test"
+        "test/sql/branches/branch_cherry_pick_range_beside_rebase.test",
+        "test/sql/branches/branch_revert_open_transaction.test",
+        "test/sql/branches/branch_revert_expiry_of_main.test",
+        "test/sql/branches/branch_revert_concurrent.test",
+        "test/sql/branches/branch_revert_concurrent_flush.test",
+        "test/sql/branches/branch_revert_concurrent_open.test",
+        "test/sql/branches/branch_revert_concurrent_maintenance.test",
+        "test/sql/branches/branch_revert_beside_merge.test",
+        "test/sql/branches/branch_revert_expiry_ahead_of_call.test",
+        "test/sql/branches/branch_revert_end_snapshot_concurrent.test"
       ]
     },
     {
@@ -571,7 +586,8 @@
         "test/sql/branches/branch_merge_keep_branch_concurrent.test",
         "test/sql/branches/branch_since_named_branch_open.test",
         "test/sql/branches/branch_snapshot_tags_kept_concurrent.test",
-        "test/sql/branches/branch_merge_into_parent_keep_branch_expiry.test"
+        "test/sql/branches/branch_merge_into_parent_keep_branch_expiry.test",
+        "test/sql/branches/branch_revert_concurrent_inlined.test"
       ]
     }
   ]
