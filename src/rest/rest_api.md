@@ -147,8 +147,8 @@ as their `catalog_token` is not the one of the catalog, and the client has to at
 branches and the options carry no token and are answered for the catalog that is served. An older server ignores the
 token of a read and returns none with its snapshot, which the client refuses, and it refuses a commit that carries one.
 A client at `main` sends no token: its reads are answered for the other catalog, and its commits, its cherry picks and
-the further pages of its file lists fail with a `400` if that is at a branch.
-A DuckLake keeps its token when it is attached again, served by
+the further pages of its file lists fail with a `400` if that is at a branch. A DuckLake keeps its token when it is
+attached again, served by
 another process or moved to another metadata database. A copy of it with a data path of its own has another token. A
 backup that is put back and a copy at the same data path have its token where a branch of the same name has the same id
 and continues from the same commit.
