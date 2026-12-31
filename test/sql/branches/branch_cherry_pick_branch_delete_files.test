@@ -126,6 +126,23 @@ main	t	0	0	2
 statement ok
 ROLLBACK
 
+# part held no row 0 ahead of its two snapshots, so a pick of both leaves it out
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('early', 'part', 4, end_snapshot => 5)
+----
+main	t	0	0	2
+
+query I
+SELECT list(i ORDER BY i) FROM early.t
+----
+[0, 1, 4, 5, 6, 7]
+
+statement ok
+ROLLBACK
+
 # the snapshot 5 of own ends the data file with the six rows that own held then
 query TTIII
 CALL ducklake_cherry_pick('early', 'own', 5)
@@ -157,6 +174,13 @@ SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'mai
 query II
 SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('part', 'main', 't', 5, 5) GROUP BY ALL
 ----
+5	[0, 3]
+
+query II
+SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('part', 'main', 't', 4, 5) GROUP BY ALL
+    ORDER BY ALL
+----
+4	[2]
 5	[0, 3]
 
 query II

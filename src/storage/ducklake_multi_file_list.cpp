@@ -690,17 +690,18 @@ static void MergeDeleteFiles(vector<ENTRY> &entries) {
 	entries.resize(entry_count);
 }
 
-//! The end of a data file also leaves out the rows that its other scans find deleted before the range
-static void MergeFileEnds(vector<DuckLakeDeleteScanEntry> &scans) {
+//! Takes the range as a whole, the end of a data file then leaves out what its other scans find gone ahead of the range
+static void TakeWholeRange(vector<DuckLakeDeleteScanEntry> &scans) {
 	unordered_map<idx_t, reference<DuckLakeDeleteScanEntry>> file_ends;
 	for (auto &scan : scans) {
+		scan.whole_range = true;
 		if (scan.file_deleted) {
 			file_ends.emplace(scan.file_id.index, scan);
 		}
 	}
 	for (auto &scan : scans) {
 		auto file_end = file_ends.find(scan.file_id.index);
-		if (scan.file_deleted || !scan.file_id.IsValid() || file_end == file_ends.end()) {
+		if (scan.file_deleted || file_end == file_ends.end()) {
 			continue;
 		}
 		auto &other_scans = file_end->second.get().other_scans;
@@ -934,7 +935,7 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 		MergeDeleteFiles(delete_scans);
 		if (read_info.chain) {
 			// a pick takes the range as a whole, the change feed lists what each snapshot deleted
-			MergeFileEnds(delete_scans);
+			TakeWholeRange(delete_scans);
 		}
 		for (auto &file : delete_scans) {
 			DuckLakeFileListEntry file_entry;

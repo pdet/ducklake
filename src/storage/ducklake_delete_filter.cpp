@@ -430,6 +430,9 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDele
 		}
 		// the previous file names rows deleted before the range, its dates past its writer's cap never applied here
 		auto snapshot_max = scan.previous_delete_snapshot_max;
+		// a delete file of a nearer segment took its place, a row that this one dates later had come back until then
+		bool replaced =
+		    !delete_scan.whole_range && snapshot_max.IsValid() && scan.snapshot_id.GetIndex() > snapshot_max.GetIndex();
 		if (!scan.file_deleted) {
 			// a file that is replaced in place can name rows deleted in the range as well
 			auto last_snapshot = scan.start_snapshot.GetIndex() - 1;
@@ -442,6 +445,10 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDele
 				throw InvalidInputException(
 				    "Invalid delete data - delete index read from file %s is out of range for data file %s",
 				    scan.previous_delete_file.path, scan.file.path);
+			}
+			auto dated = position_to_snapshot.find(delete_idx);
+			if (replaced && dated != position_to_snapshot.end() && dated->second > scan.snapshot_id.GetIndex()) {
+				continue;
 			}
 			rows_to_scan[delete_idx] = false;
 		}

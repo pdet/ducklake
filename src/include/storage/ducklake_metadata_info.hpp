@@ -735,6 +735,8 @@ struct DuckLakeDeleteScanEntry {
 	unordered_map<idx_t, idx_t> inlined_file_deletions;
 	//! The other scans of the data file, a row that several of them name is read once
 	vector<DuckLakeDeleteScanEntry> other_scans;
+	//! Whether a row that was gone ahead of the range also stays out where it came back in the range and went again
+	bool whole_range = false;
 };
 
 struct DuckLakeFileListExtendedEntry {
