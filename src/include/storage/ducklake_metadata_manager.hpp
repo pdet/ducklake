@@ -1254,7 +1254,7 @@ public:
 	                                            idx_t after_snapshot);
 	//! The statement that reads the delete files a branch added, each with the live one of the target on its data file
 	static string MergedDeleteFilesQuery(const DuckLakeBranchChain &rows, idx_t target);
-	//! The statement that reads one delete file of main in the columns of a delete file a branch added
+	//! The statement that reads one delete file of the target in the columns of a delete file a branch added
 	static string MergedDeleteFileQuery(idx_t delete_file_id);
 	//! The statement that reads every delete file a branch added on a data file, in the same columns
 	static string DataFileDeleteFilesQuery(idx_t branch_id, DataFileIndex data_file_id);

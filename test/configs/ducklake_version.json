@@ -1577,7 +1577,8 @@
         "test/sql/rest/rest_branch_write_read_committed_postgres.test",
         "test/sql/rest/rest_branch_write_refused.test",
         "test/sql/branches/branch_rebase_inlined_tables_postgres.test",
-        "test/sql/branches/branch_merge_resolve_into_branch.test"
+        "test/sql/branches/branch_merge_resolve_into_branch.test",
+        "test/sql/branches/branch_merge_into_parent_across_rewrite.test"
       ]
     },
     {

@@ -242,7 +242,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_calm (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'calm')
 
-# part deleted from a data file dev rewrote since the fork, its deletion follows the rows into the file of the rewrite
+# part deleted from a data file dev rewrote since the fork, the deletion follows its row into the file dev wrote
 query IIT
 SELECT source_snapshot, snapshot, conflict
 FROM ducklake_merge_branch('dl', 'part', into_branch => 'dev', dry_run => true)
