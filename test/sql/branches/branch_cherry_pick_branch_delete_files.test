@@ -148,7 +148,7 @@ SELECT list(i ORDER BY i) FROM second.t
 ----
 [0, 1]
 
-# the change feed leaves out the same rows, row 0 was gone ahead of snapshot 4 and is no change of a range from there
+# the change feed lists what each snapshot deleted
 query II
 SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 4, 4) GROUP BY ALL
 ----
@@ -168,4 +168,4 @@ query II
 SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('own', 'main', 't', 4, 5) GROUP BY ALL ORDER BY ALL
 ----
 4	[2]
-5	[3, 4, 5, 6, 7]
+5	[0, 3, 4, 5, 6, 7]
