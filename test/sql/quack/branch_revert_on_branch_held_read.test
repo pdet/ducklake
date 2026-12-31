@@ -53,7 +53,7 @@ include test/template/branch_cherry_pick_quack_read_gate.test_template
 statement ok
 CREATE MACRO first_behind(branch) AS (
     SELECT CASE WHEN query LIKE '%FROM %ducklake_branch;%' THEN 'branch rows'
-        WHEN query LIKE '%SELECT data.path AS data_path, data.path_is_relative%' THEN 'insertions'
+        WHEN query LIKE '%del.begin_snapshot = data.begin_snapshot%' THEN 'insertions'
         WHEN query LIKE '%''SELECT snapshot_id, branch_id FROM %' THEN 'snapshot rows'
         ELSE query END
     FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = branch AND timestamp > (
