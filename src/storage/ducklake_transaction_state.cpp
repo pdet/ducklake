@@ -1390,6 +1390,10 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 		auto &table_path = table_paths[rewrite.table_id.index];
 		for (const auto &written_file : rewrite.delete_files) {
 			auto successor = DuckLakeTransaction::GetNewDeleteFile(rewrite.table_id, commit_state, written_file);
+			if (!merge.LandsOnCommit()) {
+				// the move of the rows of the branch carries the event of the file
+				successor.begin_snapshot = successor.begin_snapshot.GetIndex() - merge.snapshot_offset;
+			}
 			successor_paths.push_back(DuckLakeMetadataManager::GetRelativePath(successor.path, table_path, separator));
 			successors.push_back(std::move(successor));
 		}
