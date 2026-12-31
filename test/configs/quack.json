@@ -735,6 +735,7 @@
         "test/sql/branches/branch_revert_changed_twice.test",
         "test/sql/branches/branch_revert_concurrent_flush.test",
         "test/sql/branches/branch_revert_concurrent_inlined.test",
+        "test/sql/branches/branch_revert_flush_of_1_5.test",
         "test/sql/branches/branch_revert_inlined.test",
         "test/sql/branches/branch_revert_inlined_attaches.test",
         "test/sql/branches/branch_revert_inlined_file_rows.test",
@@ -793,6 +794,7 @@
     {
       "reason": "Picks commits that hold inlined rows onto a branch, which a cherry pick refuses on a Quack catalog, test/sql/quack/branch_cherry_pick_onto_branch.test covers the refusal",
       "paths": [
+        "test/sql/branches/branch_cherry_pick_flush_of_1_5.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_inlined.test"
       ]
     },
