@@ -191,6 +191,41 @@ FROM ducklake_tags('dl') listed, ducklake_tags('at_release') listed_at
 statement ok reading
 ROLLBACK
 
+# a catalog at a time follows the list too when a tag has the text of that time as its name
+statement ok
+SET VARIABLE time_value = (SELECT snapshot_time::VARCHAR FROM ducklake_snapshots('dl') WHERE snapshot_id = 3)
+
+set variable time <variable:time_value>
+
+statement ok
+CALL ducklake_create_tag('dl', '{time}', version => 3)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS at_time (SNAPSHOT_TIME '{time}')
+
+statement ok reading
+BEGIN
+
+query I reading
+SELECT count(*) FROM at_time.t AT (VERSION => '{time}')
+----
+2
+
+statement ok
+CALL ducklake_replace_tag('dl', '{time}', version => 1)
+
+query II reading
+SELECT snapshot_id, (SELECT count(*) FROM at_time.t AT (VERSION => '{time}'))
+FROM ducklake_tags('at_time') WHERE tag_name = '{time}'
+----
+1	0
+
+statement ok reading
+ROLLBACK
+
+statement ok
+CALL ducklake_drop_tag('dl', '{time}')
+
 # a branch of the name of a tag answers the name behind the commit that drops the tag
 statement ok
 CALL ducklake_create_branch('dl', 'release')
@@ -227,5 +262,16 @@ SELECT count(*), count(snapshot_time) FROM ducklake_tags('dl')
 
 statement ok
 ROLLBACK
+
+# a tag by hand that names a snapshot of another branch, which the request cannot name
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_tag
+    (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot)
+VALUES ('of_branch', 3, 1, 0, 3)
+
+statement error
+CALL ducklake_set_tag_expiry('dl', 'of_branch', NULL)
+----
+Snapshot tag "of_branch" names snapshot 3 of branch 1, which the attached branch does not read
 
 include test/template/rest_teardown.test_template

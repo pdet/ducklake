@@ -2538,6 +2538,10 @@ void DuckLakeTransaction::SetSnapshotTagExpiry(const string &name, const Value &
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	auto tag = LiveSnapshotTag(name);
 	CheckSnapshotTagExpiry(tag.name, expires_at);
+	if (GetMetadataManager().IsRemote() && tag.snapshot_time.IsNull()) {
+		// the request names the snapshot by its id, which the server looks up in its own branch
+		GetMetadataManager().ResolveSnapshotTagName(tag.name);
+	}
 	auto changed = tag;
 	changed.expires_at = expires_at;
 	ChangeSnapshotTag(tag, std::move(changed));
