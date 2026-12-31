@@ -5042,6 +5042,18 @@ WHERE %s
 	    table_filter, column_filter, LiveRowFilter(row_visibility, chain, "col", "column", "inlined.snapshot_id"));
 }
 
+string DuckLakeMetadataManager::GetBranchInlinedTableColumnsSql(TableIndex table_id, const DuckLakeBranchChain &chain) {
+	// the commit that writes the first rows of an inlined table registers it with the columns of its own snapshot
+	return StringUtil::Format(R"(
+SELECT idt.table_name, col.column_name, col.column_type, col.column_id, idt.schema_version
+FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt
+JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = idt.table_id AND col.parent_column IS NULL
+WHERE idt.table_id = %d AND idt.branch_id = %d AND %s
+)",
+	                          table_id.index, chain.BranchId(),
+	                          LiveRowFilter(true, chain, "col", "column", "idt.begin_snapshot"));
+}
+
 void DuckLakeMetadataManager::VerifyInlinedTableName(const Identifier &inlined_table_name, TableIndex table_id,
                                                      idx_t registrar, optional_idx schema_version) {
 	idx_t named_version;
