@@ -53,7 +53,7 @@ public:
 	}
 	//! Keeps the uuid of the schema main in the first catalog that the client loads
 	void NoteMainSchema(const DuckLakeCatalogInfo &catalog);
-	//! The DuckLake of this attach, which a merge, a rebase and a rename name to the server
+	//! The DuckLake of this attach, which the requests of a merge, a rebase and a rename hold
 	RESTDuckLakeReference GetDuckLake();
 
 	//! The client has another view of the data path than the server: paths are mapped between the two
