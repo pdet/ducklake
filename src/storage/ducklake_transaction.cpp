@@ -2888,15 +2888,15 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		                              verb, committed.name);
 	}
 	auto target = DuckLakeBranchChain::FindNamedParent(branches, committed);
+	if (rebase && target && target->branch_id != 0) {
+		throw NotImplementedException("Cannot rebase branch \"%s\" yet, a branch is rebased onto the head of main, on "
+		                              "a DuckLake attached at main, and it has to continue from main",
+		                              committed.name);
+	}
 	if (!rebase && target) {
 		CheckIntoBranch(committed, *target, into_branch);
 	}
 	auto merge = GetMetadataManager().LoadBranchMerge(branches, committed);
-	if (rebase && merge.branch.parent_id.GetIndex() != 0) {
-		throw NotImplementedException("Cannot %s branch \"%s\" yet, a branch is %s, on a DuckLake attached at main, "
-		                              "and it has to continue from main",
-		                              verb, committed.name, "rebased onto the head of main");
-	}
 	merge.rebase = rebase;
 	// the rows of the kept commits are listed with the branch
 	vector<idx_t> branch_rows;
