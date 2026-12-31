@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_ddl.test
-# description: a REST client at a branch lists and reads each schema change of the branch as a direct attach does
+# description: a REST client at a branch makes, lists and reads each schema change as a direct attach at a branch does
 # group: [rest]
 
 require ducklake
@@ -92,6 +92,41 @@ include test/template/branch_write_invariants.test_template
 statement ok
 INSERT INTO answers SELECT id, '{branch}_client', entry FROM ducklake_current_snapshot('{branch}_client'),
     (FROM listing('{branch}_client') UNION ALL SELECT 'row ' || t::VARCHAR FROM {branch}_client.t)
+
+endloop
+
+endloop
+
+# twin continues from the snapshot that dev does, a client makes the changes of dev there as the snapshots 10 to 17
+statement ok
+CALL ducklake_create_branch('dl', 'twin', version => 9)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS twin (METADATA_CATALOG 'meta', BRANCH 'twin',
+    DATA_INLINING_ROW_LIMIT 2)
+
+statement ok
+SELECT listen_uri FROM ducklake_rest_serve('twin',
+    port := regexp_extract(getvariable('rest_address_value'), ':([0-9]+)$', 1)::UBIGINT)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_address}/twin' AS twin_client (BRANCH 'twin')
+
+statement ok
+SET VARIABLE changes = list_transform(getvariable('dev_changes'), lambda c: replace(c, 'dev.', 'twin_client.'))
+
+foreach change <variable:changes>
+
+statement ok
+BEGIN; {change}; COMMIT
+
+include test/template/branch_write_invariants.test_template
+
+foreach lake twin twin_client
+
+statement ok
+INSERT INTO answers SELECT id, '{lake}', entry FROM ducklake_current_snapshot('{lake}'),
+    (FROM listing('{lake}') UNION ALL SELECT 'row ' || t::VARCHAR FROM {lake}.t)
 
 endloop
 
@@ -211,24 +246,7 @@ SELECT (SELECT count(*) FROM history('{branch}_client')),
 
 endloop
 
-# a client at a branch changes no schema
-statement ok
-SET VARIABLE changes = ['CREATE SCHEMA dev_client.x', 'DROP SCHEMA dev_client.d CASCADE',
-    'CREATE TABLE dev_client.x (i INTEGER)', 'CREATE TABLE dev_client.x AS SELECT 1 AS i',
-    'ALTER TABLE dev_client.t ADD COLUMN x INTEGER', 'COMMENT ON TABLE dev_client.t IS ''client''',
-    'DROP TABLE dev_client.t', 'CREATE VIEW dev_client.x AS SELECT 1 AS i', 'DROP VIEW dev_client.v',
-    'CREATE MACRO dev_client.x(i) AS i', 'DROP MACRO dev_client.f']
-
-foreach change <variable:changes>
-
-statement error
-{change}
-----
-does not support schema changes yet: run the statement on a direct attach of the branch
-
-endloop
-
-# it writes rows into the tables that dev altered and created, as the snapshots 20 to 22
+# a client writes rows into the tables that dev altered and created, as the snapshots 20 to 22
 statement ok
 INSERT INTO dev_client.t VALUES (8, 'h', 9), (9, 'i', 10)
 
@@ -274,6 +292,9 @@ DETACH dev_client
 
 statement ok
 DETACH kid_client
+
+statement ok
+DETACH twin_client
 
 statement ok
 SELECT * FROM ducklake_rest_stop(getvariable('rest_address_value'))

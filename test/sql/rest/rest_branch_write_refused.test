@@ -27,13 +27,7 @@ include test/template/rest_branch_setup.test_template
 statement ok
 ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
 
-# the client refuses a schema change, which a direct attach of the branch makes
-statement error
-CREATE TABLE dev.x (i INTEGER)
-----
-A DuckLake attached at a branch does not support schema changes yet: run the statement on a direct attach of the branch
-
-# and what every attach at a branch refuses, each with the text of that attach
+# the client refuses what an attach at a branch refuses, each with the text of that attach
 statement error
 CALL dev.set_option('parquet_compression', 'zstd')
 ----
@@ -125,9 +119,9 @@ statement ok
 INSERT INTO dev.t VALUES (4)
 
 statement error
-CREATE TABLE dev.x AS SELECT 4 AS i
+CALL ducklake_create_branch('dev', 'x')
 ----
-A DuckLake attached at a branch does not support schema changes yet
+A DuckLake attached at a branch does not support creating or dropping branches yet
 
 statement ok
 COMMIT
@@ -164,17 +158,11 @@ SELECT status, response->>'$.error.message' AS message
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transactions/commit',
     '{"requests": [' || request || ', {verify_dev}]}')
 
-# a new table, a renamed table and an option are refused by the handler of the request
-query III
-SELECT count(*), status, message
-FROM (FROM raw_commit('{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "x", "columns": [' ||
-        '{"column_name": "i", "column_type": {"id": "int32"}}]}}')
-    UNION ALL FROM raw_commit('{"alter": {"entry_id": 1, "alter": {"rename_table": {"new_name": "x"}}}}')
-    UNION ALL FROM raw_commit('{"set_option": {"option": {"key": "parquet_compression", "value": "zstd"}}}'))
-GROUP BY ALL ORDER BY ALL
+# an option is refused by the handler of the request
+query II
+FROM raw_commit('{"set_option": {"option": {"key": "parquet_compression", "value": "zstd"}}}')
 ----
-1	501	A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
-2	501	A DuckLake attached at a branch does not support schema changes yet: run the statement on a direct attach of the branch
+501	A DuckLake attached at a branch does not support changing options yet: options are shared by every branch, change them on an attach of main
 
 # so are a new branch, a dropped branch and a branch that one commit creates and drops beside a file
 query III

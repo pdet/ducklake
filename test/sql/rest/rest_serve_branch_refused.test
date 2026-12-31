@@ -206,14 +206,7 @@ CREATE MACRO verify_catalog() AS json_object('verify_catalog', json_object('cata
 statement ok
 SET VARIABLE token = catalog_token('dev')
 
-# the prefix of the branch refuses a schema change and a compaction, the writable attachment runs neither
-query II
-SELECT status, response::VARCHAR LIKE '%A DuckLake attached at a branch does not support schema changes yet%'
-    FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/dev/transactions/commit',
-    json_object('requests', [verify_catalog(), '{"create_schema": {"placeholder_id": -1, "schema_name": "s"}}'::JSON]))
-----
-501	true
-
+# the prefix of the branch refuses a compaction, the writable attachment does not run it
 query II
 SELECT status, response::VARCHAR LIKE '%Maintaining a branch through a DuckLake REST server is not supported yet%'
     FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/dev/compactions',
@@ -221,11 +214,10 @@ SELECT status, response::VARCHAR LIKE '%Maintaining a branch through a DuckLake 
 ----
 501	true
 
-query II rest_db:rest_server_con
-SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1),
-       (SELECT count(*) FROM meta.ducklake_schema)
+query I rest_db:rest_server_con
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1
 ----
-3	1
+3
 
 # a served name attached again at another branch is refused by every request
 statement ok rest_db:rest_server_con

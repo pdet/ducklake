@@ -1,0 +1,124 @@
+# name: test/sql/rest/rest_branch_write_ddl.test
+# description: A REST client at a branch commits schema changes beside rows and other commits, a merge takes them
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+# dev continues from t with a file, u and w without rows and a macro
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t WITH (data_inlining_row_limit = 0) AS SELECT 1 AS i, 0.5::FLOAT AS f
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.u (k INTEGER)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.w (k INTEGER)
+
+statement ok rest_db:rest_server_con
+CREATE MACRO rest_lake.next(x) AS x + 1
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+# a transaction that is rolled back removes the file of the table that it created
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dev.x AS SELECT 1 AS i
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN gone INTEGER
+
+statement ok
+ROLLBACK
+
+# one commit replaces the macro and w, whose files are partitioned and sorted, and writes rows around a new column of t
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE MACRO dev.next(x) AS x + 2
+
+statement ok
+CREATE OR REPLACE TABLE dev.w PARTITIONED BY (p) SORTED BY (i) AS SELECT unnest([2, 1]) AS i, dev.next(1) AS p
+
+statement ok
+ALTER TABLE dev.w ALTER p SET DEFAULT 4
+
+statement ok
+INSERT INTO dev.w (i) VALUES (4), (3)
+
+statement ok
+INSERT INTO dev.t VALUES (2, NULL)
+
+statement ok
+ALTER TABLE dev.t ADD COLUMN j INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO dev.t VALUES (3, 1.5, 8)
+
+statement ok
+UPDATE dev.t SET j = 9 WHERE i = 1
+
+statement ok
+COMMIT
+
+# the attachment of the server reads the rows in the order of the files of w, each in the directory of its partition
+query IIT rest_db:rest_server_con
+SELECT i, p, regexp_extract(filename, 'p=[0-9]+') FROM rest_lake_dev.w
+----
+1	3	p=3
+2	3	p=3
+3	4	p=4
+4	4	p=4
+
+# each row of t has its value of the new column, and no file of the rollback is left beside the files of t and w
+query II rest_db:rest_server_con
+SELECT list(t ORDER BY i), (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')) FROM rest_lake_dev.t
+----
+[{'i': 1, 'f': 0.5, 'j': 9}, {'i': 2, 'f': NULL, 'j': 7}, {'i': 3, 'f': 1.5, 'j': 8}]	6
+
+# a branch keeps no table statistics, so SET NOT NULL reads the rows of the column
+statement ok
+ALTER TABLE dev.t ALTER j SET NOT NULL
+
+# a table that the branch altered and a table that main numbered a column of are conflicts at the COMMIT
+foreach table,lake t,rest_lake_dev u,rest_lake
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dev.{table} ADD COLUMN mine INTEGER
+
+statement ok rest_db:rest_server_con
+ALTER TABLE {lake}.{table} ADD COLUMN other INTEGER
+
+statement error
+COMMIT
+----
+but another transaction has altered it
+
+endloop
+
+# the merge brings the changes of the client and of the attachment to main
+statement ok rest_db:rest_server_con
+CALL ducklake_merge_branch('rest_lake', 'dev')
+
+query IIII rest_db:rest_server_con
+SELECT (SELECT list(t ORDER BY i) FROM rest_lake.t), (SELECT list(w ORDER BY i) FROM rest_lake.w), rest_lake.next(1),
+    (SELECT list(column_name ORDER BY column_index) FROM duckdb_columns()
+     WHERE database_name = 'rest_lake' AND NOT is_nullable)
+----
+[{'i': 1, 'f': 0.5, 'j': 9, 'other': NULL}, {'i': 2, 'f': NULL, 'j': 7, 'other': NULL}, {'i': 3, 'f': 1.5, 'j': 8, 'other': NULL}]	[{'i': 1, 'p': 3}, {'i': 2, 'p': 3}, {'i': 3, 'p': 4}, {'i': 4, 'p': 4}]	3	[j]
+
+statement ok
+DETACH dev
+
+include test/template/rest_teardown.test_template
