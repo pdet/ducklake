@@ -110,7 +110,7 @@ SELECT snapshot_id, change_type, count(*), min(i) FROM dev.table_changes('t', 4,
 4	insert	6	2
 5	delete	1	2
 
-# both delete files name rows deleted ahead of a range and inside it, as a later delete replaces a delete file in place
+# a later delete replaces a delete file in place, both files then name rows deleted ahead of the second range and in it
 statement ok
 CREATE TABLE lake.r AS SELECT i FROM range(8) r(i)
 
@@ -174,3 +174,46 @@ SELECT i FROM picks.r WHERE i < 8 ORDER BY i
 5
 6
 7
+
+# main deletes row 1 behind the fork of a branch, whose two delete files then name it and row 2
+statement ok
+CREATE TABLE lake.c AS SELECT i FROM range(8) r(i)
+
+statement ok
+INSERT INTO lake.c SELECT i FROM range(8, 16) r(i)
+
+statement ok
+DELETE FROM lake.c WHERE i = 0
+
+statement ok
+CALL ducklake_create_branch('lake', 'capped')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS capped (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta',
+    BRANCH 'capped', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM lake.c WHERE i = 1
+
+loop i 16 18
+
+statement ok
+INSERT INTO capped.c VALUES ({i})
+
+endloop
+
+foreach row 1 10
+
+statement ok
+DELETE FROM capped.c WHERE i = {row}
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_delete_file SET data_file_id = 16 WHERE data_file_id = 17
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_deletions('capped', 'main', 'c', 19, 20) ORDER BY ALL
+----
+19	1
+20	2

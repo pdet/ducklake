@@ -631,6 +631,7 @@ static void SetDeleteBeginSnapshot(DuckLakeFileListExtendedEntry &entry, optiona
 	entry.delete_file_begin_snapshot = begin_snapshot;
 }
 
+//! A file list keeps the delete file with the highest path, which is the one a new delete file replaces
 static void MergeDeleteFile(DuckLakeFileListEntry &entry, DuckLakeFileListEntry &other) {
 	if (entry.delete_file.path < other.delete_file.path) {
 		std::swap(entry.delete_file, other.delete_file);
@@ -666,8 +667,7 @@ static bool IsListedPerDeleteFile(const DuckLakeDeleteScanEntry &scan, idx_t &fi
 	return scan.file_id.IsValid() && (!scan.delete_file.path.empty() || !scan.previous_delete_file.path.empty());
 }
 
-//! Merges the entries of a data file, an older release could leave it with several visible delete files.
-//! Every file list keeps the delete file with the highest path, which is the one a new delete file replaces
+//! Merges the entries of a data file, an older release could leave it with several visible delete files
 template <class ENTRY>
 static void MergeDeleteFiles(vector<ENTRY> &entries) {
 	unordered_map<idx_t, idx_t> file_positions;

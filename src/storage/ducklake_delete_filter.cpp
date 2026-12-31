@@ -431,7 +431,7 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDele
 		// the previous file names rows deleted before the range, its dates past its writer's cap never applied here
 		auto snapshot_max = scan.previous_delete_snapshot_max;
 		if (!scan.file_deleted) {
-			// a file that is replaced in place names rows deleted in the range as well
+			// a file that is replaced in place can name rows deleted in the range as well
 			auto last_snapshot = scan.start_snapshot.GetIndex() - 1;
 			snapshot_max = snapshot_max.IsValid() ? MinValue(snapshot_max.GetIndex(), last_snapshot) : last_snapshot;
 		}
