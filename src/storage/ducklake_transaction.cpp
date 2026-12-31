@@ -3009,17 +3009,18 @@ shared_ptr<DuckLakePickedCommit> DuckLakeTransaction::BindPickedCommit(const str
 		commit.branch_name = branch.name;
 		// the snapshot cache answers for the attached chain, so the chain of the branch is read past it
 		commit.chain = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
+		// the last commit of a range stands on the branch with the highest id among those of its commits
+		auto last_id = end_snapshot_id.IsValid() ? end_snapshot_id.GetIndex() : snapshot_id;
+		auto last_branch_id = commit.chain.OwnerOf(last_id);
+		idx_t lower_branches = 0;
+		for (auto &row : branches) {
+			lower_branches += row.branch_id < last_branch_id ? 1 : 0;
+		}
+		// a rebase moves the snapshots of a branch to a higher branch id and ends the lower id they had
+		commit.can_have_moved = lower_branches < last_branch_id;
 	}
 	commit.snapshot.snapshot_id = snapshot_id;
 	commit.snapshot.branch_id = commit.chain.OwnerOf(snapshot_id);
-	// the last commit of a range stands on the branch with the highest id among those of its commits
-	auto last_branch_id = commit.chain.OwnerOf(end_snapshot_id.IsValid() ? end_snapshot_id.GetIndex() : snapshot_id);
-	idx_t lower_branches = 0;
-	for (auto &row : branches) {
-		lower_branches += row.branch_id < last_branch_id ? 1 : 0;
-	}
-	// a rebase moves the snapshots of a branch to a higher branch id and ends the lower id they had
-	commit.can_have_moved = lower_branches < last_branch_id;
 	return result;
 }
 
