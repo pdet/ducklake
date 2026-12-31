@@ -64,7 +64,7 @@ The DuckLake REST server serves another DuckLake under "lake" than the one this 
 
 onlyif i=1
 statement ok
-SELECT sleep_ms(2000)
+SELECT sleep_ms(1000)
 
 onlyif i=1
 statement ok

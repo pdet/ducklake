@@ -53,7 +53,7 @@ FROM raw_commit('{rest_server}', [rename_to('dev', 1, 'next')])
 statement ok rest_db:rest_server_con
 CALL disable_logging()
 
-# the server issued the statements of ducklake_rename_branch, and two for its DuckLake at the request and in the attempt
+# the server issued the statements of ducklake_rename_branch, two for its DuckLake at the request and two in the attempt
 query II rest_db:rest_server_con
 SELECT list_has_all(logged_statements('rest_lake'), logged_statements('native_lake')),
     len(logged_statements('rest_lake')) - len(logged_statements('native_lake'))
