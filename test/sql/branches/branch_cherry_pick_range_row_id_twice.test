@@ -1,0 +1,141 @@
+# name: test/sql/branches/branch_cherry_pick_range_row_id_twice.test
+# description: a cherry pick of a range is refused where its net change mixes up rows that have one row id
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (0), (1), (2)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+# 5 deletes the row of 2 with the row id 0, which 4 gave to another row
+statement ok
+INSERT INTO lake.t VALUES (40), (41)
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE row_id_start = 3
+
+statement ok
+DELETE FROM lake.t WHERE i = 0
+
+# 8 deletes one of the equal rows that 6 and 7 wrote under the row id 5
+loop row 0 2
+
+statement ok
+INSERT INTO lake.t VALUES (60)
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 5 WHERE row_id_start = 6
+
+statement ok
+DELETE FROM lake.t WHERE snapshot_id = 6
+
+# 11 deletes the row of 9 and the one that 10 wrote under its row id 7
+statement ok
+INSERT INTO lake.t VALUES (90)
+
+statement ok
+INSERT INTO lake.t VALUES (90), (91)
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 7 WHERE row_id_start = 8
+
+statement ok
+DELETE FROM lake.t WHERE i = 90
+
+# 14 deletes both rows that 12 and 13 wrote under the row id 10
+loop row 0 2
+
+statement ok
+INSERT INTO lake.t VALUES (120)
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 10 WHERE row_id_start = 11
+
+statement ok
+DELETE FROM lake.t WHERE i = 120
+
+# 15 writes a row under the row id 0 and 16 deletes the row of 2 with the row id 1
+statement ok
+INSERT INTO lake.t VALUES (150)
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE row_id_start = 12
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+query III
+SELECT snapshot_id, rowid, i FROM lake.t ORDER BY ALL
+----
+2	2	2
+4	0	40
+4	1	41
+7	5	60
+10	8	91
+15	0	150
+
+# DuckDB 1.3.0 to 1.4.5 made the lake
+foreach created_by 71c5c07cdd 2063dda3e6 0b83e5d2f6 b8a06e4a22 b390a7c376 68d7555f68 d1dc88f950 6ddac802ff f31be57c18
+
+statement ok
+UPDATE meta.ducklake_metadata SET value = 'DuckDB {created_by}' WHERE key = 'created_by'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+CALL ducklake_cherry_pick('old', 'main', 4, end_snapshot => 5)
+----
+Cannot cherry pick snapshot 4 of branch "main": several rows of table "t" have the row id 0
+
+statement error
+CALL ducklake_cherry_pick('old', 'main', 6, end_snapshot => 8)
+----
+Cannot cherry pick snapshot 6 of branch "main": several rows of table "t" have the row id 5
+
+statement error
+CALL ducklake_cherry_pick('old', 'main', 10, end_snapshot => 11)
+----
+Cannot cherry pick snapshot 10 of branch "main": several rows of table "t" have the row id 7
+
+statement ok
+DETACH old
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 12, end_snapshot => 16)
+----
+main	t	1	0	1
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+0
+2
+150
