@@ -11228,7 +11228,6 @@ void DuckLakeMetadataManager::CheckDeletesKept(const DuckLakePickedCommit &commi
 	// DuckDB 1.4 dated a rewritten file where it ended the old ones, ahead of deletes that it lost or misdated
 	// "ends" holds the ends of files and the deletes and missing lists at which an expiry can have removed ended files
 	// two data files and a delete file at least are gone where a rewrite took files of its own snapshot alone
-	// quoted names are stripped so a table name cannot spoof a change
 	auto result = Query(StringUtil::Format(
 	    R"(
 WITH changes AS (
