@@ -164,7 +164,7 @@ transaction. A client lists the branches with `ducklake_branches` (`GET /v1/bran
 or a branch by its name wherever it names a version. A client refuses a read by the name of a branch in the transaction
 that creates, renames or drops the branch, until that transaction commits. After a rename this holds for the old and the
 new name. `rename_branch` names the DuckLake that the client is attached to and fails as a merge does if the prefix
-serves another one by then. `create_branch` and `drop_branch` change the DuckLake that the prefix serves.
+serves another one at the commit. `create_branch` and `drop_branch` change the DuckLake that the prefix serves.
 
 A client of a catalog at `main` merges and rebases a branch with `ducklake_merge_branch` and `ducklake_rebase_branch`.
 The call asks the server for the plan (`POST /v1/branches/merge-plan`), returns its snapshots and fails on a conflict.
@@ -174,11 +174,12 @@ fails with a `409` if the name no longer names that branch or if the branch has 
 the same id that was committed at another time. The plan and the commit name the DuckLake that the client is attached
 to, by the uuid of its schema `main` and its data path, and fail with a `400` if the prefix serves another one or a
 branch by then, or with a `409` if the commit finds another one in a retry. A backup that is put back, a copy whose data
-path has the same text and any copy that a commit finds in a retry are not told from the DuckLake: they take the commit
-if the branch has the same newest snapshot there. A DuckLake that is attached again with another spelling of its data
-path counts as another one. Behind the commit the prefix of the branch fails as described above, also for a client that
-attaches again: it is stopped, and a rebased branch is attached and served again. A branch that continues from another
-branch is merged into it on the served DuckLake, with the option `into_branch`, which a client is refused.
+path has the same text and any copy that a commit finds in a retry are not told from the DuckLake: they take a merge or
+a rebase if the branch has the same newest snapshot there, and a rename if it has the same id and name. A DuckLake that
+is attached again with another spelling of its data path counts as another one. Behind the commit the prefix of the
+branch fails as described above, also for a client that attaches again: it is stopped, and a rebased branch is attached
+and served again. A branch that continues from another branch is merged into it on the served DuckLake, with the option
+`into_branch`, which a client is refused.
 
 ### Commit scheduling
 
@@ -867,7 +868,7 @@ Response: as for [`commit_transaction`](#commit_transaction).
 
 Renames a branch, as `ducklake_rename_branch` does. The branch keeps its id.
 
-A commit that renames a branch fails with a `400` if it makes another change of a branch.
+A commit that renames a branch fails with a `400` or a `409` if it makes another change of a branch.
 An older server refuses a commit with this request.
 
 Request:
