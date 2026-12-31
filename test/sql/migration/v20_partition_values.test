@@ -249,7 +249,8 @@ SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', '
 
 query II
 SELECT record_count, partition_id IS NOT NULL FROM meta.ducklake_data_file JOIN meta.ducklake_table USING (table_id)
-WHERE table_name = '{name}' AND data_file_id NOT IN (SELECT data_file_id FROM meta.ducklake_files_scheduled_for_deletion) ORDER BY data_file_id
+WHERE table_name = '{name}' AND data_file_id NOT IN (SELECT data_file_id FROM meta.ducklake_files_scheduled_for_deletion)
+AND data_file_id NOT IN (SELECT data_file_id FROM meta.ducklake_file_visibility WHERE is_delete) ORDER BY data_file_id
 ----
 1	true
 1	true
