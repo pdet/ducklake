@@ -112,7 +112,83 @@ COMMIT
 ----
 <REGEX>:.*attempting to merge branch "side" - but its snapshot 3 meets snapshot 6 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked\n
 
-# up is branch 4 and continues from snapshot 1 of main, kid and sib are made from its snapshot 2
+# main picks 2 of side behind the call of a merge with the answer main, which commits and leaves the row to the pick
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('{other}', 'side', resolve_tables => MAP {1: 'main'})
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'side', 2)
+
+statement ok con1
+COMMIT
+
+# 5 and 7 of main pick 2 of low, the answer both of a merge is for them and not for a pick behind its call
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('{other}', 'low', resolve_tables => MAP {1: 'both'})
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'low', 2)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to merge branch "low" - but its snapshot 2 meets snapshot 13 of main - attempting to insert into table with index "1" - but another transaction has cherry picked this change already. Run the dry run again, in a new transaction\n
+
+# late is branch 4 and continues from 14 of main, its 15 inserts into t and its 16 into u, 16 of main picks its 15
+statement ok
+CREATE TABLE lake.u (id INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG '{branch_meta}', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO late.t VALUES (40, 40)
+
+statement ok
+INSERT INTO late.u VALUES (41)
+
+statement ok
+DETACH late
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'late', 15)
+
+# main picks 16 of late behind the call of a merge with an answer for t alone, the commit names the other table
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('{other}', 'late', resolve_tables => MAP {1: 'main'})
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'late', 16)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*attempting to merge branch "late" - but its snapshot 16 meets snapshot 17 of main - attempting to insert into table with index "2" - but another transaction has cherry picked this change already. Table 2 had no conflict at the call. Run the dry run again, in a new transaction\n
+
+# main holds a row for each pick and the one it inserted itself
+query II
+SELECT id, count(*) FROM (SELECT id FROM lake.t UNION ALL SELECT id FROM lake.u) GROUP BY id ORDER BY id
+----
+10	4
+20	1
+30	1
+40	1
+41	1
+
+# up is branch 5 and continues from snapshot 1 of main, kid and sib are made from its snapshot 2
 statement ok
 CALL ducklake_create_branch('lake', 'up', version => 1)
 
@@ -163,7 +239,7 @@ COMMIT
 statement ok
 CALL ducklake_drop_branch('lake', 'sib')
 
-# low picks 5 of up too, the merge of up then gives it to main as its 17
+# low picks 5 of up too, the merge of up then gives it to main as its 26
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{branch_meta}', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
@@ -179,4 +255,4 @@ query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'low', dry_run => true)
 WHERE source_snapshot = 4
 ----
-4	21	snapshot 17 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
+4	30	snapshot 26 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
