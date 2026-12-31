@@ -616,6 +616,7 @@ static unique_ptr<LogicalOperator> PlanPickedCheck(ClientContext &context, Binde
                                                    const shared_ptr<DuckLakePickedCommit> &commit,
                                                    DuckLakeTableEntry &table, bool table_inserted_into) {
 	auto column_count = table.GetColumns().PhysicalColumnCount();
+	transaction.GetMetadataManager().CheckDeletesKept(*commit, table);
 	// a removed row of a range comes with the snapshot of the commit that found it
 	bool range = !commit->range.empty();
 	auto removed_rows =

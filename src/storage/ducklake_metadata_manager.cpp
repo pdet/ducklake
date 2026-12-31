@@ -10926,6 +10926,86 @@ void DuckLakeMetadataManager::VerifyNoCommitBesideMigration() {
 	}
 }
 
+void DuckLakeMetadataManager::CheckDeletesKept(const DuckLakePickedCommit &commit, const DuckLakeTableEntry &table) {
+	// DuckDB 1.3.0 to 1.3.2 and 1.4.0 to 1.4.5, a later release dates a rewritten file at the rewrite
+	static const unordered_set<string> CREATED_BY {"DuckDB 71c5c07cdd", "DuckDB 2063dda3e6", "DuckDB 0b83e5d2f6",
+	                                               "DuckDB b8a06e4a22", "DuckDB b390a7c376", "DuckDB 68d7555f68",
+	                                               "DuckDB d1dc88f950", "DuckDB 6ddac802ff", "DuckDB f31be57c18"};
+	if (CREATED_BY.count(transaction.GetCatalog().GetConfigOption<string>("created_by", {}, "")) == 0) {
+		return;
+	}
+	auto table_id = table.GetTableId();
+	// DuckDB 1.4 dated a rewritten file where it ended the old ones, ahead of deletes that it lost or misdated
+	// "ends" holds the ends of files and the deletes and missing lists at which an expiry can have removed ended files
+	// two data files and a delete file at least are gone where a rewrite took files of its own snapshot alone
+	// quoted names are stripped so a table name cannot spoof a change
+	auto result = Query(StringUtil::Format(
+	    R"(
+WITH changes AS (
+	SELECT snapshot_id, branch_id, regexp_replace(changes_made, '"[^"]*"', '', 'g') || ',' AS changes_made
+	FROM {METADATA_CATALOG}.ducklake_snapshot_changes
+	WHERE branch_id = 0),
+snapshots AS (
+	SELECT snapshot_id, next_file_id, next_file_id - first_file_id - (
+		SELECT COUNT(*)
+		FROM (
+			SELECT data_file_id AS file_id FROM {METADATA_CATALOG}.ducklake_data_file
+			UNION ALL SELECT delete_file_id FROM {METADATA_CATALOG}.ducklake_delete_file) files
+		WHERE file_id >= first_file_id AND file_id < next_file_id) AS lost_files
+	FROM (
+		SELECT snapshot_id, next_file_id, LAG(next_file_id, 1, 0) OVER (ORDER BY snapshot_id) AS first_file_id
+		FROM {METADATA_CATALOG}.ducklake_snapshot
+		WHERE branch_id = 0) file_ids),
+data AS (
+	SELECT data_file_id, COALESCE(row_id_start, -1) AS row_id_start, begin_snapshot, end_snapshot
+	FROM %s data_files),
+ends AS (
+	SELECT end_snapshot AS snapshot_id, row_id_start
+	FROM data
+	UNION ALL SELECT snapshot_id - 1, 9223372036854775807
+	FROM changes
+	WHERE snapshot_id - 1 NOT IN (SELECT snapshot_id FROM changes)
+	UNION ALL SELECT snapshot_id, 9223372036854775807
+	FROM changes
+	WHERE changes_made LIKE '%%deleted_from_table:%llu,%%'
+	AND (snapshot_id - 1 NOT IN (SELECT snapshot_id FROM snapshots)
+		OR snapshot_id NOT IN (SELECT snapshot_id FROM snapshots WHERE lost_files < 3))),
+dated AS (
+	SELECT written.data_file_id, MIN(ends.snapshot_id) AS snapshot_id
+	FROM data written
+	JOIN ends ON ends.snapshot_id >= written.begin_snapshot AND ends.row_id_start >= written.row_id_start
+	WHERE written.data_file_id >= %llu AND written.begin_snapshot <= %llu AND ends.snapshot_id <= %llu
+	AND ends.snapshot_id NOT IN (SELECT snapshot_id FROM snapshots WHERE lost_files = 0)
+	GROUP BY written.data_file_id)
+SELECT own.snapshot_id
+FROM snapshots own
+JOIN changes ON changes.snapshot_id = own.snapshot_id
+WHERE own.lost_files > 0 AND own.snapshot_id BETWEEN %llu AND %llu%s
+AND changes.changes_made LIKE '%%deleted_from_table:%llu,%%'
+AND EXISTS (
+	SELECT 1
+	FROM dated
+	WHERE dated.snapshot_id <= own.snapshot_id AND dated.data_file_id >= own.next_file_id)
+AND (
+	SELECT COUNT(*) < MAX(later.snapshot_id) - own.snapshot_id
+		OR BOOL_OR(later.changes_made LIKE '%%compacted_table:%llu,%%')
+	FROM changes later
+	WHERE later.snapshot_id > own.snapshot_id)
+ORDER BY own.snapshot_id;)",
+	    DataFiles(table_id, commit.chain), table_id.index, commit.snapshot.next_file_id,
+	    commit.Last().snapshot.snapshot_id, commit.Last().snapshot.snapshot_id, commit.snapshot.snapshot_id,
+	    commit.Last().snapshot.snapshot_id, BranchLineageFilter(commit.chain, "changes"), table_id.index,
+	    table_id.index));
+	result->ThrowIfError("Failed to look for the rewritten files of a cherry pick in DuckLake: ");
+	for (auto &row : *result) {
+		DuckLakeTransaction::ThrowCannotCherryPick(
+		    commit.At(row.GetValue<idx_t>(0)),
+		    StringUtil::Format("the rows it deleted from table \"%s\" are no longer known for certain, since DuckDB "
+		                       "1.4 or older can have rewritten its files",
+		                       table.name.GetIdentifierName()));
+	}
+}
+
 vector<string> DuckLakeMetadataManager::GetKnownFilePaths(CleanupType type, const string &older_than) {
 	auto query = GetKnownFilesForCleanupQuery(type, older_than);
 	vector<string> result;

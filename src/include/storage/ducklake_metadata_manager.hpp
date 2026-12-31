@@ -686,6 +686,8 @@ public:
 	virtual vector<string> GetKnownFilePaths(CleanupType type, const string &older_than);
 	//! Throws when another transaction committed beside the migration of this one, whose view misses that commit
 	void VerifyNoCommitBesideMigration();
+	//! Fails where a rewrite by DuckDB 1.4 or older can hide which rows a commit of the call deleted from the table
+	void CheckDeletesKept(const DuckLakePickedCommit &commit, const DuckLakeTableEntry &table);
 	//! The names of the tables of the metadata catalog
 	virtual vector<string> GetMetadataTableNames();
 	//! The contents of a table of the metadata catalog
