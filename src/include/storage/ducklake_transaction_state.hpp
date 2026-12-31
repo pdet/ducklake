@@ -506,8 +506,8 @@ public:
 	//! The column stats rows a left out table without a row of main lacks, whose stats row a branch wrote
 	string LeftOutStatsSql(TableIndex table_id, optional_ptr<DuckLakeStats> dl_stats,
 	                       const set<TableIndex> &inlined_table_ids, const DuckLakeCommitContext &context);
-	//! Takes the options of the tables that the merged branch created into those the attach applies once it committed
-	void ReadMergedTableOptions(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context);
+	//! Publishes the options of the tables that the merged branch created, a file is written again under them
+	void PublishMergedTableOptions(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context) const;
 	//! The ids of the snapshots the tags point at, as a SQL list
 	static string TaggedSnapshotIdList(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &tags);
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
