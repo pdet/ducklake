@@ -647,7 +647,7 @@ static void MergeDeleteFile(DuckLakeFileListExtendedEntry &entry, DuckLakeFileLi
 	}
 }
 
-//! A pick scans the delete files of a data file as one, the first of them holds its inlined deletions
+//! The delete files of a data file are scanned as one, the first of them holds its inlined deletions
 static void MergeDeleteFile(DuckLakeDeleteScanEntry &scan, DuckLakeDeleteScanEntry &other) {
 	scan.dated_by_earlier_files = false;
 	scan.other_scans.push_back(std::move(other));
@@ -663,7 +663,7 @@ static bool IsListedPerDeleteFile(const ENTRY &entry, idx_t &file_key) {
 static bool IsListedPerDeleteFile(const DuckLakeDeleteScanEntry &scan, idx_t &file_key) {
 	// the end of a data file is a scan of its own
 	file_key = 2 * scan.file_id.index + scan.file_deleted;
-	return !scan.delete_file.path.empty() || !scan.previous_delete_file.path.empty();
+	return scan.file_id.IsValid() && (!scan.delete_file.path.empty() || !scan.previous_delete_file.path.empty());
 }
 
 //! Merges the entries of a data file, an older release could leave it with several visible delete files.
@@ -912,10 +912,16 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 		delete_scans =
 		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
 		                                       read_info.include_local_changes, GetProjection(), read_info.chain.get());
-		if (read_info.chain) {
-			// a pick can meet several delete files that name the same row
-			MergeDeleteFiles(delete_scans);
+		auto range_start = read_info.start_snapshot->snapshot_id;
+		if (range_start > 0 && metadata_manager.ReadChain(read_info.chain.get()).OwnerOf(range_start) == 0) {
+			// the files before a listed delete file take out only the rows they date ahead of the range
+			for (auto &scan : delete_scans) {
+				if (!scan.file_deleted) {
+					scan.previous_delete_snapshot_max = range_start - 1;
+				}
+			}
 		}
+		MergeDeleteFiles(delete_scans);
 		for (auto &file : delete_scans) {
 			DuckLakeFileListEntry file_entry;
 			file_entry.file = file.file;

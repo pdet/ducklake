@@ -6174,6 +6174,7 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	// 2. Data files being deleted entirely through setting end_snapshot (full file deletes)
 	// 3. Inlined file deletions stored in the metadata database
 	// For all deletes, we need to obtain any PREVIOUS deletes as well to exclude rows already deleted
+	// the end of a data file is listed once for each delete file that was visible before it
 	string query;
 
 	// Add CTE for aggregated inlined deletions if the table exists
@@ -6282,7 +6283,7 @@ SELECT %s, data.end_snapshot, true%s FROM (
 	                            previous_delete("<", to_string(start_snapshot.snapshot_id), dates_copied_rows),
 	                            table_id.index, delete_file_in_range, select_list, file_delete_segments, table_id.index,
 	                            start_snapshot.snapshot_id, rewrite_end_filter,
-	                            previous_delete("<=", "data.end_snapshot", read_chain));
+	                            previous_delete("<=", "data.end_snapshot", true));
 	// the row group count only exists in the metadata of DuckLake 1.1
 	string row_group_count =
 	    transaction.GetCatalog().SupportsV1_1Metadata() ? "row_group_count" : "CAST(NULL AS BIGINT) AS row_group_count";
@@ -6386,10 +6387,6 @@ FROM main_results
 			    entry.snapshot_id.GetIndex() > start_snapshot.snapshot_id) {
 				copied_entries.push_back(files.size());
 			}
-		}
-		if (dates_copied_rows && !entry.file_deleted) {
-			// the files before a listed delete file take out only the rows they date ahead of the range
-			entry.previous_delete_snapshot_max = start_snapshot.snapshot_id - 1;
 		}
 
 		// Parse inlined file deletions from the LIST column (last column)
@@ -8183,9 +8180,10 @@ void DuckLakeMetadataManager::ReadFilePartitions(TableIndex table_id, DuckLakeSn
 	if (files.empty()) {
 		return;
 	}
-	unordered_map<idx_t, idx_t> file_positions;
+	// a data file with several delete files is listed once for each of them
+	unordered_map<idx_t, vector<idx_t>> file_positions;
 	for (idx_t i = 0; i < files.size(); i++) {
-		file_positions[files[i].file_id.index] = i;
+		file_positions[files[i].file_id.index].push_back(i);
 	}
 	auto query = StringUtil::Format(R"(
 SELECT data.data_file_id, data.partition_id, value.partition_key_index, value.partition_value
@@ -8203,14 +8201,16 @@ ORDER BY data.data_file_id, value.partition_key_index)",
 		if (position == file_positions.end()) {
 			continue;
 		}
-		auto &file = files[position->second];
-		if (!row.IsNull(1)) {
-			file.partition_id = row.GetValue<idx_t>(1);
-		}
 		DuckLakeFilePartition partition_value;
 		partition_value.partition_column_idx = row.GetValue<idx_t>(2);
 		partition_value.partition_value = row.IsNull(3) ? Value(LogicalType::VARCHAR) : Value(row.GetValue<string>(3));
-		file.partition_values.push_back(std::move(partition_value));
+		for (auto file_position : position->second) {
+			auto &file = files[file_position];
+			if (!row.IsNull(1)) {
+				file.partition_id = row.GetValue<idx_t>(1);
+			}
+			file.partition_values.push_back(partition_value);
+		}
 	}
 }
 

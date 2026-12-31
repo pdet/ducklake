@@ -17,6 +17,7 @@ benchmark/micro/maintenance/big_lake_expire_snapshots.benchmark
 benchmark/micro/maintenance/big_lake_expire_snapshots_commit.benchmark
 benchmark/micro/time_travel/at_version_history.benchmark
 benchmark/micro/time_travel/table_changes_incremental_poll.benchmark
+benchmark/micro/time_travel/table_deletions_ended_files.benchmark
 benchmark/micro/read/scan_after_expired_inlined_deletes.benchmark
 benchmark/micro/read/warm_small_queries.benchmark
 benchmark/micro/read/queries_after_attach_cycles.benchmark

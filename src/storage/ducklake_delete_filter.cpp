@@ -322,8 +322,8 @@ void DuckLakeDeleteFilter::AddDeleteFiles(ClientContext &context, const vector<D
 	Initialize(deletes);
 }
 
-//! The deletes of every delete file that a pick lists for a data file, each row once under its first date
-static DeleteFileScanResult ScanPickedDeletes(ClientContext &context, const DuckLakeDeleteScanEntry &delete_scan) {
+//! The deletes of every delete file that is listed for a data file, each row once under its first date
+static DeleteFileScanResult ScanListedDeletes(ClientContext &context, const DuckLakeDeleteScanEntry &delete_scan) {
 	vector<reference<const DuckLakeDeleteScanEntry>> scans {delete_scan};
 	scans.insert(scans.end(), delete_scan.other_scans.begin(), delete_scan.other_scans.end());
 
@@ -454,7 +454,7 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDele
 		auto current_deletes =
 		    delete_scan.other_scans.empty()
 		        ? ScanDeleteFile(context, delete_scan.delete_file, delete_scan.start_snapshot, delete_scan.end_snapshot)
-		        : ScanPickedDeletes(context, delete_scan);
+		        : ScanListedDeletes(context, delete_scan);
 		// a dated file can hold the rows it copied from an undated one under one date, the files before it date them
 		has_embedded_snapshots = current_deletes.has_embedded_snapshots && !delete_scan.dated_by_earlier_files;
 

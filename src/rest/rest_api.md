@@ -1147,6 +1147,10 @@ A delete file that the branch wrote behind that snapshot is a conflict that fail
 
 A data file whose rows were deleted between two snapshots.
 
+A data file that an older release left with several delete files and that was deleted entirely has an entry for
+each of them, as its `previous_delete_file`. The entries are one deletion, whose rows are the rows that none of the
+delete files had deleted before.
+
 | Field | Type | Description |
 |-------|------|-------------|
 | `file` | [`FileData`](#filedata) | The data file. |
@@ -1266,6 +1270,9 @@ The format of a file.
 ### `FileListEntry`
 
 A data file of a table that is visible in a snapshot, together with its deletes.
+
+A data file that an older release left with several delete files has an entry for each of them. The entries are one
+file, and a row of it is deleted when the delete file of one of the entries deletes it.
 
 | Field | Type | Description |
 |-------|------|-------------|
