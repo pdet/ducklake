@@ -259,12 +259,12 @@ include test/template/branch_revert_held_read_round.test_template
 
 concurrentloop threadid 0 2
 
-# the check read the row without its deletion, the delete read one row less
+# the check read the inlined deletion ahead of its listing and refuses as the call alone does
 onlyif threadid=0
 statement error
 CALL ducklake_revert('lake', 29)
 ----
-ducklake_revert: the rows it removes from table "t14" changed while the call ran
+Cannot revert snapshot 29 of branch "main": it inserted row 4 of table "t14", which the attached branch does not hold
 
 onlyif threadid=1
 statement ok
@@ -287,7 +287,7 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the flush lands between the listing of the check and its read of the inlined deletions
+# the flush lands between the read of the inlined deletions of the check and its listing
 query T
 SELECT waited()
 ----
