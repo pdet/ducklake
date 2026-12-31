@@ -110,6 +110,50 @@ FROM ducklake_branches('client')
 0	main	NULL	NULL
 4	dev	0	10
 
+# the delete file that the server writes on dev proves a merge into dev
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (11), (12), (13)
+
+statement ok
+CALL ducklake_create_branch('lake', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM kid.t WHERE i = 11
+
+statement ok
+DELETE FROM kid.t WHERE i = 12
+
+statement ok
+DETACH kid
+
+statement ok
+SET ducklake_debug_commit_reply_error = 'connection_lost'
+
+query I
+SELECT rewritten_files FROM ducklake_merge_branch('client', 'kid', into_branch => 'dev')
+----
+1
+0
+
+statement ok
+RESET ducklake_debug_commit_reply_error
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[3, 10, 13]
+
+statement ok
+DETACH dev
+
 statement ok
 DETACH client
 
