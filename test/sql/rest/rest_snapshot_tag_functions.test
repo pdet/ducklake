@@ -165,6 +165,32 @@ release	2
 
 endloop
 
+# a read by the name of a tag ahead of the list gives way to the list, a catalog at the name keeps its snapshot
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS at_release (SNAPSHOT_VERSION 'release')
+
+statement ok reading
+BEGIN
+
+query II reading
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 'release')), (SELECT count(*) FROM at_release.t)
+----
+1	1
+
+statement ok
+CALL ducklake_replace_tag('dl', 'release', version => 3)
+
+query IIIIII reading
+SELECT listed.snapshot_id, listed_at.snapshot_id, (SELECT count(*) FROM dl.t AT (VERSION => 'release')),
+    (SELECT count(*) FROM dl.t AT (VERSION => 'RELEASE')), (SELECT count(*) FROM dl.t AT (VERSION => 'main')),
+    (SELECT count(*) FROM at_release.t)
+FROM ducklake_tags('dl') listed, ducklake_tags('at_release') listed_at
+----
+3	3	2	2	3	1
+
+statement ok reading
+ROLLBACK
+
 # a branch of the name of a tag answers the name behind the commit that drops the tag
 statement ok
 CALL ducklake_create_branch('dl', 'release')

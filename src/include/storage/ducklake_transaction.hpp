@@ -467,6 +467,8 @@ public:
 	const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &GetDroppedSnapshotTags() const;
 	//! The live snapshot tags, with the changes of this transaction
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags();
+	//! Forgets the snapshots of the versions that the catalog looks up as the name
+	void ForgetSnapshotName(const string &name);
 	//! Creates a branch that continues from the snapshot of the attached branch
 	void CreateBranch(const string &name, idx_t parent_branch_snapshot);
 	//! Creates a branch that continues from the snapshot an AT clause names in the chain of a branch, or from its head
@@ -629,8 +631,6 @@ private:
 	vector<DuckLakeBranchInfo> LoadBranchesForNewBranch(const string &name);
 	//! The version as the catalog looks it up, where a string can be the name of a tag or a branch
 	Value GetLookupVersion(const Value &version) const;
-	//! Forgets the snapshots of the versions that the catalog looks up as the name
-	void ForgetSnapshotName(const string &name);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
 	//! Queues a branch that continues from the snapshot of its parent and notes whether that parent holds a name

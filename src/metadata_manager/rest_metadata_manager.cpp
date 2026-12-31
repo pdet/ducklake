@@ -751,8 +751,17 @@ vector<DuckLakeSnapshotTagInfo> RESTMetadataManager::GetSnapshotTags(bool with_s
 	RESTGetSnapshotTagsRequest request;
 	request.catalog_token = GetClient().CatalogToken();
 	auto tags = GetClient().GetSnapshotTags(request).tags;
-	lock_guard<mutex> guard(cache_lock);
-	snapshot_tags = make_uniq<vector<DuckLakeSnapshotTagInfo>>(tags);
+	{
+		lock_guard<mutex> guard(cache_lock);
+		snapshot_tags = make_uniq<vector<DuckLakeSnapshotTagInfo>>(tags);
+	}
+	auto attached_at = transaction.GetCatalog().CatalogSnapshot();
+	for (auto &tag : tags) {
+		// a read by the name ahead of the list gives way to the list, the name of the attach keeps its snapshot
+		if (!attached_at || !StringUtil::CIEquals(attached_at->GetValue().ToString(), tag.name)) {
+			transaction.ForgetSnapshotName(tag.name);
+		}
+	}
 	return tags;
 }
 
