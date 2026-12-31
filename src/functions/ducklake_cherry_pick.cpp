@@ -685,12 +685,11 @@ static unique_ptr<LogicalOperator> ScanPickedChanges(ClientContext &context, Bin
 
 //! Whether DuckDB 1.3, 1.4 or 1.5 created the DuckLake, those releases could give one row id to several rows of a table
 static bool RowIdsCanRepeat(const DuckLakeCatalog &catalog) {
-	static const unordered_set<string> CREATED_BY {
-	    "DuckDB 71c5c07cdd", "DuckDB 2063dda3e6", "DuckDB 0b83e5d2f6", "DuckDB b8a06e4a22",
-	    "DuckDB b390a7c376", "DuckDB 68d7555f68", "DuckDB d1dc88f950", "DuckDB 6ddac802ff",
-	    "DuckDB f31be57c18", "DuckDB 3a3967aa81", "DuckDB 7dbb2e646f", "DuckDB 8a5851971f",
-	    "DuckDB 14eca11bd9", "DuckDB 08e34c447b", "DuckDB d8cdaa33fd", "DuckDB 069cc9f9b5"};
-	return CREATED_BY.count(catalog.GetConfigOption<string>("created_by", {}, "")) > 0;
+	static const unordered_set<string> SOURCES_1_5 {"DuckDB 3a3967aa81", "DuckDB 7dbb2e646f", "DuckDB 8a5851971f",
+	                                                "DuckDB 14eca11bd9", "DuckDB 08e34c447b", "DuckDB d8cdaa33fd",
+	                                                "DuckDB 069cc9f9b5"};
+	return DuckLakeMetadataManager::CreatedByOldRelease(catalog) ||
+	       SOURCES_1_5.count(catalog.GetConfigOption<string>("created_by", {}, "")) > 0;
 }
 
 //! Adds a verdict for each row of a range that cancels out in one scan more often than in the other one
