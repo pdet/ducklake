@@ -1,0 +1,100 @@
+# name: test/sql/branches/branch_cherry_pick_inlined_row_deleted_ahead.test
+# description: a pick of a range takes no row that was deleted ahead of the range and again in it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT i FROM range(20) r(i)
+
+loop i 0 2
+
+statement ok
+DELETE FROM lake.t WHERE i = {i}
+
+endloop
+
+statement ok
+DELETE FROM meta.ducklake_delete_file_visibility
+
+statement ok
+DELETE FROM meta.ducklake_delete_file
+
+# the second delete file took the place of the first one without its row, so row 0 is visible again at version 3
+foreach row 0 1
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, {row}::BIGINT AS pos)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_{row}.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes) SELECT 1000 + {row}, 1, 0, '{TEST_DIR}/{BASE_TEST_NAME}_{row}.parquet',
+    false, 'parquet', num_rows, file_size_bytes
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_{row}.parquet')
+
+endloop
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
+    VALUES (0, 1, 1000, 2, false), (0, 1, 1000, 3, true), (0, 1, 1001, 3, false)
+
+statement ok
+INSERT INTO lake.t VALUES (100)
+
+statement ok
+CALL ducklake_create_branch('lake', 'own')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'own', DATA_INLINING_ROW_LIMIT 10)
+
+# this deletion is inlined
+statement ok
+DELETE FROM own.t WHERE i = 0
+
+statement ok
+DELETE FROM own.t WHERE i BETWEEN 2 AND 13
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM own.t AT (VERSION => 2)) = range(1, 20),
+    (SELECT list(i ORDER BY i) FROM own.t AT (VERSION => 3)) = [0] || range(2, 20),
+    (SELECT list(i ORDER BY i) FROM own.t) = range(14, 20) || [100]
+----
+true	true	true
+
+foreach version 1 2
+
+statement ok
+CALL ducklake_create_branch('lake', 'at_{version}', version => {version})
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_{version} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'at_{version}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# the range deletes the rows 1 to 13, row 0 was gone ahead of it
+statement ok
+CALL ducklake_cherry_pick('at_1', 'own', 3, end_snapshot => 6)
+
+query I
+SELECT list(i ORDER BY i) = [0] || range(14, 20) || [100] FROM at_1.t
+----
+true
+
+# ahead of version 4 row 0 was visible again
+statement error
+CALL ducklake_cherry_pick('at_2', 'own', 4, end_snapshot => 6)
+----
+Cannot cherry pick snapshot 5 of branch "own": it deletes row 0 of table "t", which the attached branch does not hold
