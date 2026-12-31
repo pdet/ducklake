@@ -59,6 +59,24 @@ CALL ducklake_revert('lake', 4, tables => [1, 3])
 ----
 Cannot revert snapshot 4 of branch "main": for the named tables, no change is listed for table 3
 
+# a transaction meets each table of its own reverts, also while no list names one
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_revert('lake', 5)
+
+statement ok
+CALL ducklake_revert('lake', 4, tables => [1, 2])
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+<REGEX>:.*snapshot 4 of branch "main": this transaction has reverted snapshot 4 already\n
+
+statement ok
+ROLLBACK
+
 # 7 inserts into orders and deletes a row of items, the transaction that reverts it deletes that row once more
 statement ok
 BEGIN
