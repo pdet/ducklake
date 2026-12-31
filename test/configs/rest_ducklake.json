@@ -1885,6 +1885,7 @@
         "test/sql/branches/branch_rename_statement_texts.test",
         "test/sql/branches/branch_rename_tags.test",
         "test/sql/branches/branch_rename_transaction.test",
+        "test/sql/rest/rest_branch_rename_catalogs.test",
         "test/sql/branches/branch_since_other_connection.test",
         "test/sql/branches/branch_reset.test",
         "test/sql/branches/branch_reset_below_fork.test",
@@ -2018,8 +2019,7 @@
         "test/sql/branches/branch_merge_resolve_stats_ended_file.test",
         "test/sql/branches/branch_merge_resolve_stats_expired_inlined.test",
         "test/sql/branches/branch_merge_resolve_tags.test",
-        "test/sql/rest/rest_branch_merge_files.test",
-        "test/sql/rest/rest_branch_rename_catalogs.test"
+        "test/sql/rest/rest_branch_merge_files.test"
       ]
     },
     {
