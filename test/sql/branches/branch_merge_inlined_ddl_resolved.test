@@ -70,8 +70,8 @@ query TTTTI
 SELECT table_name, branch_change, main_change, answers, left_out_snapshots
 FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
 ----
-t	deleted_from_table	inlined_insert	[both]	4
-t	deleted_from_table	inserted_into_table	[both]	4
+t	deleted_from_table	inlined_insert	[main, both]	4
+t	deleted_from_table	inserted_into_table	[main, both]	4
 u	deleted_from_table	inlined_insert	[main, both]	1
 
 query IITTT
