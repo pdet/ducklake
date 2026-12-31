@@ -173,7 +173,8 @@ path has the same text and any copy that a commit finds in a retry are not told 
 if the branch has the same newest snapshot there. A DuckLake that is attached again with another spelling of its data
 path counts as another one. Behind the commit the prefix of the branch fails as described above, also for a client that
 attaches again: it is stopped, and a rebased or a kept branch is attached and served again. A merge with the option
-`keep_branch` travels as `merge_and_keep_branch`, which an older server refuses.
+`keep_branch` travels as `merge_and_keep_branch`, which an older server refuses. A branch that continues from another
+branch is merged into it on the served DuckLake, with the option `into_branch`, which a client is refused.
 
 ### Commit scheduling
 
