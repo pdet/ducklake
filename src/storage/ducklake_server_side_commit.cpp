@@ -629,6 +629,11 @@ string DuckLakeServerSideCommit::BuildInlinedDataInserts(const vector<DuckLakeIn
 
 		auto inlined_table_name = ResolveInlinedTableName(entry.table_id);
 		if (inlined_table_name.empty()) {
+			if (ReadCatalogVersion() != catalog_version) {
+				// a migration between two attempts drops the empty inlined data tables
+				throw InvalidInputException("The catalog was migrated by another connection, reattach to pick up "
+				                            "the new version");
+			}
 			throw InternalException("Server-side ducklake_commit: no inlined-data table exists for table %llu - this "
 			                        "commit should have taken the client-side path",
 			                        entry.table_id.index);

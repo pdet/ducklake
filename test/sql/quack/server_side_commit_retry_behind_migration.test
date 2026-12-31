@@ -1,0 +1,61 @@
+# name: test/sql/quack/server_side_commit_retry_behind_migration.test
+# description: on Quack an INSERT that the server tries again behind a migration of the catalog asks to reattach
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the scan loads the tables of dl, so behind it the first gated read is the one of a commit in the server
+statement ok
+FROM dl.t
+
+set variable read 1
+
+include test/template/quack_read_gate.test_template
+
+include test/template/quack_inlined_tables_gate.test_template
+
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+INSERT INTO dl.t VALUES (2)
+----
+The catalog was migrated by another connection, reattach to pick up the new version
+
+onlyif threadid=1
+statement ok
+{began}
+
+# what a migration to 2.0-dev1 does to an inlined data table without rows, beside the next snapshot
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN;
+    INSERT INTO ducklake_snapshot SELECT * REPLACE (2 AS snapshot_id) FROM ducklake_snapshot WHERE snapshot_id = 1;
+    DELETE FROM ducklake_inlined_data_tables;
+    DROP TABLE ducklake_inlined_data_1_1;
+    UPDATE ducklake_metadata SET value = ''2.0-dev1'' WHERE key = ''version'';
+    COMMIT')
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
