@@ -1,0 +1,81 @@
+# name: test/sql/branches/branch_merge_added_path_answers.test
+# description: a path that a branch and main added to one table is a conflict that main answers and both does not
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+COPY (SELECT 30 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_shared.parquet'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables t and u have the ids 1 and 2
+foreach name t u
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# the branch continues from snapshot 3
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (20)
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_shared.parquet')
+
+statement ok
+INSERT INTO dev.u VALUES (40)
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}_shared.parquet')
+
+# main is the only answer, it leaves out both snapshots of the branch that changed the table, a name map took the id 2
+query IIIITT
+SELECT table_id, data_file_id, first_source_snapshot, main_snapshot, answers,
+    regexp_replace(rule, '"[^"]*_shared', '"shared')
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	3	5	5	[main]	attempting to add data file "shared.parquet" to table with index "1" - but another transaction has added it already
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+<REGEX>:.*Cannot merge branch "dev", table 1 cannot take both: snapshot 5 of the branch added data file 3, whose path main added to the table too since snapshot 3.*
+
+query III
+SELECT source_snapshot, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', dry_run => true, resolve_tables => MAP {1: 'main'})
+----
+4	NULL	{main=[1]}
+5	NULL	{main=[1]}
+6	NULL	{}
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.u)
+----
+[1, 30]	[40]
