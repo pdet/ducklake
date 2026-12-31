@@ -76,3 +76,57 @@ query III
 SELECT snapshot_id, change_type, id FROM dev.table_changes('t', 4, 5)
 ----
 4	delete	500
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH rewritten
+
+# the change feed lists a row that both delete files of a data file name once
+unzip data/old_ducklake/shared_deletions.db.gz {TEST_DIR}/{BASE_TEST_NAME}_shared.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_shared.db' AS shared (DATA_PATH 'data/old_ducklake/shared_deletions/',
+    OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE, METADATA_CATALOG 'meta_shared')
+
+statement ok
+CALL ducklake_create_branch('shared', 'dev')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_shared.db' AS dev (DATA_PATH 'data/old_ducklake/shared_deletions/',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta_shared', BRANCH 'dev')
+
+foreach reader shared dev
+
+query IIII
+SELECT snapshot_id, count(*), min(id), max(id)
+FROM ducklake_table_deletions('{reader}', 'main', 'most', 6, 13) GROUP BY ALL ORDER BY ALL
+----
+6	10	0	9
+7	10	10	19
+8	10	20	29
+9	10	30	39
+10	10	40	49
+11	10	50	59
+13	15	60	74
+
+query IIII
+SELECT snapshot_id, count(*), min(id), max(id)
+FROM ducklake_table_deletions('{reader}', 'main', 'fresh', 15, 17) GROUP BY ALL ORDER BY ALL
+----
+16	5	20	24
+17	20	80	99
+
+endloop
+
+statement ok
+DELETE FROM dev.most WHERE id >= 95
+
+query IIII
+SELECT snapshot_id, count(*), min(id), max(id)
+FROM ducklake_table_deletions('dev', 'main', 'most', 11, 18) GROUP BY ALL ORDER BY ALL
+----
+11	10	50	59
+13	15	60	74
+18	5	95	99
