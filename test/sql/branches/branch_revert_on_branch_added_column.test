@@ -106,11 +106,11 @@ query TT
 SELECT branch_name, changes_made FROM meta.ducklake_branch JOIN meta.ducklake_snapshot_changes USING (branch_id)
 WHERE changes_made LIKE '%attempted%' ORDER BY branch_name
 ----
-col	delete_attempted_on_table:1,altered_table:1
-kept	delete_attempted_on_table:1,altered_table:1
-tab	dropped_table:2,delete_attempted_on_table:2
-typed	delete_attempted_on_table:1,altered_table:1
-wide	dropped_table:2,delete_attempted_on_table:1,delete_attempted_on_table:2,altered_table:1
+col	delete_attempted_on_table:1,altered_table:1,reverted_snapshot:2
+kept	delete_attempted_on_table:1,altered_table:1,reverted_snapshot:4
+tab	dropped_table:2,delete_attempted_on_table:2,reverted_snapshot:3
+typed	delete_attempted_on_table:1,altered_table:1,reverted_snapshot:4
+wide	dropped_table:2,delete_attempted_on_table:1,delete_attempted_on_table:2,altered_table:1,reverted_snapshot:2,reverted_snapshot:3,reverted_snapshot:4
 
 # a merge of col, tab and wide would lose what main writes, the DELETE of typed read a table without the row
 statement ok
@@ -165,7 +165,7 @@ query T
 SELECT changes_made FROM meta.ducklake_branch JOIN meta.ducklake_snapshot_changes USING (branch_id)
 WHERE branch_name = 'kid'
 ----
-delete_attempted_on_table:1,altered_table:1
+delete_attempted_on_table:1,altered_table:1,reverted_snapshot:4
 
 foreach call ducklake_merge_branch ducklake_rebase_branch
 

@@ -118,7 +118,7 @@ query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('dev') WHERE snapshot_id > 9 ORDER BY snapshot_id
 ----
 10	{branches_created=[kid]}
-11	{tables_inserted_into=[1], tables_deleted_from=[1]}
+11	{tables_inserted_into=[1], tables_deleted_from=[1], snapshots_reverted=[4, 5, 6, 7, 8, 9]}
 
 query TT
 SELECT (SELECT string_agg(i || v, ' ' ORDER BY i) FROM dev.t), (SELECT string_agg(i || v, ' ' ORDER BY i) FROM lake.t)
@@ -192,7 +192,7 @@ CALL ducklake_revert('kid', 4, end_snapshot => 10)
 Invalid Input Error: No snapshot found at version 10 of branch "kid"
 
 statement error
-CALL ducklake_revert('dev', 9, end_snapshot => 10)
+CALL ducklake_revert('dev', 10, end_snapshot => 11)
 ----
 Cannot revert snapshot 10 of branch "dev": it holds the change created_branch:"kid", only inserts, updates and deletes
 

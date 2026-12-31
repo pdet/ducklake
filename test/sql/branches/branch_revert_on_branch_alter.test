@@ -84,7 +84,7 @@ query IT
 SELECT snapshot_id, list_sort(string_split(changes_made, ','))::VARCHAR FROM meta.ducklake_snapshot_changes
 WHERE branch_id = 1 ORDER BY ALL
 ----
-4	['altered_table:1', 'deleted_from_table:1', 'inserted_into_table:1']
+4	['altered_table:1', 'deleted_from_table:1', 'inserted_into_table:1', 'reverted_snapshot:3']
 5	['altered_table:1', 'inserted_into_table:1']
 
 query TTIII
