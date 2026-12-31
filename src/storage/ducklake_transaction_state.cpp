@@ -3483,7 +3483,8 @@ DuckLakeFileInfo DuckLakeTransactionState::GetNewDataFile(const DuckLakeDataFile
                                                           DuckLakeCommitState &commit_state, TableIndex table_id,
                                                           optional_idx row_id_start) {
 	auto data_file = DuckLakeTransaction::BuildDataFileInfo(file, commit_state, table_id, row_id_start);
-	commit_state.PrepareFloatBounds(table_id, data_file.column_stats);
+	// the scan reads a value in the path of a registered file as DOUBLE
+	commit_state.PrepareFloatBounds(table_id, data_file.column_stats, !data_file.mapping_id.IsValid());
 	commit_state.ClearRetypedCreatedBounds(table_id, data_file.column_stats);
 	commit_state.RemapPartitionId(data_file.partition_id);
 	if (data_file.partition_id.IsValid() &&
@@ -5547,6 +5548,17 @@ FROM {METADATA_CATALOG}.ducklake_column WHERE (table_id, column_id) IN (%s))",
 		} else if (context.SupportsRowVisibility() ? row.GetValue<bool>(3) : row.IsNull(3)) {
 			live_float[table_id].insert(field_index);
 		}
+	}
+	// without the flag for NaN the bounds of a file can come from another type or from the path of the file
+	auto file_result = context.query_metadata(StringUtil::Format(R"(
+SELECT DISTINCT table_id, column_id FROM {METADATA_CATALOG}.ducklake_file_column_stats
+WHERE (table_id, column_id) IN (%s) AND contains_nan IS NULL AND (min_value IS NOT NULL OR max_value IS NOT NULL)
+AND (column_size_bytes IS DISTINCT FROM 0 OR data_file_id IN (
+	SELECT data_file_id FROM {METADATA_CATALOG}.ducklake_data_file WHERE mapping_id IS NOT NULL)))",
+	                                                             column_pairs));
+	file_result->ThrowIfError("Failed to read the file statistics before widening FLOAT bounds: ");
+	for (auto &row : *file_result) {
+		older_type[TableIndex(row.GetValue<idx_t>(0))].insert(FieldIndex(row.GetValue<idx_t>(1)));
 	}
 	// files written before FLOAT read their original type as DOUBLE without FLOAT rounding
 	for (auto &table_entry : live_float) {

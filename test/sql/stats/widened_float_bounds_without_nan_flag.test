@@ -1,0 +1,101 @@
+# name: test/sql/stats/widened_float_bounds_without_nan_flag.test
+# description: a change from FLOAT to DOUBLE clears the bounds of a column if a file with bounds has no flag for NaN
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/widened_float_bounds_without_nan_flag',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the value of c stands in the path of the file, the scan reads it with the type of the column
+statement ok
+CREATE TABLE dl.path_value (id INTEGER, c FLOAT)
+
+statement ok
+COPY (SELECT 1 AS id, 0.1 AS c) TO '{TEST_DIR}/widened_float_bounds_path_value' (FORMAT parquet, PARTITION_BY (c))
+
+statement ok
+CALL ducklake_add_data_files('dl', 'path_value', '{TEST_DIR}/widened_float_bounds_path_value/c=0.1/data_0.parquet',
+    hive_partitioning => true)
+
+query I
+SELECT id FROM dl.path_value WHERE c = 0.1::FLOAT
+----
+1
+
+statement ok
+ALTER TABLE dl.path_value ALTER c TYPE DOUBLE
+
+query II
+SELECT id, c FROM dl.path_value WHERE c = 0.1
+----
+1	0.1
+
+# the same file, registered in the transaction of the change beside an insert
+statement ok
+CREATE TABLE dl.path_value_at_once (id INTEGER, c FLOAT)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dl', 'path_value_at_once',
+    '{TEST_DIR}/widened_float_bounds_path_value/c=0.1/data_0.parquet', hive_partitioning => true)
+
+statement ok
+INSERT INTO dl.path_value_at_once VALUES (2, 7.1)
+
+statement ok
+ALTER TABLE dl.path_value_at_once ALTER c TYPE DOUBLE
+
+statement ok
+COMMIT
+
+query II
+SELECT id, c FROM dl.path_value_at_once WHERE c = 0.1
+----
+1	0.1
+
+query II
+SELECT min(c), max(c) FROM dl.path_value_at_once
+----
+0.1	7.099999904632568
+
+# a file without statistics of the column has no bounds that can be wrong
+statement ok
+CREATE TABLE dl.skipped (id INTEGER, c FLOAT)
+
+statement ok
+CALL dl.set_option('skip_stats_columns', 'c', table_name => 'skipped')
+
+statement ok
+INSERT INTO dl.skipped VALUES (1, 0.1)
+
+statement ok
+CALL dl.set_option('skip_stats_columns', '', table_name => 'skipped')
+
+statement ok
+INSERT INTO dl.skipped VALUES (2, 7.1)
+
+statement ok
+ALTER TABLE dl.skipped ALTER c TYPE DOUBLE
+
+# the bounds of the files written as FLOAT stay
+query III
+SELECT table_name, min_value, max_value
+FROM meta.ducklake_file_column_stats
+JOIN meta.ducklake_table USING (table_id)
+WHERE table_name IN ('path_value_at_once', 'skipped') AND column_id = 2
+ORDER BY ALL
+----
+path_value_at_once	7.099999904632568	7.099999904632568
+path_value_at_once	NULL	NULL
+skipped	7.099999904632568	7.099999904632568
+skipped	NULL	NULL

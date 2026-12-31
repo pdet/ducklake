@@ -2772,6 +2772,29 @@ string DuckLakeMetadataManager::V2_0RowCompanionsSql(const V2_0RowCompanions &ro
 	return query;
 }
 
+//! Clears the bounds of a column that was FLOAT and is DOUBLE if a file may hold it with another type
+static string WidenedFloatBoundsSql() {
+	string query;
+	// the table goes first, its statement still needs the bounds of the files
+	for (auto stats_table : {"ducklake_table_column_stats", "ducklake_file_column_stats"}) {
+		// without the flag for NaN the bounds of a file can come from another type or from the path of the file
+		query += StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.%s SET min_value = NULL, max_value = NULL
+WHERE (table_id, column_id) IN (
+    SELECT table_id, column_id FROM {METADATA_CATALOG}.ducklake_column WHERE column_type IN ('%s', '%s')
+    GROUP BY table_id, column_id HAVING MIN(column_type) <> MAX(column_type))
+AND (table_id, column_id) IN (
+    SELECT table_id, column_id FROM {METADATA_CATALOG}.ducklake_file_column_stats
+    WHERE contains_nan IS NULL AND (min_value IS NOT NULL OR max_value IS NOT NULL)
+    AND (column_size_bytes IS DISTINCT FROM 0 OR data_file_id IN (
+        SELECT data_file_id FROM {METADATA_CATALOG}.ducklake_data_file WHERE mapping_id IS NOT NULL)));
+)",
+		                            stats_table, DuckLakeTypes::ToString(LogicalType::FLOAT),
+		                            DuckLakeTypes::ToString(LogicalType::DOUBLE));
+	}
+	return query;
+}
+
 string DuckLakeMetadataManager::V2_0RowEndBackfillSql(const RowVisibilityKind &kind, const string &pending) {
 	string query;
 	auto table = RowTableName(kind);
@@ -2791,6 +2814,7 @@ WHERE EXISTS (
 )",
 			                            stats_table, end, end, end);
 		}
+		query += WidenedFloatBoundsSql();
 	}
 	// a row superseded in its birth transaction goes, as an end it would hide the live row of the same birth
 	query += StringUtil::Format(R"(
