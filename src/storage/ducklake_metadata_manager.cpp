@@ -7936,6 +7936,8 @@ string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, Duck
 		auto inlined_table_name =
 		    InlinedTableForNewRows(commit_snapshot, entry.table_id, schema_versions, new_inlined_table, new_tables,
 		                           schema_changes, true, new_schema_version, batch_query);
+		// a table without a version row is read by the version of its commit, which no later table may raise
+		schema_changes |= !schema_versions.creation.IsValid();
 
 		bool needs_encoding = false;
 		for (auto &type : entry.data->data->Types()) {

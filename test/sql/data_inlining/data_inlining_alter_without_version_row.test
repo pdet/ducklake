@@ -1,5 +1,5 @@
 # name: test/sql/data_inlining/data_inlining_alter_without_version_row.test
-# description: inlined rows of a table that was altered without a version row are read with the columns they were written with
+# description: inlined rows of tables altered without a version row are read with the columns they were written with
 # group: [data_inlining]
 
 require ducklake
@@ -15,7 +15,16 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
+CREATE TABLE dl.y(a INTEGER, b INTEGER)
+
+statement ok
 CREATE TABLE dl.t(a INTEGER, b INTEGER)
+
+statement ok
+CREATE TABLE dl.z(a INTEGER, b INTEGER)
+
+statement ok
+CREATE TABLE dl.x(a INTEGER)
 
 statement ok
 BEGIN
@@ -30,14 +39,17 @@ statement ok
 ALTER TABLE dl.t RENAME COLUMN c TO b
 
 statement ok
+ALTER TABLE dl.x ADD COLUMN b INTEGER
+
+statement ok
 COMMIT
 
 # another writer can leave out the version rows of its tables
 statement ok
-DELETE FROM meta.ducklake_schema_versions
+DELETE FROM meta.ducklake_schema_versions WHERE table_id IN (2, 4)
 
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [1])
+CALL ducklake_expire_snapshots('dl', versions => [2, 4])
 
 statement ok
 DETACH dl
@@ -46,14 +58,42 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
+# one commit writes the first inlined rows of all tables, those of t and x are read by its version
 statement ok
-INSERT INTO dl.t(a, b) VALUES (1, 100), (2, 200)
+BEGIN
+
+foreach table y t z x
+
+statement ok
+INSERT INTO dl.{table}(a, b) VALUES (1, 100), (2, 200)
+
+endloop
+
+statement ok
+COMMIT
 
 query II
-SELECT a, b FROM dl.t ORDER BY ALL
+SELECT table_id, schema_version FROM meta.ducklake_inlined_data_tables ORDER BY ALL
+----
+1	6
+2	7
+3	3
+4	7
+
+query I
+SELECT max(schema_version) FROM meta.ducklake_snapshot
+----
+7
+
+foreach table y t z x
+
+query II
+SELECT a, b FROM dl.{table} ORDER BY ALL
 ----
 1	100
 2	200
+
+endloop
 
 # the version of the rows is no longer the newest one
 statement ok
@@ -66,20 +106,28 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta')
 
+foreach table y t z x
+
 query II
-SELECT a, b FROM dl.t ORDER BY ALL
+SELECT a, b FROM dl.{table} ORDER BY ALL
 ----
 1	100
 2	200
 
 statement ok
-UPDATE dl.t SET b = 300 WHERE a = 2
+UPDATE dl.{table} SET b = 300 WHERE a = 2
+
+endloop
 
 statement ok
 CALL ducklake_flush_inlined_data('dl')
 
+foreach table y t z x
+
 query II
-SELECT a, b FROM dl.t ORDER BY ALL
+SELECT a, b FROM dl.{table} ORDER BY ALL
 ----
 1	100
 2	300
+
+endloop
