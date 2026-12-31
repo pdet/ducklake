@@ -128,10 +128,10 @@ SELECT id FROM ducklake.{table} ORDER BY k NULLS FIRST, id LIMIT 1
 
 endloop
 
-query IIII
-SELECT (SELECT count(*) FROM ducklake.bytes WHERE k IS NULL), (SELECT count(k) FROM ducklake.bytes), (SELECT count(*) FROM ducklake.documents WHERE k IS NULL), (SELECT count(k) FROM ducklake.documents)
+query II
+SELECT (SELECT count(*) FROM ducklake.bytes WHERE k IS NULL), (SELECT count(k) FROM ducklake.bytes)
 ----
-2	1	1	2
+2	1
 
 statement ok
 DETACH ducklake
@@ -147,6 +147,13 @@ SELECT value_count, null_count, min_value, max_value FROM ducklake_meta.ducklake
 2	0	New York	New York
 2	0	Überlingen	Überlingen
 0	2	NULL	NULL
+
+query III
+SELECT null_count, min_value, max_value FROM ducklake_meta.ducklake_file_column_stats WHERE data_file_id BETWEEN 14 AND 16 AND column_id = 2 ORDER BY data_file_id
+----
+0	"New York"	"New York"
+0	1	1
+1	NULL	NULL
 
 query I
 SELECT partition_value FROM ducklake_meta.ducklake_file_partition_value ORDER BY partition_value
