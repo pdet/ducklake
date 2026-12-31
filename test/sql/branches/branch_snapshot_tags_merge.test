@@ -444,6 +444,12 @@ FROM ducklake_merge_branch('dl', 'd2', dry_run => true)
 26	30	NULL
 27	31	snapshot 26 of main - attempting to create tag with name pin, dropped a tag with this name
 
+# the list of the conflicts names no tag that is left out
+query TIIT
+SELECT unit, first_source_snapshot, main_snapshot, rule FROM ducklake_merge_conflicts('dl', 'd2')
+----
+other	27	26	attempting to create tag with name pin - but another transaction has dropped a tag with this name
+
 # the merge fails on it and names the way out
 statement error
 CALL ducklake_merge_branch('dl', 'd2')
