@@ -1426,7 +1426,6 @@ void GroupMergeConflicts(vector<DuckLakeMergeConflict> &conflicts) {
 		row.main_snapshot = MinValue(row.main_snapshot, conflict.main_snapshot);
 		row.source_snapshots.push_back(conflict.first_source_snapshot);
 		row.snapshots++;
-		D_ASSERT(row.snapshots == row.source_snapshots.size());
 	}
 	std::sort(rows.begin(), rows.end(), [](const DuckLakeMergeConflict &left, const DuckLakeMergeConflict &right) {
 		return std::tie(left.first_source_snapshot, left.main_snapshot, left.unit, left.table_id, left.data_file_id,

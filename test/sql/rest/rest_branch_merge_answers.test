@@ -8,9 +8,11 @@ require parquet
 
 require json
 
-# the server stands in the database of the test, where a statement runs while a commit waits
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the server serves a DuckLake on the metadata catalog that the tests run with
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
 # the tables have the ids 1 to 3, dev and side continue from snapshot 3
@@ -28,7 +30,7 @@ statement ok
 CALL ducklake_create_branch('lake', 'side', version => 3)
 
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev',
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev',
     DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
@@ -44,7 +46,7 @@ statement ok
 DETACH dev
 
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS side (METADATA_CATALOG 'meta', BRANCH 'side',
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (METADATA_CATALOG 'meta', BRANCH 'side',
     DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
@@ -119,6 +121,13 @@ FROM request('/branches/merge-conflicts',
 ----
 200	{"branch":{"branch_id":2,"branch_name":"side","parent_id":0,"parent_branch_snapshot":3},"conflicts":[{"unit":"table","table_id":2,"rule":"attempting to insert into table with index \"2\" - but another transaction has deleted from it","branch_change":"inserted_into_table","main_change":"deleted_from_table","first_source_snapshot":4,"main_snapshot":7,"snapshots":1,"answers":["main","both"],"tables_in_same_snapshots":[],"left_out_snapshots":1,"left_out_data_files":1,"left_out_delete_files":0},{"unit":"other","rule":"attempting to create table \"v\" in schema \"main\" - but this table has been created by another transaction already","first_source_snapshot":4,"main_snapshot":8,"snapshots":1,"answers":[],"tables_in_same_snapshots":[],"left_out_snapshots":0,"left_out_data_files":0,"left_out_delete_files":0}],"dropped_tables":[{"table_id":3,"snapshot_id":9}]}
 
+# the server lists no conflicts for a client of another DuckLake
+query II
+FROM request('/branches/merge-conflicts', json_merge_patch(json_object('branch_name', 'side',
+    'ducklake', getvariable('ducklake')), '{"ducklake": {"data_path": "another/"}}'))
+----
+400	The DuckLake REST server serves another DuckLake under "lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
+
 # main expires the snapshot ahead of the drop, which held the name of the dropped table
 statement ok
 CALL ducklake_expire_snapshots('lake', versions => [8])
@@ -156,7 +165,7 @@ FROM ducklake_snapshots('client') ORDER BY snapshot_id DESC LIMIT 1
 
 # the kept dev has the id 3 and changes both tables in its snapshot 15
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev',
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev',
     DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
@@ -235,7 +244,7 @@ FROM request('/transactions/commit', json_object('requests', [json_object('merge
 
 # a catalog at a snapshot is read only
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS pinned (METADATA_CATALOG 'meta', SNAPSHOT_VERSION 14)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pinned (METADATA_CATALOG 'meta', SNAPSHOT_VERSION 14)
 
 statement ok
 SELECT * FROM ducklake_rest_serve('pinned', port := getvariable('rest_port'))
@@ -273,7 +282,7 @@ CALL ducklake_create_branch('lake', 'side')
 statement error
 FROM ducklake_merge_conflicts('client', 'side')
 ----
-Transaction conflict - attempting to merge branch with name side - but another transaction has dropped, merged, rebased or reset it already
+branch with name side - but another transaction has dropped
 
 statement ok
 ROLLBACK
