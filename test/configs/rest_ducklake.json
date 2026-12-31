@@ -130,7 +130,18 @@
         "test/sql/compaction/older_than_unsupported_timestamps.test",
         "test/sql/general/read_only_attach_refuses_writes.test",
         "test/sql/stats/expire_snapshots_stats_cache_eviction.test",
+        "test/sql/tags/tags_conflict.test",
+        "test/sql/tags/tags_expire.test",
+        "test/sql/tags/tags_expire_conflict.test",
+        "test/sql/tags/tags_expire_dropped.test",
+        "test/sql/tags/tags_expire_files.test",
+        "test/sql/tags/tags_expire_history.test",
         "test/sql/tags/tags_expire_open_conflict.test",
+        "test/sql/tags/tags_expires_at.test",
+        "test/sql/tags/tags_expires_at_conflict.test",
+        "test/sql/tags/tags_expires_at_empty_selection.test",
+        "test/sql/tags/tags_replace_conflict.test",
+        "test/sql/tags/tags_transaction.test",
         "test/sql/time_travel/at_timestamp_expired_in_transaction.test",
         "test/sql/time_travel/at_timestamp_expired_snapshots.test",
         "test/sql/time_travel/snapshot_attach_maintenance.test",
@@ -666,6 +677,7 @@
         "test/sql/migration/v20_lineage_columns_migration.test",
         "test/sql/migration/v20_snapshot_remap_migration.test",
         "test/sql/catalog/snapshot_v11_statements.test",
+        "test/sql/branches/branch_gap_tag_commit.test",
         "test/sql/branches/branch_main_commit_beside_branch_rows.test",
         "test/sql/branches/schema_versions_branch_column.test",
         "test/sql/migration/v20_inlined_visibility_collisions.test",
@@ -684,6 +696,9 @@
         "test/sql/migration/rejected_migrating_attach_keeps_catalog.test",
         "test/sql/catalog/snapshot_branch_key.test",
         "test/sql/migration/inlined_column_rename_batches.test",
+        "test/sql/tags/tags_replace.test",
+        "test/sql/tags/tags_row_collation.test",
+        "test/sql/tags/tags_version_gate.test",
         "test/sql/tags/tags_version_gate_time_travel.test",
         "test/sql/data_inlining/inlining_obstacle_log.test",
         "test/sql/compaction/user_columns_named_like_internal_columns.test",
@@ -759,29 +774,6 @@
         "test/sql/compaction/merge_adjacent_cross_schema_rewrite.test",
         "test/sql/stats/count_not_null_optimization_time_travel.test",
         "test/sql/sorted_table/data_inlining_flush_sorted_parallel.test_slow"
-      ]
-    },
-    {
-      "reason": "Creates or reads snapshot tags, which are managed on the REST server: the commits of a REST client do not carry them",
-      "paths": [
-        "test/sql/tags/tags_basic.test",
-        "test/sql/tags/tags_conflict.test",
-        "test/sql/tags/tags_expire.test",
-        "test/sql/tags/tags_expire_conflict.test",
-        "test/sql/tags/tags_expire_dropped.test",
-        "test/sql/tags/tags_expire_files.test",
-        "test/sql/tags/tags_expire_history.test",
-        "test/sql/tags/tags_expires_at.test",
-        "test/sql/tags/tags_expires_at_conflict.test",
-        "test/sql/tags/tags_expires_at_empty_selection.test",
-        "test/sql/tags/tags_parallel.test",
-        "test/sql/tags/tags_replace.test",
-        "test/sql/tags/tags_replace_conflict.test",
-        "test/sql/tags/tags_time_travel.test",
-        "test/sql/tags/tags_transaction.test",
-        "test/sql/tags/tags_version_gate.test",
-        "test/sql/tags/tags_row_collation.test",
-        "test/sql/branches/branch_gap_tag_commit.test"
       ]
     },
     {
@@ -1499,7 +1491,7 @@
       ]
     },
     {
-      "reason": "Resets or picks from branches, or creates, drops, merges or rebases branches and reads the metadata catalog, attaches a BRANCH, expires or tags, which a REST client of this configuration cannot",
+      "reason": "Resets or picks from branches, or creates, drops, merges or rebases branches and reads the metadata catalog, attaches a BRANCH or expires, which a REST client of this configuration cannot",
       "paths": [
         "test/sql/branches/branch_cherry_pick_attach_replace.test",
         "test/sql/branches/branch_cherry_pick_beside_merge.test",

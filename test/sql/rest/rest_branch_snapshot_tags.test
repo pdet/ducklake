@@ -1,0 +1,86 @@
+# name: test/sql/rest/rest_branch_snapshot_tags.test
+# description: A REST client at a branch changes and lists the snapshot tags that the branch reads
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (i INTEGER)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_tag('rest_lake', 'shared')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (1)
+
+# snapshot 3 of the branch is not the one of main, which created the branch
+statement ok
+CALL ducklake_create_tag('dev', 'mine', version => 3)
+
+# a tag that the branch took over from main is moved on the branch alone
+statement ok
+CALL ducklake_replace_tag('dev', 'shared', version => 3)
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('dev') ORDER BY ALL
+----
+mine	3	4
+shared	3	5
+
+query II
+SELECT (SELECT count(*) FROM dev.t AT (VERSION => 'mine')), (SELECT count(*) FROM dev.t AT (VERSION => 'shared'))
+----
+1	1
+
+query III rest_db:rest_server_con
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('rest_lake')
+----
+shared	1	2
+
+statement ok
+CALL ducklake_drop_tag('dev', 'mine')
+
+query I rest_db:rest_server_con
+SELECT tag_name FROM ducklake_tags('rest_lake_dev')
+----
+shared
+
+# main and dev each have a snapshot 3, a listed tag of main names that of main and a number is no name of a tag
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_tag
+    (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot) VALUES ('of_main', 3, 0, 1, 3), ('1', 3, 1, 1, 3)
+
+statement ok
+BEGIN
+
+query II
+SELECT count(*), (SELECT count(*) FROM dev.t AT (VERSION => '1')) FROM ducklake_tags('dev')
+----
+3	0
+
+statement error
+SELECT * FROM dev.t AT (VERSION => 'of_main')
+----
+Snapshot tag "of_main" names snapshot 3 of main, which is newer than the snapshot the attached branch continues from
+
+statement ok
+ROLLBACK
+
+# a client that names no branch does not get the tags of the branch
+query II
+SELECT status, response->>'$.error.message' LIKE '%detach the catalog and attach it again'
+FROM ducklake_rest_request('{rest_server_dev}', 'GET', '/v1/rest_lake_dev/tags', '')
+----
+400	true
+
+include test/template/rest_teardown.test_template

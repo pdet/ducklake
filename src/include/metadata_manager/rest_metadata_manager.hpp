@@ -170,6 +170,8 @@ private:
 	RESTInlinedRowsCache inlined_rows_cache;
 	//! The table statistics read by the transaction, by snapshot
 	unordered_map<idx_t, vector<DuckLakeGlobalStatsInfo>> table_stats;
+	//! The snapshot tags that the transaction listed
+	unique_ptr<vector<DuckLakeSnapshotTagInfo>> snapshot_tags;
 	//! The data files dropped by the transaction, by table
 	map<TableIndex, vector<RESTDroppedFile>> dropped_files;
 	//! The branch that a listing of the transaction first found under each name

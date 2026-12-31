@@ -1,0 +1,203 @@
+# name: test/sql/rest/rest_snapshot_tag_functions.test
+# description: The snapshot tag functions of a REST client answer as those of a direct attach
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_native.db' AS native_lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_native_files')
+
+foreach lake dl native_lake
+
+statement ok
+CREATE TABLE {lake}.t (i INTEGER)
+
+statement ok
+INSERT INTO {lake}.t VALUES (1)
+
+statement ok
+INSERT INTO {lake}.t VALUES (2)
+
+query I
+CALL ducklake_create_tag('{lake}', 'Release', version => 2, expires_at => TIMESTAMPTZ '2199-01-01 12:30:00.123456+02')
+----
+
+# a tag that moves keeps its spelling and its expiry time
+statement ok
+CALL ducklake_replace_tag('{lake}', 'release', version => 3, expected_snapshot => 2)
+
+query IIIII
+SELECT * REPLACE (snapshot_time = (SELECT max(snapshot_time) FROM ducklake_snapshots('{lake}') WHERE snapshot_id = 3)
+    AS snapshot_time, expires_at = TIMESTAMPTZ '2199-01-01 10:30:00.123456+00' AS expires_at)
+FROM ducklake_tags('{lake}')
+----
+Release	3	true	5	true
+
+statement ok
+CALL ducklake_set_tag_expiry('{lake}', 'release', NULL)
+
+# each call fails as on a direct attach
+statement error
+CALL ducklake_replace_tag('{lake}', 'release', version => 1, expected_snapshot => 2)
+----
+Invalid Input Error: The snapshot tag "release" names snapshot 3, not the expected snapshot 2
+
+statement error
+CALL ducklake_create_tag('{lake}', 'late', expires_at => TIMESTAMPTZ '2020-01-01 00:00:00+00')
+----
+Invalid Input Error: The expiry time of snapshot tag "late" has passed
+
+statement error
+CALL ducklake_replace_tag('{lake}', 'unknown')
+----
+Invalid Input Error: A snapshot tag with the name "unknown" does not exist
+
+# the transaction reads the tags that it changed, a rollback leaves the committed ones
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_tag('{lake}', 'first', version => 1)
+
+statement ok
+CALL ducklake_replace_tag('{lake}', 'release', version => 2)
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('{lake}') ORDER BY ALL
+----
+Release	2	NULL
+first	1	NULL
+
+query II
+SELECT (SELECT count(*) FROM {lake}.t AT (VERSION => 'first')), (SELECT count(*) FROM {lake}.t AT (VERSION => 'RELEASE'))
+----
+0	1
+
+statement ok
+CALL ducklake_drop_tag('{lake}', 'RELEASE')
+
+statement error
+SELECT count(*) FROM {lake}.t AT (VERSION => 'release')
+----
+Invalid Input Error: No snapshot tag with the name "release" exists, nor does a branch
+
+statement ok
+ROLLBACK
+
+query II
+SELECT tag_name, snapshot_id FROM ducklake_tags('{lake}')
+----
+Release	3
+
+# tags land in one snapshot with the rows of their transaction
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO {lake}.t VALUES (3)
+
+statement ok
+CALL ducklake_drop_tag('{lake}', 'RELEASE')
+
+statement ok
+CALL ducklake_create_tag('{lake}', 'release', version => 1)
+
+statement ok
+COMMIT
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('{lake}')
+----
+release	1	7
+
+query III
+SELECT changes['tags_created'], changes['tags_dropped'], len(map_keys(changes)) FROM ducklake_snapshots('{lake}') WHERE snapshot_id = 7
+----
+[release]	[Release]	3
+
+# a tag that another transaction moves behind the call, or behind the list, is not changed by the COMMIT
+statement ok dropping
+BEGIN
+
+query II dropping
+SELECT tag_name, snapshot_id FROM ducklake_tags('{lake}')
+----
+release	1
+
+statement ok moving
+BEGIN
+
+statement ok moving
+CALL ducklake_replace_tag('{lake}', 'release')
+
+statement ok
+CALL ducklake_replace_tag('{lake}', 'release', version => 2)
+
+# a transaction keeps the tags that it listed
+query III dropping
+SELECT tag_name, snapshot_id, (SELECT count(*) FROM {lake}.t AT (VERSION => 'release')) FROM ducklake_tags('{lake}')
+----
+release	1	0
+
+statement ok dropping
+CALL ducklake_drop_tag('{lake}', 'release')
+
+statement error dropping
+COMMIT
+----
+attempting to drop tag with name release - but another transaction has dropped it already
+
+statement error moving
+COMMIT
+----
+attempting to create tag with name release - but another transaction has created a tag with this name already
+
+query II
+SELECT tag_name, snapshot_id FROM ducklake_tags('{lake}')
+----
+release	2
+
+endloop
+
+# a branch of the name of a tag answers the name behind the commit that drops the tag
+statement ok
+CALL ducklake_create_branch('dl', 'release')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_tag('dl', 'release')
+
+statement error
+SELECT * FROM dl.t AT (VERSION => 'release')
+----
+A DuckLake REST catalog does not read branch "release" by its name in the transaction that drops the snapshot tag of that name: commit first
+
+statement ok
+ROLLBACK
+
+# a transaction lists any number of tags that it created
+statement ok
+BEGIN
+
+loop i 0 600
+
+statement ok
+CALL ducklake_create_tag('dl', 'nightly_{i}', version => 2)
+
+endloop
+
+query II
+SELECT count(*), count(snapshot_time) FROM ducklake_tags('dl')
+----
+601	601
+
+statement ok
+ROLLBACK
+
+include test/template/rest_teardown.test_template

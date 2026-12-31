@@ -11509,6 +11509,12 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 			}
 		}
 	} else {
+		if (IsRemote()) {
+			// a REST server answers the name by the committed tag, which the transaction dropped
+			throw NotImplementedException("A DuckLake REST catalog does not read branch \"%s\" by its name in the "
+			                              "transaction that drops the snapshot tag of that name: commit first",
+			                              name);
+		}
 		// another branch answers its head when the attached chain reads that snapshot
 		auto head = GetHeadSnapshot(DuckLakeBranchChain::Resolve(branches, branch_id));
 		if (ask_tags_again) {

@@ -212,11 +212,14 @@
       "paths": [
         "test/sql/rest/rest_aggregates.test",
         "test/sql/rest/rest_api_requests.test",
+        "test/sql/rest/rest_branch_snapshot_tags.test",
         "test/sql/rest/rest_ddl.test",
         "test/sql/rest/rest_entry_ids.test",
         "test/sql/rest/rest_file_counts.test",
+        "test/sql/rest/rest_snapshot_tag_functions.test",
         "test/sql/rest/rest_snapshot_tag_requests.test",
         "test/sql/rest/rest_snapshot_tags.test",
+        "test/sql/rest/rest_snapshot_tags_served_again.test",
         "test/sql/rest/rest_struct_projection.test"
       ]
     },

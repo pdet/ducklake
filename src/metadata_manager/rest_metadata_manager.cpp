@@ -1,4 +1,5 @@
 #include "metadata_manager/rest_metadata_manager.hpp"
+#include "common/ducklake_util.hpp"
 
 #include <atomic>
 #include <thread>
@@ -241,6 +242,16 @@ unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot(BoundAtClause &at_
 	RESTGetSnapshotAtRequest request;
 	request.unit = StringUtil::Lower(at_clause.Unit().GetIdentifierName());
 	request.value = value.ToString();
+	unique_lock<mutex> guard(cache_lock);
+	bool tags_listed = snapshot_tags != nullptr;
+	guard.unlock();
+	if (tags_listed && request.unit == "version" && !DuckLakeUtil::TryParseSnapshotId(Value(request.value))) {
+		// the name of a listed tag stands for the snapshot in the list
+		auto tagged = ResolveSnapshotTagName(request.value);
+		if (tagged.IsValid()) {
+			request.value = to_string(tagged.GetIndex());
+		}
+	}
 	switch (bound) {
 	case SnapshotBound::LOWER_BOUND:
 		request.bound = "lower";
@@ -677,20 +688,32 @@ vector<DuckLakeInlinedTableInfo> RESTMetadataManager::GetInlinedDataTables(const
 	return {std::move(inlined_table)};
 }
 
+static constexpr const idx_t SNAPSHOT_IDS_PER_REQUEST = 100;
+
 vector<DuckLakeSnapshotInfo> RESTMetadataManager::GetAllSnapshots(const DuckLakeSnapshotFilter &filter) {
+	if (filter.snapshot_ids.size() > SNAPSHOT_IDS_PER_REQUEST) {
+		// each id is a parameter of the URL, whose length the server limits
+		vector<DuckLakeSnapshotInfo> result;
+		auto part = filter;
+		for (idx_t start = 0; start < filter.snapshot_ids.size(); start += SNAPSHOT_IDS_PER_REQUEST) {
+			auto first = filter.snapshot_ids.begin() + NumericCast<int64_t>(start);
+			auto count = MinValue<idx_t>(SNAPSHOT_IDS_PER_REQUEST, filter.snapshot_ids.size() - start);
+			part.snapshot_ids.assign(first, first + NumericCast<int64_t>(count));
+			auto snapshots = GetAllSnapshots(part);
+			std::move(snapshots.begin(), snapshots.end(), std::back_inserter(result));
+		}
+		return result;
+	}
 	// the chain restriction of the filter stays unsent, the server applies the lineage of its catalog
 	RESTListSnapshotsRequest request;
 	request.exclude_latest = filter.exclude_latest;
 	request.older_than = filter.older_than;
 	if (filter.has_snapshot_ids) {
-		// LCOV_EXCL_START
-		// expiring snapshots and snapshot tags filter by id, a REST catalog refuses both
 		if (filter.snapshot_ids.empty()) {
 			// the snapshot ids are query parameters, which cannot express an empty list
-			return {};
+			return {}; // LCOV_EXCL_LINE: only an expiry can name no snapshot, a REST catalog refuses it
 		}
 		request.snapshot_ids = filter.snapshot_ids;
-		// LCOV_EXCL_STOP
 	}
 	vector<DuckLakeSnapshotInfo> result;
 	while (true) {
@@ -718,7 +741,20 @@ void RESTMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &sn
 // LCOV_EXCL_STOP
 
 vector<DuckLakeSnapshotTagInfo> RESTMetadataManager::GetSnapshotTags(bool with_snapshot_time) {
-	throw NotImplementedException("DuckLake REST catalogs do not support snapshot tags");
+	{
+		lock_guard<mutex> guard(cache_lock);
+		if (snapshot_tags) {
+			return *snapshot_tags;
+		}
+	}
+	// the snapshot of the transaction is read first, a later change of a listed tag is a conflict of its commit
+	transaction.GetNewestVisibleSnapshotId();
+	RESTGetSnapshotTagsRequest request;
+	request.catalog_token = GetClient().CatalogToken();
+	auto tags = GetClient().GetSnapshotTags(request).tags;
+	lock_guard<mutex> guard(cache_lock);
+	snapshot_tags = make_uniq<vector<DuckLakeSnapshotTagInfo>>(tags);
+	return tags;
 }
 
 vector<DuckLakeBranchInfo> RESTMetadataManager::LoadBranches() {
@@ -1237,6 +1273,21 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 		requests.push_back(std::move(catalog_request));
 	}
 	catalog_requests.clear();
+	// a tag is dropped by the row that the transaction read, a changed tag is dropped and created again
+	for (auto &entry : flush_transaction.GetDroppedSnapshotTags()) {
+		auto &drop_tag = AddRequest<RESTDropTagRequest>(requests);
+		drop_tag.tag_name = entry.second.name;
+		drop_tag.created_snapshot_id = entry.second.created_snapshot_id.GetIndex();
+		drop_tag.created_branch_id = entry.second.created_branch_id;
+		drop_tag.ducklake = GetClient().GetDuckLake();
+	}
+	for (auto &entry : flush_transaction.GetNewSnapshotTags()) {
+		auto &create_tag = AddRequest<RESTCreateTagRequest>(requests);
+		create_tag.tag_name = entry.first;
+		create_tag.snapshot_id = entry.second.snapshot_id;
+		create_tag.expires_at = entry.second.expires_at;
+		create_tag.ducklake = GetClient().GetDuckLake();
+	}
 	// drops go ahead of the creations, a new branch can take the name of a dropped one
 	for (auto &branch : flush_transaction.GetDroppedBranches()) {
 		auto &drop_branch = AddRequest<RESTDropBranchRequest>(requests);

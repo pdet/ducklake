@@ -1,0 +1,115 @@
+# name: test/sql/rest/rest_snapshot_tags_served_again.test
+# description: A REST client changes a snapshot tag only in the DuckLake that it attached
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+# the server stands in the database of the test, where a statement runs while a commit waits for its retry
+# other is another DuckLake with the data path of lake, v1 is the same row in both
+foreach name lake other
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{name}.db' AS {name} (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE {name}.t (i INTEGER)
+
+statement ok
+CALL ducklake_create_tag('{name}', 'v1')
+
+endloop
+
+statement ok
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+set variable rest_server <variable:rest_listen_uri>
+
+statement ok
+SET VARIABLE rest_port = regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+# the prefix serves other between the call and the COMMIT
+foreach call create_tag('client','x') drop_tag('client','v1')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_{call}
+
+statement ok
+SELECT * FROM ducklake_rest_serve('other', prefix := 'lake', port := getvariable('rest_port'))
+
+statement error con1
+COMMIT
+----
+The DuckLake REST server serves another DuckLake under "lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
+
+statement ok
+SELECT * FROM ducklake_rest_serve('lake', port := getvariable('rest_port'))
+
+endloop
+
+# other takes the name lake while the commit waits for its retry, its first attempt fails on the table that holder alters
+statement ok
+SET GLOBAL ducklake_retry_wait_ms = 4000
+
+statement ok holder
+BEGIN
+
+statement ok holder
+ALTER TABLE __ducklake_metadata_lake.ducklake_snapshot_tag ADD COLUMN held INTEGER
+
+concurrentloop i 0 2
+
+onlyif i=0
+statement error
+CALL ducklake_replace_tag('client', 'v1', version => 0)
+----
+The DuckLake REST server serves another DuckLake under "lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again
+
+onlyif i=1
+statement ok
+SELECT sleep_ms(1000)
+
+onlyif i=1
+statement ok
+DETACH lake
+
+onlyif i=1
+statement ok
+DETACH other
+
+onlyif i=1
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake
+
+endloop
+
+statement ok holder
+ROLLBACK
+
+statement ok
+DETACH lake
+
+foreach name lake other
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{name}.db' AS {name}
+
+query III
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('{name}')
+----
+v1	1	2
+
+endloop
+
+statement ok
+DETACH client
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))
