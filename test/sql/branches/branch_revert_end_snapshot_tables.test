@@ -158,6 +158,28 @@ CALL ducklake_revert('lake', 10, end_snapshot => 11)
 main	orders	0	0	2
 main	items	2	0	0
 
+# 17 inserts an order that 18 deletes beside a new item, the revert of both lists nothing for orders
+statement ok
+INSERT INTO lake.orders VALUES (20)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.orders WHERE id = 20
+
+statement ok
+INSERT INTO lake.items VALUES (20)
+
+statement ok
+COMMIT
+
+query TTIII
+CALL ducklake_revert('lake', 17, end_snapshot => 18, tables => [1, 2])
+----
+main	orders	0	0	0
+main	items	0	0	1
+
 # a table that a commit of the range created is refused, the text names that commit
 statement error
 CALL ducklake_revert('lake', 0, end_snapshot => 1, tables => [1])
@@ -169,7 +191,7 @@ SELECT (SELECT list(id ORDER BY id) FROM lake.orders), (SELECT list(id ORDER BY 
 ----
 [1, 5, 6]	[1, 2, 3, 4, 5, 6, 10, 11]
 
-# with tables a snapshot is listed for those of them whose rows it changed
+# with tables a snapshot is listed for those of them whose rows it and the revert changed
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 5 ORDER BY snapshot_id
 ----
@@ -184,6 +206,9 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 14	inserted_into_table:1,deleted_from_table:1,partly_reverted_snapshot:12:1,partly_reverted_snapshot:13:1
 15	deleted_from_table:2,partly_reverted_snapshot:12:2
 16	inserted_into_table:2,deleted_from_table:1,reverted_snapshot:10,reverted_snapshot:11
+17	inserted_into_table:1
+18	inserted_into_table:2,deleted_from_table:1
+19	deleted_from_table:2,partly_reverted_snapshot:18:2
 
 include test/template/branch_stored_files.test_template
 
