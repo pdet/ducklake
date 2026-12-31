@@ -519,7 +519,7 @@ SELECT list(i ORDER BY i) FILTER (WHERE i NOT BETWEEN 100 AND 119) FROM late.t
 ----
 [1, 2, 3, 41, 43, 420]
 
-# a scan of dev lists the emptied table, binds it and reads its rows, through Quack it lists and binds a second time
+# a scan of dev lists the emptied table, binds it once and reads its rows
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
@@ -531,18 +531,13 @@ SELECT count(*) FROM dev.t
 statement ok
 CALL disable_logging()
 
-query I
-SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
-           WHEN 'duckdb' THEN bindings = 1 AND row_reads = 1
-           WHEN 'sqlite' THEN bindings = 1 AND row_reads = 1
-           WHEN 'postgres' THEN bindings = 1 AND row_reads = 1
-           WHEN 'quack' THEN bindings = 2 AND row_reads = 1 END
-FROM (SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_schema_versions WHERE table_id = 1 AND %'
-                              AND query LIKE '% WHERE table_id = 1 AND schema_version <= 7 %') AS bindings,
-             count(*) FILTER (WHERE query LIKE '%FROM %{dev_t}% inlined_data WHERE %') AS row_reads
-      FROM attach_statements('dev'))
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_schema_versions WHERE table_id = 1 AND %'
+                        AND query LIKE '% WHERE table_id = 1 AND schema_version <= 7 %'),
+       count(*) FILTER (WHERE query LIKE '%FROM %{dev_t}% inlined_data WHERE %')
+FROM attach_statements('dev')
 ----
-true
+1	1
 
 statement ok
 CALL truncate_duckdb_logs()

@@ -14,9 +14,6 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     DATA_INLINING_ROW_LIMIT 10)
 
-statement ok
-SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
-
 # a is table 1 of schema version 1, b is table 2 of schema version 2
 statement ok
 CREATE TABLE dl.a (i INTEGER)
@@ -184,10 +181,7 @@ SELECT list(i ORDER BY i) FROM dev.b AT (VERSION => 5)
 ----
 [10, 12]
 
-foreach catalog <variable:catalog_type>
-
 # the table of dev bound through the version rows of the chain, capped at the fork for main
-skipif catalog=quack
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE catalog = 'dev' AND regexp_replace(query, '\s+', ' ', 'g') LIKE '%ducklake_schema_versions WHERE table_id = 1 ' ||
@@ -195,18 +189,6 @@ WHERE catalog = 'dev' AND regexp_replace(query, '\s+', ' ', 'g') LIKE '%ducklake
     'AND (branch_id <> 0 OR %'
 ----
 1
-
-# where a scan reads the inlined rows before it lists its files it binds the table twice
-onlyif catalog=quack
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE catalog = 'dev' AND regexp_replace(query, '\s+', ' ', 'g') LIKE '%ducklake_schema_versions WHERE table_id = 1 ' ||
-    'AND schema_version <= 3 AND ((branch_id = 0 AND begin_snapshot <= {fork}) OR branch_id = {dev}) ' ||
-    'AND (branch_id <> 0 OR %'
-----
-2
-
-endloop
 
 # the table dev registered under the number of its own version row is read in the layout of that row, the first below it
 query I

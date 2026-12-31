@@ -28,9 +28,6 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     DATA_INLINING_ROW_LIMIT 10)
 
-statement ok
-SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
-
 # t is table 2, main registers ducklake_inlined_data_2_2 for it and inlines two rows at its snapshot 4
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -237,23 +234,11 @@ SELECT count(*) FILTER (WHERE query LIKE '%ducklake_schema_versions WHERE table_
        count(*) FILTER (WHERE query LIKE '%{dev_table}%')
 FROM statements('early')
 
-foreach catalog <variable:catalog_type>
-
 # the scan binds and reads the table of main, it issues no binding and no row read of the table of dev
-skipif catalog=quack
 query IIII
 FROM early_scan()
 ----
 1	1	0	0
-
-# where a scan reads the inlined rows before it lists its files it binds a listed table twice
-onlyif catalog=quack
-query IIII
-FROM early_scan()
-----
-2	1	0	0
-
-endloop
 
 query I
 SELECT list(i ORDER BY i) FROM early.t
@@ -319,23 +304,11 @@ SELECT count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT table_name, % FROM %d
        count(*) FILTER (WHERE query LIKE '%FROM %"{dev_table}" inlined_data WHERE %')
 FROM statements('dev')
 
-foreach catalog <variable:catalog_type>
-
 # a scan lists the tables of the chain once, it binds and reads each listed table once
-skipif catalog=quack
 query IIIII
 FROM dev_scan()
 ----
 1	1	1	1	1
-
-# where a scan reads the inlined rows before it lists its files it binds each listed table twice
-onlyif catalog=quack
-query IIIII
-FROM dev_scan()
-----
-1	2	2	1	1
-
-endloop
 
 # a scan of a table without an inlined data table asks for the registered ones once
 statement ok
