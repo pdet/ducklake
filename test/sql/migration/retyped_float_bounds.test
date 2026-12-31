@@ -1,0 +1,175 @@
+# name: test/sql/migration/retyped_float_bounds.test
+# description: a filter finds the rows of a column that an older version changed to FLOAT in the transaction that added it
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 2.0.1, one transaction added c as DECIMAL to added and widened, wrote rows and changed it to FLOAT
+unzip data/old_ducklake/retyped_float_bounds_v201.db.gz {TEST_DIR}/retyped_float_bounds.db
+
+unzip data/old_ducklake/retyped_float_bounds_v201.db.gz {TEST_DIR}/retyped_float_bounds_kept.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/retyped_float_bounds.db' AS migrated (
+	DATA_PATH 'data/old_ducklake/retyped_float_bounds_v201/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+	METADATA_CATALOG 'meta_migrated'
+)
+
+# the catalog stays at the version of the release
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/retyped_float_bounds_kept.db' AS kept (
+	DATA_PATH 'data/old_ducklake/retyped_float_bounds_v201/', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta_kept'
+)
+
+query I
+SELECT value FROM meta_kept.ducklake_metadata WHERE key = 'version'
+----
+1.1
+
+# the release had changed these columns to DOUBLE and converted the bounds, the migration clears them
+query II
+SELECT id, c FROM migrated.widened WHERE c = 0.1
+----
+1	0.1
+
+query II
+SELECT id, s.c FROM migrated.widened_field WHERE s.c = 0.7
+----
+3	0.7
+
+# the value of this row stands in the path of a file that ducklake_add_data_files registered
+query II
+SELECT id, c FROM migrated.widened_path_value WHERE c = 0.1
+----
+1	0.1
+
+query II
+SELECT min(c), max(c) FROM migrated.widened
+----
+0.1	0.7
+
+query III
+SELECT column_id, min_value, max_value
+FROM meta_migrated.ducklake_table_column_stats
+JOIN meta_migrated.ducklake_table USING (table_id)
+WHERE table_name = 'widened'
+ORDER BY ALL
+----
+1	1	3
+2	NULL	NULL
+
+# the release cleared the bounds of the DECIMAL file at the change, those of a file written as DOUBLE behind it stay
+query II
+SELECT min_value, max_value
+FROM meta_migrated.ducklake_file_column_stats
+JOIN meta_migrated.ducklake_table USING (table_id)
+WHERE table_name = 'recorded' AND column_id = 2
+ORDER BY ALL
+----
+5.5	6.5
+NULL	NULL
+
+# DuckDB 1.5.6 changed c from DECIMAL to FLOAT and to DOUBLE, the migration of DuckDB 2.0.0 kept the FLOAT bounds
+unzip data/old_ducklake/retyped_float_bounds_v200.db.gz {TEST_DIR}/retyped_float_bounds_v200.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/retyped_float_bounds_v200.db' AS migrated_v200 (
+	DATA_PATH 'data/old_ducklake/retyped_float_bounds_v200/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE
+)
+
+query I
+SELECT id FROM migrated_v200.recorded WHERE c = 0.3::FLOAT
+----
+2
+
+foreach lake migrated kept
+
+query I
+SELECT id FROM {lake}.added WHERE c = 0.1::FLOAT
+----
+1
+
+query II
+SELECT min_value, max_value
+FROM meta_{lake}.ducklake_file_column_stats
+JOIN meta_{lake}.ducklake_table USING (table_id)
+WHERE table_name = 'added' AND column_id = 2
+ORDER BY ALL
+----
+0.10	0.40
+0.70	0.70
+
+statement ok
+BEGIN
+
+foreach table added created defaulted path_value
+
+statement ok
+ALTER TABLE {lake}.{table} ALTER c TYPE DOUBLE
+
+endloop
+
+statement ok
+ALTER TABLE {lake}.added_field ALTER s TYPE STRUCT(a INTEGER, c DOUBLE)
+
+statement ok
+COMMIT
+
+query I
+SELECT id FROM {lake}.added WHERE c = 0.1
+----
+1
+
+query I
+SELECT id FROM {lake}.added WHERE c = 0.7
+----
+3
+
+query I
+SELECT id FROM {lake}.path_value WHERE c = 0.1
+----
+1
+
+query II
+SELECT min(c), max(c) FROM {lake}.added
+----
+0.1	0.7
+
+query I
+SELECT id FROM {lake}.added_field WHERE s.c <= 0.1
+----
+1
+
+# a file written as FLOAT, one that reads the default 0.5 and one without bounds clear none, nor does a DECIMAL column
+query IIII
+SELECT table_name, column_id, min_value, max_value
+FROM meta_{lake}.ducklake_file_column_stats
+JOIN meta_{lake}.ducklake_table USING (table_id)
+WHERE table_name IN ('added', 'created', 'defaulted', 'path_value', 'decimals', 'widened_created', 'widened_defaulted',
+	'widened_skipped')
+ORDER BY ALL
+----
+added	1	1	2
+added	1	3	3
+added	2	NULL	NULL
+added	2	NULL	NULL
+created	1	1	3
+created	2	0.10000000149011612	0.699999988079071
+decimals	1	1	3
+decimals	2	0.10	0.70
+defaulted	1	1	1
+defaulted	2	0.5	0.5
+path_value	1	1	1
+path_value	2	NULL	NULL
+widened_created	1	1	3
+widened_created	2	0.10000000149011612	0.699999988079071
+widened_defaulted	1	1	1
+widened_defaulted	2	0.5	0.5
+widened_skipped	1	1	1
+widened_skipped	1	2	2
+widened_skipped	2	7.5	7.5
+widened_skipped	2	NULL	NULL
+
+endloop
