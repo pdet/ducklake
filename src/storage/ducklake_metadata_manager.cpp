@@ -1369,8 +1369,8 @@ string DuckLakeMetadataManager::ReadIdCounterSql() {
 	return "SELECT next_catalog_id, next_file_id FROM {METADATA_CATALOG}.ducklake_id_counter;";
 }
 
-string DuckLakeMetadataManager::LargestPartitionIdSql() {
-	return "SELECT MAX(partition_id) FROM {METADATA_CATALOG}.ducklake_partition_info;";
+string DuckLakeMetadataManager::NextPartitionIdSql() {
+	return "SELECT COALESCE(MAX(partition_id) + 1, 0) FROM {METADATA_CATALOG}.ducklake_partition_info;";
 }
 
 DuckLakeIdCounter DuckLakeMetadataManager::ParseIdCounter(QueryResult &result) {

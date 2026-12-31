@@ -47,16 +47,13 @@ idx_t DuckLakeCommitState::TakeCatalogId() {
 
 idx_t DuckLakeCommitState::TakePartitionId() {
 	EnsureIdCounter();
-	if (!read_partition_ids) {
-		auto result = query_metadata(DuckLakeMetadataManager::LargestPartitionIdSql());
-		result->ThrowIfError("Failed to read the largest partition id from DuckLake: ");
+	if (!read_next_partition_id) {
+		auto result = query_metadata(DuckLakeMetadataManager::NextPartitionIdSql());
+		result->ThrowIfError("Failed to read the next partition id from DuckLake: ");
 		for (auto &row : *result) {
-			if (!row.IsNull(0)) {
-				commit_snapshot.next_catalog_id =
-				    MaxValue<idx_t>(commit_snapshot.next_catalog_id, row.GetValue<idx_t>(0) + 1);
-			}
+			commit_snapshot.next_catalog_id = MaxValue<idx_t>(commit_snapshot.next_catalog_id, row.GetValue<idx_t>(0));
 		}
-		read_partition_ids = true;
+		read_next_partition_id = true;
 	}
 	return TakeCatalogId();
 }

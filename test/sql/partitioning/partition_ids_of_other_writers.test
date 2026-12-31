@@ -34,7 +34,7 @@ INSERT INTO lake.new SELECT i % 5, i FROM range(100) r(i)
 
 include test/template/hand_batch.test_template
 
-# a spec of DuckLake could take the id of one that iceberg_to_ducklake of DuckDB 1.4 wrote, by hand both have the id 4
+# by hand both specs have the id 4, iceberg_to_ducklake of DuckDB 1.4 numbers its specs on its own
 statement ok
 {batch_begin}
 UPDATE {batch_tables}ducklake_partition_info SET partition_id = 4 WHERE table_id = 1;
@@ -110,7 +110,7 @@ SELECT list(partition_id ORDER BY partition_id) FROM meta.ducklake_partition_inf
 ----
 [4, 10, 11, 12]
 
-# the commit reads the largest id once for both specs
+# the commit reads the next id once for both specs
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%MAX(partition_id)%'
 ----

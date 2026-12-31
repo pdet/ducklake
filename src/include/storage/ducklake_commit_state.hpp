@@ -95,7 +95,7 @@ struct DuckLakeCommitState {
 	bool read_id_counter = false;
 	DuckLakeIdCounter id_counter_read;
 	bool took_file_id = false;
-	bool read_partition_ids = false;
+	bool read_next_partition_id = false;
 
 	//! Reads the id counter row at the first id a commit attempt takes
 	void EnsureIdCounter();
