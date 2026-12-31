@@ -86,7 +86,7 @@ SELECT branch_name, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev
 ----
 dev	w	[main, both]
 kid	t	[main]
-kid	u	[main]
+kid	u	[main, both]
 kid	v	[main]
 kid	w	[main, both]
 
@@ -94,11 +94,6 @@ statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'kid': MAP {1: 'both'}})
 ----
 Not implemented Error: Cannot merge branch "dev" yet, table 1 of branch "kid" cannot take both: main holds a delete file added since snapshot 6 on data file 0, which snapshot 8 of the branch deleted from
-
-statement error
-CALL ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'kid': MAP {2: 'both'}})
-----
-Not implemented Error: Cannot merge branch "dev" yet, table 2 of branch "kid" cannot take both: snapshot 10 of main
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_branches => MAP {'kid': MAP {3: 'both'}})
@@ -120,7 +115,7 @@ SELECT branch_name, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev
 ----
 dev	w	[both]
 kid	t	[main]
-kid	u	[main]
+kid	u	[main, both]
 kid	v	[main]
 kid	w	[both]
 
