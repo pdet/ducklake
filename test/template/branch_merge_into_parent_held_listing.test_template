@@ -66,12 +66,12 @@ statement ok
 
 concurrentloop threadid 0 2
 
-# where the call reads the rows of the moment it lists the branches again and still lands on top
+# the refused call lists the branches again and keeps the name of the branch it lands on
 onlyif threadid=0
-query I
+statement error
 SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev', into_branch => 'top')
 ----
-0
+Cannot merge branch "dev" yet, its conflicts are listed and resolved only for a branch that continues from main
 
 onlyif threadid=1
 statement ok

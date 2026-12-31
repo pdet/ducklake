@@ -61,6 +61,17 @@ CALL ducklake_merge_branch('dl', 'dev')
 ----
 Transaction conflict - attempting to rebase branch "kid" - but its snapshot 4 meets snapshot 5 of main
 
+# answers and the list of conflicts are for a branch that no other branch continues from
+statement error
+SELECT * FROM ducklake_merge_conflicts('dl', 'dev')
+----
+Cannot merge branch "dev" yet, its conflicts are listed and resolved only for a branch whose commits no other branch reads
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "dev" yet, its conflicts are listed and resolved only for a branch whose commits no other branch reads
+
 # a conflict of the merged branch is told first
 statement ok
 DELETE FROM at_dev.t WHERE i = 1
