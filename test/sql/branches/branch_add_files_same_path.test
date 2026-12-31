@@ -160,7 +160,7 @@ SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_late*')),
 ----
 0	1
 
-# dev and kid, which continues from the insert of dev, add one path, the merge of kid gives dev a second row of it
+# dev and kid, which continues from the insert of dev, add one path, a merge of kid into dev is refused
 statement ok
 COPY (SELECT 30 AS i, 'k' AS j) TO '{DATA_PATH}/{BASE_TEST_NAME}_kid.parquet'
 
@@ -191,8 +191,14 @@ endloop
 statement ok
 DETACH kid
 
-statement ok
+statement error
 CALL ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+another transaction has added it already
+
+# dev adds the path again itself
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/{BASE_TEST_NAME}_kid.parquet')
 
 query II
 SELECT count(*), count(DISTINCT rowid) FROM dev.t WHERE i = 30
