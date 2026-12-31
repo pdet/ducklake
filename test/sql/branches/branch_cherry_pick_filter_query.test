@@ -329,6 +329,10 @@ INSERT INTO lake.t VALUES (6)
 statement ok
 INSERT INTO dev.t VALUES (5)
 
+# both attaches read over one session of a Quack server, which runs one statement at a time
+statement ok
+SET threads = 1
+
 foreach target,source,commit lake,dev,5 dev,main,9
 
 # a listing binds the view, whose scan is refused beside the pick, and gives one row without a name
