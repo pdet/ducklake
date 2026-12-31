@@ -1,0 +1,82 @@
+# name: test/sql/branches/branch_merge_created_schema_options.test
+# description: A merge or a rebase that writes the files of a created table again keeps the options of its created schema
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE SCHEMA dev.s
+
+statement ok
+CALL dev.set_option('parquet_compression', 'gzip', schema => 's')
+
+statement ok
+CREATE TABLE dev.s.of_schema (i INTEGER)
+
+statement ok
+CREATE TABLE dev.s.of_table (i INTEGER) WITH (parquet_compression = 'zstd')
+
+foreach table of_schema of_table
+
+loop i 0 2
+
+statement ok
+INSERT INTO dev.s.{table} VALUES ({i})
+
+endloop
+
+statement ok
+CALL ducklake_merge_adjacent_files('dev', '{table}', schema => 's')
+
+endloop
+
+statement ok
+DETACH dev
+
+query I
+SELECT sum(rewritten_files) FROM ducklake_rebase_branch('dl', 'dev')
+----
+2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach catalog dev dl
+
+onlyif catalog=dl
+statement ok
+DETACH dev
+
+onlyif catalog=dl
+query I
+SELECT sum(rewritten_files) FROM ducklake_merge_branch('dl', 'dev')
+----
+2
+
+statement ok
+SET VARIABLE files = (SELECT list(data_file)
+    FROM (FROM ducklake_list_files('{catalog}', 'of_schema', schema => 's') UNION ALL
+        FROM ducklake_list_files('{catalog}', 'of_table', schema => 's')))
+
+query TT
+SELECT DISTINCT parse_path(file_name)[-2] AS t, compression FROM parquet_metadata(getvariable('files')) ORDER BY t
+----
+of_schema	GZIP
+of_table	ZSTD
+
+endloop
