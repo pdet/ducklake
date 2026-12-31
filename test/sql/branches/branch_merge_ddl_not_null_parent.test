@@ -1,0 +1,152 @@
+# name: test/sql/branches/branch_merge_ddl_not_null_parent.test
+# description: a NOT NULL of a branch lands in the branch it continues from where no row of that one can hold a NULL
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# the tables take the ids 1 to 6, main renames a column of each ahead of the fork of dev
+foreach tbl value_row null_row gone_row null_file older_table added
+
+statement ok
+CREATE TABLE dl.{tbl} (x INTEGER, j INTEGER DEFAULT 10)
+
+statement ok
+ALTER TABLE dl.{tbl} RENAME x TO i
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (0, 0)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev registers an inlined data table and renames its column ahead of the forks of kid and fine
+statement ok
+INSERT INTO dev.older_table VALUES (1, 1)
+
+statement ok
+ALTER TABLE dev.older_table RENAME i TO y
+
+foreach name kid fine
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 10)
+
+foreach tbl value_row gone_row
+
+statement ok
+ALTER TABLE {name}.{tbl} ALTER COLUMN i SET NOT NULL
+
+endloop
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE {name}.added ADD COLUMN k INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE {name}.added ALTER COLUMN k SET NOT NULL
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+DETACH fine
+
+statement ok
+ALTER TABLE kid.null_row ALTER COLUMN i SET NOT NULL
+
+statement ok
+ALTER TABLE kid.older_table ALTER COLUMN y SET NOT NULL
+
+# main gave this column its default, dev can still write a NULL into it
+statement ok
+ALTER TABLE kid.null_file ALTER COLUMN j SET NOT NULL
+
+statement ok
+DETACH kid
+
+# main flushes a row from before the fork of dev and a NULL from behind it into one data file, which dev reads in part
+statement ok
+INSERT INTO dl.value_row VALUES (NULL, 0)
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dl', table_name => 'value_row')
+----
+2
+
+foreach tbl value_row added
+
+statement ok
+INSERT INTO dev.{tbl} VALUES (1, 1)
+
+endloop
+
+foreach tbl null_row gone_row older_table
+
+statement ok
+INSERT INTO dev.{tbl} VALUES (NULL, 2)
+
+endloop
+
+statement ok
+DELETE FROM dev.gone_row WHERE i IS NULL
+
+statement ok
+INSERT INTO dev.null_file SELECT range, CASE WHEN range > 0 THEN range END FROM range(11)
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev', dry_run => true)
+----
+21	NULL
+22	NULL
+23	NULL
+24	snapshot 25 of branch "dev" - attempting to set not null on table with index "2" - but another transaction has inserted into it, and an inlined row of snapshot 25 holds a NULL in column "i"
+25	snapshot 27 of branch "dev" - attempting to set not null on table with index "5" - but another transaction has inserted into it, and an inlined row of snapshot 27 holds a NULL in column "y"
+26	snapshot 29 of branch "dev" - attempting to set not null on table with index "4" - but another transaction has inserted into it, and data file 14 may hold a NULL in column "j"
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_merge_branch('dl', 'fine', into_branch => 'dev')
+----
+22	NULL
+23	NULL
+24	NULL
+
+query TTT
+SELECT (SELECT list(i ORDER BY i) FROM dev.value_row), (SELECT list(i) FROM dev.gone_row),
+    (SELECT list(k) FROM dev.added)
+----
+[0, 1]	[0]	[7, 7]
+
+foreach tbl value_row gone_row
+
+statement error
+INSERT INTO dev.{tbl} VALUES (NULL, 3)
+----
+NOT NULL constraint failed
+
+endloop
+
+include test/template/branch_write_invariants.test_template

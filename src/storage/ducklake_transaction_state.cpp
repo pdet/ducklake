@@ -1329,16 +1329,21 @@ string DuckLakeTransactionState::MergedDeleteFilesSql(const DuckLakeBranchMerge 
 //! The top-level columns of each inlined table of `table_id` at the schema version it was written with
 static map<Identifier, map<FieldIndex, DuckLakeColumnSchemaEntry>>
 ReadInlinedTableColumns(TableIndex table_id, bool row_visibility,
-                        const std::function<unique_ptr<QueryResult>(string)> &executor) {
+                        const std::function<unique_ptr<QueryResult>(string)> &executor,
+                        const DuckLakeBranchChain &chain = DuckLakeBranchChain::Main()) {
 	map<Identifier, map<FieldIndex, DuckLakeColumnSchemaEntry>> result;
 	// a commit runs on a complete layout, which has the lineage columns
-	auto columns = executor(DuckLakeMetadataManager::GetInlinedTableColumnsSql(table_id.index, row_visibility,
-	                                                                           DuckLakeBranchChain::Main(), true));
+	auto columns =
+	    executor(chain.OnBranch()
+	                 ? DuckLakeMetadataManager::GetBranchInlinedTableColumnsSql(table_id, chain)
+	                 : DuckLakeMetadataManager::GetInlinedTableColumnsSql(table_id.index, row_visibility, chain, true));
 	columns->ThrowIfError("Failed to read the columns of the inlined data tables from DuckLake: ");
 	for (auto &row : *columns) {
 		auto inlined_table_name = row.GetValue<Identifier>(0);
 		if (row_visibility) {
-			DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id, 0);
+			auto schema_version = chain.OnBranch() ? optional_idx(AsIdx(row, 4)) : optional_idx();
+			DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id, chain.BranchId(),
+			                                                schema_version);
 		}
 		FieldIndex field_index(AsIdx(row, 3));
 		DuckLakeColumnSchemaEntry column {field_index, row.GetValue<Identifier>(1),
@@ -1352,8 +1357,8 @@ ReadInlinedTableColumns(TableIndex table_id, bool row_visibility,
 static string FindTargetNull(TableIndex table_id, FieldIndex column_id, const string &column_name, bool counts_nulls,
                              const DuckLakeBranchChain &target, idx_t fork,
                              const std::function<unique_ptr<QueryResult>(string)> &executor) {
-	auto null_files =
-	    executor(DuckLakeMetadataManager::TargetNullFileQuery(table_id, column_id, counts_nulls, target, fork));
+	auto null_files = executor(
+	    DuckLakeMetadataManager::TargetNullFileQuery(table_id, column_id, counts_nulls, target.OwnSegment(), fork));
 	null_files->ThrowIfError("Failed to read the NULL counts of data files for a merge from DuckLake: ");
 	for (auto &row : *null_files) {
 		if (!row.IsNull(0)) {
@@ -1361,7 +1366,7 @@ static string FindTargetNull(TableIndex table_id, FieldIndex column_id, const st
 			                          column_name);
 		}
 	}
-	for (auto &inlined : ReadInlinedTableColumns(table_id, true, executor)) {
+	for (auto &inlined : ReadInlinedTableColumns(table_id, true, executor, target)) {
 		// the column has the name of the version the table was made with, a column the branch added is missing
 		auto column = inlined.second.find(column_id);
 		auto inlined_name = column == inlined.second.end() ? Identifier() : column->second.column_name;
@@ -2700,18 +2705,18 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 		}
 		schemas_dropped = schemas_dropped || !changes.dropped_schemas.empty();
 	}
-	auto not_null_columns =
-	    read(DuckLakeMetadataManager::MergedNotNullColumnsQuery(source, target_rows), "the columns of the branch");
+	auto not_null_columns = read(DuckLakeMetadataManager::MergedNotNullColumnsQuery(source, merge.target_chain),
+	                             "the columns of the branch");
 	for (auto &row : *not_null_columns) {
 		TableIndex table_id(row.GetValue<idx_t>(0));
 		if (all_others.inserted_tables.find(table_id) == all_others.inserted_tables.end() &&
 		    all_others.tables_inserted_inlined.find(table_id) == all_others.tables_inserted_inlined.end()) {
 			continue;
 		}
-		// the branch checked the rows it reads, not those that main wrote since the fork
+		// the branch checked the rows it reads, not those that the target wrote since the fork
 		auto counts_nulls = StoredStatsShowNulls(DuckLakeTypes::FromString(row.GetValue<string>(4)));
 		auto null_place = FindTargetNull(table_id, FieldIndex(row.GetValue<idx_t>(2)), row.GetValue<string>(3),
-		                                 counts_nulls, target_rows, fork, executor);
+		                                 counts_nulls, merge.target_chain, fork, executor);
 		if (!null_place.empty()) {
 			side_snapshot(source.BranchId(), row.GetValue<idx_t>(1)).null_places.emplace(table_id, null_place);
 		}

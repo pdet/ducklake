@@ -667,6 +667,8 @@ public:
 	//! The columns of each inlined data table at its schema version, in the lineage where the catalog has one
 	static string GetInlinedTableColumnsSql(optional_idx table_id, bool row_visibility,
 	                                        const DuckLakeBranchChain &chain, bool lineage_columns);
+	//! The columns of each inlined data table a branch registered, with the schema version of the registration
+	static string GetBranchInlinedTableColumnsSql(TableIndex table_id, const DuckLakeBranchChain &chain);
 	//! The inserts of the given rows, in batches
 	static string InsertValuesSql(const string &table_name, const vector<string> &values);
 	//! The inserts of the given rows into the given table, in batches
