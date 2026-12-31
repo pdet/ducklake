@@ -725,6 +725,13 @@ enum class DuckLakeDataType {
 	TRANSACTION_LOCAL_INLINED_DATA,
 };
 
+//! A hive partition that an added file holds as NULL, although its folder reads as the text "NULL"
+struct DuckLakeNullPartition {
+	MappingIndex mapping_id;
+	idx_t row_id_start;
+	FieldIndex field_id;
+};
+
 struct DuckLakeFileColumnStats {
 	string min;
 	string max;
@@ -760,6 +767,8 @@ struct DuckLakeFileListEntry {
 	//! DuckLakeMetadataManager::ReadFilePartitions
 	optional_idx partition_id;
 	vector<DuckLakeFilePartition> partition_values;
+	//! The columns that the file holds as NULL by DuckLakeNullPartition
+	vector<FieldIndex> null_partitions;
 	//! The data file id
 	DataFileIndex file_id;
 	//! Inlined file deletions (row positions that have been deleted and stored in the metadata database)
@@ -807,6 +816,8 @@ struct DuckLakeDeleteScanEntry {
 	optional_idx previous_delete_snapshot_max;
 	//! The bound of the rows of an inherited partial data file, its rows past it were never visible
 	optional_idx row_snapshot_max;
+	//! The columns that the file holds as NULL by DuckLakeNullPartition
+	vector<FieldIndex> null_partitions;
 	//! Data file ID for matching inlined deletions
 	DataFileIndex file_id;
 	//! Inlined file deletions {row_id -> snapshot_id}

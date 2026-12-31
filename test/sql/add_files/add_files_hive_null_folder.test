@@ -1,0 +1,136 @@
+# name: test/sql/add_files/add_files_hive_null_folder.test
+# description: A folder k=NULL that an older version added as NULL stays NULL, one that is added as the text NULL stays a text
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+COPY (SELECT range::INTEGER AS id, CASE range WHEN 0 THEN 'null' ELSE 'NULL' END AS k FROM range(3)) TO '{TEST_DIR}/{BASE_TEST_NAME}_older' (FORMAT parquet, PARTITION_BY (k))
+
+statement ok
+COPY (SELECT (10 + range)::INTEGER AS id, 'NULL' AS k FROM range(2)) TO '{TEST_DIR}/{BASE_TEST_NAME}_text' (FORMAT parquet, PARTITION_BY (k))
+
+foreach table merged changed
+
+statement ok
+CREATE TABLE ducklake.{table}(id INTEGER, k VARCHAR)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', '{table}', '{TEST_DIR}/{BASE_TEST_NAME}_older/*/*.parquet', hive_partitioning => true)
+
+endloop
+
+# the statistics that DuckDB 1.5 stored for the folder
+statement ok
+UPDATE ducklake_meta.ducklake_file_column_stats SET value_count = 0, null_count = value_count, min_value = NULL, max_value = NULL WHERE column_id = 2
+
+statement ok
+UPDATE ducklake_meta.ducklake_table_column_stats SET contains_null = true, min_value = NULL, max_value = NULL WHERE column_id = 2
+
+foreach table merged changed
+
+statement ok
+CALL ducklake_add_data_files('ducklake', '{table}', '{TEST_DIR}/{BASE_TEST_NAME}_text/k=NULL/*.parquet', hive_partitioning => true)
+
+# counts of zero are unknown and say nothing about the folder
+statement ok
+UPDATE ducklake_meta.ducklake_file_column_stats SET value_count = 0 WHERE column_id = 2 AND min_value = 'NULL'
+
+query I
+SELECT string_agg(id || ':' || coalesce(k, 'none'), ' ' ORDER BY id) FROM ducklake.{table}
+----
+0:none 1:none 2:none 10:NULL 11:NULL
+
+query II
+SELECT id, k FROM ducklake.{table} WHERE id = 0
+----
+0	NULL
+
+query III
+SELECT (SELECT count(*) FROM ducklake.{table} WHERE k IS NULL), (SELECT count(*) FROM ducklake.{table} WHERE k IS NOT NULL), (SELECT count(*) FROM ducklake.{table} WHERE k = 'NULL')
+----
+3	2	2
+
+query III
+SELECT count(k), (SELECT count(*) FROM ducklake.{table} JOIN (SELECT 'NULL' AS k) USING (k)), (SELECT id FROM ducklake.{table} ORDER BY k NULLS FIRST, id DESC LIMIT 1) FROM ducklake.{table}
+----
+2	2	2
+
+statement ok
+SET VARIABLE head = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+query I
+SELECT string_agg(id || ':' || coalesce(k, 'none'), ' ' ORDER BY id) FROM ducklake_table_insertions('ducklake', 'main', '{table}', 0, getvariable('head'))
+----
+0:none 1:none 2:none 10:NULL 11:NULL
+
+endloop
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 'merged')
+----
+3	1
+
+query I
+SELECT string_agg(id || ':' || coalesce(k, 'none'), ' ' ORDER BY id) FROM ducklake.merged
+----
+0:none 1:none 2:none 10:NULL 11:NULL
+
+statement ok
+SET VARIABLE before = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+statement ok
+UPDATE ducklake.changed SET id = id + 100 WHERE id IN (1, 10)
+
+statement ok
+DELETE FROM ducklake.changed WHERE k IS NULL AND id < 100 OR id = 11
+
+query I
+SELECT string_agg(id || ':' || coalesce(k, 'none'), ' ' ORDER BY id) FROM ducklake.changed
+----
+101:none 110:NULL
+
+query I
+SELECT string_agg(id || ':' || coalesce(k, 'none'), ' ' ORDER BY id) FROM ducklake.changed AT (VERSION => getvariable('before'))
+----
+0:none 1:none 2:none 10:NULL 11:NULL
+
+statement ok
+SET VARIABLE head = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+query I
+SELECT string_agg(id || ':' || coalesce(k, 'none'), ' ' ORDER BY id) FROM ducklake_table_deletions('ducklake', 'main', 'changed', getvariable('before') + 1, getvariable('head'))
+----
+0:none 1:none 2:none 10:NULL 11:NULL
+
+# a column of another type reads the folder as NULL by itself
+statement ok
+CREATE TABLE ducklake.numbers(id INTEGER, k INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'numbers', '{TEST_DIR}/{BASE_TEST_NAME}_older/*/*.parquet', hive_partitioning => true)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT count(*), count(k) FROM ducklake.numbers WHERE id >= 0
+----
+3	0
+
+query II
+SELECT count(*), count(k) FROM ducklake.changed AT (VERSION => getvariable('before')) WHERE id >= 0
+----
+5	2
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%stats.null_count > 0%'
+----
+1

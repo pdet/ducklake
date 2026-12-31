@@ -1,0 +1,182 @@
+# name: test/sql/migration/v20_hive_partition_names.test
+# description: Which statistics and partition values of added files the migration to 2.0 takes for the name of a folder
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_meta', DUCKLAKE_VERSION '1.1')
+
+statement ok
+COPY (SELECT 1 AS id, '1' AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_added' (FORMAT parquet, PARTITION_BY (k), WRITE_PARTITION_COLUMNS true)
+
+foreach table,type texts,VARCHAR documents,JSON bytes,BLOB
+
+statement ok
+CREATE TABLE ducklake.{table}(id INTEGER, k {type})
+
+statement ok
+ALTER TABLE ducklake.{table} SET PARTITIONED BY (k)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', '{table}', '{TEST_DIR}/{BASE_TEST_NAME}_added/*/*.parquet', hive_partitioning => true)
+
+endloop
+
+# more files with the names of their folders, as DuckDB 1.4 stored them, a read takes the first folder that names a value
+statement ok
+CREATE TEMP TABLE names AS FROM (VALUES
+	(1, 'New%20York', '/lake/k=New%20York/1.parquet'),
+	(2, 'Z%C3%BCrich', 'C:\lake\k=Z%C3%BCrich\1.parquet'),
+	(3, '__HIVE_DEFAULT_PARTITION__', '/lake/k=__HIVE_DEFAULT_PARTITION__/1.parquet'),
+	(4, '__hive_default_partition__', '/lake/k=__hive_default_partition__/1.parquet'),
+	(5, 'NULL', '/lake/k=NULL/1.parquet'),
+	(6, '', '/lake/k=/1.parquet'),
+	(7, 'a%00b', '/lake/k=a%00b/1.parquet'),
+	(8, '%FF', '/lake/k=%FF/1.parquet'),
+	(9, 'Oslo', '/lake/k=Oslo/1.parquet'),
+	(10, 'a%20b', '/lake/k=a%2520b/k=a%20b/1.parquet'),
+	(11, 'New%20York', '/lake/k=a=b/k=New%20York/k=c/1.parquet'),
+	(12, 'x%20y', '/lake/k=a?/k=b' || chr(10) || '/k=x%20y/1.parquet'),
+	(13, 'a%20b.parquet', 'k=a%20b.parquet')) names(i, name, file)
+
+foreach part data_file file_column_stats file_partition_value
+
+statement ok
+CREATE TEMP TABLE {part} AS FROM ducklake_meta.ducklake_{part}
+
+endloop
+
+statement ok
+INSERT INTO ducklake_meta.ducklake_data_file SELECT data_file.* REPLACE (100 * table_id + i AS data_file_id, file AS path) FROM data_file, names
+
+# DuckDB 1.5.0 stored no counts
+statement ok
+INSERT INTO ducklake_meta.ducklake_file_column_stats SELECT file_column_stats.* REPLACE (100 * table_id + i AS data_file_id, name AS min_value, name AS max_value, CASE WHEN i NOT IN (7, 8) THEN value_count END AS value_count, CASE WHEN i NOT IN (7, 8) THEN null_count END AS null_count) FROM file_column_stats, names WHERE column_id = 2
+
+statement ok
+INSERT INTO ducklake_meta.ducklake_file_partition_value SELECT file_partition_value.* REPLACE (100 * table_id + i AS data_file_id, name AS partition_value) FROM file_partition_value, names
+
+# a file that holds the column itself, and one whose statistics of it are unknown
+statement ok
+CREATE TABLE ducklake.own(id INTEGER, k VARCHAR)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'own', '{TEST_DIR}/{BASE_TEST_NAME}_added/*/*.parquet', hive_partitioning => false)
+
+statement ok
+UPDATE ducklake_meta.ducklake_data_file SET path = '/lake/k=New%20York/1.parquet' WHERE table_id = 7
+
+statement ok
+UPDATE ducklake_meta.ducklake_file_column_stats SET min_value = 'New%20York', max_value = 'New%20York' WHERE table_id = 7 AND column_id = 2
+
+statement ok
+INSERT INTO ducklake_meta.ducklake_file_column_stats SELECT * REPLACE (700 AS data_file_id, 7 AS table_id, NULL AS min_value, NULL AS max_value) FROM file_column_stats WHERE table_id = 1 AND column_id = 2
+
+# a table that lost its other files
+statement ok
+CREATE TABLE ducklake.wide(id INTEGER, k VARCHAR)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'wide', '{TEST_DIR}/{BASE_TEST_NAME}_added/*/*.parquet', hive_partitioning => true)
+
+statement ok
+UPDATE ducklake_meta.ducklake_table_column_stats SET contains_null = true, min_value = '0', max_value = 'New%20York', min_is_exact = true, max_is_exact = true WHERE table_id IN (7, 8) AND column_id = 2
+
+# a partition key that is a part of a date
+statement ok
+COPY (SELECT range::INTEGER AS id, CASE range WHEN 0 THEN DATE '2024-05-01' END AS d, 2024 AS year FROM range(2)) TO '{TEST_DIR}/{BASE_TEST_NAME}_dated' (FORMAT parquet, PARTITION_BY (year))
+
+statement ok
+CREATE TABLE ducklake.dated(id INTEGER, d DATE)
+
+statement ok
+ALTER TABLE ducklake.dated SET PARTITIONED BY (year(d))
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'dated', '{TEST_DIR}/{BASE_TEST_NAME}_dated/*/*.parquet', hive_partitioning => true)
+
+# a key that begins with the sign, beside a file without statistics or with the zero counts of unknown ones
+foreach table missing zero
+
+statement ok
+CREATE TABLE ducklake.{table}(id INTEGER, k VARCHAR)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', '{table}', '{TEST_DIR}/{BASE_TEST_NAME}_added/*/*.parquet', hive_partitioning => true)
+
+endloop
+
+statement ok
+UPDATE ducklake_meta.ducklake_name_mapping SET source_name = '=k' WHERE is_partition AND mapping_id IN (SELECT mapping_id FROM ducklake_meta.ducklake_data_file WHERE table_id >= 11)
+
+statement ok
+UPDATE ducklake_meta.ducklake_data_file SET path = '/lake/=k=New%20York/1.parquet' WHERE table_id >= 11
+
+statement ok
+UPDATE ducklake_meta.ducklake_file_column_stats SET min_value = 'New%20York', max_value = 'New%20York' WHERE table_id >= 11 AND column_id = 2
+
+statement ok
+INSERT INTO ducklake_meta.ducklake_data_file SELECT * REPLACE (100 * table_id AS data_file_id) FROM ducklake_meta.ducklake_data_file WHERE table_id >= 11
+
+statement ok
+INSERT INTO ducklake_meta.ducklake_file_column_stats SELECT * REPLACE (1200 AS data_file_id, 12 AS table_id, 0 AS value_count, NULL AS min_value, NULL AS max_value) FROM file_column_stats WHERE table_id = 1 AND column_id = 2
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT list(min_value ORDER BY data_file_id) FROM ducklake_meta.ducklake_file_column_stats WHERE table_id <= 5 AND column_id = 2 GROUP BY table_id ORDER BY table_id
+----
+[1, New York, Zürich, NULL, __hive_default_partition__, 'NULL', '', NULL, NULL, Oslo, a%20b, New York, x y, a%20b.parquet]
+[1, New York, Zürich, NULL, __hive_default_partition__, 'NULL', '', NULL, NULL, Oslo, a%20b, New York, x y, a%20b.parquet]
+[1, NULL, NULL, NULL, __hive_default_partition__, NULL, NULL, NULL, NULL, Oslo, a%20b, NULL, NULL, a%20b.parquet]
+
+query I
+SELECT list(null_count ORDER BY data_file_id) FROM ducklake_meta.ducklake_file_column_stats WHERE table_id <= 5 AND column_id = 2 GROUP BY table_id ORDER BY table_id
+----
+[0, 0, 0, 1, 0, 0, 0, NULL, NULL, 0, 0, 0, 0, 0]
+[0, 0, 0, 1, 0, 0, 0, NULL, NULL, 0, 0, 0, 0, 0]
+[0, 0, 0, 1, 0, 1, 1, NULL, NULL, 0, 0, 0, 0, 0]
+
+query I
+SELECT list(partition_value ORDER BY data_file_id) FROM ducklake_meta.ducklake_file_partition_value GROUP BY table_id ORDER BY table_id
+----
+[1, New York, Zürich, NULL, __hive_default_partition__, 'NULL', '', a%00b, %FF, Oslo, a%20b, New York, x y, a%20b.parquet]
+[1, New York, Zürich, NULL, __hive_default_partition__, 'NULL', '', a%00b, %FF, Oslo, a%20b, New York, x y, a%20b.parquet]
+[1, New%20York, Z%C3%BCrich, NULL, __hive_default_partition__, NULL, NULL, a%00b, %FF, Oslo, a%20b, New%20York, x%20y, a%20b.parquet]
+[2024]
+
+query I
+SELECT list(min_value ORDER BY data_file_id) FROM ducklake_meta.ducklake_file_column_stats WHERE table_id IN (7, 11, 12) AND column_id = 2 GROUP BY table_id ORDER BY table_id
+----
+[New%20York, NULL]
+[New York]
+[New York, NULL]
+
+# the corrected bounds of a table can be wider than its rows
+query IIIII
+SELECT contains_null::BOOLEAN, min_value, max_value, min_is_exact::BOOLEAN, max_is_exact::BOOLEAN FROM ducklake_meta.ducklake_table_column_stats WHERE column_id = 2 ORDER BY table_id
+----
+true	NULL	NULL	false	false
+true	NULL	NULL	false	false
+true	NULL	NULL	false	false
+true	0	New%20York	true	true
+true	0	New%20York	false	false
+true	2024-05-01	2024-05-01	true	true
+true	NULL	NULL	false	false
+true	NULL	NULL	false	false
+
+query I
+SELECT max(k) FROM ducklake.wide
+----
+1

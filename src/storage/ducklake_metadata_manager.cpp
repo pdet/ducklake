@@ -1,6 +1,7 @@
 #include "storage/ducklake_metadata_manager.hpp"
 #include "storage/ducklake_metadata_profile.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/hive_partitioning.hpp"
 #include "duckdb/common/path.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
@@ -2577,11 +2578,113 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	                     V2_0FileEventsSql(layout.ranges) + V2_0RowCompanionsSql(layout.rows) +
 	                     V2_0InlinedCompanionSql(layout.inlined);
 	migrate_query += V2_0SnapshotRemapSql(layout.remap);
+	// the step reads the statistics of every file
+	if (!from_dev1 && TableHasRows("ducklake_name_mapping WHERE is_partition")) {
+		migrate_query += V2_0HivePartitionStatsSql();
+	}
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
 	migrate_query += V2_0IdCounterSql(layout.id_counter);
 	migrate_query += V2_0ColumnIdCounterSql(layout.column_id_counter);
 	migrate_query += "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '2.0-dev1' WHERE key = 'version';\n";
 	ExecuteMigration(migrate_query, false, from_version, "2.0-dev1");
+}
+
+string DuckLakeMetadataManager::HiveTextColumnsSql() {
+	return R"(
+	SELECT DISTINCT mapping.table_id, mapped.target_field_id AS column_id
+	FROM {METADATA_CATALOG}.ducklake_column_mapping mapping
+	JOIN {METADATA_CATALOG}.ducklake_name_mapping mapped ON mapped.mapping_id = mapping.mapping_id
+	JOIN {METADATA_CATALOG}.ducklake_column col
+		ON col.table_id = mapping.table_id AND col.column_id = mapped.target_field_id
+	WHERE mapped.is_partition AND col.column_type IN ('varchar', 'json', 'blob'))";
+}
+
+set<pair<idx_t, idx_t>> DuckLakeMetadataManager::ReadHiveTextColumns() {
+	auto query = HiveTextColumnsSql();
+	auto result = Query(query);
+	result->ThrowIfError("Failed to get the text columns of hive partitions from DuckLake: ");
+	set<pair<idx_t, idx_t>> columns;
+	for (auto &row : *result) {
+		columns.emplace(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1));
+	}
+	return columns;
+}
+
+bool DuckLakeMetadataManager::HoldsFolderNames(TableIndex table_id, idx_t column_id) {
+	auto &catalog = transaction.GetCatalog();
+	return !catalog.SupportsBranching() &&
+	       catalog.GetHiveTextColumns(transaction)->count(make_pair(table_id.index, column_id)) > 0;
+}
+
+string DuckLakeMetadataManager::V2_0HivePartitionStatsSql() {
+	// DuckDB 1.4 and 1.5.0 stored the name of the folder, which stands for NULL or for the decoded value
+	auto result = StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_file_column_stats AS stats
+SET value_count = CASE WHEN folders.is_null THEN 0 ELSE stats.value_count END,
+	null_count = CASE WHEN folders.is_null THEN folders.record_count ELSE stats.null_count END,
+	min_value = folders.folder_value, max_value = folders.folder_value
+FROM (
+	SELECT data_file_id, column_id, record_count, is_null,
+		CASE WHEN NOT is_null AND NOT is_blob AND NOT contains(folder, '%%00')
+			THEN TRY(url_decode(folder)) END AS folder_value
+	FROM (
+		SELECT *, folder = '%s' OR (is_blob AND lower(folder) IN ('', 'null')) AS is_null
+		FROM (
+			SELECT stats.data_file_id, stats.column_id, %s AS folder, added.record_count,
+				%s || '=' AS partition_key, string_split(replace(added.path, '\', '/'), '/')[:-2] AS path_folders,
+				EXISTS (
+					SELECT 1 FROM {METADATA_CATALOG}.ducklake_column col
+					WHERE col.table_id = stats.table_id AND col.column_id = stats.column_id AND col.column_type = 'blob'
+				) AS is_blob
+			FROM {METADATA_CATALOG}.ducklake_file_column_stats stats
+			JOIN {METADATA_CATALOG}.ducklake_data_file added ON added.data_file_id = stats.data_file_id
+			JOIN {METADATA_CATALOG}.ducklake_name_mapping mapped
+				ON mapped.mapping_id = added.mapping_id AND mapped.target_field_id = stats.column_id AND mapped.is_partition
+		)
+	)
+	WHERE (is_null OR contains(folder, '%%')) AND partition_key || folder = list_filter(path_folders,
+		lambda f: starts_with(f, partition_key) AND NOT regexp_matches(f, '.=.*=|[?\n]'))[1]
+) AS folders
+WHERE folders.data_file_id = stats.data_file_id AND folders.column_id = stats.column_id;
+)",
+	                                 HivePartitioning::DEFAULT_PARTITION_NAME,
+	                                 DuckLakeUtil::WithBinaryCollation("stats.min_value"),
+	                                 DuckLakeUtil::WithBinaryCollation("mapped.source_name"));
+	// the files that a later version merged into another one leave their statistics to the table
+	auto min_value = DuckLakeUtil::WithBinaryCollation("min_value");
+	auto max_value = DuckLakeUtil::WithBinaryCollation("max_value");
+	result += StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_table_column_stats AS stats
+SET contains_null = stats.contains_null OR files.contains_null, min_is_exact = false, max_is_exact = false,
+	min_value = CASE WHEN files.min_value < stats.min_value THEN files.min_value
+		WHEN files.min_value IS NOT NULL THEN stats.min_value END,
+	max_value = CASE WHEN files.max_value > stats.max_value THEN files.max_value
+		WHEN files.max_value IS NOT NULL THEN stats.max_value END
+FROM (
+	SELECT table_id, column_id, bool_or(coalesce(null_count > 0 OR value_count = 0, true)) AS contains_null,
+		CASE WHEN bool_and(min_value IS NOT NULL OR coalesce(null_count = record_count, false)) THEN min(%s) END AS min_value,
+		CASE WHEN bool_and(max_value IS NOT NULL OR coalesce(null_count = record_count, false)) THEN max(%s) END AS max_value
+	FROM {METADATA_CATALOG}.ducklake_data_file
+	JOIN (%s) AS hive_columns USING (table_id)
+	LEFT JOIN {METADATA_CATALOG}.ducklake_file_column_stats USING (table_id, data_file_id, column_id)
+	GROUP BY table_id, column_id
+) AS files
+WHERE files.table_id = stats.table_id AND files.column_id = stats.column_id;
+)",
+	                             min_value, max_value, HiveTextColumnsSql());
+	// DuckDB 1.5.1 and 1.5.2 also stored NULL as a text
+	result += R"(
+UPDATE {METADATA_CATALOG}.ducklake_file_partition_value AS folder SET partition_value = stats.min_value
+FROM {METADATA_CATALOG}.ducklake_data_file added
+JOIN {METADATA_CATALOG}.ducklake_partition_column part ON part.partition_id = added.partition_id
+JOIN {METADATA_CATALOG}.ducklake_name_mapping mapped
+	ON mapped.mapping_id = added.mapping_id AND mapped.target_field_id = part.column_id AND mapped.is_partition
+JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats
+	ON stats.data_file_id = added.data_file_id AND stats.column_id = part.column_id
+WHERE folder.data_file_id = added.data_file_id AND folder.partition_key_index = part.partition_key_index
+AND (stats.null_count > 0 OR (contains(folder.partition_value, '%') AND stats.min_value IS NOT NULL));
+)";
+	return result;
 }
 
 string DuckLakeMetadataManager::VisibilityEventBackfillSql(const string &visibility_table, const string &file_table,
@@ -4754,6 +4857,15 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetGlobalTableStats(Duc
                                                                              const vector<TableIndex> &table_ids) {
 	auto result = Query(snapshot, GlobalTableStatsQuery(transaction.GetCatalog().SupportsV1_1Metadata(), table_ids));
 	auto global_stats = ParseGlobalTableStats(*result);
+	for (auto &table_stats : global_stats) {
+		for (auto &column_stats : table_stats.column_stats) {
+			auto column_id = column_stats.column_id;
+			if (HoldsFolderNames(table_stats.table_id, column_id.index)) {
+				column_stats = DuckLakeGlobalColumnStatsInfo();
+				column_stats.column_id = column_id;
+			}
+		}
+	}
 	FillMissingTableSizes(
 	    global_stats, [&](string query) { return Query(snapshot, query); }, DataFiles());
 	return global_stats;
@@ -5393,14 +5505,20 @@ string DuckLakeMetadataManager::GenerateFileColumnStatsCTEBody(const CTERequirem
                                                                const string &metadata_table_prefix,
                                                                const string &file_ids) {
 	string select_list = "data_file_id";
+	bool holds_folder_names = HoldsFolderNames(table_id, req.column_field_index);
 	for (const auto &stat : req.referenced_stats) {
+		auto value = stat;
 		if (stat == "value_count" || stat == "null_count") {
 			// every row of a file counts as a value or a NULL, so zero counts of both are unknown
-			select_list += StringUtil::Format(
-			    ", CASE WHEN value_count = 0 AND null_count = 0 THEN NULL ELSE %s END AS %s", stat, stat);
-			continue;
+			value = StringUtil::Format("CASE WHEN value_count = 0 AND null_count = 0 THEN NULL ELSE %s END", stat);
 		}
-		select_list += ", " + stat;
+		if (holds_folder_names) {
+			// the name of a folder that does not stand for itself
+			value = StringUtil::Format("CASE WHEN min_value = '%s' OR LOWER(min_value) IN ('', 'null') OR "
+			                           "STRPOS(min_value, '%%') > 0 THEN NULL ELSE %s END",
+			                           HivePartitioning::DEFAULT_PARTITION_NAME, value);
+		}
+		select_list += ", " + value + (value == stat ? "" : " AS " + stat);
 	}
 	auto &lookups = req.lookups;
 	if (!lookups.lists.empty()) {
@@ -6234,6 +6352,7 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 
 		files.push_back(std::move(file_entry));
 	}
+	ReadNullPartitions(table, files);
 	if (!OrdersByStats(file_order)) {
 		RestoreFileIdOrder(files);
 	}
@@ -6326,6 +6445,7 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 		}
 		files.push_back(std::move(file_entry));
 	}
+	ReadNullPartitions(table, files);
 	return files;
 }
 
@@ -6617,6 +6737,7 @@ FROM main_results
 
 		files.push_back(std::move(entry));
 	}
+	ReadNullPartitions(table, files);
 	if (!copied_entries.empty()) {
 		ReadEarlierDeleteFiles(table, end_snapshot, files, copied_entries, chain);
 	}
@@ -8421,6 +8542,76 @@ ORDER BY data.data_file_id, value.partition_key_index)",
 		partition_value.partition_value = row.IsNull(3) ? Value(LogicalType::VARCHAR) : Value(row.GetValue<string>(3));
 		file.partition_values.push_back(std::move(partition_value));
 	}
+}
+
+static bool HasNullFolder(const string &path) {
+	for (auto pos = path.find('='); pos != string::npos; pos = path.find('=', pos + 1)) {
+		if (StringUtil::CIEquals(path.substr(pos + 1, 4), "NULL")) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void DuckLakeMetadataManager::AddNullFolders(const DuckLakeTableEntry &table, MappingIndex mapping_id,
+                                             optional_idx row_id_start, const string &path, NullFolders &folders) {
+	if (!mapping_id.IsValid() || !row_id_start.IsValid() || !HasNullFolder(path)) {
+		return;
+	}
+	auto name_map = transaction.GetMappingById(mapping_id);
+	auto partitions = HivePartitioning::Parse(path);
+	for (auto &column : name_map->column_maps) {
+		auto partition = column->hive_partition ? partitions.find(column->source_name) : partitions.end();
+		if (partition == partitions.end() || !StringUtil::CIEquals(partition->second, "NULL")) {
+			continue;
+		}
+		// a column of another type reads the folder as NULL
+		auto field = table.GetFieldId(column->target_field_id);
+		if (field && field->Type().id() == LogicalTypeId::VARCHAR) {
+			folders.files.emplace(mapping_id.index, row_id_start.GetIndex());
+			folders.mapping_ids.insert(mapping_id.index);
+			folders.column_ids.insert(column->target_field_id.index);
+		}
+	}
+}
+
+vector<DuckLakeNullPartition> DuckLakeMetadataManager::GetNullPartitions(const DuckLakeTableEntry &table,
+                                                                         const NullFolders &folders) {
+	vector<DuckLakeNullPartition> null_partitions;
+	if (folders.files.empty()) {
+		return null_partitions;
+	}
+	idx_t first_row_id = NumericLimits<idx_t>::Maximum();
+	idx_t last_row_id = 0;
+	for (auto &file : folders.files) {
+		first_row_id = MinValue(first_row_id, file.second);
+		last_row_id = MaxValue(last_row_id, file.second);
+	}
+	// the statistics of a file keep what the folder was read as when the file was added
+	auto result = Query(StringUtil::Format(R"(
+SELECT data.mapping_id, data.row_id_start, stats.column_id
+FROM {METADATA_CATALOG}.ducklake_data_file data
+LEFT JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats
+  ON stats.data_file_id = data.data_file_id AND stats.column_id IN (%s) AND stats.null_count > 0
+WHERE data.table_id=%d AND data.mapping_id IN (%s) AND data.row_id_start BETWEEN %d AND %d)",
+	                                       GenerateIDList(folders.column_ids), table.GetTableId().index,
+	                                       GenerateIDList(folders.mapping_ids), first_row_id, last_row_id));
+	result->ThrowIfError("Failed to read the NULL partitions of added files from DuckLake: ");
+	auto missing_files = folders.files;
+	for (auto &row : *result) {
+		auto mapping_id = row.GetValue<idx_t>(0);
+		auto row_id_start = row.GetValue<idx_t>(1);
+		missing_files.erase(make_pair(mapping_id, row_id_start));
+		if (!row.IsNull(2)) {
+			null_partitions.push_back({MappingIndex(mapping_id), row_id_start, FieldIndex(row.GetValue<idx_t>(2))});
+		}
+	}
+	if (!missing_files.empty()) {
+		// where each query sees the latest commits, a compaction can remove a file behind the list
+		throw TransactionException("Transaction conflict - files of table %s were removed while they were listed",
+		                           table.name);
+	}
+	return null_partitions;
 }
 
 map<idx_t, set<idx_t>> DuckLakeMetadataManager::ReadInlinedFileDeletions(

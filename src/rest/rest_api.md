@@ -512,6 +512,7 @@ Response:
 | `page_tokens` | list of `string` (default `[]`) | The tokens of the other pages of the files of the scan, if there are many. The files of the scan are the files of the response and the files of all its pages. |
 | `aggregate_results` | list of [`AggregateResult`](#aggregateresult) (default `[]`) | The results of the `aggregates` of the request, in their order. |
 | `column_mappings` | list of [`NameMap`](#namemap) (default `[]`) | The column mappings that the files of the response refer to (by their `mapping_id`), and that the client does not have. They map the columns of files that were added with `ducklake_add_data_files` by name. |
+| `null_partitions` | list of [`NullPartition`](#nullpartition) (optional) | The hive partitions that added files hold as NULL. They name the files of all pages. |
 
 ### `table_changes`
 
@@ -555,6 +556,7 @@ Response:
 | `inlined_data` | Arrow table (optional) | Sent as the Arrow IPC stream of the part `inlined_data`, see [Arrow](#arrow). The inlined rows that changed, absent if the table has no inlined data. |
 | `page_tokens` | list of `string` (default `[]`) | The tokens of the other pages of the files, see `scan`. |
 | `column_mappings` | list of [`NameMap`](#namemap) (default `[]`) | The column mappings that the files of the response refer to (by their `mapping_id`), and that the client does not have. They map the columns of files that were added with `ducklake_add_data_files` by name. |
+| `null_partitions` | list of [`NullPartition`](#nullpartition) (optional) | The hive partitions that added files hold as NULL. They name the files of all pages. |
 
 ## Server Commands
 
@@ -1452,6 +1454,17 @@ Where a sort key orders `NULL` values.
 | `NULLS_FIRST` |  |
 | `NULLS_LAST` |  |
 | `ORDER_DEFAULT` |  |
+
+### `NullPartition`
+
+A hive partition that an added file holds as NULL, although its folder reads as the text `NULL`. Some versions
+before 2.0 added such a folder as NULL.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `mapping_id` | `uint64` | The name map of the file. |
+| `row_id_start` | `uint64` | The row id of the first row of the file. |
+| `field_id` | `uint64` | The field of the table. |
 
 ### `OptionSetting`
 

@@ -1,0 +1,88 @@
+# name: test/sql/quack/add_files_hive_null_folder_beside_merge.test
+# description: On Quack a read of NULL partitions is right or fails when a merge replaces the files behind the file list
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, k VARCHAR)
+
+loop i 0 2
+
+statement ok
+COPY (SELECT {i} AS id, 'NULL' AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_{i}' (FORMAT parquet, PARTITION_BY (k))
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_{i}/k=NULL/*.parquet', hive_partitioning => true)
+
+endloop
+
+# the statistics that DuckDB 1.5 stored for the folder
+statement ok
+UPDATE meta.ducklake_file_column_stats SET value_count = 0, null_count = 1, min_value = NULL, max_value = NULL WHERE column_id = 2
+
+statement ok
+UPDATE meta.ducklake_table_column_stats SET contains_null = true, min_value = NULL, max_value = NULL WHERE column_id = 2
+
+query II
+SELECT count(*), count(k) FROM dl.t
+----
+2	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'other_meta')
+
+# the first file list behind the arming waits
+set variable read 1
+
+include test/template/quack_read_gate.test_template
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN; ALTER TABLE main.ducklake_data_file RENAME TO data_file_rows; CREATE VIEW main.ducklake_data_file AS SELECT * FROM main.data_file_rows WHERE ' || gated(reader := '%AS data_path%') || '; COMMIT')
+
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement maybe
+SELECT CASE WHEN count(*) = 2 AND count(k) = 0 THEN true ELSE error('read ' || count(k) || ' texts') END FROM dl.t
+----
+Transaction conflict - files of table "t" were removed while they were listed
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN; DROP VIEW main.ducklake_data_file; ALTER TABLE main.data_file_rows RENAME TO ducklake_data_file; COMMIT')
+
+onlyif threadid=1
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('other', 't')
+----
+2	1
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query II
+SELECT count(*), count(k) FROM dl.t
+----
+2	0

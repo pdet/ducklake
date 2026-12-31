@@ -1,0 +1,70 @@
+# name: test/sql/quack/v20_hive_partition_names_server_collation.test
+# description: The migration to 2.0 compares the names of hive folders in binary order when the Quack server sets a default collation
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE lake.t(id INTEGER, k VARCHAR)
+
+statement ok
+COPY (SELECT 1 AS id, 'Oslo' AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_added' (FORMAT parquet, PARTITION_BY (k))
+
+# only the name in upper case stands for NULL
+statement ok
+COPY (SELECT 2 AS id) TO '{TEST_DIR}/{BASE_TEST_NAME}_added/k=__hive_default_partition__' (FORMAT parquet, PER_THREAD_OUTPUT true)
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_added/*/*.parquet', hive_partitioning => true)
+
+# a file below the folders of two keys that differ in case
+statement ok
+CREATE TABLE lake.u(id INTEGER, k VARCHAR)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'u', '{TEST_DIR}/{BASE_TEST_NAME}_added/k=Oslo/*.parquet', hive_partitioning => true)
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = '/lake/K=a/k=New%20York/1.parquet' WHERE table_id = 2
+
+statement ok
+UPDATE meta.ducklake_file_column_stats SET min_value = 'New%20York', max_value = 'New%20York' WHERE table_id = 2 AND column_id = 2
+
+statement ok
+CALL quack_query_by_name('meta', 'SET GLOBAL default_collation = ''nocase''')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CALL quack_query_by_name('meta', 'RESET GLOBAL default_collation')
+
+query I
+SELECT k FROM lake.t WHERE k IS NOT NULL ORDER BY id
+----
+Oslo
+__hive_default_partition__
+
+query I
+SELECT count(*) FROM lake.t WHERE k IS NULL
+----
+0
+
+query II
+SELECT min_value, max_value FROM meta.ducklake_file_column_stats WHERE table_id = 2 AND column_id = 2
+----
+New York	New York

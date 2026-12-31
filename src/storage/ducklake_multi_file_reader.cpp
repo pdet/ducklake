@@ -613,6 +613,19 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &
 }
 // LCOV_EXCL_STOP
 
+//! Whether the file holds the hive partition as NULL, although its folder reads as the text "NULL"
+static bool IsNullPartition(const OpenFileInfo &file, idx_t field_id) {
+	if (!file.extended_info) {
+		return false;
+	}
+	auto null_partitions = file.extended_info->options.find("null_partitions");
+	if (null_partitions == file.extended_info->options.end()) {
+		return false;
+	}
+	auto &field_ids = ListValue::GetChildren(null_partitions->second);
+	return std::find(field_ids.begin(), field_ids.end(), Value::UBIGINT(field_id)) != field_ids.end();
+}
+
 static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, MultiFileReaderData &reader_data,
                                                     const vector<MultiFileColumnDefinition> &global_map,
                                                     const vector<unique_ptr<DuckLakeNameMapEntry>> &column_maps,
@@ -657,6 +670,9 @@ static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, Mult
 			Value partition_val =
 			    HivePartitioning::GetValue(context, column_map->source_name, entry->second, result_col.type);
 			result_col.default_expression = ConstantExpression::FromValue(partition_val);
+			if (IsNullPartition(reader_data.reader->file, field_id)) {
+				result_col.default_expression = ConstantExpression::FromValue(Value(result_col.type));
+			}
 			continue;
 		}
 

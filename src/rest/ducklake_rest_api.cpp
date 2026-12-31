@@ -1203,6 +1203,24 @@ DuckLakeNameMapColumnInfo DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLakeNullPartition &value) {
+	auto result = writer.CreateObject();
+	result.Add("mapping_id", RESTWriteValue<RESTUInt64Codec>(writer, value.mapping_id));
+	result.Add("row_id_start", RESTWriteValue<RESTUInt64Codec>(writer, value.row_id_start));
+	result.Add("field_id", RESTWriteValue<RESTUInt64Codec>(writer, value.field_id));
+	return result;
+}
+
+template <>
+DuckLakeNullPartition DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "NullPartition");
+	DuckLakeNullPartition result;
+	RESTReadValue<RESTUInt64Codec>(in.Get("mapping_id"), result.mapping_id);
+	RESTReadValue<RESTUInt64Codec>(in.Get("row_id_start"), result.row_id_start);
+	RESTReadValue<RESTUInt64Codec>(in.Get("field_id"), result.field_id);
+	return result;
+}
+
 JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTOptionSetting &value) {
 	auto result = writer.CreateObject();
 	result.Add("key", RESTWriteValue<RESTStringCodec>(writer, value.key));
@@ -2031,6 +2049,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTSel
 	           RESTWriteValue<RESTListCodec<RESTObjectCodec<RESTAggregateResult>>>(writer, value.aggregate_results));
 	result.Add("column_mappings", RESTWriteValue<RESTListCodec<RESTObjectCodec<DuckLakeColumnMappingInfo>>>(
 	                                  writer, value.column_mappings));
+	RESTWriteOptional<RESTListCodec<RESTObjectCodec<DuckLakeNullPartition>>>(
+	    writer, result, "null_partitions", value.null_partitions, !RESTIsNull(value.null_partitions));
 	return result;
 }
 
@@ -2048,6 +2068,8 @@ RESTSelectResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	                                                                      result.aggregate_results);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeColumnMappingInfo>>>(in, "column_mappings",
 	                                                                            result.column_mappings);
+	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeNullPartition>>>(in, "null_partitions",
+	                                                                        result.null_partitions);
 	return result;
 }
 
@@ -2099,6 +2121,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTTab
 	result.Add("page_tokens", RESTWriteValue<RESTListCodec<RESTStringCodec>>(writer, value.page_tokens));
 	result.Add("column_mappings", RESTWriteValue<RESTListCodec<RESTObjectCodec<DuckLakeColumnMappingInfo>>>(
 	                                  writer, value.column_mappings));
+	RESTWriteOptional<RESTListCodec<RESTObjectCodec<DuckLakeNullPartition>>>(
+	    writer, result, "null_partitions", value.null_partitions, !RESTIsNull(value.null_partitions));
 	return result;
 }
 
@@ -2111,6 +2135,8 @@ RESTTableChangesResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTListCodec<RESTStringCodec>>(in, "page_tokens", result.page_tokens);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeColumnMappingInfo>>>(in, "column_mappings",
 	                                                                            result.column_mappings);
+	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeNullPartition>>>(in, "null_partitions",
+	                                                                        result.null_partitions);
 	return result;
 }
 

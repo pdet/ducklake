@@ -230,6 +230,9 @@ operation Select {
         /// The column mappings that the files of the response refer to (by their `mapping_id`), and that the client does
         /// not have. They map the columns of files that were added with `ducklake_add_data_files` by name.
         column_mappings: NameMapList = []
+
+        /// The hive partitions that added files hold as NULL. They name the files of all pages.
+        null_partitions: NullPartitionList
     }
 }
 
@@ -351,6 +354,9 @@ operation TableChanges {
         /// The column mappings that the files of the response refer to (by their `mapping_id`), and that the client does
         /// not have. They map the columns of files that were added with `ducklake_add_data_files` by name.
         column_mappings: NameMapList = []
+
+        /// The hive partitions that added files hold as NULL. They name the files of all pages.
+        null_partitions: NullPartitionList
     }
 }
 

@@ -894,6 +894,23 @@ structure DeleteScanEntry {
     inlined_file_deletions: InlinedFileDeletionsEntryList = []
 }
 
+/// A hive partition that an added file holds as NULL, although its folder reads as the text `NULL`. Some versions
+/// before 2.0 added such a folder as NULL.
+@cppClass("DuckLakeNullPartition")
+structure NullPartition {
+    /// The name map of the file.
+    @required
+    mapping_id: UInt64
+
+    /// The row id of the first row of the file.
+    @required
+    row_id_start: UInt64
+
+    /// The field of the table.
+    @required
+    field_id: UInt64
+}
+
 /// A column of a name map: maps a column of a file to a field of the table.
 @cppClass("DuckLakeNameMapColumnInfo")
 structure NameMapColumn {
@@ -1200,6 +1217,10 @@ list NameMapColumnList {
 
 list NameMapList {
     member: NameMap
+}
+
+list NullPartitionList {
+    member: NullPartition
 }
 
 list OptionSettingList {

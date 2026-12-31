@@ -1,0 +1,164 @@
+# name: test/sql/migration/v20_hive_partition_stats.test
+# description: The names of folders that DuckDB 1.4 stored as the statistics of text columns are not used before 2.0 and corrected by the migration
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_meta', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t(id INTEGER, k VARCHAR)
+
+statement ok
+ALTER TABLE ducklake.t SET PARTITIONED BY (k)
+
+# DuckDB 1.5 merged the files of this table
+statement ok
+CREATE TABLE ducklake.merged(id INTEGER, k VARCHAR)
+
+statement ok
+COPY (SELECT range::INTEGER AS id, CASE range % 3 WHEN 0 THEN 'New York' WHEN 1 THEN 'Überlingen' END AS k FROM range(6)) TO '{TEST_DIR}/{BASE_TEST_NAME}_added' (FORMAT parquet, PARTITION_BY (k))
+
+foreach table t merged
+
+statement ok
+CALL ducklake_add_data_files('ducklake', '{table}', '{TEST_DIR}/{BASE_TEST_NAME}_added/*/*.parquet', hive_partitioning => true)
+
+endloop
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 'merged')
+----
+3	1
+
+# an empty name and NULL stand for NULL in a column that is no VARCHAR
+statement ok
+CREATE TABLE ducklake.bytes(id INTEGER, k BLOB)
+
+statement ok
+COPY (FROM (VALUES (1, ''), (2, 'NULL'), (3, 'Oslo')) added(id, k)) TO '{TEST_DIR}/{BASE_TEST_NAME}_bytes' (FORMAT parquet, PARTITION_BY (k))
+
+statement ok
+CREATE TABLE ducklake.documents(id INTEGER, k JSON)
+
+statement ok
+COPY (FROM (VALUES (1, '"New York"'), (2, '1'), (3, NULL)) added(id, k)) TO '{TEST_DIR}/{BASE_TEST_NAME}_documents' (FORMAT parquet, PARTITION_BY (k))
+
+foreach table bytes documents
+
+statement ok
+CALL ducklake_add_data_files('ducklake', '{table}', '{TEST_DIR}/{BASE_TEST_NAME}_{table}/*/*.parquet', hive_partitioning => true)
+
+endloop
+
+# the statistics that DuckDB 1.4 stored, bytes has the files 10 to 12 and documents the files 14 to 16
+statement ok
+UPDATE ducklake_meta.ducklake_file_column_stats SET value_count = 1, null_count = 0, min_value = '', max_value = '' WHERE data_file_id = 10 AND column_id = 2
+
+foreach file,name 11,NULL 14,%22New%20York%22 16,__HIVE_DEFAULT_PARTITION__
+
+statement ok
+UPDATE ducklake_meta.ducklake_file_column_stats SET value_count = 1, null_count = 0, min_value = '{name}', max_value = '{name}' WHERE data_file_id = {file} AND column_id = 2
+
+endloop
+
+statement ok
+UPDATE ducklake_meta.ducklake_file_column_stats SET min_value = 'New%20York', max_value = 'New%20York' WHERE table_id = 1 AND min_value = 'New York'
+
+statement ok
+UPDATE ducklake_meta.ducklake_file_column_stats SET value_count = 2, null_count = 0, min_value = '__HIVE_DEFAULT_PARTITION__', max_value = '__HIVE_DEFAULT_PARTITION__' WHERE table_id = 1 AND column_id = 2 AND min_value IS NULL
+
+statement ok
+UPDATE ducklake_meta.ducklake_file_partition_value SET partition_value = 'New%20York' WHERE partition_value = 'New York'
+
+statement ok
+UPDATE ducklake_meta.ducklake_file_partition_value SET partition_value = '__HIVE_DEFAULT_PARTITION__' WHERE partition_value IS NULL
+
+statement ok
+UPDATE ducklake_meta.ducklake_table_column_stats SET contains_null = false, min_value = 'New%20York', max_value = '__HIVE_DEFAULT_PARTITION__' WHERE column_id = 2
+
+statement ok
+DETACH ducklake
+
+foreach version 1.1 2.0-dev1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', DUCKLAKE_VERSION '{version}', AUTOMATIC_MIGRATION TRUE)
+
+foreach table t merged
+
+query IIII
+SELECT (SELECT count(*) FROM ducklake.{table} WHERE k IS NULL), (SELECT count(*) FROM ducklake.{table} WHERE k IS NOT NULL), (SELECT count(*) FROM ducklake.{table} WHERE k = 'New York'), (SELECT count(*) FROM ducklake.{table} JOIN (SELECT 'New York' AS k) USING (k))
+----
+2	4	2	2
+
+query III
+SELECT count(k), min(k), max(k) FROM ducklake.{table}
+----
+4	New York	Überlingen
+
+query I
+SELECT min(k) FROM ducklake.{table}
+----
+New York
+
+query I
+SELECT max(k) FROM ducklake.{table}
+----
+Überlingen
+
+query II
+SELECT k, count(*) FROM ducklake.{table} GROUP BY k ORDER BY k
+----
+New York	2
+Überlingen	2
+NULL	2
+
+query I
+SELECT id FROM ducklake.{table} ORDER BY k NULLS FIRST, id LIMIT 1
+----
+2
+
+endloop
+
+query IIII
+SELECT (SELECT count(*) FROM ducklake.bytes WHERE k IS NULL), (SELECT count(k) FROM ducklake.bytes), (SELECT count(*) FROM ducklake.documents WHERE k IS NULL), (SELECT count(k) FROM ducklake.documents)
+----
+2	1	1	2
+
+statement ok
+DETACH ducklake
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta')
+
+query IIII
+SELECT value_count, null_count, min_value, max_value FROM ducklake_meta.ducklake_file_column_stats WHERE table_id = 1 AND column_id = 2 ORDER BY min_value
+----
+2	0	New York	New York
+2	0	Überlingen	Überlingen
+0	2	NULL	NULL
+
+query I
+SELECT partition_value FROM ducklake_meta.ducklake_file_partition_value ORDER BY partition_value
+----
+New York
+Überlingen
+NULL
+
+query III
+SELECT contains_null::BOOLEAN, min_value, max_value FROM ducklake_meta.ducklake_table_column_stats WHERE column_id = 2 ORDER BY table_id
+----
+true	New York	Überlingen
+true	New York	Überlingen
+true	New%20York	__HIVE_DEFAULT_PARTITION__
+true	"New York"	__HIVE_DEFAULT_PARTITION__

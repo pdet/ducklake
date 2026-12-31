@@ -655,6 +655,7 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 	} else {
 		result.files = metadata_manager.GetFilesForTable(table, snapshot, filters.get());
 		metadata_manager.ReadFilePartitions(table.GetTableId(), snapshot, result.files);
+		result.null_partitions = metadata_manager.GetNullPartitions(result.files);
 	}
 	SplitIntoPages(request, table.GetTableId(), result.files, &DuckLakeRESTPlan::files,
 	               parameters.known_column_mappings, result.page_tokens);
@@ -729,10 +730,12 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 	bool deletions = parameters.changes == "deletions";
 	if (deletions) {
 		result.deletions = metadata_manager.GetTableDeletions(table, start_snapshot, snapshot);
+		result.null_partitions = metadata_manager.GetNullPartitions(result.deletions);
 		SplitIntoPages(request, table.GetTableId(), result.deletions, &DuckLakeRESTPlan::deletions,
 		               parameters.known_column_mappings, result.page_tokens);
 	} else {
 		result.insertions = metadata_manager.GetTableInsertions(table, start_snapshot, snapshot);
+		result.null_partitions = metadata_manager.GetNullPartitions(result.insertions);
 		SplitIntoPages(request, table.GetTableId(), result.insertions, &DuckLakeRESTPlan::insertions,
 		               parameters.known_column_mappings, result.page_tokens);
 	}

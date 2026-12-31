@@ -1425,6 +1425,8 @@ public:
 	V2_0IdCounter ProbeV2_0IdCounter();
 	//! Builds the id counter table a catalog lacks from the head of main, an interrupted step starts over
 	static string V2_0IdCounterSql(const V2_0IdCounter &id_counter);
+	//! Corrects the statistics of files whose hive partitions were stored by the names of their folders
+	static string V2_0HivePartitionStatsSql();
 	//! Whether the catalog holds the column id counter table under its name, the one probe of the step
 	struct V2_0ColumnIdCounter {
 		bool has_table = false;
@@ -1668,6 +1670,45 @@ private:
 	                                      const string &stats_alias, bool &complete);
 
 public:
+	//! Selects the text columns of each table that files took from their folders
+	static string HiveTextColumnsSql();
+	set<pair<idx_t, idx_t>> ReadHiveTextColumns();
+	//! Sets the hive partitions that committed files hold as NULL, although their folders read as the text "NULL"
+	template <class ENTRY>
+	void ReadNullPartitions(const DuckLakeTableEntry &table, vector<ENTRY> &files) {
+		NullFolders folders;
+		for (auto &file : files) {
+			AddNullFolders(table, file.mapping_id, file.row_id_start, file.file.path, folders);
+		}
+		SetNullPartitions(GetNullPartitions(table, folders), files);
+	}
+	//! The NULL partitions of listed files, as a REST server returns them
+	template <class ENTRY>
+	static vector<DuckLakeNullPartition> GetNullPartitions(const vector<ENTRY> &files) {
+		vector<DuckLakeNullPartition> null_partitions;
+		for (auto &file : files) {
+			for (auto &field_id : file.null_partitions) {
+				null_partitions.push_back({file.mapping_id, file.row_id_start.GetIndex(), field_id});
+			}
+		}
+		return null_partitions;
+	}
+	template <class ENTRY>
+	static void SetNullPartitions(const vector<DuckLakeNullPartition> &null_partitions, vector<ENTRY> &files) {
+		map<pair<MappingIndex, idx_t>, vector<FieldIndex>> columns;
+		for (auto &partition : null_partitions) {
+			columns[make_pair(partition.mapping_id, partition.row_id_start)].push_back(partition.field_id);
+		}
+		for (auto &file : files) {
+			if (columns.empty() || !file.mapping_id.IsValid() || !file.row_id_start.IsValid()) {
+				continue;
+			}
+			auto entry = columns.find(make_pair(file.mapping_id, file.row_id_start.GetIndex()));
+			if (entry != columns.end()) {
+				file.null_partitions = entry->second;
+			}
+		}
+	}
 	//! Read inlined file deletions for regular table scans (no snapshot info per row)
 	//! The delete files of data files of a table at a snapshot, by the id of the data file
 	map<idx_t, DuckLakeOverwrittenDeleteFile> GetDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
@@ -1683,6 +1724,18 @@ public:
 	void ClearInlinedTableCaches();
 
 private:
+	//! Whether the statistics of a column can hold the names of folders, which the migration to 2.0 corrects
+	bool HoldsFolderNames(TableIndex table_id, idx_t column_id);
+	//! The committed files of a list that lie in a folder named NULL
+	struct NullFolders {
+		//! The mapping and the first row id of each file
+		set<pair<idx_t, idx_t>> files;
+		set<idx_t> mapping_ids;
+		set<idx_t> column_ids;
+	};
+	void AddNullFolders(const DuckLakeTableEntry &table, MappingIndex mapping_id, optional_idx row_id_start,
+	                    const string &path, NullFolders &folders);
+	vector<DuckLakeNullPartition> GetNullPartitions(const DuckLakeTableEntry &table, const NullFolders &folders);
 	static unordered_map<string /* name */, create_t> metadata_managers;
 	static mutex metadata_managers_lock;
 

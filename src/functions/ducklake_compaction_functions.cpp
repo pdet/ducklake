@@ -695,6 +695,7 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 		return nullptr;
 		// LCOV_EXCL_STOP
 	}
+	transaction.GetMetadataManager().ReadNullPartitions(table, files_to_scan);
 
 	auto &latest_table = GetLatestTableEntry(transaction, table);
 

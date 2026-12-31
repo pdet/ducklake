@@ -510,6 +510,8 @@ public:
 	bool IsREST() const {
 		return rest_client != nullptr;
 	}
+	//! The text columns of each table that files took from their folders, asked for once per attach
+	shared_ptr<const set<pair<idx_t, idx_t>>> GetHiveTextColumns(DuckLakeTransaction &transaction);
 	//! The ids of the name maps that are loaded
 	set<idx_t> GetLoadedNameMapIds();
 	//! Adds name maps that are not loaded yet, e.g. the ones that a REST server returns with a scan
@@ -654,6 +656,8 @@ private:
 	DuckLakeNameMapSet name_maps;
 	//! The maximum name map index we have loaded so far
 	optional_idx loaded_name_map_index;
+	mutex hive_text_columns_lock;
+	shared_ptr<const set<pair<idx_t, idx_t>>> hive_text_columns;
 	//! The configuration lock
 	mutable mutex config_lock;
 	//! The DuckLake options

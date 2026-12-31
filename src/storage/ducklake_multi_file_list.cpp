@@ -556,6 +556,13 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 		if (!file_entry.delete_file.path.empty()) {
 			extended_info->options["has_deletes"] = Value::BOOLEAN(true);
 		}
+		if (!file_entry.null_partitions.empty()) {
+			vector<Value> field_ids;
+			for (auto &field_id : file_entry.null_partitions) {
+				field_ids.push_back(Value::UBIGINT(field_id.index));
+			}
+			extended_info->options["null_partitions"] = Value::LIST(LogicalType::UBIGINT, std::move(field_ids));
+		}
 		if (file_entry.mapping_id.IsValid()) {
 			extended_info->options["mapping_id"] = Value::UBIGINT(file_entry.mapping_id.index);
 		}
@@ -863,6 +870,7 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 			file_entry.mapping_id = file.mapping_id;
 			// the rows of an inherited partial file past the cap of its writer's segment were never visible
 			file_entry.snapshot_filter_max = file.row_snapshot_max;
+			file_entry.null_partitions = file.null_partitions;
 			files.emplace_back(std::move(file_entry));
 		}
 		DuckLakeMetadataManager::SetPreviousDeleteFiles(delete_scans);

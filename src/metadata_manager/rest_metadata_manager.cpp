@@ -433,6 +433,7 @@ RESTSelectResponse RESTMetadataManager::SelectFiles(DuckLakeTableEntry &table, D
 		    AppendEntries(response.files, page.files);
 		    AppendEntries(response.extended_files, page.extended_files);
 	    });
+	SetNullPartitions(response.null_partitions, response.files);
 	AddInlinedRows(table, inlined_key, plan.projection, std::move(response.inlined_data));
 	return response;
 }
@@ -826,6 +827,8 @@ RESTMetadataManager::GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot
 		    AppendEntries(response.insertions, page.insertions);
 		    AppendEntries(response.deletions, page.deletions);
 	    });
+	SetNullPartitions(response.null_partitions, response.insertions);
+	SetNullPartitions(response.null_partitions, response.deletions);
 	AddInlinedRows(table, inlined_key, plan.projection, std::move(response.inlined_data));
 	return response;
 }

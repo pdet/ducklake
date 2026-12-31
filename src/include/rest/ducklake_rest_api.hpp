@@ -288,6 +288,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeMetadata &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeColumnMappingInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeNameMapColumnInfo &value);
+	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeNullPartition &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTOptionSetting &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakePartitionFieldInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakePartitionInfo &value);
@@ -428,6 +429,8 @@ template <>
 DuckLakeColumnMappingInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeNameMapColumnInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+DuckLakeNullPartition DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTOptionSetting DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -1215,6 +1218,8 @@ struct RESTSelectResponse {
 	vector<RESTAggregateResult> aggregate_results;
 	//! The column mappings that the files of the response refer to (by their `mapping_id`), and that the client does
 	vector<DuckLakeColumnMappingInfo> column_mappings;
+	//! The hive partitions that added files hold as NULL. They name the files of all pages.
+	vector<DuckLakeNullPartition> null_partitions;
 };
 
 struct RESTTableChangesRequest : public RESTSnapshotReference {
@@ -1245,6 +1250,8 @@ struct RESTTableChangesResponse {
 	vector<string> page_tokens;
 	//! The column mappings that the files of the response refer to (by their `mapping_id`), and that the client does
 	vector<DuckLakeColumnMappingInfo> column_mappings;
+	//! The hive partitions that added files hold as NULL. They name the files of all pages.
+	vector<DuckLakeNullPartition> null_partitions;
 };
 
 struct RESTCompactRequest {

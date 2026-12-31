@@ -1103,6 +1103,20 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 	return schema_set;
 }
 
+shared_ptr<const set<pair<idx_t, idx_t>>> DuckLakeCatalog::GetHiveTextColumns(DuckLakeTransaction &transaction) {
+	{
+		lock_guard<mutex> guard(hive_text_columns_lock);
+		if (hive_text_columns) {
+			return hive_text_columns;
+		}
+	}
+	auto columns =
+	    make_shared_ptr<const set<pair<idx_t, idx_t>>>(transaction.GetMetadataManager().ReadHiveTextColumns());
+	lock_guard<mutex> guard(hive_text_columns_lock);
+	hive_text_columns = columns;
+	return columns;
+}
+
 set<idx_t> DuckLakeCatalog::GetLoadedNameMapIds() {
 	lock_guard<mutex> guard(name_maps_lock);
 	set<idx_t> result;
