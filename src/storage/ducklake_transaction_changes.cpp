@@ -304,6 +304,7 @@ string SnapshotChangeInformation::MovedChanges(const string &changes_made, idx_t
 
 string SnapshotChangeInformation::WithoutRowChanges(const string &changes_made, const set<TableIndex> &tables) {
 	string result;
+	bool left_out = false;
 	idx_t pos = 0;
 	while (pos < changes_made.size()) {
 		auto start = pos;
@@ -311,7 +312,10 @@ string SnapshotChangeInformation::WithoutRowChanges(const string &changes_made, 
 		bool row_change = entry.change_type == ChangeType::INSERTED_INTO_TABLE ||
 		                  entry.change_type == ChangeType::DELETED_FROM_TABLE ||
 		                  entry.change_type == ChangeType::DELETE_ATTEMPTED_ON_TABLE;
-		if (!row_change || tables.find(TableIndex(StringUtil::ToUnsigned(entry.change_value))) == tables.end()) {
+		bool named = row_change && tables.count(TableIndex(StringUtil::ToUnsigned(entry.change_value))) > 0;
+		left_out = left_out || named;
+		// the rows of a snapshot are left out as a whole, so what it reverted is not undone
+		if (!named && !(left_out && entry.change_type == ChangeType::REVERTED_SNAPSHOT)) {
 			if (!result.empty()) {
 				result += ",";
 			}

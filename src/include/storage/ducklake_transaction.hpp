@@ -636,7 +636,8 @@ private:
 	//! Fails where a commit is undone twice or a pick undoes one not held, notes standing reverts and old compactions
 	void CheckNotReverted(DuckLakePickedCommit &commit);
 	//! Why a revert behind the given commits cannot undo its snapshots, empty when it can, notes what it rests on
-	static string FindEarlierRevert(DuckLakePickedCommit &commit, const map<idx_t, SnapshotChangeInformation> &commits);
+	static string FindEarlierRevert(DuckLakePickedCommit &commit, const map<idx_t, SnapshotChangeInformation> &commits,
+	                                optional_ptr<idx_t> earlier_id = nullptr);
 	//! Queues a branch that continues from the snapshot of its parent and notes whether that parent holds a name
 	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot,
 	                    const vector<DuckLakeBranchInfo> &branches);

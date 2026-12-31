@@ -3221,7 +3221,8 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 }
 
 string DuckLakeTransaction::FindEarlierRevert(DuckLakePickedCommit &commit,
-                                              const map<idx_t, SnapshotChangeInformation> &commits) {
+                                              const map<idx_t, SnapshotChangeInformation> &commits,
+                                              optional_ptr<idx_t> earlier_id) {
 	map<idx_t, idx_t> reverted_by;
 	for (auto entry = commits.rbegin(); entry != commits.rend(); ++entry) {
 		auto other_id = entry->first;
@@ -3243,6 +3244,9 @@ string DuckLakeTransaction::FindEarlierRevert(DuckLakePickedCommit &commit,
 				reason += standing_id == other_id ? StringUtil::Format(" has reverted snapshot %d already", reverted_id)
 				                                  : StringUtil::Format(" and snapshot %d would both revert snapshot %d",
 				                                                       other_id, reverted_id);
+				if (earlier_id) {
+					*earlier_id = other_id;
+				}
 				return reason;
 			}
 			commit.standing_reverts.insert(other_id);
