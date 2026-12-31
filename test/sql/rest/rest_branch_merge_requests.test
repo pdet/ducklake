@@ -153,6 +153,7 @@ FROM (FROM merge('{"branch_id": null}') UNION ALL FROM merge('{"head_snapshot_id
     UNION ALL FROM merge('{"branch_name": ""}')
     UNION ALL FROM merge('{"branch_id": 0}')
     UNION ALL FROM merge('{"branch_id": 3}')
+    UNION ALL FROM merge('{"branch_name": "NEXT"}')
     UNION ALL FROM merge('{"head_snapshot_id": 8}')
     UNION ALL FROM merge('{"head_snapshot_time": "2001-01-01 00:00:00+00"}')
     UNION ALL FROM merge('{}', ahead := getvariable('creation') || ', ')
@@ -170,6 +171,7 @@ GROUP BY ALL ORDER BY ALL
 400	The DuckLake REST server serves another DuckLake under "rest_lake" than the one this client is attached to, or the same one with another data path or without its schema main: detach the catalog and attach it again	2
 400	The main branch cannot be merged	1
 409	Failed to commit: Cannot merge branch "next", a branch is merged in a transaction of its own	1
+409	Transaction conflict - attempting to merge branch with name NEXT - but another transaction has renamed it	1
 409	Transaction conflict - attempting to merge branch with name next - but another transaction has dropped, merged, rebased or reset it already	1
 409	Transaction conflict - attempting to merge branch with name next - but another transaction has moved its head from snapshot 8 to 9 since the call: call it again	1
 409	Transaction conflict - attempting to merge branch with name next - but another transaction has replaced its newest snapshot 9 since the call: call it again	1
@@ -237,7 +239,7 @@ CALL ducklake_reset_branch('rest_lake', 'next', version => 9)
 # a group commit takes a merge, also in a transaction that began below the head of main
 query II
 SELECT status, response->'$.snapshot.snapshot_id' FROM ducklake_rest_request('{rest_server}', 'POST',
-    '/v1/rest_lake/transactions/group-commit', '{"snapshot_id": 8, "requests": [{"merge_branch": {"branch_name": "NEXT",
+    '/v1/rest_lake/transactions/group-commit', '{"snapshot_id": 8, "requests": [{"merge_branch": {"branch_name": "next",
     "branch_id": 4, "head_snapshot_id": 9, "head_snapshot_time": ' || getvariable('head_time') || ',
     "ducklake": {ducklake}}}]}')
 ----

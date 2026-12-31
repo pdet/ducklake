@@ -885,7 +885,7 @@ Request:
 | Field | Type | Description |
 |-------|------|-------------|
 | `branch_name` | `string` | The name of the branch, as `plan_branch_merge` returns it. |
-| `branch_id` | `uint64` | The id of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the name no longer names this branch. |
+| `branch_id` | `uint64` | The id of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch of this id no longer has that name, letter for letter. |
 | `head_snapshot_id` | `uint64` | The newest snapshot of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another newest snapshot. |
 | `head_snapshot_time` | `timestamp` | When that snapshot was committed, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can. |
 | `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |
@@ -905,7 +905,7 @@ Request:
 | Field | Type | Description |
 |-------|------|-------------|
 | `branch_name` | `string` | The name of the branch, as `plan_branch_merge` returns it. |
-| `branch_id` | `uint64` | The id of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the name no longer names this branch. |
+| `branch_id` | `uint64` | The id of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch of this id no longer has that name, letter for letter. |
 | `head_snapshot_id` | `uint64` | The newest snapshot of the branch, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another newest snapshot. |
 | `head_snapshot_time` | `timestamp` | When that snapshot was committed, as `plan_branch_merge` returns it. The commit fails with a `409` if the branch has another commit under the same id, as a copy of the DuckLake can. |
 | `ducklake` | [`DuckLakeReference`](#ducklakereference) | The DuckLake that the client is attached to. |

@@ -335,7 +335,7 @@ structure ReplayBranchRequest {
     branch_name: String
 
     /// The id of the branch, as `plan_branch_merge` returns it.
-    /// The commit fails with a `409` if the name no longer names this branch.
+    /// The commit fails with a `409` if the branch of this id no longer has that name, letter for letter.
     @required
     branch_id: UInt64
 
