@@ -74,6 +74,21 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/branches', '')
 ----
 200	{"branch_id":2,"branch_name":"Dev","parent_id":1,"parent_branch_snapshot":2}
 
+# a client that listed the branches plans a merge of Dev with the snapshot that the reset kept
+statement ok
+BEGIN
+
+statement ok
+FROM ducklake_branches('client')
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('client', 'Dev', dry_run => true)
+----
+2	4
+
+statement ok
+ROLLBACK
+
 # the name reads on the client as on the server
 statement error rest_db:rest_server_con
 SELECT i FROM rest_lake.t AT (VERSION => 'Dev')
