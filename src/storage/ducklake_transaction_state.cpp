@@ -143,7 +143,7 @@ void DuckLakeTransactionState::CleanupFiles() {
 void DuckLakeTransactionState::AddDataChanges(TransactionChangeInformation &changes,
                                               optional_ptr<const DuckLakeCommitState> commit_state) const {
 	changes.tables_deleted_from = tables_deleted_from;
-	changes.tables_delete_attempted = tables_delete_attempted;
+	changes.AddDeleteAttempts(tables_delete_attempted);
 	for (auto &entry : local_changes.Changes()) {
 		auto table_id = commit_state ? commit_state->GetTableId(entry.first) : entry.first;
 		if (IsTransactionLocal(table_id)) {
@@ -244,6 +244,14 @@ constexpr TableRule DELETE_ATTEMPT_RULES[] = {
     {&SnapshotChangeInformation::inserted_tables, "delete from table", "inserted into it", "inserted_into_table", true},
     {&SnapshotChangeInformation::tables_inserted_inlined, "delete from table", "inserted into it", "inlined_insert",
      true}};
+
+//! The rules for a table the commit dropped after it read the rows, which misses what others changed since its snapshot
+constexpr TableRule DROP_AFTER_READ_RULES[] = {
+    {&SnapshotChangeInformation::inserted_tables, "drop table", "inserted into it", "inserted_into_table", false},
+    {&SnapshotChangeInformation::tables_inserted_inlined, "drop table", "inserted into it", "inlined_insert", false},
+    {&SnapshotChangeInformation::tables_deleted_from, "drop table", "deleted from it", "deleted_from_table", false},
+    {&SnapshotChangeInformation::tables_deleted_inlined, "drop table", "deleted from it", "inlined_delete", false},
+    {&SnapshotChangeInformation::altered_tables, "drop table", "altered it", "altered_table", false}};
 
 //! Checks each table against the rules of an array in their order
 template <idx_t RULE_COUNT>
@@ -492,17 +500,7 @@ void DuckLakeTransactionState::CheckChangeConflicts(const TransactionChangeInfor
 	ConflictCheck(changes.dropped_table_macros, "drop macro",
 	              {{other_changes.dropped_table_macros, "dropped it already"}});
 	checks.schemas();
-	// what a transaction read of a table it dropped misses the changes of others since its snapshot
-	set<TableIndex> dropped_after_scan;
-	std::set_intersection(changes.dropped_tables.begin(), changes.dropped_tables.end(),
-	                      changes.tables_delete_attempted.begin(), changes.tables_delete_attempted.end(),
-	                      std::inserter(dropped_after_scan, dropped_after_scan.end()));
-	ConflictCheck(dropped_after_scan, "drop table",
-	              {{other_changes.inserted_tables, "inserted into it"},
-	               {other_changes.tables_inserted_inlined, "inserted into it"},
-	               {other_changes.tables_deleted_from, "deleted from it"},
-	               {other_changes.tables_deleted_inlined, "deleted from it"},
-	               {other_changes.altered_tables, "altered it"}});
+	ConflictCheck(changes.tables_dropped_after_read, DROP_AFTER_READ_RULES, other_changes);
 	for (auto inserted_tables : {&changes.tables_inserted_into, &changes.tables_inserted_inlined}) {
 		ConflictCheck(*inserted_tables, INSERT_RULES, other_changes);
 	}
@@ -1383,7 +1381,7 @@ TransactionChangeInformation MergedSnapshotChanges(const MergeSideSnapshot &snap
 	result.dropped_table_macros = changes.dropped_table_macros;
 	result.tables_inserted_into = changes.inserted_tables;
 	result.tables_deleted_from = changes.tables_deleted_from;
-	result.tables_delete_attempted = changes.tables_delete_attempted;
+	result.AddDeleteAttempts(changes.tables_delete_attempted);
 	result.tables_inserted_inlined = changes.tables_inserted_inlined;
 	result.tables_deleted_inlined = changes.tables_deleted_inlined;
 	result.tables_flushed_inlined = changes.tables_flushed_inlined;
@@ -3117,7 +3115,7 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	AddChangeInfo(commit_state, changes_made, changes.tables_deleted_from, "deleted_from_table");
 	if (context.commit_chain.OnBranch()) {
 		// a merge and a rebase check the deletes a branch tried against the inserts of the branch it continues from
-		set<TableIndex> delete_attempted;
+		auto delete_attempted = changes.tables_dropped_after_read;
 		for (auto &table_id : changes.tables_delete_attempted) {
 			// a delete that ended inlined rows of the table is listed as an inlined delete
 			if (changes.tables_deleted_from.find(table_id) == changes.tables_deleted_from.end() &&

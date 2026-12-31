@@ -39,6 +39,8 @@ struct TransactionChangeInformation {
 	set<TableIndex> tables_deleted_from;
 	//! Tables a delete predicate was evaluated against, regardless of whether any rows matched
 	set<TableIndex> tables_delete_attempted;
+	//! The dropped tables whose current rows the commit read before
+	set<TableIndex> tables_dropped_after_read;
 	set<TableIndex> tables_inserted_inlined;
 	set<TableIndex> tables_deleted_inlined;
 	set<TableIndex> tables_flushed_inlined;
@@ -83,18 +85,23 @@ struct TransactionChangeInformation {
 		       (admits_flush || tables_flushed_inlined.empty());
 	}
 
+	//! Adds the marks of attempted deletes, a table that the commit drops has one if a statement read it before
+	void AddDeleteAttempts(const set<TableIndex> &tables) {
+		for (auto &table_id : tables) {
+			bool dropped = dropped_tables.find(table_id) != dropped_tables.end();
+			(dropped ? tables_dropped_after_read : tables_delete_attempted).insert(table_id);
+		}
+	}
+
 	//! The tables whose data or schema the transaction changes
 	vector<TableIndex> GetChangedTables() const {
 		set<TableIndex> result;
 		for (auto tables :
 		     {&altered_tables, &altered_tables_with_schema_version_changes, &tables_set_not_null, &tables_inserted_into,
-		      &tables_deleted_from, &tables_inserted_inlined, &tables_deleted_inlined, &tables_flushed_inlined,
-		      &tables_merge_adjacent, &tables_rewrite_delete}) {
+		      &tables_deleted_from, &tables_delete_attempted, &tables_inserted_inlined, &tables_deleted_inlined,
+		      &tables_flushed_inlined, &tables_merge_adjacent, &tables_rewrite_delete}) {
 			result.insert(tables->begin(), tables->end());
 		}
-		// an attempted delete changes nothing in a table that is dropped
-		std::set_difference(tables_delete_attempted.begin(), tables_delete_attempted.end(), dropped_tables.begin(),
-		                    dropped_tables.end(), std::inserter(result, result.end()));
 		return vector<TableIndex>(result.begin(), result.end());
 	}
 };
