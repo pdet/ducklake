@@ -79,8 +79,8 @@ private:
 	DuckLakeCommitContext BuildContext(idx_t &committed_snapshot_id, idx_t &committed_schema_version);
 	//! Build INSERT SQL from staged inlined tuples.
 	string BuildInlinedDataInserts(const vector<DuckLakeInlinedDataInfo> &new_data);
-	//! Resolve and cache the latest inlined-data table name.
-	const Identifier &ResolveInlinedTableName(TableIndex table_id);
+	//! The newest inlined data table of a table, empty if it has none
+	Identifier ResolveInlinedTableName(TableIndex table_id);
 	//! All inlined-data table names registered for a table id (any schema version).
 	vector<Identifier> LookupInlinedTableNames(TableIndex table_id);
 	//! Replace {METADATA_CATALOG}, {SNAPSHOT_ID}, etc. in SQL.
@@ -121,8 +121,6 @@ private:
 	map<TableIndex, vector<string>> staged_inlined_tuples;
 	//! Parallel row_ids for update-inlining; empty if !HasPreservedRowIds.
 	map<TableIndex, vector<int64_t>> staged_inlined_row_ids;
-	//! Cache of inlined_table_name lookups within one commit attempt.
-	map<idx_t, Identifier> inlined_table_name_cache;
 	//! Delete files attached to transaction-local data files.
 	map<idx_t, vector<DuckLakeDeleteFile>> attached_deletes;
 	//! Compaction-output files indexed by compaction_id, then ordered by file_order.

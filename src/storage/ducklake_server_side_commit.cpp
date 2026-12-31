@@ -601,11 +601,7 @@ vector<Identifier> DuckLakeServerSideCommit::LookupInlinedTableNames(TableIndex 
 	return names;
 }
 
-const Identifier &DuckLakeServerSideCommit::ResolveInlinedTableName(TableIndex table_id) {
-	auto it = inlined_table_name_cache.find(table_id.index);
-	if (it != inlined_table_name_cache.end()) {
-		return it->second;
-	}
+Identifier DuckLakeServerSideCommit::ResolveInlinedTableName(TableIndex table_id) {
 	auto query =
 	    DuckLakeMetadataManager::LatestInlinedTableQuery(table_id.index, SupportsRowVisibility(catalog_version)) + ";";
 	auto result = RunQuery(query, "lookup inlined table name");
@@ -616,7 +612,7 @@ const Identifier &DuckLakeServerSideCommit::ResolveInlinedTableName(TableIndex t
 			DuckLakeMetadataManager::VerifyInlinedTableName(name, table_id, 0);
 		}
 	}
-	return inlined_table_name_cache.emplace(table_id.index, std::move(name)).first->second;
+	return name;
 }
 
 string DuckLakeServerSideCommit::BuildInlinedDataInserts(const vector<DuckLakeInlinedDataInfo> &new_data) {
@@ -631,7 +627,7 @@ string DuckLakeServerSideCommit::BuildInlinedDataInserts(const vector<DuckLakeIn
 		auto row_ids_it = staged_inlined_row_ids.find(entry.table_id);
 		const bool has_preserved = row_ids_it != staged_inlined_row_ids.end();
 
-		auto &inlined_table_name = ResolveInlinedTableName(entry.table_id);
+		auto inlined_table_name = ResolveInlinedTableName(entry.table_id);
 		if (inlined_table_name.empty()) {
 			throw InternalException("Server-side ducklake_commit: no inlined-data table exists for table %llu - this "
 			                        "commit should have taken the client-side path",
@@ -683,8 +679,6 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 		}
 	};
 	ctx.prepare_retry = [this]() {
-		// a commit of another client can have made a newer inlined data table
-		inlined_table_name_cache.clear();
 		fresh_conn.BeginTransaction();
 	};
 	ctx.query_metadata = [this](string q) {
