@@ -241,3 +241,28 @@ SELECT snapshot_id, list(i ORDER BY i) FROM ducklake_table_deletions('grand', 'm
 4	[2]
 5	[0, 4]
 6	[5]
+
+# only a data file that had several delete files ahead of the range is asked for the ones that came in between
+foreach first,lookups 4,1 5,0
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT count(*) FROM ducklake_table_deletions('grand', 'main', 't', {first}, 6) WHERE snapshot_id > 4
+----
+3
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) = {lookups} FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE contains(query, 'SELECT earlier.data_file_id')
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+endloop
