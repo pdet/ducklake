@@ -236,14 +236,14 @@ foreach table 3 4 5 77
 statement error
 CALL ducklake_cherry_pick('dev', 'main', 8, tables => [{table}, 2])
 ----
-Cannot cherry pick snapshot 8 of branch "main": for the named tables, no change is listed for table
+Cannot cherry pick snapshot 8 of branch "main": for the named tables, no row change is listed for table
 
 endloop
 
 statement error
 CALL ducklake_cherry_pick('dev', 'main', 9, end_snapshot => 13, tables => [1, 5, 6])
 ----
-Cannot cherry pick snapshot 9 of branch "main": for the named tables, no change is listed for table 5
+Cannot cherry pick snapshot 9 of branch "main": for the named tables, no row change is listed for table 5
 
 # what the commits did beside these rows holds nothing back, the number of an expired snapshot is not a table
 query TTIII
