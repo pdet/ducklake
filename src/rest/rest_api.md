@@ -875,7 +875,7 @@ Response: as for [`commit_transaction`](#commit_transaction).
 Merges a branch into `main` (`merge_branch`) or rebases it onto the latest snapshot of `main` (`rebase_branch`), as
 `ducklake_merge_branch` and `ducklake_rebase_branch` do. `merge_and_keep_branch` is the merge with the option
 `keep_branch`, which gives the name of the branch to a new branch at the snapshot of the merge. Each of the three is
-the only request of its commit.
+the only change of its commit.
 
 The server plans the merge again when it commits, and writes the files that the merge changes. If `main` has moved
 since the plan, the snapshots get higher ids than the plan returned, or the commit fails with a `409` on a conflict.
@@ -897,7 +897,7 @@ Response: as for [`commit_transaction`](#commit_transaction).
 Merges a branch into `main` (`merge_branch`) or rebases it onto the latest snapshot of `main` (`rebase_branch`), as
 `ducklake_merge_branch` and `ducklake_rebase_branch` do. `merge_and_keep_branch` is the merge with the option
 `keep_branch`, which gives the name of the branch to a new branch at the snapshot of the merge. Each of the three is
-the only request of its commit.
+the only change of its commit.
 
 The server plans the merge again when it commits, and writes the files that the merge changes. If `main` has moved
 since the plan, the snapshots get higher ids than the plan returned, or the commit fails with a `409` on a conflict.
@@ -919,7 +919,7 @@ Response: as for [`commit_transaction`](#commit_transaction).
 Merges a branch into `main` (`merge_branch`) or rebases it onto the latest snapshot of `main` (`rebase_branch`), as
 `ducklake_merge_branch` and `ducklake_rebase_branch` do. `merge_and_keep_branch` is the merge with the option
 `keep_branch`, which gives the name of the branch to a new branch at the snapshot of the merge. Each of the three is
-the only request of its commit.
+the only change of its commit.
 
 The server plans the merge again when it commits, and writes the files that the merge changes. If `main` has moved
 since the plan, the snapshots get higher ids than the plan returned, or the commit fails with a `409` on a conflict.
