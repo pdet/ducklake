@@ -341,7 +341,7 @@ public:
 	SinkFinalizeType Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
 	                          OperatorSinkFinalizeInput &input) const override {
 		auto &gstate = input.global_state.Cast<DuckLakeCherryPickCheckState>();
-		// a refusal names the commit of the call that found the row
+		// a refusal over one row names the commit of the call that found it
 		if (gstate.local_row.IsValid()) {
 			DuckLakeTransaction::ThrowCannotCherryPick(
 			    commit->At(gstate.local_snapshot),

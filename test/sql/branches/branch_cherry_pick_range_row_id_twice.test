@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_range_row_id_twice.test
-# description: a cherry pick of a range is refused where its net change mixes up rows that have one row id
+# description: a range is refused where its net change mixes up rows that have one row id
 # group: [branches]
 
 require ducklake
@@ -94,7 +94,7 @@ UPDATE meta.ducklake_data_file SET row_id_start = 1000000000000000000 WHERE row_
 statement ok
 DELETE FROM lake.t WHERE i = 170
 
-# 21 deletes one of the rows of 19 and 20, both have the row id -5 that DuckDB 1.4.1 took from a partition column
+# 21 deletes one of the rows of 19 and 20, both have the row id -5 that DuckDB 1.4.1 took from the first column
 loop row 0 2
 
 statement ok
@@ -175,6 +175,19 @@ statement ok
 DETACH old
 
 endloop
+
+# a range of reverts takes its net change by the same row ids
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+CALL ducklake_revert('lake', 4, end_snapshot => 5)
+----
+Cannot revert snapshot 4 of branch "main": several rows of table "t" have the row id 0
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
