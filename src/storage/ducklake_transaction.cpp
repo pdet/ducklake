@@ -3076,6 +3076,11 @@ void DuckLakeTransaction::PlanPickAlone(ClientContext &context) {
 		throw BinderException("ducklake_cherry_pick: not in a transaction that other connections share, call it in a "
 		                      "transaction of its own");
 	}
+	if (!context.ActiveQueryIsLastStatement()) {
+		// the engine runs all of them but the last also for an EXPLAIN, a DESCRIBE or a PREPARE
+		throw BinderException("This call cannot stand in a statement that the engine runs as several, name the values "
+		                      "of a PIVOT in an IN list");
+	}
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	if (IsRunningQuery(state->pick_query)) {
 		// the picks of one statement would run in no order
