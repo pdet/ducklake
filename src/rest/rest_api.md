@@ -185,11 +185,11 @@ it does if a tagged snapshot is gone. Both changes name the DuckLake that the cl
 and fail with a `400` if the prefix serves another one by then, or with a `409` if the commit finds another one in a
 retry. The client compares an expiry time with the start of its transaction, the server does not compare it again.
 
-A catalog at a branch lists the tags that the branch reads, and takes tags of the snapshots that it reads. The list
-carries the `catalog_token` as a read of a snapshot does, and fails for a client at `main` as well if the prefix serves
-a branch by then. A client refuses a read by the name of a branch in the transaction that drops the snapshot tag of
-that name, until that transaction commits. An older server lists no tags, and a client refuses the five functions
-there.
+A catalog at a branch lists the tags that the branch reads, and takes tags of the snapshots of the branch and of those
+that the branch continues from. The list carries the `catalog_token` as a read of a snapshot does, and fails for a
+client at `main` as well if the prefix serves a branch by then. A client refuses a read by the name of a branch in the
+transaction that drops the snapshot tag of that name, until that transaction commits. An older server lists no tags,
+and a client refuses the five functions there.
 
 ### Commit scheduling
 
