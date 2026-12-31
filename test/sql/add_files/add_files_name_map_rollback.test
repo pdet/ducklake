@@ -1,0 +1,61 @@
+# name: test/sql/add_files/add_files_name_map_rollback.test
+# description: an added file is readable at an old version behind the rollback of an expiry that deleted its name map
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_t.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}_t.parquet')
+
+statement ok
+DROP TABLE dl.t
+
+statement ok
+CREATE TABLE dl.u (j INTEGER)
+
+statement ok
+COPY (SELECT 7 AS j) TO '{DATA_PATH}/{BASE_TEST_NAME}_u.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 'u', '{DATA_PATH}/{BASE_TEST_NAME}_u.parquet')
+
+statement ok
+DETACH dl
+
+# a fresh attach loads its name maps in a transaction that has deleted the one of t
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_expire_snapshots('dl', versions => [1, 2])
+
+query I con1
+FROM dl.u
+----
+7
+
+statement ok con1
+ROLLBACK
+
+query I
+FROM dl.t AT (VERSION => 2)
+----
+42

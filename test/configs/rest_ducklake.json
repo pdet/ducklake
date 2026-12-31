@@ -83,6 +83,7 @@
         "test/sql/add_files/add_files_compaction.test",
         "test/sql/add_files/add_files_cleanup_shared_path.test",
         "test/sql/add_files/add_files_name_map_expiry.test",
+        "test/sql/add_files/add_files_name_map_rollback.test",
         "test/sql/cleanup/cleanup_old_files.test",
         "test/sql/cleanup/cleanup_old_files_migration.test",
         "test/sql/compaction/cleanup_old_files_global_option.test",
