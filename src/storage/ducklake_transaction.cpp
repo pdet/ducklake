@@ -1037,6 +1037,7 @@ void DuckLakeTransaction::Rollback() {
 	state->dropped_branches.clear();
 	state->reset_branch_heads.clear();
 	state->merged_branches.clear();
+	state->merge_calls.clear();
 	state->rebased_branches.clear();
 	state->picked_commits.clear();
 	state->picks_in_flight.clear();
@@ -1344,6 +1345,14 @@ TransactionChangeInformation DuckLakeTransaction::GetTransactionChanges() const 
 		if (state->keeps_merged_branch) {
 			// the name goes to a new row, a compaction beside the merge conflicts with it as with any creation
 			changes.created_branches.insert(branch.name);
+		}
+	}
+	for (const auto &call : state->merge_calls) {
+		// the snapshot of a merge records the tables of its answers, by answer
+		for (const auto &answer : call.second.answers) {
+			auto &resolved = answer.second == DuckLakeMergeAnswer::MAIN ? changes.tables_resolved_main
+			                                                            : changes.tables_resolved_both;
+			resolved.insert(answer.first);
 		}
 	}
 	for (auto &branch : state->rebased_branches) {
@@ -2782,15 +2791,6 @@ void DuckLakeTransaction::ResetCommittedBranch(const vector<DuckLakeBranchInfo> 
 	state->dropped_branches.push_back(committed);
 }
 
-vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &name, const string &into_branch,
-                                                                bool dry_run, bool changes_made) {
-	return ReplayBranch(name, dry_run, changes_made, false, into_branch);
-}
-
-vector<DuckLakeMergedSnapshot> DuckLakeTransaction::RebaseBranch(const string &name, bool dry_run, bool changes_made) {
-	return ReplayBranch(name, dry_run, changes_made, true, string());
-}
-
 //! Fails for a merge that lands on another branch than its call names, an empty name stands for main
 static void CheckIntoBranch(const DuckLakeBranchInfo &branch, const DuckLakeBranchInfo &target,
                             const string &into_branch) {
@@ -2806,12 +2806,10 @@ static void CheckIntoBranch(const DuckLakeBranchInfo &branch, const DuckLakeBran
 	                            SQLString::ToString(target_name));
 }
 
-vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &name, bool dry_run, bool changes_made,
-                                                                 bool rebase, const string &into_branch) {
-	// an attach at a snapshot name takes the tag lock to resolve the name
-	auto target_head = GetSnapshot();
-	auto newest_snapshot_id = GetNewestVisibleSnapshotId();
-	lock_guard<mutex> guard(snapshot_tag_lock);
+DuckLakeBranchMerge DuckLakeTransaction::ReplayBranch(const string &name, bool collect_conflicts, bool queue,
+                                                      bool changes_made, const DuckLakeSnapshot &target_head,
+                                                      const map<TableIndex, DuckLakeMergeAnswer> &answers, bool rebase,
+                                                      const string &into_branch) {
 	auto verb = DuckLakeBranchMerge::Verb(rebase);
 	if (DuckLakeBranchChain::FindBranch(state->new_branches, name)) {
 		if (state->ResetsBranch(name)) {
@@ -2821,9 +2819,10 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 	}
 	vector<DuckLakeBranchInfo> branches;
 	auto &committed = LoadCommittedBranch(name, rebase ? "rebased" : "merged", branches);
+	DuckLakeBranchMerge merge;
 	try {
-		return MergeCommittedBranch(branches, committed, target_head, newest_snapshot_id, dry_run, changes_made, rebase,
-		                            into_branch);
+		merge = ReplayCommittedBranch(branches, committed, collect_conflicts, queue, changes_made, target_head, answers,
+		                              rebase, into_branch);
 	} catch (const std::exception &ex) {
 		ErrorData error(ex);
 		if (!DuckLakeTransactionState::IsSevereError(error)) {
@@ -2848,14 +2847,19 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::ReplayBranch(const string &n
 		}
 		throw;
 	}
+	if (collect_conflicts && merge.conflicts.empty()) {
+		// a list without a conflict needs the branch rows of the moment, a failed listing of them fails it
+		DuckLakeTransactionState::CheckMergedBranchRow(GetMetadataManager().LoadBranches(), committed, rebase, false);
+	}
+	return merge;
 }
 
-vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
-                                                                         const DuckLakeBranchInfo &committed,
-                                                                         const DuckLakeSnapshot &target_head,
-                                                                         idx_t newest_snapshot_id, bool dry_run,
-                                                                         bool changes_made, bool rebase,
-                                                                         const string &into_branch) {
+DuckLakeBranchMerge DuckLakeTransaction::ReplayCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
+                                                               const DuckLakeBranchInfo &committed,
+                                                               bool collect_conflicts, bool queue, bool changes_made,
+                                                               const DuckLakeSnapshot &target_head,
+                                                               const map<TableIndex, DuckLakeMergeAnswer> &answers,
+                                                               bool rebase, const string &into_branch) {
 	auto verb = DuckLakeBranchMerge::Verb(rebase);
 	auto &replayed_branches = rebase ? state->rebased_branches : state->merged_branches;
 	if (DuckLakeBranchChain::FindBranch(replayed_branches, committed.branch_id)) {
@@ -2895,6 +2899,11 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 	auto target = DuckLakeBranchChain::FindNamedParent(branches, committed);
 	if (!rebase && target) {
 		CheckIntoBranch(committed, *target, into_branch);
+		if (target->branch_id != 0 && (collect_conflicts || !answers.empty())) {
+			throw NotImplementedException("Cannot merge branch \"%s\" yet, its conflicts are listed and resolved only "
+			                              "for a branch that continues from main",
+			                              committed.name);
+		}
 	}
 	auto merge = GetMetadataManager().LoadBranchMerge(branches, committed);
 	merge.rebase = rebase;
@@ -2907,6 +2916,7 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 	    merge, GetMetadataManager().ListInlinedTables(branch_rows),
 	    [&](const Identifier &table_name) { return GetMetadataManager().RegisteredInlinedTableExists(table_name); },
 	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
+	auto newest_snapshot_id = GetNewestVisibleSnapshotId();
 	if (target_head.snapshot_id != newest_snapshot_id) {
 		// the file reads of the plan have no bound at an older snapshot
 		throw InvalidInputException("Cannot %s branch \"%s\" on a DuckLake attached at snapshot %d, a %s is "
@@ -2933,12 +2943,13 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		}
 		plan_head = *parent_head;
 	}
+	merge.collect_conflicts = collect_conflicts;
+	merge.answers = answers;
 	DuckLakeTransactionState::PlanBranchMerge(
 	    merge, plan_head, [&]() { return GetMetadataManager().ListInlinedTables({}); },
 	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
-	auto &snapshots = merge.snapshots;
 	bool conflicts = false;
-	for (const auto &snapshot : snapshots) {
+	for (const auto &snapshot : merge.snapshots) {
 		conflicts = conflicts || !snapshot.conflict.empty();
 	}
 	if (!conflicts && !rebase) {
@@ -2948,8 +2959,8 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		    ducklake_catalog.SupportsRowVisibility(),
 		    [&](DuckLakeSnapshot snapshot, string query) { return GetMetadataManager().Query(snapshot, query); });
 	}
-	if (dry_run) {
-		return snapshots;
+	if (!queue) {
+		return merge;
 	}
 	DuckLakeTransactionState::ThrowMergeConflict(merge);
 	// what the functions beside the call in its statement change is left to the commit
@@ -2957,8 +2968,38 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		throw InvalidInputException("Cannot %s branch \"%s\", a branch is %sd in a transaction of its own", verb,
 		                            committed.name, verb);
 	}
+	if (!answers.empty()) {
+		// every commit attempt plans the merge again with the answers that passed the checks of the call
+		auto &call = state->merge_calls[committed.branch_id];
+		call.answers = answers;
+		// a commit of the branch behind the call holds changes that no answer of the call saw
+		call.head = merge.head;
+	}
 	replayed_branches.push_back(merge.branch);
-	return snapshots;
+	return merge;
+}
+
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeBranch(const string &name, const string &into_branch,
+                                                                bool dry_run, bool changes_made,
+                                                                const map<TableIndex, DuckLakeMergeAnswer> &answers) {
+	// an attach at a snapshot name takes the tag lock to resolve the name
+	auto target_head = GetSnapshot();
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return ReplayBranch(name, false, !dry_run, changes_made, target_head, answers, false, into_branch).snapshots;
+}
+
+vector<DuckLakeMergedSnapshot> DuckLakeTransaction::RebaseBranch(const string &name, bool dry_run, bool changes_made) {
+	// an attach at a snapshot name takes the tag lock to resolve the name
+	auto target_head = GetSnapshot();
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return ReplayBranch(name, false, !dry_run, changes_made, target_head, {}, true, string()).snapshots;
+}
+
+DuckLakeBranchMerge DuckLakeTransaction::MergeConflicts(const string &name, const string &into_branch) {
+	// an attach at a snapshot name takes the tag lock to resolve the name
+	auto target_head = GetSnapshot();
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return ReplayBranch(name, true, false, false, target_head, {}, false, into_branch);
 }
 
 void DuckLakeTransaction::ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason) {
@@ -3058,8 +3099,8 @@ void DuckLakeTransaction::CheckRevertedSnapshotNotExpired(const DuckLakePickedCo
 	if (snapshot.first != ducklake_catalog.AttachedBranchId() || !ExpiredInTransaction(snapshot.second)) {
 		return;
 	}
-	if (snapshot.second == commit.snapshot.snapshot_id) {
-		ThrowCannotCherryPick(commit, "the snapshot is expired by this transaction");
+	if (snapshot.second >= commit.snapshot.snapshot_id) {
+		ThrowCannotCherryPick(commit.At(snapshot.second), "the snapshot is expired by this transaction");
 	}
 	ThrowCannotCherryPick(
 	    commit,
@@ -3070,7 +3111,7 @@ void DuckLakeTransaction::ReadPickedCommit(DuckLakePickedCommit &commit, optiona
 	auto &metadata_manager = GetMetadataManager();
 	auto snapshot_id = commit.snapshot.snapshot_id;
 	if (end_snapshot_id.IsValid() && end_snapshot_id.GetIndex() != snapshot_id) {
-		// an end at the commit itself is the pick of that commit
+		// an end at the commit itself is the call of that commit
 		ReadPickedRange(commit, end_snapshot_id.GetIndex());
 		return;
 	}
@@ -3117,9 +3158,12 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 	{
 		lock_guard<mutex> guard(snapshot_tag_lock);
 		for (auto &other : state->picked_commits) {
-			for (auto &id : other.revert ? other.tables.value_or(set<TableIndex> {TableIndex()}) : set<TableIndex>()) {
-				// the reverts of this transaction are the newest
-				commits[DConstants::INVALID_INDEX].reverted_snapshots.emplace(id, other.snapshot.snapshot_id);
+			for (auto id = other.snapshot.snapshot_id; other.revert && id <= other.Last().snapshot.snapshot_id; id++) {
+				auto changed = SnapshotChangeInformation::ParseChangesMade(other.At(id).changes_made).row_changes;
+				for (auto &table : other.tables ? changed : set<TableIndex> {TableIndex()}) {
+					// the reverts of this transaction are the newest
+					commits[DConstants::INVALID_INDEX].reverted_snapshots.emplace(table, id);
+				}
 			}
 		}
 	}
@@ -3128,14 +3172,22 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 	for (auto &other : commits) {
 		named |= !other.second.reverted_snapshots.empty() && other.second.reverted_snapshots.begin()->first.IsValid();
 	}
-	auto changes_made =
-	    commit.tables ? SnapshotChangeInformation::OfTables(commit.changes_made, *commit.tables) : commit.changes_made;
-	if (string entry; named && SnapshotChangeInformation::FindChangeNotPicked(
-	                               changes_made, !GetMetadataManager().CommitsEachStatement(), entry)) {
-		return; // the list of the commit refuses the call
+	set<TableIndex> tables;
+	for (auto id = commit.snapshot.snapshot_id; id <= commit.Last().snapshot.snapshot_id; id++) {
+		auto &listed = commit.At(id).changes_made;
+		auto changes_made = commit.tables ? SnapshotChangeInformation::OfTables(listed, *commit.tables) : listed;
+		if (string entry; named && SnapshotChangeInformation::FindChangeNotPicked(
+		                               changes_made, !GetMetadataManager().CommitsEachStatement(), entry)) {
+			return; // the list of a commit refuses the call
+		}
+		auto changed = named ? SnapshotChangeInformation::ParseChangesMade(changes_made).row_changes
+		                     : set<TableIndex> {TableIndex()};
+		for (auto &table : changed) {
+			// the call undoes a commit in the tables whose rows it changed
+			commit.standing_reverts.insert({{table, id}, {TableIndex(), id}});
+			tables.insert(table);
+		}
 	}
-	auto tables =
-	    named ? SnapshotChangeInformation::ParseChangesMade(changes_made).row_changes : set<TableIndex> {TableIndex()};
 	string held;
 	set<string> answers;
 	for (auto &table : tables) {
@@ -3151,7 +3203,6 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 string DuckLakeTransaction::HeldBy(DuckLakePickedCommit &commit, const map<idx_t, SnapshotChangeInformation> &commits,
                                    TableIndex table) {
 	auto snapshot_id = commit.snapshot.snapshot_id;
-	commit.standing_reverts.insert({{table, snapshot_id}, {TableIndex(), snapshot_id}});
 	map<idx_t, idx_t> reverted_by;
 	for (auto entry = commits.rbegin(); entry != commits.rend(); ++entry) {
 		auto other_id = entry->first;
@@ -3160,9 +3211,9 @@ string DuckLakeTransaction::HeldBy(DuckLakePickedCommit &commit, const map<idx_t
 				commit.compacted_tables[table_id] = other_id;
 			}
 		}
-		if (other_id == snapshot_id || reverted_by.find(other_id) != reverted_by.end() ||
+		if (commit.standing_reverts.count({table, other_id}) > 0 ||
 		    (table.IsValid() && other_id != DConstants::INVALID_INDEX && entry->second.row_changes.count(table) == 0)) {
-			// a revert stands until a newer one that stands undoes it, the one of this call undoes its own snapshot
+			// a revert stands until a newer one that stands undoes it, the one of this call undoes its own snapshots
 			// a commit that changed no row of the table undid nothing in it
 			continue;
 		}
@@ -3179,7 +3230,7 @@ string DuckLakeTransaction::HeldBy(DuckLakePickedCommit &commit, const map<idx_t
 					continue;
 				}
 			}
-			if (reverted_id == snapshot_id || standing_id != other_id) {
+			if (!commit.standing_reverts.insert({table, reverted_id}).second) {
 				auto reason = standing_id == DConstants::INVALID_INDEX ? "this transaction"
 				                                                       : StringUtil::Format("snapshot %d", standing_id);
 				// the revert of a revert can bring one back beside another
@@ -3188,8 +3239,7 @@ string DuckLakeTransaction::HeldBy(DuckLakePickedCommit &commit, const map<idx_t
 				                                                       other_id, reverted_id);
 				return reason;
 			}
-			commit.standing_reverts.insert({{table, other_id}, {TableIndex(), other_id}});
-			commit.standing_reverts.insert({{table, reverted_id}, {TableIndex(), reverted_id}});
+			commit.standing_reverts.insert({{table, other_id}, {TableIndex(), other_id}, {TableIndex(), reverted_id}});
 		}
 	}
 	return string();
@@ -3197,17 +3247,21 @@ string DuckLakeTransaction::HeldBy(DuckLakePickedCommit &commit, const map<idx_t
 
 void DuckLakeTransaction::ReadPickedRange(DuckLakePickedCommit &commit, idx_t end_snapshot_id) {
 	auto snapshot_id = commit.snapshot.snapshot_id;
+	// the attach of a revert reads no commit above the snapshot of its transaction
+	auto last_snapshot_id = commit.revert ? MinValue(end_snapshot_id, GetSnapshot().snapshot_id) : end_snapshot_id;
 	// one statement reads the commits and the snapshot before them, the first snapshot of a lineage has none before it
 	auto commits =
-	    GetMetadataManager().ReadPickedCommits(commit, snapshot_id == 0 ? 0 : snapshot_id - 1, end_snapshot_id);
-	// the first commit answers what a pick of it answers, in that order
+	    GetMetadataManager().ReadPickedCommits(commit, snapshot_id == 0 ? 0 : snapshot_id - 1, last_snapshot_id);
+	// the first commit answers what a call of it alone answers, in that order
 	auto first = commits.find(snapshot_id);
 	if (first == commits.end()) {
 		ThrowNoSnapshotOfBranch(snapshot_id, commit.branch_name);
 	}
 	commit = std::move(first->second);
 	VerifyNotExpired(commit);
-	VerifyNotHeld(commit, ducklake_catalog.AttachedChain());
+	if (!commit.revert) {
+		VerifyNotHeld(commit, ducklake_catalog.AttachedChain());
+	}
 	if (snapshot_id > 0) {
 		auto previous = commits.find(snapshot_id - 1);
 		if (previous == commits.end() || previous->second.snapshot_expired) {
@@ -3228,6 +3282,9 @@ void DuckLakeTransaction::ReadPickedRange(DuckLakePickedCommit &commit, idx_t en
 		commit.range.push_back(std::move(later->second));
 	}
 	commit.snapshots_found = true;
+	if (commit.revert) {
+		CheckNotReverted(commit);
+	}
 }
 
 void DuckLakeTransaction::CheckPickedSource(const DuckLakePickedCommit &commit) {
@@ -3443,7 +3500,7 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshotsInternal(con
 	auto branch_protected = GetMetadataManager().GetBranchProtectedSnapshots(ducklake_catalog.AttachedBranchId(),
 	                                                                         start_time, pending_forks, parent_forks);
 	protected_snapshots.insert(branch_protected.begin(), branch_protected.end());
-	// a commit this transaction picked or reverted keeps its snapshot and the snapshot before it
+	// a pick or a revert of this transaction keeps the snapshots of its commits and the one before them
 	for (auto &commit : state->picked_commits) {
 		for (auto &snapshot : DuckLakeTransactionState::PickedSnapshots(commit)) {
 			if (snapshot.first == ducklake_catalog.AttachedBranchId()) {

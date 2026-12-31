@@ -51,6 +51,9 @@ struct TransactionChangeInformation {
 	case_insensitive_set_t created_branches;
 	case_insensitive_set_t dropped_branches;
 	case_insensitive_set_t merged_branches;
+	//! The tables a merge of the commit leaves out by the answer main, and those whose conflicts it passes by both
+	set<TableIndex> tables_resolved_main;
+	set<TableIndex> tables_resolved_both;
 	//! The snapshots the commit expires, read in each commit attempt
 	set<idx_t> expired_snapshots;
 
@@ -121,6 +124,9 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t created_branches;
 	case_insensitive_set_t dropped_branches;
 	case_insensitive_set_t merged_branches;
+	//! The tables a merge left out by the answer main or passed by the answer both, no rule of a commit reads them
+	set<TableIndex> tables_resolved_main;
+	set<TableIndex> tables_resolved_both;
 	set<idx_t> expired_snapshots;
 	//! The snapshots whose commits the reverts of the commit undid, each behind a table or none for all of its tables
 	set<pair<TableIndex, idx_t>> reverted_snapshots;
@@ -133,6 +139,8 @@ struct SnapshotChangeInformation {
 	static string OfTables(const string &changes_made, const set<TableIndex> &tables);
 	//! The change list without created branches and without the expired snapshots above the given one
 	static string WithoutExpiredSnapshots(const string &changes_made, idx_t after_snapshot);
+	//! The change list without the inserts, deletes and attempted deletes of rows of the given tables
+	static string WithoutRowChanges(const string &changes_made, const set<TableIndex> &tables);
 };
 
 } // namespace duckdb
