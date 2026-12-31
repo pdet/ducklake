@@ -234,7 +234,7 @@ COMMIT
 statement ok
 CALL ducklake_drop_branch('lake', 'sib')
 
-# low picks 5 of up too, the merge of up then gives it to main as its 17
+# low picks 5 of up too, the merge of up then gives it to main as its 26
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS low (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG '{branch_meta}', BRANCH 'low', DATA_INLINING_ROW_LIMIT 0)
@@ -250,4 +250,4 @@ query IIT
 SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('lake', 'low', dry_run => true)
 WHERE source_snapshot = 3
 ----
-3	20	snapshot 17 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
+3	29	snapshot 26 of main - attempting to insert into table with index "1" - but another transaction has made this change, which the branch cherry picked
