@@ -236,7 +236,8 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the one attempt of the commit listed the branches twice, read the head of sub once and sent no batch
+# the one attempt of the commit listed the branches twice and once more behind its refusal, read the head of sub
+# once and sent no batch
 query III
 SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FROM \S+ducklake_branch;')),
     count(*) FILTER (WHERE regexp_matches(query,
@@ -244,7 +245,7 @@ SELECT count(*) FILTER (WHERE regexp_matches(query, 'parent_branch_snapshot\s+FR
     count(*) FILTER (WHERE regexp_matches(query, 'INSERT INTO \S+ducklake_snapshot_remap'))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dl'
 ----
-2	1	0
+3	1	0
 
 statement ok
 DETACH at_dev
