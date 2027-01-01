@@ -1508,6 +1508,14 @@ string SharedDeletionDoubt(const vector<MergeSideSnapshot> &side, idx_t snapshot
 		    changes.tables_inserted_inlined.find(table_id) != changes.tables_inserted_inlined.end()) {
 			return StringUtil::Format("snapshot %d of %s also inserted into the table", snapshot_id, owner);
 		}
+		// a revert brings a deleted row back under another row id
+		for (auto &later : side) {
+			auto &reverted = later.changes.reverted_snapshots;
+			if (reverted.find(snapshot_id) != reverted.end()) {
+				return StringUtil::Format("snapshot %d of %s reverted snapshot %d", later.snapshot_id, owner,
+				                          snapshot_id);
+			}
+		}
 		// a list that does not name the deletion does not tell what else its commit did
 		bool listed = changes.tables_deleted_inlined.find(table_id) != changes.tables_deleted_inlined.end();
 		if (in_delete_file) {
