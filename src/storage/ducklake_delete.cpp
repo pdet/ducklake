@@ -486,8 +486,16 @@ FollowedRows::FollowedRows(ClientContext &context, const DuckLakeMergedRewrite &
 			inlined_rows.emplace(row_id_start + deletion.first, deletion.second);
 		}
 		if (source.end_snapshot.IsValid()) {
-			ended_ranges.emplace(
-			    row_id_start, make_pair(row_id_start + source.record_count, source.end_snapshot.GetIndex() + offset));
+			auto row_id_end = row_id_start + source.record_count;
+			auto next_range = ended_ranges.lower_bound(row_id_start);
+			bool overlaps = next_range != ended_ranges.end() && next_range->first < row_id_end;
+			if (overlaps || (next_range != ended_ranges.begin() && row_id_start < (--next_range)->second.first)) {
+				throw InvalidInputException(
+				    "Cannot read the row ids of the data file %s, another data file of table %d "
+				    "holds the row id %d as well",
+				    source.file.path, rewrite.table_id.index, MaxValue(row_id_start, next_range->first));
+			}
+			ended_ranges.emplace(row_id_start, make_pair(row_id_end, source.end_snapshot.GetIndex() + offset));
 			for (const auto &position : source.dead_positions) {
 				dead_rows.insert(row_id_start + position);
 			}
@@ -593,7 +601,12 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 	auto &deleted_rows = rows.deleted_rows;
 	auto &inlined_rows = rows.inlined_rows;
 	auto &fs = FileSystem::GetFileSystem(context);
-	unordered_set<idx_t> found_rows;
+	// the rows of the branch that the written files hold, a bit for each row id and 64 of them to an entry
+	unordered_map<idx_t, uint64_t> found_rows;
+	auto is_found = [&](idx_t row_id) {
+		auto found = found_rows.find(row_id / 64);
+		return found != found_rows.end() && (found->second >> (row_id % 64) & 1) != 0;
+	};
 	// the rows the target deleted from a written file as well, a newer file can hold a later version of one
 	unordered_set<idx_t> gone_rows;
 	for (const auto &output : rewrite.outputs) {
@@ -627,17 +640,20 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 				}
 				return;
 			}
-			bool changed_by_branch = deleted_by_branch || contested != rows.contested_rows.end();
-			if (changed_by_branch && !found_rows.insert(row_id).second) {
+			auto ended = rows.EndOf(row_id);
+			if (!deleted_by_branch && contested == rows.contested_rows.end() && !ended.IsValid()) {
+				return;
+			}
+			if (is_found(row_id)) {
 				throw InvalidInputException("Cannot read the row ids of the data file %s, it stores the row id %d "
 				                            "twice",
 				                            output.path, row_id);
 			}
+			found_rows[row_id / 64] |= uint64_t(1) << (row_id % 64);
 			if (deleted != deleted_rows.end()) {
 				deletions.Add(position, deleted->second);
 				return;
 			}
-			auto ended = rows.EndOf(row_id);
 			if (inlined != inlined_rows.end()) {
 				// the deletion stays inlined, on the written file, and enters no delete file
 				DuckLakeMovedInlinedDeletion moved;
@@ -651,12 +667,8 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 				}
 				return;
 			}
-			if (contested != rows.contested_rows.end()) {
-				// the version of the target goes at the first change of the branch to the row
-				deletions.Add(position, contested->second);
-			} else if (ended.IsValid()) {
-				deletions.Add(position, ended.GetIndex());
-			}
+			// the version of the target goes at the first change of the branch to the row
+			deletions.Add(position, contested != rows.contested_rows.end() ? contested->second : ended.GetIndex());
 		};
 		if (output.row_ids_optional) {
 			DuckLakeInsert::TryScanStoredRowIds(context, RewriteFileData(output), read_row);
@@ -756,7 +768,7 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 	};
 	auto verify_found = [&](const unordered_map<idx_t, idx_t> &rows, bool inlined) {
 		for (const auto &deleted : rows) {
-			if (found_rows.find(deleted.first) != found_rows.end()) {
+			if (is_found(deleted.first)) {
 				continue;
 			}
 			if (gone_rows.find(deleted.first) == gone_rows.end() && !left_by_target(deleted.first)) {
