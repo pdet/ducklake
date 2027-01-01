@@ -56,7 +56,7 @@ static T &AddRequest(vector<unique_ptr<RESTCommitRequest>> &requests) {
 	return result;
 }
 
-//! Adds the creation of a branch, one from or at another branch names the commit it continues from and the DuckLake
+//! Adds the creation of a branch, one with a fork time names the commit it continues from and the DuckLake
 static void AddCreateBranch(DuckLakeRESTClient &client, const DuckLakeBranchInfo &branch,
                             vector<unique_ptr<RESTCommitRequest>> &requests) {
 	if (!branch.fork_time) {

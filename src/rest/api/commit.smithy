@@ -47,7 +47,7 @@ structure CommitTransactionRequest with [SnapshotReference] {
 /// The result of a commit.
 structure CommitTransactionResponse {
     /// The committed snapshot, absent if the requests did not create a snapshot (e.g. if they only set options).
-    /// A change of branches commits on `main`: a catalog at a branch returns the snapshot that it left on that branch.
+    /// A change of branches commits on `main`: a catalog at a branch returns the snapshot left on its branch, if any.
     /// If other transactions created snapshots since the snapshot of the request, its id is more than one above the
     /// id of the snapshot of the request.
     snapshot: Snapshot

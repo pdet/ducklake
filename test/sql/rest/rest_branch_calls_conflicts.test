@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_calls_conflicts.test
-# description: Another connection changes what a branch call of a REST client at a branch rests on ahead of its COMMIT
+# description: Another connection changes the branches between a branch call of a REST client at a branch and its COMMIT
 # group: [rest]
 
 include test/template/rest_setup.test_template
