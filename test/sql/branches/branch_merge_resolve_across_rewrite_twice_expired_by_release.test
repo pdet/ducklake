@@ -1,0 +1,133 @@
+# name: test/sql/branches/branch_merge_resolve_across_rewrite_twice_expired_by_release.test
+# description: both follows no second rewrite of main behind a deletion that an older release expired
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table expired kept
+
+statement ok
+CREATE TABLE dl.{table} (i INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.{table} SELECT range, 0 FROM range(10)
+
+statement ok
+DELETE FROM dl.{table} WHERE i = 0
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+foreach table expired kept
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', '{table}', delete_threshold => 0)
+----
+1	1
+
+endloop
+
+# the second rewrite takes along the newer version of row 3
+statement ok
+UPDATE dl.expired SET v = 1 WHERE i IN (3, 4)
+
+statement ok
+DELETE FROM dl.expired WHERE i = 4
+
+statement ok
+DELETE FROM dl.kept WHERE i IN (3, 4)
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 'expired', delete_threshold => 0)
+----
+2	1
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 'kept', delete_threshold => 0)
+----
+1	1
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 7 ORDER BY snapshot_id
+----
+8	rewrite_delete:1
+9	rewrite_delete:2
+10	inserted_into_table:1,deleted_from_table:1
+11	deleted_from_table:1
+12	deleted_from_table:2
+13	rewrite_delete:1
+14	rewrite_delete:2
+
+# DuckDB 2.0.1 expires what main did to one table between its rewrites and names no snapshot, here by hand
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id IN (10, 11)
+
+foreach table ducklake_data_file ducklake_file_visibility ducklake_file_column_stats
+
+statement ok
+DELETE FROM meta.{table} WHERE data_file_id = 6
+
+endloop
+
+foreach table ducklake_delete_file ducklake_delete_file_visibility
+
+statement ok
+DELETE FROM meta.{table} WHERE delete_file_id IN (7, 8)
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table expired kept
+
+statement ok
+DELETE FROM dev.{table} WHERE i = 3
+
+endloop
+
+statement ok
+DETACH dev
+
+# the catalog does not tell that main wrote row 3 again
+query TITI
+SELECT table_name, data_file_id, unit, list_contains(answers, 'both')
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+expired	0	data file	false
+expired	NULL	table	false
+kept	2	data file	true
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+table 1 cannot take both
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both'}) ORDER BY source_snapshot
+----
+7	15	NULL	{main=[1]}
+8	16	NULL	{both=[2]}
+
+query TITI
+SELECT 'expired', count(*), list(i ORDER BY i)::VARCHAR, sum(v) FROM dl.expired
+UNION ALL
+SELECT 'kept', count(*), list(i ORDER BY i)::VARCHAR, sum(v) FROM dl.kept
+ORDER BY ALL
+----
+expired	8	[1, 2, 3, 5, 6, 7, 8, 9]	1
+kept	7	[1, 2, 5, 6, 7, 8, 9]	0
