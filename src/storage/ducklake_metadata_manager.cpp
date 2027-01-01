@@ -2315,6 +2315,21 @@ ORDER BY begin_snapshot DESC;)",
 	                          after_snapshot);
 }
 
+string DuckLakeMetadataManager::MergedTableNamesQuery(const DuckLakeBranchChain &rows,
+                                                      const DuckLakeBranchChain &target_rows, idx_t fork,
+                                                      const set<TableIndex> &table_ids) {
+	auto since_fork =
+	    StringUtil::Format("%s AND begin_snapshot > %llu", ChainConjunct(rows, "", "begin_snapshot"), fork);
+	return StringUtil::Format(R"(
+SELECT table_id, schema_id, table_name, begin_snapshot FROM {METADATA_CATALOG}.ducklake_table
+WHERE (table_id IN (%s) AND %s AND begin_snapshot <= %llu) OR (%s)
+UNION ALL
+SELECT view_id, schema_id, view_name, begin_snapshot FROM {METADATA_CATALOG}.ducklake_view WHERE %s
+ORDER BY begin_snapshot ASC;)",
+	                          GenerateIDList(table_ids), ChainConjunct(target_rows, "", "begin_snapshot"), fork,
+	                          since_fork, since_fork);
+}
+
 string DuckLakeMetadataManager::MergedFileChangesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot,
                                                        idx_t next_file_id) {
 	auto events = ChainConjunct(rows, "event", "snapshot_id");
@@ -10563,6 +10578,14 @@ static bool CreatedByOldRelease(const DuckLakeCatalog &catalog, bool only_1_3 = 
 	return SOURCES_1_3.count(created_by) > 0 || (!only_1_3 && SOURCES_1_4.count(created_by) > 0);
 }
 
+//! Whether DuckDB 1.5.0 to 1.5.6 created the lake
+static bool CreatedByRelease15(const DuckLakeCatalog &catalog) {
+	static const unordered_set<string> SOURCES {"DuckDB 3a3967aa81", "DuckDB 7dbb2e646f", "DuckDB 8a5851971f",
+	                                            "DuckDB 14eca11bd9", "DuckDB 08e34c447b", "DuckDB d8cdaa33fd",
+	                                            "DuckDB 069cc9f9b5"};
+	return SOURCES.count(catalog.GetConfigOption<string>("created_by", {}, "")) > 0;
+}
+
 map<idx_t, SnapshotChangeInformation>
 DuckLakeMetadataManager::ReadRevertsAndCompactions(const DuckLakePickedCommit &commit, idx_t last_snapshot_id) {
 	auto snapshot_id = commit.snapshot.snapshot_id;
@@ -10591,32 +10614,32 @@ WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIK
 	return changes;
 }
 
-bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id, bool listed) {
-	// DuckDB 1.4 lists the changes of inlined rows by kinds of their own
-	if (!CreatedByOldRelease(transaction.GetCatalog(), !listed)) {
+bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit, bool any_commit) {
+	auto &catalog = transaction.GetCatalog();
+	// no release before 2.0 commits to a branch
+	if (commit.snapshot.branch_id != 0 || (!CreatedByOldRelease(catalog) && !CreatedByRelease15(catalog))) {
 		return false;
 	}
-	// DuckDB 1.4 opens no catalog that a later release wrote to, it uses none of these names and counts no row groups
-	auto marks = "SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE " +
-	             ChainView(commit.chain, "", "snapshot_id", "{SNAPSHOT_ID}") +
-	             R"( AND regexp_matches(regexp_replace(changes_made, '"[^"]*"', '', 'g'),
-	'inline_flush|merge_adjacent|rewrite_delete')
-UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file
+	auto lists = "\nUNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE " +
+	             ChainView(commit.chain, "", "snapshot_id", "{SNAPSHOT_ID}") + " AND ";
+	// DuckDB 1.5 and older list no change of these kinds and open no catalog that counts the row groups of a file
+	auto marks = R"(SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file
 	WHERE row_group_count IS NOT NULL AND data_file_id < {NEXT_FILE_ID}
 UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file
-	WHERE row_group_count IS NOT NULL AND delete_file_id < {NEXT_FILE_ID})";
-	if (!listed) {
-		// DuckDB 1.3 lists no change of inlined rows as one, its clock counts whole milliseconds
-		marks += "\nUNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot WHERE " +
-		         ChainView(commit.chain, "", "snapshot_id", "{SNAPSHOT_ID}") +
-		         " AND snapshot_id = {SNAPSHOT_ID} AND epoch_us(snapshot_time::TIMESTAMPTZ) % 1000 <> 0";
+	WHERE row_group_count IS NOT NULL AND delete_file_id < {NEXT_FILE_ID})" +
+	             lists + R"(regexp_matches(regexp_replace(changes_made, '"[^"]*"', '', 'g'),
+	'created_branch|expired_snapshot|reverted_snapshot'))";
+	if (!any_commit && !CreatedByOldRelease(catalog, true)) {
+		// no row was inlined yet where every list up to the commit stands without one, DuckDB 1.3 lists none
+		marks += lists + "COALESCE(changes_made, '') NOT LIKE '%inlined_insert:%' HAVING count(*) = {SNAPSHOT_ID} + 1";
 	}
-	// the migration to 2.0 keeps no inlined data table
+	// the migration to 2.0 keeps no inlined data table and no inlined deletion of a row in a file
 	vector<Identifier> inlined_tables {"ducklake_inlined_data_tables"};
-	// DuckDB 1.4 inlines no deletion of a row in a file
-	auto file_deletions = GetInlinedDeletionTableName(table_id, commit.snapshot, false);
-	if (!file_deletions.empty()) {
-		inlined_tables.push_back(file_deletions);
+	for (auto &table_id : SnapshotChangeInformation::ParseChangesMade(commit.changes_made).tables_deleted_inlined) {
+		auto file_deletions = GetInlinedDeletionTableName(table_id, commit.snapshot, false);
+		if (!file_deletions.empty()) {
+			inlined_tables.push_back(file_deletions);
+		}
 	}
 	for (auto &inlined_table : inlined_tables) {
 		marks += StringUtil::Format("\nUNION ALL SELECT 1 FROM {METADATA_CATALOG}.%s WHERE %s", inlined_table,
@@ -10625,6 +10648,28 @@ UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file
 	auto result = Query(commit.snapshot, "SELECT EXISTS (" + marks + ");");
 	result->ThrowIfError("Failed to look for the marks of later releases in DuckLake: ");
 	return !result->Fetch()->GetValue(0, 0).GetValue<bool>();
+}
+
+bool DuckLakeMetadataManager::CanHaveOtherRowIds(const DuckLakePickedCommit &commit) {
+	auto &catalog = transaction.GetCatalog();
+	auto &attached_chain = catalog.AttachedChain();
+	optional_idx shared_snapshot;
+	if (!CreatedByOldRelease(catalog) ||
+	    !DuckLakeBranchChain::SharedSnapshot(commit.chain, attached_chain, shared_snapshot) ||
+	    !shared_snapshot.IsValid()) {
+		return false;
+	}
+	// no release before 2.0 commits to a branch, so the commits of main count that one of the two lineages lacks
+	DuckLakePickedCommit first;
+	first.snapshot.snapshot_id = shared_snapshot.GetIndex() + 1;
+	// no file dates a commit whose snapshot expired
+	first.snapshot.next_file_id = 0;
+	if (!commit.chain.Contains(0, first.snapshot.snapshot_id) &&
+	    !attached_chain.Contains(0, first.snapshot.snapshot_id)) {
+		return false;
+	}
+	// an expiry ahead of version 2.0 removed the changes of its snapshot
+	return !ReadPickedCommit(first) || CanPrecedeOldFlush(first, true);
 }
 
 map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableIndex table_id,

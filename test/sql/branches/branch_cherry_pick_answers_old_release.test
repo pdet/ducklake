@@ -1,0 +1,195 @@
+# name: test/sql/branches/branch_cherry_pick_answers_old_release.test
+# description: a pick takes no answer where MERGE INTO of DuckDB 1.4 can have given rows other row ids since the branches part
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.orders (id INTEGER, amount INTEGER)
+
+statement ok
+INSERT INTO lake.orders VALUES (1, 10), (2, 20), (3, 30)
+
+# what MERGE INTO of DuckDB 1.4.0 leaves, the updated rows have their positions in the new file as row ids
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.orders WHERE id < 3
+
+statement ok
+INSERT INTO lake.orders VALUES (2, 21), (1, 11)
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0, row_group_count = NULL
+
+statement ok
+UPDATE meta.ducklake_delete_file SET row_group_count = NULL
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables
+
+statement ok
+UPDATE meta.ducklake_metadata SET value = 'DuckDB b8a06e4a22' WHERE key = 'created_by'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two commits of this version
+foreach amount 32 34
+
+statement ok
+UPDATE lake.orders SET amount = {amount} WHERE id = 3
+
+endloop
+
+foreach branch,version early,2 other,2 recent,4
+
+statement ok
+CALL ducklake_create_branch('lake', '{branch}', version => {version})
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (METADATA_CATALOG 'meta', BRANCH '{branch}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+UPDATE early.orders SET amount = 25 WHERE id = 2
+
+statement ok
+UPDATE other.orders SET amount = 26 WHERE id = 2
+
+query II
+SELECT rowid, id FROM lake.orders ORDER BY ALL
+----
+0	2
+1	1
+2	3
+
+query II
+SELECT rowid, id FROM early.orders ORDER BY ALL
+----
+0	1
+1	2
+2	3
+
+# the answer would take order 1 of main for order 2
+statement error
+CALL ducklake_cherry_pick('lake', 'early', 3, resolve_tables => MAP {1: 'prefer_commit'})
+----
+Cannot cherry pick snapshot 3 of branch "early": no table can take an answer, DuckDB 1.4 or older can have given its rows other row ids
+
+statement error
+CALL ducklake_cherry_pick('early', 'main', 3, resolve_tables => MAP {1: 'prefer_attached'})
+----
+Cannot cherry pick snapshot 3 of branch "main": no table can take an answer, DuckDB 1.4 or older can have given its rows other row ids
+
+# both branches start ahead of that commit
+statement ok
+CALL ducklake_cherry_pick('other', 'early', 3, resolve_tables => MAP {1: 'prefer_commit'})
+
+query II
+FROM other.orders ORDER BY id
+----
+1	10
+2	25
+3	30
+
+# the files tell that this version wrote the first commit that recent lacks
+statement ok
+UPDATE recent.orders SET amount = 33 WHERE id = 3
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'recent', 5, resolve_tables => MAP {1: 'prefer_commit'})
+
+query II
+SELECT id, amount FROM lake.orders ORDER BY id
+----
+1	11
+2	21
+3	33
+
+# the creation of the branch is the first commit behind the last one that both sides hold
+statement ok
+CALL ducklake_create_branch('lake', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE late.orders SET amount = 35 WHERE id = 3
+
+statement ok
+UPDATE lake.orders SET amount = 31 WHERE id = 3
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'late', 10, resolve_tables => MAP {1: 'prefer_commit'})
+
+query II
+FROM lake.orders ORDER BY id
+----
+1	11
+2	21
+3	35
+
+# an expiry of the commit does not make it one of a later release
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [3])
+
+statement error
+CALL ducklake_cherry_pick('lake', 'early', 3, resolve_tables => MAP {1: 'prefer_commit'})
+----
+no table can take an answer, DuckDB 1.4 or older can have given its rows other row ids
+
+# an expiry of DuckDB 1.4 removed the changes of the snapshot too
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 3
+
+statement error
+CALL ducklake_cherry_pick('lake', 'early', 3, resolve_tables => MAP {1: 'prefer_commit'})
+----
+no table can take an answer, DuckDB 1.4 or older can have given its rows other row ids
+
+# MERGE INTO of DuckDB 1.5 keeps the row ids
+statement ok
+UPDATE early.orders SET amount = 36 WHERE id = 3
+
+statement ok
+UPDATE meta.ducklake_metadata SET value = 'DuckDB 069cc9f9b5' WHERE key = 'created_by'
+
+foreach attached lake early
+
+statement ok
+DETACH {attached}
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'early', 4, resolve_tables => MAP {1: 'prefer_commit'})
+
+query II
+FROM lake.orders ORDER BY id
+----
+1	11
+2	21
+3	36
