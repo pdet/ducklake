@@ -4852,13 +4852,14 @@ static string HoldsDroppedColumnSql() {
 	       HoldsOnlyDefaultSql("stats", "added.default_bound") + ") IS NOT TRUE";
 }
 
-//! Removes the table stats of the columns for which one of these files has the stats of a dropped one
-static string RemoveDroppedColumnStatsSql(const string &data_file_ids) {
+//! Clears the table stats of the columns for which one of these files has the stats of a dropped one
+static string ClearDroppedColumnStatsSql(const string &data_file_ids) {
 	static constexpr const char *FILES = "{METADATA_CATALOG}.ducklake_data_file data";
 	auto table_ids =
 	    StringUtil::Format("SELECT data.table_id FROM %s WHERE data.data_file_id IN (%s)", FILES, data_file_ids);
 	return StringUtil::Format(R"(
-DELETE FROM {METADATA_CATALOG}.ducklake_table_column_stats AS stored
+UPDATE {METADATA_CATALOG}.ducklake_table_column_stats AS stored
+SET contains_null = NULL, contains_nan = NULL, min_value = NULL, max_value = NULL, extra_stats = NULL
 WHERE EXISTS (
 	SELECT 1
 	FROM %s
@@ -11728,7 +11729,7 @@ WHERE delete_file_id IN (SELECT delete_file_id FROM {METADATA_CATALOG}.ducklake_
 		                                  deleted_file_ids);
 	} else {
 		// no read finds the stats of a dropped column once its file is gone
-		batch_query += RemoveDroppedColumnStatsSql(deleted_file_ids);
+		batch_query += ClearDroppedColumnStatsSql(deleted_file_ids);
 	}
 	for (auto &delete_from_tbl : tables_to_delete_from) {
 		batch_query += StringUtil::Format(R"(

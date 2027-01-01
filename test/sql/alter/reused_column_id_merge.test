@@ -88,11 +88,12 @@ INSERT INTO ducklake.healthy VALUES (0, 3)
 
 endloop
 
-# the bounds of the dropped column are gone, those of the other columns stay
+# the bounds of the dropped column are gone and its row stays, DuckDB 1.5.3 fails where a table has no row
 query IIII
 SELECT table_id, column_id, min_value, max_value FROM ducklake_meta.ducklake_table_column_stats ORDER BY ALL
 ----
 1	1	0	29
+1	2	NULL	NULL
 2	1	0	9
 2	2	0	3
 
