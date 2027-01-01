@@ -1,5 +1,5 @@
 # name: test/sql/attach/attach_metadata_header_prefetch.test
-# description: Reattaching a DuckLake reads the DuckDB metadata header in a single read
+# description: Reattaching a DuckLake reads the DuckDB metadata header in two reads, for its storage version and to open it
 # group: [attach]
 
 require ducklake
@@ -21,4 +21,4 @@ ATTACH 'ducklake:{TEST_DIR}/header_prefetch.ducklake' AS lake
 query I
 SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE path LIKE '%header_prefetch.ducklake' AND op = 'READ' AND pos < 12288
 ----
-1
+2

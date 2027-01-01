@@ -1,0 +1,113 @@
+# name: test/sql/migration/metadata_file_version_migration.test
+# description: a migration gives the DuckDB file of the metadata its new storage version, a refused one leaves the file
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# the test copies files that are attached
+require notwindows
+
+# the test driver lets DuckDB make a checkpoint behind each commit
+statement ok
+SET checkpoint_threshold = '16MB'
+
+unzip data/old_ducklake/v03.db.gz {TEST_DIR}/v03.db
+
+unzip data/old_ducklake/v04.db.gz {TEST_DIR}/v04.db
+
+# the first file also gets a new main header, and with it a new identifier that its log has to name
+foreach file,version v03,v1.0.0+ v04,v1.5.0+
+
+statement ok
+ATTACH '{TEST_DIR}/{file}.db' AS file (TYPE duckdb)
+
+statement ok
+CREATE TABLE IF NOT EXISTS file.ducklake_inlined_data_1_1(
+    row_id BIGINT, begin_snapshot BIGINT, end_snapshot BIGINT, i INTEGER)
+
+statement ok
+INSERT INTO file.ducklake_inlined_data_tables SELECT 1, 'ducklake_inlined_data_1_1', 1
+WHERE NOT EXISTS (FROM file.ducklake_inlined_data_tables)
+
+statement ok
+INSERT INTO file.ducklake_inlined_data_1_1 VALUES (0, 1, NULL, 1)
+
+statement ok
+DETACH file
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{file}.db' AS lake (DATA_PATH '{TEST_DIR}/{file}_files', OVERRIDE_DATA_PATH true,
+    DUCKLAKE_VERSION '2.0-dev1', AUTOMATIC_MIGRATION true)
+----
+the migration to 2.0 converts no inlined rows
+
+# the older DuckDB still opens the file to flush them
+statement ok
+ATTACH '{TEST_DIR}/{file}.db' AS file (TYPE duckdb)
+
+query I
+SELECT tags['storage_version'] = '{version}' FROM duckdb_databases() WHERE database_name = 'file'
+----
+true
+
+statement ok
+DELETE FROM file.ducklake_inlined_data_1_1
+
+statement ok
+DETACH file
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{file}.db' AS lake (DATA_PATH '{TEST_DIR}/{file}_files', OVERRIDE_DATA_PATH true,
+    DUCKLAKE_VERSION '2.0-dev1', AUTOMATIC_MIGRATION true, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# an older DuckDB looks at the header of the file, the log is not copied
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/{file}.db')) TO '{TEST_DIR}/{file}_header.db' (FORMAT blob)
+
+statement ok
+ATTACH '{TEST_DIR}/{file}_header.db' AS file (TYPE duckdb, READ_ONLY)
+
+query I
+SELECT count(DISTINCT tags['storage_version']) FROM duckdb_databases() WHERE database_name IN ('file', 'meta')
+----
+1
+
+statement ok
+DETACH file
+
+foreach step migrated checkpointed
+
+statement ok
+INSERT INTO lake.test VALUES (1)
+
+# the files of a client that is killed here
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/{file}.db')) TO '{TEST_DIR}/{file}_{step}.db' (FORMAT blob)
+
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/{file}.db.wal')) TO '{TEST_DIR}/{file}_{step}.db.wal' (FORMAT blob)
+
+statement ok
+CHECKPOINT meta
+
+endloop
+
+statement ok
+DETACH lake
+
+foreach step,rows migrated,1 checkpointed,2
+
+query I
+ATTACH 'ducklake:{TEST_DIR}/{file}_{step}.db' AS lake;
+SELECT count(*) = {rows} FROM lake.test
+----
+true
+
+statement ok
+DETACH lake
+
+endloop
+
+endloop

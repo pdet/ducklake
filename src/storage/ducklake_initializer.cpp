@@ -3,6 +3,7 @@
 #include "duckdb/common/thread.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
@@ -11,6 +12,8 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/database_path_and_type.hpp"
 #include "duckdb/main/extension_helper.hpp"
+#include "duckdb/storage/magic_bytes.hpp"
+#include "duckdb/storage/storage_info.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 
 #include "storage/ducklake_initializer.hpp"
@@ -45,7 +48,8 @@ string DuckLakeInitializer::GetAttachOptions() {
 		// open a visible metadata catalog as DuckDB explicitly so DuckDB does not warn that it is a DuckLake catalog
 		attach_options.push_back("TYPE duckdb");
 	}
-	if (metadata_type.empty() || metadata_type == "duckdb") {
+	bool user_set_storage = options.metadata_parameters.find("storage_version") != options.metadata_parameters.end();
+	if (!user_set_storage && (metadata_type.empty() || metadata_type == "duckdb")) {
 		// this is duckdb, we always do latest storage
 		attach_options.push_back(StringUtil::Format("STORAGE_VERSION '%s'", "latest"));
 	}
@@ -278,11 +282,55 @@ void DuckLakeInitializer::CheckMetadataCatalogName() {
 	metadata_cache_stale = true;
 }
 
+PrefetchedFileData DuckLakeInitializer::ReadMetadataFileHeader() {
+	PrefetchedFileData header;
+	auto path = catalog.MetadataPath();
+	auto type = catalog.MetadataType();
+	if (type.empty()) {
+		DBPathAndType::ExtractExtensionPrefix(path, type);
+	}
+	bool is_duckdb = type.empty() || type == "duckdb";
+	if (!is_duckdb || options.access_mode == AccessMode::READ_ONLY || FileSystem::IsRemoteFile(path)) {
+		return header;
+	}
+	// closing a second handle of a file that is attached already would end its lock
+	if (!DatabaseManager::Get(context).IsAttachedDatabaseFile(context, path)) {
+		MagicBytes::CheckMagicBytes(context, FileSystem::GetFileSystem(context), path, &header);
+	}
+	return header;
+}
+
+//! Whether the header of a DuckDB file holds an older storage version than the given one
+static bool HasOlderStorageVersion(const PrefetchedFileData &file, StorageVersion version, bool &old_main_header) {
+	old_main_header = false;
+	if (!file.HasHeader()) {
+		return false;
+	}
+	MemoryStream stream;
+	stream.WriteData(const_data_ptr_cast(file.header->data()), file.header->size());
+	stream.SetPosition(Storage::DEFAULT_BLOCK_HEADER_SIZE);
+	auto main_header = MainHeader::Read(stream);
+	old_main_header = static_cast<StorageVersion>(main_header.version_number) == StorageVersion::V0_10_2 &&
+	                  version >= StorageVersion::V1_2_0;
+	if (main_header.IsEncrypted()) {
+		// only the key tells the version
+		return true;
+	}
+	stream.SetPosition(Storage::FILE_HEADER_SIZE + Storage::DEFAULT_BLOCK_HEADER_SIZE);
+	auto first = DatabaseHeader::Read(main_header, stream);
+	stream.SetPosition(2 * Storage::FILE_HEADER_SIZE + Storage::DEFAULT_BLOCK_HEADER_SIZE);
+	auto second = DatabaseHeader::Read(main_header, stream);
+	auto &active = first.iteration > second.iteration ? first : second;
+	return active.storage_compatibility < version;
+}
+
 void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	weak_ptr<AttachedDatabase> standing = DatabaseManager::Get(context).GetDatabase(catalog.MetadataDatabaseName());
 	CheckMetadataCatalogName();
+	PrefetchedFileData file_header;
 	// another secret or link can lead the same path elsewhere, so a switch keeps what is attached
 	if (!catalog.VerifySwitchBranch(context)) {
+		file_header = ReadMetadataFileHeader();
 		const string attach_query =
 		    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
 		auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
@@ -290,7 +338,13 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 		                     "\" at path + \"" + catalog.MetadataPath() + "\"");
 	}
 	bool opened = standing.lock().get() != &transaction.GetMetadataCatalog().GetAttached();
-	catalog.SetMetadataDatabase(transaction, opened);
+	auto &database = transaction.GetMetadataCatalog().GetAttached();
+	bool old_main_header = false;
+	outdated_file =
+	    database.GetCatalog().IsDuckCatalog() &&
+	    HasOlderStorageVersion(file_header, database.GetStorageManager().GetStorageVersion(), old_main_header);
+	// a new main header changes the identifier of the file, which the log of this ATTACH would not have
+	catalog.SetMetadataDatabase(transaction, opened, outdated_file && !old_main_header);
 	// the extension of the metadata database registers its profile when the ATTACH loads it
 	auto catalog_type = transaction.GetMetadataCatalog().GetCatalogType();
 	catalog.SetMetadataCatalogType(catalog_type);
@@ -301,6 +355,19 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	                                     catalog.MetadataProfile().reset_settings);
 	// a rollback of the transaction can undo the attach and the creation or migration of the catalog
 	transaction.MarkMetadataWritten();
+}
+
+void DuckLakeInitializer::RaiseMetadataFileVersion(DuckLakeTransaction &transaction) {
+	// the metadata database stays attached while another DuckLake uses it
+	if (!outdated_file || catalog.SharesMetadataCatalog()) {
+		return;
+	}
+	transaction.ReleaseMetadataTransaction();
+	catalog.WriteMetadataFileVersion(transaction);
+	transaction.Rollback();
+	// a new main header changes the identifier of the file, which the log takes at the ATTACH
+	DatabaseManager::Get(context).DetachDatabase(context, catalog.MetadataDatabaseName(), OnEntryNotFound::RETURN_NULL);
+	AttachMetadata(transaction);
 }
 
 bool DuckLakeInitializer::DuckLakeIsInitialized(DuckLakeTransaction &transaction) {
@@ -355,6 +422,7 @@ void DuckLakeInitializer::InitializeNewDuckLake(DuckLakeTransaction &transaction
 		options.data_path = path + ".files";
 		InitializeDataPath();
 	}
+	RaiseMetadataFileVersion(transaction);
 	catalog.SetDuckLakeVersion(version);
 	auto &metadata_manager = transaction.GetMetadataManager();
 	metadata_manager.InitializeDuckLake(has_explicit_schema, catalog.Encryption());
@@ -511,6 +579,9 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 			resolved_version = catalog_version;
 		}
 		options.config_options[tag.key] = tag.value;
+	}
+	if (transaction.MigratedCatalog()) {
+		RaiseMetadataFileVersion(transaction);
 	}
 	for (auto &entry : metadata.schema_settings) {
 		options.schema_options[entry.schema_id][entry.tag.key] = entry.tag.value;

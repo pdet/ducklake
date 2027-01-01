@@ -10,6 +10,7 @@
 
 #include "storage/ducklake_catalog.hpp"
 #include "common/ducklake_version.hpp"
+#include "duckdb/common/prefetched_file_data.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/main/connection.hpp"
 
@@ -32,6 +33,10 @@ private:
 	//! Loads an existing DuckLake, retrying when another attach migrates it at the same time
 	void LoadExistingDuckLakeWithRetries(DuckLakeTransaction &transaction);
 	void AttachMetadata(DuckLakeTransaction &transaction);
+	//! The header of the DuckDB file that the ATTACH of the metadata opens to write, empty if there is none
+	PrefetchedFileData ReadMetadataFileHeader();
+	//! Gives an outdated metadata file its new storage version, before a creation and behind a migration
+	void RaiseMetadataFileVersion(DuckLakeTransaction &transaction);
 	//! Fails when the database that has the name of the metadata catalog cannot be the metadata database
 	void CheckMetadataCatalogName();
 	void RestartMetadataTransaction(DuckLakeTransaction &transaction);
@@ -51,6 +56,8 @@ private:
 	bool migrating = false;
 	//! Whether creation, migration, or catalog reuse requires clearing the metadata cache.
 	bool metadata_cache_stale = false;
+	//! Whether the metadata file has an older storage version than the one it is attached with
+	bool outdated_file = false;
 };
 
 } // namespace duckdb

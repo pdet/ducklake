@@ -18,7 +18,10 @@
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/parsed_data/drop_info.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
+#include "duckdb/storage/checkpoint/checkpoint_options.hpp"
 #include "duckdb/storage/database_size.hpp"
+#include "duckdb/storage/storage_manager.hpp"
+#include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "storage/ducklake_initializer.hpp"
 #include "storage/ducklake_metadata_profile.hpp"
 #include "storage/ducklake_schema_entry.hpp"
@@ -2124,6 +2127,7 @@ void DuckLakeCatalog::FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &
 		}
 		metadata_database = database;
 		metadata_file = other.metadata_file;
+		outdated_metadata_file = other.outdated_metadata_file;
 		attached_parameters = other.attached_parameters;
 		attaching_transaction = other.attaching_transaction;
 		return;
@@ -2149,7 +2153,7 @@ void DuckLakeCatalog::TakeMetadataCatalog(DuckLakeCatalog &other) {
 	options.takes_metadata_catalog = true;
 }
 
-void DuckLakeCatalog::SetMetadataDatabase(DuckLakeTransaction &transaction, bool opened) {
+void DuckLakeCatalog::SetMetadataDatabase(DuckLakeTransaction &transaction, bool opened, bool outdated_file) {
 	auto &database = transaction.GetMetadataCatalog().GetAttached();
 	lock_guard<mutex> guard(attached_catalogs->lock);
 	auto &metadata_catalog = database.GetCatalog();
@@ -2159,10 +2163,42 @@ void DuckLakeCatalog::SetMetadataDatabase(DuckLakeTransaction &transaction, bool
 		// a file that is attached READ_ONLY is not shared, DuckDB opens it again for each READ_ONLY ATTACH
 		if (opened && !database.IsReadOnly()) {
 			metadata_file = GetFileIdentity(database);
+			outdated_metadata_file = outdated_file ? make_shared_ptr<DuckLakeOutdatedFile>() : nullptr;
 		}
 		attached_parameters = options.metadata_parameters;
 		attaching_transaction = transaction.shared_from_this();
 	}
+}
+
+void DuckLakeCatalog::RaiseMetadataFileVersion(DuckLakeTransaction &transaction) {
+	// a migration can be refused or fail, so the ATTACH raises the file behind the last step
+	if (!outdated_metadata_file || !outdated_metadata_file->outdated || transaction.MigratedCatalog()) {
+		return;
+	}
+	lock_guard<mutex> guard(outdated_metadata_file->lock);
+	if (outdated_metadata_file->outdated) {
+		// the next write tries again when another writer holds the file
+		outdated_metadata_file->outdated = !WriteMetadataFileVersion(transaction);
+	}
+}
+
+bool DuckLakeCatalog::WriteMetadataFileVersion(DuckLakeTransaction &transaction) {
+	// a statement that begins its own transaction comes here without one, so the catalog cannot be looked up
+	auto database = metadata_database.lock();
+	if (!database) {
+		return false;
+	}
+	auto checkpoint_lock = database->GetTransactionManager().Cast<DuckTransactionManager>().TryGetCheckpointLock();
+	if (!checkpoint_lock) {
+		return false;
+	}
+	// the log has the new format at once, but an older DuckDB goes by the header, which only a checkpoint writes
+	auto &context = *transaction.GetConnection().context;
+	CheckpointOptions checkpoint_options;
+	checkpoint_options.action = CheckpointAction::ALWAYS_CHECKPOINT;
+	checkpoint_options.type = CheckpointType::CONCURRENT_CHECKPOINT;
+	database->GetStorageManager().CreateCheckpoint(context, checkpoint_options, &context);
+	return true;
 }
 
 bool DuckLakeCatalog::SharesMetadataCatalog() {

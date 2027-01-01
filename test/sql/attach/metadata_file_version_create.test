@@ -1,0 +1,114 @@
+# name: test/sql/attach/metadata_file_version_create.test
+# description: a DuckLake that is created in an older DuckDB file gives the file its new storage version
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+# the test copies files that are attached
+require notwindows
+
+# the test driver lets DuckDB make a checkpoint behind each commit
+statement ok
+SET checkpoint_threshold = '16MB'
+
+# the first file also gets a new main header, and with it a new identifier that its log has to name
+foreach version v1.0.0 v1.5.0
+
+statement ok
+ATTACH '{TEST_DIR}/{version}.db' AS file (STORAGE_VERSION '{version}')
+
+statement ok
+CREATE TABLE file.t AS SELECT 42 AS i
+
+statement ok
+DETACH file
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{version}.db' AS lake (DATA_PATH '{TEST_DIR}/{version}_files', METADATA_CATALOG 'meta')
+
+# an older DuckDB looks at the header of the file, the log is not copied
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/{version}.db')) TO '{TEST_DIR}/{version}_header.db' (FORMAT blob)
+
+statement ok
+ATTACH '{TEST_DIR}/{version}_header.db' AS file (TYPE duckdb, READ_ONLY)
+
+query I
+SELECT count(DISTINCT tags['storage_version']) FROM duckdb_databases() WHERE database_name IN ('file', 'meta')
+----
+1
+
+statement ok
+DETACH file
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+CHECKPOINT meta
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+# the files of a client that is killed here
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/{version}.db'))
+TO '{TEST_DIR}/{version}_killed.db' (FORMAT blob)
+
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/{version}.db.wal'))
+TO '{TEST_DIR}/{version}_killed.db.wal' (FORMAT blob)
+
+statement ok
+DETACH lake
+
+query I
+ATTACH 'ducklake:{TEST_DIR}/{version}_killed.db' AS lake (METADATA_CATALOG 'meta');
+FROM lake.t UNION ALL FROM meta.t ORDER BY i
+----
+1
+2
+42
+
+statement ok
+DETACH lake
+
+endloop
+
+# a DuckLake that is in such a file already keeps the version, a new identifier would not fit its log
+statement ok
+ATTACH '{TEST_DIR}/attached.db' AS meta (STORAGE_VERSION 'v1.0.0')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attached.db' AS lake (METADATA_CATALOG 'meta', DATA_PATH '{TEST_DIR}/attached_files')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attached.db' AS lake
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/attached.db')) TO '{TEST_DIR}/attached_killed.db' (FORMAT blob)
+
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/attached.db.wal'))
+TO '{TEST_DIR}/attached_killed.db.wal' (FORMAT blob)
+
+statement ok
+DETACH lake
+
+query I
+ATTACH 'ducklake:{TEST_DIR}/attached_killed.db' AS lake;
+FROM lake.t ORDER BY i
+----
+1
+2

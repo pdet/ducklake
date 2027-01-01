@@ -1,0 +1,215 @@
+# name: test/sql/attach/metadata_file_version.test
+# description: the DuckDB file of the metadata takes its new storage version before the first write of an attach
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+# the test copies files that are attached
+require notwindows
+
+# the test driver lets DuckDB make a checkpoint behind each commit
+statement ok
+SET checkpoint_threshold = '16MB'
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/file_version.db' AS lake (DATA_PATH '{TEST_DIR}/file_version_files',
+    METADATA_CATALOG 'meta', META_STORAGE_VERSION 'v1.5.0', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+CALL lake.set_option('target_file_size', '10MB', table_name => 't')
+
+statement ok
+CREATE TABLE lake.altered (i INTEGER)
+
+# an empty inlined data table of an older version, all that a flush of this table drops
+statement ok
+CREATE TABLE meta.ducklake_inlined_data_2_0 AS FROM meta.ducklake_inlined_data_2_2
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables
+SELECT * REPLACE ('ducklake_inlined_data_2_0' AS table_name, 0 AS schema_version)
+FROM meta.ducklake_inlined_data_tables WHERE table_id = 2
+
+statement ok
+DETACH lake
+
+foreach write none insert files table set reset expire flush
+
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/file_version.db'))
+TO '{TEST_DIR}/file_version_{write}.db' (FORMAT blob)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/file_version_{write}.db' AS lake (METADATA_CATALOG 'meta')
+
+query I
+FROM lake.t
+----
+1
+
+onlyif write=insert
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+onlyif write=files
+statement ok
+INSERT INTO lake.t FROM range(100)
+
+onlyif write=table
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+onlyif write=set
+statement ok
+CALL lake.set_option('target_file_size', '20MB')
+
+onlyif write=reset
+statement ok
+ALTER TABLE lake.t RESET (target_file_size)
+
+onlyif write=expire
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [1])
+
+onlyif write=flush
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'altered')
+
+# an older DuckDB looks at the header of the file, the log is not copied
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/file_version_{write}.db'))
+TO '{TEST_DIR}/file_version_copy.db' (FORMAT blob)
+
+statement ok
+ATTACH '{TEST_DIR}/file_version_copy.db' AS copy (READ_ONLY)
+
+query I
+SELECT (count(DISTINCT tags['storage_version']) = 2) = ('{write}' = 'none') FROM duckdb_databases()
+WHERE database_name IN ('copy', 'meta')
+----
+true
+
+statement ok
+DETACH copy
+
+statement ok
+DETACH lake
+
+endloop
+
+# while a statement on the metadata catalog holds the file a write goes on without the version
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/file_version.db'))
+TO '{TEST_DIR}/file_version_held.db' (FORMAT blob)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/file_version_held.db' AS lake (METADATA_CATALOG 'meta')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/file_version_held.db' AS other (METADATA_CATALOG 'meta')
+
+statement ok holder
+BEGIN
+
+statement ok holder
+UPDATE meta.ducklake_schema SET schema_name = schema_name
+
+foreach writer lake other
+
+statement ok
+INSERT INTO {writer}.t VALUES (2)
+
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/file_version_held.db'))
+TO '{TEST_DIR}/file_version_copy.db' (FORMAT blob)
+
+statement ok
+ATTACH '{TEST_DIR}/file_version_copy.db' AS copy (READ_ONLY)
+
+# the next write takes the version, also that of a DuckLake that shares the metadata catalog
+query I
+SELECT (count(DISTINCT tags['storage_version']) = 2) = ('{writer}' = 'lake') FROM duckdb_databases()
+WHERE database_name IN ('copy', 'meta')
+----
+true
+
+statement ok
+DETACH copy
+
+statement maybe holder
+ROLLBACK
+----
+no transaction is active
+
+endloop
+
+statement ok
+DETACH other
+
+# the file has its version, a later write and that of a later attach go to the log alone
+foreach attach same next
+
+statement ok
+SET VARIABLE file = (SELECT content FROM read_blob('{TEST_DIR}/file_version_held.db'))
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+query I
+SELECT content = getvariable('file') FROM read_blob('{TEST_DIR}/file_version_held.db')
+----
+true
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/file_version_held.db' AS lake (METADATA_CATALOG 'meta')
+
+endloop
+
+query II
+SELECT i, count(*) FROM lake.t GROUP BY i ORDER BY i
+----
+1	1
+2	4
+
+statement ok
+DETACH lake
+
+# only its key tells the version of an encrypted file
+statement ok
+SET force_mbedtls_unsafe = 'true'
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/file_version_encrypted.db' AS lake (DATA_PATH '{TEST_DIR}/file_version_encrypted_files',
+    META_ENCRYPTION_KEY 'key', META_STORAGE_VERSION 'v1.5.0')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/file_version_encrypted.db' AS lake (METADATA_CATALOG 'meta', META_ENCRYPTION_KEY 'key')
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/file_version_encrypted.db'))
+TO '{TEST_DIR}/file_version_copy.db' (FORMAT blob)
+
+statement ok
+ATTACH '{TEST_DIR}/file_version_copy.db' AS copy (READ_ONLY, ENCRYPTION_KEY 'key')
+
+query I
+SELECT count(DISTINCT tags['storage_version']) FROM duckdb_databases() WHERE database_name IN ('copy', 'meta')
+----
+1

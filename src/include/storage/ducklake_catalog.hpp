@@ -135,6 +135,13 @@ struct DuckLakeSchemaCacheEntry : public ObjectCacheEntry {
 	optional_idx GetEstimatedCacheMemory() const override;
 };
 
+//! A metadata file with an older storage version, shared by the DuckLakes that share the metadata database
+struct DuckLakeOutdatedFile {
+	//! Held while the file takes its new storage version
+	mutex lock;
+	atomic<bool> outdated {true};
+};
+
 //! The DuckLakes of a database instance, including those that are still attaching
 struct DuckLakeAttachedCatalogs : public ObjectCacheEntry {
 	mutex lock;
@@ -249,7 +256,11 @@ public:
 	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
 	bool SharesMetadataCatalog();
 	//! Records the attached metadata database for the DuckLakes that share it, and its file if this ATTACH opened it
-	void SetMetadataDatabase(DuckLakeTransaction &transaction, bool opened);
+	void SetMetadataDatabase(DuckLakeTransaction &transaction, bool opened, bool outdated_file);
+	//! Gives a file of an older storage version the one that it is attached with, called before each metadata write
+	void RaiseMetadataFileVersion(DuckLakeTransaction &transaction);
+	//! Writes the storage version of the ATTACH to the metadata file, returns false while another writer holds the file
+	bool WriteMetadataFileVersion(DuckLakeTransaction &transaction);
 	bool IsInitialized() const {
 		return initialized;
 	}
@@ -728,6 +739,8 @@ private:
 	//! The attached metadata database, its file if a DuckLake opened it to write, its META_ options and transaction
 	weak_ptr<AttachedDatabase> metadata_database;
 	pair<optional_idx, optional_idx> metadata_file;
+	//! Set if the file had an older storage version when a DuckLake opened it
+	shared_ptr<DuckLakeOutdatedFile> outdated_metadata_file;
 	case_insensitive_map_t<Value> attached_parameters;
 	weak_ptr<DuckLakeTransaction> attaching_transaction;
 };

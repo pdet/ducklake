@@ -7197,10 +7197,12 @@ void DuckLakeMetadataManager::SubstituteTransactionPlaceholders(DuckLakeSnapshot
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::Execute(DuckLakeSnapshot snapshot, string &query) {
+	transaction.GetCatalog().RaiseMetadataFileVersion(transaction);
 	return Query(snapshot, query);
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::Execute(string &query) {
+	transaction.GetCatalog().RaiseMetadataFileVersion(transaction);
 	return Query(query);
 }
 
@@ -7214,6 +7216,7 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ExecuteDropInTransaction(string
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::ExecuteInTransaction(string &query) {
 	auto batch = "BEGIN TRANSACTION;\n" + query + "\nCOMMIT;";
+	transaction.GetCatalog().RaiseMetadataFileVersion(transaction);
 	auto result = Query(batch);
 	if (result->HasError()) {
 		// a failed statement keeps the transaction open until it is rolled back
@@ -12632,6 +12635,7 @@ bool DuckLakeMetadataManager::ResetConfigOption(const DuckLakeConfigOption &opti
 	string scope_id;
 	string scope_filter;
 	ConfigOptionScope(option, scope, scope_id, scope_filter);
+	transaction.GetCatalog().RaiseMetadataFileVersion(transaction);
 	auto result = Query(StringUtil::Format(R"(
 DELETE FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = %s AND %s
 )",
