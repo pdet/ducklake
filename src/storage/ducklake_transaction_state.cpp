@@ -1537,6 +1537,27 @@ optional_ptr<MergeSideSnapshot> FindSideSnapshot(vector<MergeSideSnapshot> &side
 	return side.empty() ? nullptr : &side.back();
 }
 
+//! Whether a snapshot inserted rows into a table
+bool InsertsInto(const MergeSideSnapshot &snapshot, TableIndex table_id) {
+	auto &changes = snapshot.changes;
+	return changes.inserted_tables.find(table_id) != changes.inserted_tables.end() ||
+	       changes.tables_inserted_inlined.find(table_id) != changes.tables_inserted_inlined.end();
+}
+
+//! The snapshot a later one reverted that can have brought back a row that a commit deleted, unset where none can
+optional_idx FindRevertedDeletion(const MergeSideSnapshot &later, const MergeSideSnapshot &deletion,
+                                  TableIndex table_id) {
+	auto &reverted = later.changes.reverted_snapshots;
+	if (reverted.find(deletion.snapshot_id) != reverted.end()) {
+		return deletion.snapshot_id;
+	}
+	// a deletion that undid a revert lets the commit which that one had undone be reverted once more
+	auto &undone = deletion.changes.reverted_snapshots;
+	bool again = later.snapshot_id > deletion.snapshot_id && InsertsInto(later, table_id) && !reverted.empty() &&
+	             !undone.empty() && *reverted.begin() < *undone.rbegin();
+	return again ? optional_idx(*reverted.begin()) : optional_idx();
+}
+
 //! Why a commit of a side that deleted a row is not known to have only deleted it, empty when it only deleted
 string SharedDeletionDoubt(const vector<MergeSideSnapshot> &side, idx_t snapshot_id, TableIndex table_id,
                            const char *owner, bool in_delete_file = false) {
@@ -1546,16 +1567,15 @@ string SharedDeletionDoubt(const vector<MergeSideSnapshot> &side, idx_t snapshot
 		}
 		// an update deletes a row and inserts its new version in one commit
 		auto &changes = snapshot.changes;
-		if (changes.inserted_tables.find(table_id) != changes.inserted_tables.end() ||
-		    changes.tables_inserted_inlined.find(table_id) != changes.tables_inserted_inlined.end()) {
+		if (InsertsInto(snapshot, table_id)) {
 			return StringUtil::Format("snapshot %d of %s also inserted into the table", snapshot_id, owner);
 		}
 		// a revert brings a deleted row back under another row id
 		for (auto &later : side) {
-			auto &reverted = later.changes.reverted_snapshots;
-			if (reverted.find(snapshot_id) != reverted.end()) {
+			auto reverted = FindRevertedDeletion(later, snapshot, table_id);
+			if (reverted.IsValid()) {
 				return StringUtil::Format("snapshot %d of %s reverted snapshot %d", later.snapshot_id, owner,
-				                          snapshot_id);
+				                          reverted.GetIndex());
 			}
 		}
 		// a list that does not name the deletion does not tell what else its commit did
@@ -2562,6 +2582,10 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				known_snapshots.insert(expired.begin(), expired.end());
 			}
 			for (const auto &other : others) {
+				if (!other.changes.created_branches.empty()) {
+					// no older release opens a catalog that holds a branch
+					break;
+				}
 				if (known_snapshots.find(other.snapshot_id) != known_snapshots.end()) {
 					continue;
 				}
