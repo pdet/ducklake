@@ -48,6 +48,16 @@ statement ok
 EXPLAIN FROM ducklake_cherry_pick('dl', 'dev', 3)
 
 query I
+SELECT json_serialize_plan('CALL ducklake_cherry_pick(''dl'', ''dev'', 3)')->>'error_message'
+----
+A cherry pick cannot be copied
+
+query I rest_db:rest_server_con
+SELECT json_serialize_plan('CALL ducklake_cherry_pick(''rest_lake'', ''dev'', 3)')->>'error_message'
+----
+NULL
+
+query I
 SELECT id FROM ducklake_current_snapshot('dl')
 ----
 3
