@@ -3169,14 +3169,16 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 	}
 	auto row_changes = [&](idx_t id, idx_t last_id) {
 		if (commits[id].row_changes.empty()) {
-			// the list of a commit that reverted nothing is read once it is asked for, with those up to the last one
+			// a list without row changes is read when it is asked for, with those up to the last one
 			auto lists = GetMetadataManager().ReadPickedCommits(commit, id, last_id);
 			if (lists.find(id) == lists.end()) {
 				ThrowCannotCherryPick(commit,
 				                      StringUtil::Format("the changes of snapshot %d are gone with its expiry", id));
 			}
 			for (auto &read : lists) {
-				commits[read.first] = SnapshotChangeInformation::ParseChangesMade(read.second.changes_made);
+				// the reverts of an entry stay where they are, a walk can stand on them
+				auto listed = SnapshotChangeInformation::ParseChangesMade(read.second.changes_made);
+				commits[read.first].row_changes = listed.row_changes;
 			}
 		}
 		return commits[id].row_changes;
@@ -3244,7 +3246,8 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 	}
 	if (!held.empty()) {
 		// with tables a revert in the range stays in force in those that it left alone
-		held += answers.count("") > 0 && !holds_revert ? ", the option tables can leave it out" : "";
+		bool can_leave_out = !tables.empty() && answers.count("") > 0 && !holds_revert;
+		held += can_leave_out ? ", the option tables can leave it out" : "";
 		ThrowCannotCherryPick(commit, answers.size() == 1 ? *answers.begin() : held);
 	}
 }

@@ -234,6 +234,12 @@ CALL ducklake_revert('lake', 25, tables => [1])
 ----
 main	orders	0	0	1
 
+# a range over 24 is no range of single tables, its refusal names no option
+statement error
+CALL ducklake_revert('lake', 24, end_snapshot => 25)
+----
+<REGEX>:.*"main": snapshot 26 has reverted snapshot 25 already for table 1\n
+
 # 30 undoes 28 in orders, where its rows cancel out, and then the insert of 11 into items in every table
 statement ok
 DELETE FROM lake.orders WHERE id = 2
@@ -275,6 +281,83 @@ statement error
 CALL ducklake_revert('lake', 30)
 ----
 Cannot revert snapshot 30 of branch "main": snapshot 31 and snapshot 28 would both revert snapshot 27 for table 1, the option tables can leave it out
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM lake.orders), (SELECT list(id ORDER BY id) FROM lake.items)
+----
+[1, 2]	[1, 10, 11, 12, 20, 21, 40]
+
+# 35 undoes 33 and 34 and takes the order it wrote away again, a file without rows makes it a commit
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.orders WHERE id = 1
+
+statement ok
+DELETE FROM lake.items WHERE id = 1
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_revert('lake', 32)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.orders
+
+statement ok
+DELETE FROM lake.items WHERE id = 1
+
+statement ok
+COMMIT
+
+statement ok
+COPY (SELECT 1 AS id LIMIT 0) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/empty.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_revert('lake', 33, end_snapshot => 34)
+
+statement ok
+DELETE FROM lake.orders
+
+statement ok
+CALL ducklake_add_data_files('lake', 'items', '{DATA_PATH}/{BASE_TEST_NAME}_files/empty.parquet')
+
+statement ok
+COMMIT
+
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 35
+----
+reverted_snapshot:33,reverted_snapshot:34
+
+# without 35 a second revert of 32 would stand in orders, 35 has no table that the option could name
+statement ok
+CALL ducklake_revert('lake', 32, tables => [1])
+
+statement error
+CALL ducklake_revert('lake', 35)
+----
+<REGEX>:.*"main": snapshot 36 and snapshot 33 would both revert snapshot 32 for table 1\n
+
+# 37 and 38 both undo 35, they can since it changed no rows
+statement ok
+CALL ducklake_revert('lake', 35, end_snapshot => 36)
+
+statement ok
+CALL ducklake_revert('lake', 34, end_snapshot => 35)
+
+statement error
+CALL ducklake_revert('lake', 35)
+----
+<REGEX>:.*"main": it changed no rows\n
 
 query II
 SELECT (SELECT list(id ORDER BY id) FROM lake.orders), (SELECT list(id ORDER BY id) FROM lake.items)
