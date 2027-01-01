@@ -39,7 +39,7 @@ DETACH lake
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/uuid_bounds_upper_case',
-	METADATA_CATALOG 'meta')
+	METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
 query I
 SELECT id FROM lake.t WHERE u = uuid_of(255)
@@ -79,3 +79,29 @@ query III
 SELECT count(*), min(id), max(id) FROM lake.t
 ----
 63	193	255
+
+# a catalog with many files looks up the files of a partition by its value
+statement ok
+CREATE TABLE lake.parts (id INTEGER, u UUID)
+
+statement ok
+ALTER TABLE lake.parts SET PARTITIONED BY (u)
+
+statement ok
+INSERT INTO lake.parts SELECT id, uuid_of(id) FROM range(250, 256) t(id)
+
+statement ok
+UPDATE meta.ducklake_file_partition_value SET partition_value = UPPER(partition_value)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+query I
+SELECT id FROM lake.parts WHERE u = uuid_of(255)
+----
+255
+
+query II
+EXPLAIN ANALYZE FROM lake.parts WHERE u IN (uuid_of(251), uuid_of(254))
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2 .*

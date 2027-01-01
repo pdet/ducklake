@@ -5778,6 +5778,8 @@ static bool CollectIdentityPartitionValues(const ColumnFilterInfo &column_filter
 		} else if (type.id() == LogicalTypeId::UUID) {
 			// and the bytes of a UUID
 			values.push_back(cast->DefaultCastAs(LogicalType::BLOB).ToString());
+			// another writer may store it in upper case
+			values.push_back(StringUtil::Upper(value));
 		}
 		values.push_back(std::move(value));
 		return true;
