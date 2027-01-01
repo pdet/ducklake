@@ -148,24 +148,33 @@ SELECT count(*), count(DISTINCT rowid) FROM {name}.other_rows_between
 ----
 122	122
 
-# a retry behind another commit to the table does not count its rows anew
-query III
-SELECT table_id, record_count, next_row_id FROM meta_{name}.{name}.ducklake_table_stats ORDER BY table_id
+# a retry behind another commit to the table leaves its statistics unknown, a 1.0 catalog holds the row count then too
+query IIII
+SELECT table_id, next_row_id, coalesce(record_count, next_row_id),
+       (record_count IS NULL) = (table_id IN (2, 3, 5) AND '{version}' <> '1.0')
+FROM meta_{name}.{name}.ducklake_table_stats ORDER BY table_id
 ----
-1	121	121
-2	NULL	201
-3	NULL	122
-4	1	1
-5	NULL	1
+1	121	121	true
+2	201	201	true
+3	122	122	true
+4	1	1	true
+5	1	1	true
 
 query IIII
 SELECT table_id, column_id, min_value, max_value FROM meta_{name}.{name}.ducklake_table_column_stats
-ORDER BY table_id, column_id
+WHERE min_value IS NOT NULL OR max_value IS NOT NULL ORDER BY table_id, column_id
 ----
 1	1	0	929
 1	2	a0	n
 4	1	900	900
 4	2	n	n
+
+# and a row for each of its columns
+query I
+SELECT count(*) = CASE WHEN '{version}' = '1.0' THEN 5 ELSE 0 END FROM meta_{name}.{name}.ducklake_table_column_stats
+WHERE table_id IN (2, 3, 5) AND contains_null IS NULL AND min_value IS NULL AND max_value IS NULL
+----
+true
 
 statement ok
 DETACH {name}

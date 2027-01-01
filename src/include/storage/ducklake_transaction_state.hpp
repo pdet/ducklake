@@ -482,6 +482,7 @@ public:
 	NewMacroInfo GetNewMacros(DuckLakeCommitState &commit_state);
 	//! Writes the missing stats rows of tables with stored rows, restored_stats holds the stats this commit starts from
 	string RestoreTableStats(optional_ptr<DuckLakeStats> dl_stats, const DuckLakeCommitContext &context,
+	                         map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats,
 	                         map<TableIndex, idx_t> &row_counters,
 	                         map<TableIndex, unique_ptr<DuckLakeTableStats>> &restored_stats);
 	NewDataInfo GetNewDataFiles(string &batch_query, DuckLakeCommitState &commit_state,

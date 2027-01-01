@@ -4695,27 +4695,31 @@ static string TableStatsQuery(const string &select_list, bool include_column_sta
 	return query + ";\n";
 }
 
-string DuckLakeMetadataManager::ReadFileRowCountersSql(const vector<TableIndex> &table_ids) {
+string DuckLakeMetadataManager::ReadFileRowCountersSql(const vector<TableIndex> &table_ids, bool count_rows) {
 	// new row ids go on from here when the catalog does not know those of a file, a flush leaves gaps between them
 	static constexpr idx_t UNKNOWN_ROW_ID_END = idx_t(1) << 50;
 	auto id_list = GenerateIDList(table_ids);
+	// a live file without a row count adds one row, its table is not empty
+	auto counts = count_rows ? "SUM(CASE WHEN end_snapshot IS NULL THEN COALESCE(record_count, 1) ELSE 0 END), "
+	                           "COUNT(end_snapshot)"
+	                         : "NULL, NULL";
 	return StringUtil::Format(R"(
-SELECT table_id, MAX(COALESCE(CASE WHEN partial_max IS NULL THEN row_id_start + record_count END, %llu)), NULL
+SELECT table_id, MAX(COALESCE(CASE WHEN partial_max IS NULL THEN row_id_start + record_count END, %llu)), NULL, %s
 FROM {METADATA_CATALOG}.ducklake_data_file
 WHERE table_id IN (%s)
 GROUP BY table_id
 UNION ALL
-SELECT table_id, NULL, table_name
+SELECT table_id, NULL, table_name, NULL, NULL
 FROM {METADATA_CATALOG}.ducklake_inlined_data_tables
 WHERE table_id IN (%s);
 )",
-	                          UNKNOWN_ROW_ID_END, id_list, id_list);
+	                          UNKNOWN_ROW_ID_END, counts, id_list, id_list);
 }
 
 string DuckLakeMetadataManager::InlinedRowCounterSql(TableIndex table_id, const Identifier &inlined_table_name,
                                                      const DuckLakeInlinedColNames &col_names) {
-	return StringUtil::Format("SELECT %llu, MAX(%s) + 1 FROM {METADATA_CATALOG}.%s", table_id.index, col_names.row_id,
-	                          inlined_table_name);
+	return StringUtil::Format("SELECT %llu, MAX(%s) + 1, COUNT(*) FROM {METADATA_CATALOG}.%s", table_id.index,
+	                          col_names.row_id, inlined_table_name);
 }
 
 string DuckLakeMetadataManager::ReadRowCountersSql(const vector<TableIndex> &table_ids) {

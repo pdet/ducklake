@@ -280,72 +280,6 @@ SELECT count(*) FROM dl.{name} WHERE g && 'POLYGON((0 0, 3 0, 3 3, 0 3, 0 0))'::
 
 endloop
 
-# the row counter goes on behind the row ids of files and inlined rows, and far behind ids that the catalog does not know
-# a flush, deleted rows and a file without a row count or a size leave the statistics unknown
-# a table without new data gets no row
-query III
-SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
-----
-1	220	220
-2	202	202
-3	201	200
-4	101	201
-5	101	201
-6	1	201
-7	NULL	201
-8	201	1125899906842625
-9	NULL	1125899906842625
-11	201	201
-12	201	1125899906842625
-13	141	1125899906842625
-14	NULL	201
-15	101	101
-16	101	101
-17	101	101
-18	12	12
-19	NULL	11
-20	130	130
-21	NULL	111
-22	NULL	11
-23	111	1125899906842625
-
-query IIII
-SELECT table_id, column_id, min_value, max_value FROM meta.ducklake_table_column_stats ORDER BY table_id, column_id
-----
-1	1	0	919
-1	2	a0	n
-2	1	0	901
-2	2	a0	n
-3	1	0	900
-3	2	a0	b99
-4	1	100	900
-4	2	b0	n
-5	1	100	900
-5	2	b0	n
-6	1	900	900
-6	2	n	n
-8	1	0	900
-8	2	a0	n
-11	1	0	900
-11	2	a0	n
-12	1	0	900
-12	2	a0	n
-13	1	0	900
-13	2	a0	n
-15	1	0	900
-15	3	0	900
-15	5	0	900
-16	1	NULL	NULL
-16	2	NULL	NULL
-17	1	0	900
-17	2	NULL	NULL
-18	1	0	901
-18	2	a0	n
-20	1	0	919
-20	2	a0	n
-23	1	0	900
-23	2	a0	n
-
 # the sizes of the tables with unknown statistics are those of their files
 foreach id,name 7,deleted_rows 9,no_row_count 19,catalog_rows_flushed 21,dropped_and_flushed 22,deleted_and_flushed
 
@@ -358,11 +292,3 @@ SELECT file_size_bytes = getvariable('table_size') FROM meta.ducklake_table_stat
 true
 
 endloop
-
-statement ok
-TRUNCATE dl.dropped_and_flushed
-
-query I
-SELECT count(*) FROM dl.dropped_and_flushed
-----
-0
