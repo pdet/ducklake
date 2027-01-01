@@ -636,6 +636,8 @@ struct DuckLakeMergedTableChanges {
 	//! The tables with a conflict, and those whose data files keep them from the answer both
 	set<TableIndex> conflicts;
 	set<TableIndex> not_both;
+	//! The tables from whose files a deletion of the branch follows a rewrite of the target
+	set<TableIndex> followed;
 	//! How many data files and delete files the branch added to a table
 	map<TableIndex, idx_t> data_files;
 	map<TableIndex, idx_t> delete_files;
