@@ -462,8 +462,8 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 				return;
 			}
 			if (is_found(row_id)) {
-				throw InvalidInputException("Cannot read the row ids of the data file %s, it stores the row id %d "
-				                            "twice",
+				throw InvalidInputException("Cannot read the row ids of the data file %s, it holds a second row with "
+				                            "the row id %d",
 				                            output.path, row_id);
 			}
 			found_rows[row_id / 64] |= uint64_t(1) << (row_id % 64);
