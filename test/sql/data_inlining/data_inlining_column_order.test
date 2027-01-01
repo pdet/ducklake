@@ -1,0 +1,97 @@
+# name: test/sql/data_inlining/data_inlining_column_order.test
+# description: inlined rows are written by column name, their table can hold the columns in another order than DuckLake
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/data_inlining_column_order.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/data_inlining_column_order', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 200)
+
+statement ok
+CREATE TABLE dl.moved (a INTEGER, b INTEGER, "C d" INTEGER)
+
+statement ok
+CREATE TABLE dl.encoded (a INTEGER, b INTEGER, v VARIANT)
+
+statement ok
+CREATE TABLE dl.tied (a INTEGER, b INTEGER, c INTEGER)
+
+statement ok
+INSERT INTO dl.moved VALUES (1, 2, 3)
+
+statement ok
+INSERT INTO dl.encoded VALUES (1, 2, 3)
+
+# an older version wrote the id of a column as its order when it changed the column, the inlined data tables kept theirs
+statement ok
+UPDATE meta.ducklake_column SET column_order = 10 WHERE column_name = 'a' AND table_id < 3
+
+# this could also give two columns one order
+statement ok
+CREATE TEMPORARY TABLE changed AS FROM meta.ducklake_column WHERE table_id = 3 AND column_name = 'b'
+
+statement ok
+DELETE FROM meta.ducklake_column WHERE table_id = 3 AND column_name = 'b'
+
+statement ok
+INSERT INTO meta.ducklake_column SELECT * REPLACE (3 AS column_order) FROM changed
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/data_inlining_column_order', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 200)
+
+query II
+SELECT table_name, string_agg(column_name, ', ' ORDER BY column_index) FROM duckdb_columns()
+WHERE database_name = 'dl' GROUP BY ALL ORDER BY ALL
+----
+encoded	b, v, a
+moved	b, C d, a
+tied	a, b, c
+
+statement ok
+INSERT INTO dl.moved (a, b, "C d") VALUES (10, 20, 30)
+
+statement ok
+INSERT INTO dl.encoded (a, b, v) VALUES (10, 20, 30)
+
+statement ok
+UPDATE dl.moved SET b = b + 1 WHERE a = 1
+
+query III
+SELECT a, b, "C d" FROM dl.moved ORDER BY a
+----
+1	3	3
+10	20	30
+
+query III
+SELECT a, b, v::INTEGER FROM dl.encoded ORDER BY a
+----
+1	2	3
+10	20	30
+
+# more rows than PostgreSQL takes in the text of a commit
+statement ok
+INSERT INTO dl.moved (a, b, "C d") SELECT 100, 200, 300 FROM range(150)
+
+query IIII
+SELECT a, b, "C d", count(*) FROM dl.moved WHERE a >= 100 GROUP BY ALL
+----
+100	200	300	150
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query IIII
+SELECT a, b, "C d", count(*) FROM dl.moved GROUP BY ALL ORDER BY a
+----
+1	3	3	1
+10	20	30	1
+100	200	300	150

@@ -24,6 +24,22 @@ void DuckLakeFieldData::Add(unique_ptr<DuckLakeFieldId> field_info) {
 	field_ids.push_back(std::move(field_info));
 }
 
+int64_t DuckLakeFieldData::GetColumnOrder(FieldIndex id) const {
+	auto field = GetByFieldIndex(id);
+	if (field && field->GetColumnData().column_order) {
+		return *field->GetColumnData().column_order;
+	}
+	// new ids are above all others, so the largest distance of a position to its id leads behind every position
+	int64_t distance = 0;
+	for (auto &entry : field_references) {
+		auto &column_order = entry.second.get().GetColumnData().column_order;
+		if (column_order) {
+			distance = MaxValue<int64_t>(distance, *column_order - NumericCast<int64_t>(entry.first.index));
+		}
+	}
+	return NumericCast<int64_t>(id.index) + distance;
+}
+
 DuckLakeFieldId::DuckLakeFieldId(DuckLakeColumnData column_data_p, Identifier name_p, LogicalType type_p)
     : column_data(std::move(column_data_p)), name(std::move(name_p)), type(std::move(type_p)) {
 }

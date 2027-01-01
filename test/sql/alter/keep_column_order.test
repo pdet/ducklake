@@ -1,0 +1,220 @@
+# name: test/sql/alter/keep_column_order.test
+# description: a schema change keeps the order of the columns where another writer did not number them by their ids
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/keep_column_order.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/keep_column_order', METADATA_CATALOG 'meta')
+
+# orders that count from zero as those of iceberg_to_ducklake, orders with gaps and orders against the ids
+foreach table,orders backwards,5-column_id from_zero,column_id-1 gaps,10*column_id
+
+statement ok
+CREATE TABLE dl.{table} (a INTEGER, b INTEGER, c INTEGER)
+
+statement ok
+UPDATE meta.ducklake_column SET column_order = {orders}
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = '{table}')
+
+endloop
+
+statement ok
+CREATE TABLE dl.nested (i INTEGER, s STRUCT(x INTEGER, y INTEGER), j INTEGER)
+
+statement ok
+UPDATE meta.ducklake_column SET column_order = 10 - column_id
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'nested')
+
+# the value of this map has a smaller id than its key
+statement ok
+CREATE TABLE dl.maps (i INTEGER, m MAP(INTEGER, INTEGER))
+
+statement ok
+UPDATE meta.ducklake_column SET column_order = 7 - column_id, column_name = CASE column_id WHEN 3 THEN 'value' ELSE 'key' END
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'maps') AND column_id > 2
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/keep_column_order', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE VIEW columns AS
+SELECT table_name, string_agg(column_name, ' ' ORDER BY column_index) FROM duckdb_columns()
+WHERE database_name = 'dl' AND table_name NOT IN ('nested', 'maps') GROUP BY ALL
+
+query II
+SELECT * FROM columns ORDER BY ALL
+----
+backwards	c b a
+from_zero	a b c
+gaps	a b c
+
+foreach table backwards from_zero gaps
+
+statement ok
+ALTER TABLE dl.{table} RENAME COLUMN b TO b2
+
+statement ok
+INSERT INTO dl.{table} (a, b2, c) VALUES (10, 20, 30)
+
+query III
+SELECT a, b2, c FROM dl.{table}
+----
+10	20	30
+
+endloop
+
+query II
+SELECT * FROM columns ORDER BY ALL
+----
+backwards	c b2 a
+from_zero	a b2 c
+gaps	a b2 c
+
+foreach table backwards from_zero gaps
+
+statement ok
+ALTER TABLE dl.{table} ALTER COLUMN a SET NOT NULL
+
+endloop
+
+query II
+SELECT * FROM columns ORDER BY ALL
+----
+backwards	c b2 a
+from_zero	a b2 c
+gaps	a b2 c
+
+foreach table backwards from_zero gaps
+
+statement ok
+ALTER TABLE dl.{table} ALTER COLUMN b2 SET DEFAULT 21
+
+endloop
+
+query II
+SELECT * FROM columns ORDER BY ALL
+----
+backwards	c b2 a
+from_zero	a b2 c
+gaps	a b2 c
+
+foreach table backwards from_zero gaps
+
+statement ok
+ALTER TABLE dl.{table} ALTER COLUMN c SET DATA TYPE BIGINT
+
+endloop
+
+query II
+SELECT * FROM columns ORDER BY ALL
+----
+backwards	c b2 a
+from_zero	a b2 c
+gaps	a b2 c
+
+# new columns come last, also two of one transaction
+foreach table backwards from_zero gaps
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.{table} ADD COLUMN d INTEGER
+
+statement ok
+ALTER TABLE dl.{table} ADD COLUMN e INTEGER
+
+statement ok
+ALTER TABLE dl.{table} RENAME COLUMN d TO d2
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dl.{table} (a, c, d2, e) VALUES (11, 31, 41, 51)
+
+query IIIII
+SELECT a, b2, c, d2, e FROM dl.{table} ORDER BY a
+----
+10	20	30	NULL	NULL
+11	21	31	41	51
+
+endloop
+
+query II
+SELECT * FROM columns ORDER BY ALL
+----
+backwards	c b2 a d2 e
+from_zero	a b2 c d2 e
+gaps	a b2 c d2 e
+
+query II
+SELECT column_name, column_order FROM meta.ducklake_column WHERE column_name IN ('d2', 'e') ORDER BY ALL
+----
+d2	4
+d2	7
+d2	31
+e	5
+e	8
+e	32
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+foreach table backwards from_zero gaps
+
+query IIIII
+SELECT a, b2, c, d2, e FROM dl.{table} ORDER BY a
+----
+10	20	30	NULL	NULL
+11	21	31	41	51
+
+endloop
+
+# the fields of a struct keep their order as well
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.nested RENAME COLUMN s.x TO x2
+
+statement ok
+ALTER TABLE dl.nested ALTER COLUMN s SET DATA TYPE STRUCT(x2 BIGINT, y INTEGER, w INTEGER)
+
+statement ok
+ALTER TABLE dl.nested ADD COLUMN s.z INTEGER
+
+statement ok
+ALTER TABLE dl.nested RENAME COLUMN s TO s2
+
+statement ok
+COMMIT
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE dl.nested)
+----
+j	INTEGER
+s2	STRUCT(y INTEGER, x2 BIGINT, w INTEGER, z INTEGER)
+i	INTEGER
+
+# and a map its key
+statement ok
+INSERT INTO dl.maps VALUES (1, MAP {1: 10})
+
+statement ok
+ALTER TABLE dl.maps ALTER COLUMN m SET DATA TYPE MAP(BIGINT, INTEGER)
+
+query IIT
+SELECT i, m, typeof(m) FROM dl.maps
+----
+1	{1=10}	MAP(BIGINT, INTEGER)

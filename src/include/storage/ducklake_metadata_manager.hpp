@@ -87,6 +87,8 @@ struct DuckLakeInlinedColNames {
 
 	//! Whether a user column name collides with the metadata columns written for inlining
 	bool ConflictsWith(const Identifier &name) const;
+	//! The columns an insert into an inlined data table names, around the columns of the table in the order of the rows
+	vector<Identifier> InsertColumns(const vector<Identifier> &columns) const;
 
 	//! Whether the names carry the reserved prefix, from 1.1 on
 	bool prefixed;
@@ -771,6 +773,7 @@ public:
 	bool TryAppendDataFiles(DuckLakeSnapshot &commit_snapshot, const vector<DuckLakeFileInfo> &new_files,
 	                        const vector<DuckLakeTableInfo> &new_tables);
 	virtual string WriteNewInlinedData(ClientContext &context, DuckLakeSnapshot &commit_snapshot,
+	                                   DuckLakeSnapshot transaction_snapshot,
 	                                   const vector<DuckLakeInlinedDataInfo> &new_data,
 	                                   const vector<DuckLakeTableInfo> &new_tables,
 	                                   const vector<DuckLakeTableInfo> &new_inlined_data_tables_result,
@@ -780,7 +783,8 @@ public:
 	//! Creates the INSERT INTO {METADATA_CATALOG}.<inlined_table_name> VALUES (...) batch.
 	static string FormatInlinedDataInsert(const Identifier &inlined_table_name, idx_t row_id_start,
 	                                      bool has_preserved_row_ids, const vector<int64_t> *row_ids,
-	                                      const vector<string> &cells_per_row, bool row_visibility, idx_t branch_id);
+	                                      const vector<string> &cells_per_row, bool row_visibility, idx_t branch_id,
+	                                      const vector<Identifier> &insert_columns);
 	//! The prefix of the name of every inlined deletion table
 	static constexpr const char *INLINED_DELETION_TABLE_PREFIX = "ducklake_inlined_delete_";
 	//! Static deterministic name of the per-table inlined deletion table.

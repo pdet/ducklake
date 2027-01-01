@@ -300,8 +300,18 @@ void DuckLakeServerSideCommit::ReadStagedInlinedData() {
 	map<TableIndex, bool> has_preserved_row_ids;
 
 	auto meta_result = ScanStagedTable(DuckLakeStagedTableType::INLINED_DATA);
+	// staged tables from older clients lack the column names
+	bool has_column_names = DuckLakeMetadataManager::ResultHasColumn(*meta_result, "column_names");
 	for (auto &row : *meta_result) {
-		has_preserved_row_ids[TableIndex(AsIdx(row, 0))] = row.GetValue<bool>(1);
+		TableIndex table_id(AsIdx(row, 0));
+		has_preserved_row_ids[table_id] = row.GetValue<bool>(1);
+		if (!has_column_names) {
+			continue;
+		}
+		auto column_names = row.GetBaseValue(2);
+		for (auto &name : ListValue::GetChildren(column_names)) {
+			staged_inlined_columns[table_id].push_back(Identifier(StringValue::Get(name)));
+		}
 	}
 	if (has_preserved_row_ids.empty()) {
 		return;
@@ -643,9 +653,16 @@ string DuckLakeServerSideCommit::BuildInlinedDataInserts(const vector<DuckLakeIn
 		for (auto &tuple : tuples) {
 			cells_per_row.push_back(tuple.size() >= 2 ? tuple.substr(1, tuple.size() - 2) : tuple);
 		}
+		vector<Identifier> insert_columns;
+		auto columns_it = staged_inlined_columns.find(entry.table_id);
+		if (columns_it != staged_inlined_columns.end()) {
+			DuckLakeInlinedColNames col_names(SupportsV1_1Metadata(catalog_version),
+			                                  SupportsRowVisibility(catalog_version));
+			insert_columns = col_names.InsertColumns(columns_it->second);
+		}
 		batch += DuckLakeMetadataManager::FormatInlinedDataInsert(
 		    inlined_table_name, entry.row_id_start, has_preserved, has_preserved ? &row_ids_it->second : nullptr,
-		    cells_per_row, SupportsRowVisibility(catalog_version), 0);
+		    cells_per_row, SupportsRowVisibility(catalog_version), 0, insert_columns);
 	}
 	return batch;
 }

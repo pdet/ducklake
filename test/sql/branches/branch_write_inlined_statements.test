@@ -173,7 +173,7 @@ SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
            WHEN 'sqlite' THEN in_batch = 0 AND behind_batch = 1 AND cache_clears = 0
            WHEN 'postgres' THEN in_batch = 1 AND behind_batch = 0 AND cache_clears = 0
            WHEN 'quack' THEN in_batch = 1 AND behind_batch = 0 AND cache_clears = 1 AND one_call AND clear_follows END
-FROM (SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 VALUES (3, 3, 41, 1), %'
+FROM (SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 (%) VALUES (3, 3, 41, 1), %'
                               AND statement LIKE '%VALUES (3, 3, 41, 1), (4, 3, 42, 1), (5, 3, 43, 1)') AS in_batch
       FROM batch_statements('dev', 2)),
      (SELECT count(*) FILTER (WHERE query LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 SELECT %'
@@ -554,7 +554,7 @@ SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
            WHEN 'sqlite' THEN in_batch = 0 AND behind_batch = 1
            WHEN 'postgres' THEN in_batch = 1 AND behind_batch = 0
            WHEN 'quack' THEN in_batch = 1 AND behind_batch = 0 END AND cache_clears = 0
-FROM (SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 VALUES (7, 6, 44, 1)')
+FROM (SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 (%) VALUES (7, 6, 44, 1)')
                  AS in_batch
       FROM batch_statements('dev', 2)),
      (SELECT count(*) FILTER (WHERE query LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 SELECT %'
@@ -652,9 +652,9 @@ SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
            WHEN 'sqlite' THEN in_batch = 0 AND behind_batch = 1
            WHEN 'postgres' THEN in_batch = 1 AND behind_batch = 0 AND before_end
            WHEN 'quack' THEN in_batch = 1 AND behind_batch = 0 AND before_end END
-FROM (SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 VALUES (5, 7, 430, 1)')
+FROM (SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 (%) VALUES (5, 7, 430, 1)')
                  AS in_batch,
-             min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 VALUES (5, %')
+             min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 (%) VALUES (5, %')
                  < min(position) FILTER (WHERE statement LIKE '%deleted_row_list%') AS before_end
       FROM batch_statements('dev', 2)),
      (SELECT count(*) FILTER (WHERE query LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 SELECT %'

@@ -633,6 +633,7 @@ idx_t DuckLakeCatalog::GetSchemaCatalogVersion(DuckLakeTransaction &transaction,
 static unique_ptr<DuckLakeFieldId> TransformColumnType(const DuckLakeColumnInfo &col, const string &parent_path = "") {
 	DuckLakeColumnData col_data;
 	col_data.id = col.id;
+	col_data.column_order = col.column_order;
 	const auto quoted_name = "\"" + col.name.GetIdentifierName() + "\"";
 	const auto path = parent_path.empty() ? quoted_name : parent_path + "." + quoted_name;
 	if (col.children.empty()) {

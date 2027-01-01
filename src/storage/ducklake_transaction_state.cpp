@@ -5324,10 +5324,12 @@ void DuckLakeTransactionState::GetNewTableInfo(DuckLakeCommitState &commit_state
 			result.new_inlined_data_tables.push_back(std::move(table_entry));
 		}
 	}
-	// a column that is dropped and written again keeps its statistics
+	// a column that is dropped and written again keeps its statistics and its position
 	set<FieldIndex> added_fields;
 	for (idx_t col_idx = new_columns_start; col_idx < result.new_columns.size(); col_idx++) {
-		added_fields.insert(result.new_columns[col_idx].column_info.id);
+		auto &column = result.new_columns[col_idx].column_info;
+		column.column_order = tables.front().get().GetFieldData().GetColumnOrder(column.id);
+		added_fields.insert(column.id);
 	}
 	for (idx_t col_idx = dropped_columns_start; col_idx < result.dropped_columns.size(); col_idx++) {
 		added_fields.erase(result.dropped_columns[col_idx].field_id);

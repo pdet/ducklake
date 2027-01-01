@@ -10,6 +10,7 @@
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "common/index.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
@@ -24,11 +25,14 @@ class ColumnList;
 
 struct DuckLakeColumnData {
 	FieldIndex id;
+	//! The position the catalog holds, a column that is not committed has none
+	optional<int64_t> column_order;
 	Value initial_default;
 	unique_ptr<ParsedExpression> default_value;
 	DuckLakeColumnData Copy() const {
 		DuckLakeColumnData copy;
 		copy.id = id;
+		copy.column_order = column_order;
 		copy.initial_default = initial_default;
 
 		if (default_value) {
@@ -121,6 +125,8 @@ public:
 	const vector<unique_ptr<DuckLakeFieldId>> &GetFieldIds() const {
 		return field_ids;
 	}
+	//! The position to write for a field, its own or for a new field one behind all others
+	int64_t GetColumnOrder(FieldIndex id) const;
 
 	static shared_ptr<DuckLakeFieldData> FromColumns(const ColumnList &columns, ClientContext &context);
 	static shared_ptr<DuckLakeFieldData> FromColumns(const ColumnList &columns, idx_t &column_id,

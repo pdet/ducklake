@@ -12,6 +12,7 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/reference_map.hpp"
@@ -82,6 +83,8 @@ struct DuckLakeSchemaInfo {
 
 struct DuckLakeColumnInfo {
 	FieldIndex id;
+	//! The position of the column, its id if none is set
+	optional<int64_t> column_order;
 	Identifier name;
 	string type;
 	Value initial_default;
