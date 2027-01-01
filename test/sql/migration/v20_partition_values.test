@@ -136,6 +136,16 @@ UPDATE meta.ducklake_data_file SET footer_size = NULL WHERE data_file_id = (SELE
 statement ok
 UPDATE meta.ducklake_file_partition_value SET partition_value = '20089' WHERE data_file_id = (SELECT max(data_file_id) FROM meta.ducklake_data_file)
 
+# it stores a file of an earlier partition spec with the later one, and with NULL for its key
+statement ok
+INSERT INTO dl.iceberg VALUES ('2025-01-01', 2)
+
+statement ok
+UPDATE meta.ducklake_data_file SET footer_size = NULL WHERE data_file_id = (SELECT max(data_file_id) FROM meta.ducklake_data_file)
+
+statement ok
+UPDATE meta.ducklake_file_partition_value SET partition_value = NULL WHERE data_file_id = (SELECT max(data_file_id) FROM meta.ducklake_data_file)
+
 # an added file can have the text of its path
 statement ok
 CREATE TABLE dl.added (k VARCHAR, id INTEGER)
@@ -209,8 +219,9 @@ pairs	1000028	false	0	NULL
 pairs	1000029	false	0	NULL
 pairs	1000030	true	2	1 1
 iceberg	1000031	true	1	20089
-added	1000032	true	1	a%20b
-stopped	1000033	false	0	NULL
+iceberg	1000032	false	0	NULL
+added	1000033	true	1	a%20b
+stopped	1000034	false	0	NULL
 
 # the next file id is still above the limit of the lookup
 query IIII
@@ -224,6 +235,11 @@ query I
 SELECT list(id ORDER BY id) FROM dl.pairs WHERE a = 1 AND b = 1
 ----
 [1, 3, 5, 6]
+
+query I
+SELECT list(id ORDER BY id) FROM dl.iceberg WHERE k = DATE '2025-01-01'
+----
+[1, 2]
 
 # a key that becomes a number is looked up from then on
 statement ok

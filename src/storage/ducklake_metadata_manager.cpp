@@ -2773,11 +2773,11 @@ UPDATE {METADATA_CATALOG}.ducklake_inlined_data_tables AS idt SET begin_snapshot
 }
 
 string DuckLakeMetadataManager::V2_0PartitionValuesSql() {
-	// the bounds of a BOOLEAN are 0 and 1
+	// the bounds of a BOOLEAN are 0 and 1, a file without a footer size comes from iceberg_to_ducklake
 	auto partition_value = DuckLakeUtil::WithBinaryCollation("v.partition_value");
 	return StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_data_file SET partition_id = NULL
-WHERE mapping_id IS NULL AND footer_size IS NOT NULL AND data_file_id IN (
+WHERE mapping_id IS NULL AND data_file_id IN (
 	SELECT f.data_file_id
 	FROM {METADATA_CATALOG}.ducklake_data_file f
 	JOIN {METADATA_CATALOG}.ducklake_partition_column c ON c.partition_id = f.partition_id AND c.transform = 'identity'
@@ -2787,6 +2787,7 @@ WHERE mapping_id IS NULL AND footer_size IS NOT NULL AND data_file_id IN (
 		ON s.data_file_id = f.data_file_id AND s.column_id = c.column_id
 	WHERE NOT COALESCE(CASE
 		WHEN v.partition_value IS NULL THEN s.null_count = f.record_count
+		WHEN f.footer_size IS NULL THEN TRUE
 		WHEN s.null_count <> 0 THEN FALSE
 		WHEN s.min_value = %s AND s.max_value = %s THEN TRUE
 		ELSE s.min_value = s.max_value AND s.min_value = CASE v.partition_value WHEN 'true' THEN '1' WHEN 'false' THEN '0' END
