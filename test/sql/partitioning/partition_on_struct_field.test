@@ -53,13 +53,13 @@ INSERT INTO lake.events VALUES (1, 7, {'x': 1, 'seen': {'ts': '2026-12-30 10:00:
     (2, 7, {'x': 1, 'seen': {'ts': '2026-12-31 10:00:00'}}), (3, 7, {'x': 2, 'seen': NULL}), (4, 7, NULL)
 
 query I
-SELECT regexp_replace(regexp_extract(data_file, 'x=.*[/\\]'), '[/\\]', ' ', 'g') AS folder
+SELECT regexp_replace(regexp_extract(data_file, '(x=.*)[/\\]', 1), '[/\\]', ' ', 'g') AS folder
 FROM ducklake_list_files('lake', 'events') ORDER BY folder
 ----
-x=7 x_x=1 day=30 
-x=7 x_x=1 day=31 
-x=7 x_x=2 day=__HIVE_DEFAULT_PARTITION__ 
-x=7 x_x=__HIVE_DEFAULT_PARTITION__ day=__HIVE_DEFAULT_PARTITION__ 
+x=7 x_x=1 day=30
+x=7 x_x=1 day=31
+x=7 x_x=2 day=__HIVE_DEFAULT_PARTITION__
+x=7 x_x=__HIVE_DEFAULT_PARTITION__ day=__HIVE_DEFAULT_PARTITION__
 
 statement ok
 UPDATE lake.events SET s = {'x': 2, 'seen': {'ts': TIMESTAMP '2026-12-30 11:00:00'}} WHERE s.x = 1 AND s.seen.ts >= '2026-12-31'
