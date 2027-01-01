@@ -1135,6 +1135,9 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(
 			}
 			// every attempt plans with the answers the call applied
 			merge.answers = call->second.answers;
+			merge.first_later_snapshot = call->second.first_later_snapshot;
+			merge.can_repeat_row_ids = call->second.can_repeat_row_ids;
+			merge.repeated_row_ids = call->second.repeated_row_ids;
 			merge.commit_attempt = true;
 		}
 		auto target_head = main_head;
@@ -1149,9 +1152,11 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(
 			merge_heads[parent_id] = make_pair(merge.Target(), target_head.snapshot_id);
 		}
 		// the plan reads the deletion tables, delete files of a side and the row ids a rewritten data file stores
+		// it reads no rows of a table, one the call did not ask for counts as a table with a repeated row id
 		PlanBranchMerge(
 		    merge, target_head, [&]() { return context.list_inlined_tables({}); }, context.conflict_query_executor,
-		    read_delete_file, read_row_ids, first_deletion_after, deleted_positions);
+		    read_delete_file, read_row_ids, first_deletion_after, deleted_positions,
+		    [&](TableIndex) { return merge.can_repeat_row_ids; });
 		ThrowMergeConflict(merge);
 		merges.push_back(std::move(merge));
 	};
@@ -1737,7 +1742,19 @@ struct MergeBothObstacle {
 	//! What main holds on the file: a delete file or the end of the file, an inlined deletion, no row any more, a
 	//! deletion of a row the branch deleted as well, rows it added behind the fork to a file the branch ended, or a
 	//! column set NOT NULL
-	enum class Kind : uint8_t { NONE, FILE_CHANGE, INLINED_DELETION, NO_ROW, SHARED_DELETION, LATER_ROWS, NULL_VALUE };
+	enum class Kind : uint8_t {
+		NONE,
+		FILE_CHANGE,
+		INLINED_DELETION,
+		NO_ROW,
+		SHARED_DELETION,
+		LATER_ROWS,
+		NULL_VALUE,
+		//! Commits behind the fork that DuckDB 1.5 or older can have made
+		OLD_RELEASE,
+		//! Two rows of the table with one row id at the fork
+		REPEATED_ROW_ID
+	};
 	Kind kind = Kind::NONE;
 	DataFileIndex data_file_id;
 	//! The column main set NOT NULL
@@ -1776,6 +1793,14 @@ string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ende
 		return StringUtil::Format("main set column \"%s\" NOT NULL since snapshot %d, and data file %d of the branch "
 		                          "may hold a NULL in it",
 		                          obstacle.column_name, fork, file_id);
+	}
+	if (obstacle.kind == MergeBothObstacle::Kind::OLD_RELEASE) {
+		return StringUtil::Format("DuckDB 1.5 or older can have written to main since snapshot %d, and both sides "
+		                          "changed data file %d",
+		                          fork, file_id);
+	}
+	if (obstacle.kind == MergeBothObstacle::Kind::REPEATED_ROW_ID) {
+		return StringUtil::Format("rows of it can share one row id, and both sides changed data file %d", file_id);
 	}
 	if (obstacle.kind == MergeBothObstacle::Kind::LATER_ROWS) {
 		return StringUtil::Format("data file %d holds rows main added since snapshot %d, and snapshot %d of the branch "
@@ -2255,7 +2280,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
     const std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> &read_delete_file,
     const std::function<vector<idx_t>(TableIndex, const DuckLakeRewriteFile &, bool)> &read_row_ids,
     const std::function<optional_idx(idx_t, idx_t)> &first_deletion_after,
-    const std::function<set<idx_t>(idx_t, DataFileIndex)> &deleted_positions) {
+    const std::function<set<idx_t>(idx_t, DataFileIndex)> &deleted_positions,
+    const std::function<bool(TableIndex)> &has_repeated_row_id) {
 	auto &source = merge.source;
 	auto target = merge.branch.parent_id.GetIndex();
 	auto target_rows = DuckLakeBranchChain::OfBranch(target);
@@ -3304,6 +3330,16 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			return missing_files.find(file) == missing_files.end() && own_delete_file != own_delete_files.end() &&
 			       own_delete_file->second.IsValid();
 		};
+		// DuckDB 1.4 dates no deleted row, and DuckDB 1.5 and older give rows other row ids or those of other rows
+		bool old_release = fork + 1 < merge.first_later_snapshot;
+		// behind a rewrite of main only the row id tells which row the branch deleted
+		auto repeats_row_id = [&]() {
+			auto entry = merge.repeated_row_ids.find(table_id);
+			if (entry == merge.repeated_row_ids.end()) {
+				entry = merge.repeated_row_ids.emplace(table_id, has_repeated_row_id(table_id)).first;
+			}
+			return entry->second;
+		};
 		for (const auto &file : files) {
 			if (followed_rewrite(file.first, table_id).IsValid()) {
 				// main only rewrote the file: what the branch deleted from it follows its rows under every answer
@@ -3316,12 +3352,14 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			bool with_file = other_file != other_files.end();
 			bool with_rows = !with_file && other_inlined_files.find(file.first.index) != other_inlined_files.end();
 			auto kind = MergeBothObstacle::Kind::NO_ROW;
+			bool repeated_row_id = false;
 			if (with_file || with_rows) {
+				repeated_row_id = !old_release && repeats_row_id();
 				// beside its rows the branch may hold one delete file on the data file, its end, or both
 				bool own_file = !own_rows_alone && holds_delete_file(file.first);
 				auto own_end = own_rows_alone || !has_row ? optional_idx() : ended_at(source.BranchId(), file.first);
 				bool own_end_alone = own_end.IsValid() && own_delete_files.find(file.first) == own_delete_files.end();
-				bool stands = own_rows_alone || own_file || own_end_alone;
+				bool stands = !old_release && !repeated_row_id && (own_rows_alone || own_file || own_end_alone);
 				auto other_end = stands && with_file ? ended_at(target, file.first) : optional_idx();
 				bool rewritten = stands && deleted_and_rewritten.find(file.first) != deleted_and_rewritten.end();
 				if (stands && (!other_end.IsValid() || rewritten || deleted_by_main(other_end.GetIndex()))) {
@@ -3354,6 +3392,9 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				kind = with_file ? MergeBothObstacle::Kind::FILE_CHANGE : MergeBothObstacle::Kind::INLINED_DELETION;
 			} else if (has_row) {
 				continue;
+			}
+			if (old_release || repeated_row_id) {
+				kind = old_release ? MergeBothObstacle::Kind::OLD_RELEASE : MergeBothObstacle::Kind::REPEATED_ROW_ID;
 			}
 			if (keeps_both_out(file.first, kind, file.second)) {
 				return obstacle;
@@ -3792,8 +3833,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				auto doubt = SharedDeletionDoubt(others, other_commit.first, table_id, "main", other_commit.second);
 				other_doubt = other_doubt || !doubt.empty();
 			}
-			// the rows main deleted from the written file by row id, each with its position
-			map<idx_t, idx_t> other_rows;
+			// the rows main deleted from the written file by row id, which two rows of an old lake can share
+			multimap<idx_t, idx_t> other_rows;
 			for (const auto &file : written.second) {
 				if (refused_files && refused_files->find(file) != refused_files->end()) {
 					continue;
@@ -3850,22 +3891,21 @@ void DuckLakeTransactionState::PlanBranchMerge(
 						return false;
 					}
 					auto row_id = stored ? old_row_ids[position] : source.row_id_start.GetIndex() + position;
-					auto other_row = other_rows.find(row_id);
-					if (other_row == other_rows.end()) {
-						return false;
-					}
-					for (const auto &other_commit : other_positions.at(other_row->second)) {
-						bool first = obstacle.kind == MergeBothObstacle::Kind::NONE;
-						if (!in_doubt(file, position, own_commit.first, own_commit.second, other_commit.first,
-						              other_commit.second)) {
-							continue;
+					auto matches = other_rows.equal_range(row_id);
+					for (auto other_row = matches.first; other_row != matches.second; other_row++) {
+						for (const auto &other_commit : other_positions.at(other_row->second)) {
+							bool first = obstacle.kind == MergeBothObstacle::Kind::NONE;
+							if (!in_doubt(file, position, own_commit.first, own_commit.second, other_commit.first,
+							              other_commit.second)) {
+								continue;
+							}
+							if (first) {
+								obstacle.written_file_id = written.first;
+								obstacle.written_position = other_row->second;
+								obstacle.written_by_merge = written_file_data.at(written.first).merged;
+							}
+							return true;
 						}
-						if (first) {
-							obstacle.written_file_id = written.first;
-							obstacle.written_position = other_row->second;
-							obstacle.written_by_merge = written_file_data.at(written.first).merged;
-						}
-						return true;
 					}
 					return false;
 				};
