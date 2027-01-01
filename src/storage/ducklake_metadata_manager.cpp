@@ -10673,8 +10673,28 @@ bool DuckLakeMetadataManager::CanHaveOtherRowIds(const DuckLakePickedCommit &com
 }
 
 bool DuckLakeMetadataManager::CanRepeatRowIds() {
-	// MERGE INTO and a rewrite of DuckDB 1.4 counted the row ids of a file anew, it writes no lake of a later release
-	return CreatedByOldRelease(transaction.GetCatalog());
+	// a rewrite and a MERGE INTO of DuckDB 1.4 and a merge of files of DuckDB 1.5 can count the row ids of a file anew
+	auto &catalog = transaction.GetCatalog();
+	return CreatedByOldRelease(catalog) || CreatedByRelease15(catalog);
+}
+
+set<TableIndex> DuckLakeMetadataManager::ReadReturnedTables(const DuckLakeBranchChain &chain, idx_t after_snapshot_id,
+                                                            idx_t last_snapshot_id) {
+	auto result = Query(StringUtil::Format(R"(
+SELECT changes_made FROM {METADATA_CATALOG}.ducklake_snapshot_changes
+WHERE snapshot_id > %llu AND snapshot_id <= %llu%s AND changes_made LIKE '%%reverted_snapshot:%%';)",
+	                                       after_snapshot_id, last_snapshot_id, BranchLineageFilter(chain)));
+	result->ThrowIfError("Failed to read the reverts of a branch from DuckLake: ");
+	set<TableIndex> tables;
+	for (auto &row : *result) {
+		// the quoted names of the changes are parsed, so a table name cannot spoof a kind
+		auto changes = SnapshotChangeInformation::ParseChangesMade(row.GetValue<string>(0));
+		if (!changes.reverted_snapshots.empty()) {
+			tables.insert(changes.inserted_tables.begin(), changes.inserted_tables.end());
+			tables.insert(changes.tables_inserted_inlined.begin(), changes.tables_inserted_inlined.end());
+		}
+	}
+	return tables;
 }
 
 map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableIndex table_id,

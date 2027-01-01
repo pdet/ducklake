@@ -3278,12 +3278,23 @@ bool DuckLakeTransaction::HasRepeatedRowId(ClientContext &context, TableIndex ta
 	}
 	Connection connection(*context.db);
 	DuckLakeUtil::CopyExtensionSettings(context, *connection.context);
-	auto result = connection.Query(
-	    StringUtil::Format("SELECT COUNT(*) <> COUNT(DISTINCT rowid) FROM %s.%s.%s AS fork_rows(%s) AT (VERSION => %d)",
-	                       SQLIdentifier(ducklake_catalog.GetName()), SQLIdentifier(table.schema.name),
-	                       SQLIdentifier(table.name), StringUtil::Join(names, ", "), snapshot_id));
+	auto result = connection.Query(StringUtil::Format(
+	    "SELECT COUNT(*) <> COUNT(DISTINCT rowid) FROM %s AS fork_rows(%s) AT (VERSION => %d)",
+	    table.ParentSchema().GetQualifiedName(table.name).ToString(), StringUtil::Join(names, ", "), snapshot_id));
 	result->ThrowIfError("Failed to read the row ids of a table from DuckLake: ");
 	return result->Fetch()->GetValue(0, 0).GetValue<bool>();
+}
+
+set<TableIndex> DuckLakeTransaction::GetReturnedTables(idx_t after_snapshot_id) {
+	auto tables = GetMetadataManager().ReadReturnedTables(ducklake_catalog.AttachedChain(), after_snapshot_id,
+	                                                      GetSnapshot().snapshot_id);
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	for (auto &commit : state->picked_commits) {
+		if (commit.revert) {
+			tables.insert(commit.inserted_tables.begin(), commit.inserted_tables.end());
+		}
+	}
+	return tables;
 }
 
 map<TableIndex, DuckLakeTableInserts> DuckLakeTransaction::ReadPickedCopies(const DuckLakePickedCommit &commit) {
