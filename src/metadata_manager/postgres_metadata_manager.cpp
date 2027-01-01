@@ -738,17 +738,20 @@ bool PostgresMetadataManager::MaterializeStatsCTEs() const {
 	return true;
 }
 
-//! Whether the table has these columns, or only these
+//! Whether the table has these columns, or only these in this order
 static bool HasColumns(const ColumnList &table_columns, const child_list_t<LogicalType> &columns, bool all_columns) {
 	if (all_columns && table_columns.LogicalColumnCount() != columns.size()) {
 		return false;
 	}
-	for (auto &column : columns) {
-		auto &name = column.first;
+	for (idx_t i = 0; i < columns.size(); i++) {
+		auto &name = columns[i].first;
+		if (!table_columns.ColumnExists(name)) {
+			return false;
+		}
+		auto &column = table_columns.GetColumn(name);
 		// the server tells names apart that differ in case alone
-		if (!table_columns.ColumnExists(name) ||
-		    table_columns.GetColumn(name).Name().GetIdentifierName() != name.GetIdentifierName() ||
-		    table_columns.GetColumn(name).Type() != column.second) {
+		if (column.Name().GetIdentifierName() != name.GetIdentifierName() || column.Type() != columns[i].second ||
+		    (all_columns && column.Logical().index != i)) {
 			return false;
 		}
 	}
