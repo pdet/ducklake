@@ -492,8 +492,8 @@ public:
 	map<TableIndex, DuckLakeTableInserts> ReadPickedCopies(const DuckLakePickedCommit &commit);
 	//! Whether two rows of a table share a row id at a snapshot, reads the row id of each of its rows
 	bool HasRepeatedRowId(ClientContext &context, TableIndex table_id, idx_t snapshot_id);
-	//! The tables that reverts of the attached lineage and of this transaction wrote rows to behind a snapshot
-	set<TableIndex> GetReturnedTables(idx_t after_snapshot_id);
+	//! The tables in which a cherry pick or a revert can have given a row that a commit deletes another row id
+	set<TableIndex> GetCopiedTables(const DuckLakePickedCommit &commit);
 	//! Refuses a revert whose snapshots this transaction expired, fails when the branch or a found snapshot row is gone
 	void CheckPickedSource(const DuckLakePickedCommit &commit);
 	//! Notes that the client plans a call of the function, fails in a shared transaction or while a noted query runs

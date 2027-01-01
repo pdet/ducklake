@@ -10614,10 +10614,24 @@ WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIK
 	return changes;
 }
 
+bool DuckLakeMetadataManager::StoodAtVersion10() {
+	if (!stood_at_version_10.has_value()) {
+		// version 1.0 counts no row groups and leaves open whether a bound is exact, and a merge keeps the bounds
+		auto result = Query(R"(
+SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file WHERE row_group_count IS NULL)
+	OR EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_table_column_stats
+		WHERE min_value IS NOT NULL AND min_is_exact IS NULL);)");
+		result->ThrowIfError("Failed to look for traces of version 1.0 in DuckLake: ");
+		stood_at_version_10 = result->Fetch()->GetValue(0, 0).GetValue<bool>();
+	}
+	return *stood_at_version_10;
+}
+
 bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit, bool any_commit) {
 	auto &catalog = transaction.GetCatalog();
 	// no release before 2.0 commits to a branch
-	if (commit.snapshot.branch_id != 0 || (!CreatedByOldRelease(catalog) && !CreatedByRelease15(catalog))) {
+	if (commit.snapshot.branch_id != 0 ||
+	    (!CreatedByOldRelease(catalog) && !CreatedByRelease15(catalog) && !StoodAtVersion10())) {
 		return false;
 	}
 	auto lists = "\nUNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE " +
@@ -10651,11 +10665,9 @@ UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file
 }
 
 bool DuckLakeMetadataManager::CanHaveOtherRowIds(const DuckLakePickedCommit &commit) {
-	auto &catalog = transaction.GetCatalog();
-	auto &attached_chain = catalog.AttachedChain();
+	auto &attached_chain = transaction.GetCatalog().AttachedChain();
 	optional_idx shared_snapshot;
-	if ((!CreatedByOldRelease(catalog) && !CreatedByRelease15(catalog)) ||
-	    !DuckLakeBranchChain::SharedSnapshot(commit.chain, attached_chain, shared_snapshot) ||
+	if (!CanRepeatRowIds() || !DuckLakeBranchChain::SharedSnapshot(commit.chain, attached_chain, shared_snapshot) ||
 	    !shared_snapshot.IsValid()) {
 		return false;
 	}
@@ -10675,23 +10687,33 @@ bool DuckLakeMetadataManager::CanHaveOtherRowIds(const DuckLakePickedCommit &com
 bool DuckLakeMetadataManager::CanRepeatRowIds() {
 	// a rewrite and a MERGE INTO of DuckDB 1.4 and a merge of files of DuckDB 1.5 can count the row ids of a file anew
 	auto &catalog = transaction.GetCatalog();
-	return CreatedByOldRelease(catalog) || CreatedByRelease15(catalog);
+	return CreatedByOldRelease(catalog) || CreatedByRelease15(catalog) || StoodAtVersion10();
 }
 
-set<TableIndex> DuckLakeMetadataManager::ReadReturnedTables(const DuckLakeBranchChain &chain, idx_t after_snapshot_id,
-                                                            idx_t last_snapshot_id) {
+set<TableIndex> DuckLakeMetadataManager::ReadCopiedTables(const DuckLakePickedCommit &commit) {
+	auto &attached_chain = transaction.GetCatalog().AttachedChain();
+	// a pick names its commit behind the table it inserted into, a revert lists the snapshots it undid
 	auto result = Query(StringUtil::Format(R"(
 SELECT changes_made FROM {METADATA_CATALOG}.ducklake_snapshot_changes
-WHERE snapshot_id > %llu AND snapshot_id <= %llu%s AND changes_made LIKE '%%reverted_snapshot:%%';)",
-	                                       after_snapshot_id, last_snapshot_id, BranchLineageFilter(chain)));
-	result->ThrowIfError("Failed to read the reverts of a branch from DuckLake: ");
+WHERE (changes_made LIKE '%%reverted_snapshot:%%' OR changes_made LIKE '%%insert%%:%%.%%')
+	AND ((snapshot_id <= %llu%s) OR (snapshot_id < %llu%s));)",
+	                                       transaction.GetSnapshot().snapshot_id, BranchLineageFilter(attached_chain),
+	                                       commit.snapshot.snapshot_id, BranchLineageFilter(commit.chain)));
+	result->ThrowIfError("Failed to read the cherry picks and the reverts from DuckLake: ");
 	set<TableIndex> tables;
 	for (auto &row : *result) {
 		// the quoted names of the changes are parsed, so a table name cannot spoof a kind
 		auto changes = SnapshotChangeInformation::ParseChangesMade(row.GetValue<string>(0));
-		if (!changes.reverted_snapshots.empty()) {
-			tables.insert(changes.inserted_tables.begin(), changes.inserted_tables.end());
-			tables.insert(changes.tables_inserted_inlined.begin(), changes.tables_inserted_inlined.end());
+		auto inserted_tables = changes.inserted_tables;
+		inserted_tables.insert(changes.tables_inserted_inlined.begin(), changes.tables_inserted_inlined.end());
+		for (auto &table_id : inserted_tables) {
+			bool copied = !changes.reverted_snapshots.empty();
+			for (auto &picked : changes.picked_snapshots) {
+				copied = copied || picked.second.count(table_id) > 0;
+			}
+			if (copied) {
+				tables.insert(table_id);
+			}
 		}
 	}
 	return tables;
