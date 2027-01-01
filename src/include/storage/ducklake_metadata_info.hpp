@@ -1039,6 +1039,8 @@ struct DuckLakePickedCommit {
 	bool lists_conflicts = false;
 	//! The tables whose rows can have other row ids on the attached branch or share one, the list names no answer there
 	set<TableIndex> unanswered_tables;
+	//! The tables in which a revert can have brought a deleted row back under another row id, read for the list
+	set<TableIndex> returned_tables;
 	//! The branch and the id of each snapshot before a delete that the call was compared with on Quack
 	set<pair<idx_t, idx_t>> compared_snapshots;
 	//! The change list, author, message and extra info of the commit

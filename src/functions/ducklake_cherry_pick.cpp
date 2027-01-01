@@ -620,6 +620,7 @@ public:
 			names.push_back(input.data[col_idx].Values<string_t>());
 		}
 		bool takes_answers = commit->unanswered_tables.count(table.GetTableId()) == 0;
+		bool rows_returned = commit->returned_tables.count(table.GetTableId()) > 0;
 		SelectionVector listed(input.size());
 		idx_t count = 0;
 		for (idx_t row_idx = 0; row_idx < input.size(); row_idx++) {
@@ -668,7 +669,7 @@ public:
 			}
 			auto words = answers.WriteDynamicList();
 			for (auto answer : PICK_ANSWERS) {
-				if (takes_answers && AnswerSettles(answer, row_held, row_updated, contested, false)) {
+				if (takes_answers && AnswerSettles(answer, row_held, row_updated, contested, rows_returned)) {
 					words.WriteElement().WriteStringRef(PickAnswerName(answer));
 				}
 			}
@@ -2277,6 +2278,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	vector<unique_ptr<LogicalOperator>> steps;
 	if (commit->lists_conflicts) {
 		bool has_other_row_ids = transaction.GetMetadataManager().CanHaveOtherRowIds(*commit);
+		commit->returned_tables = ReturnedTables(transaction, *commit);
 		for (auto &entry : entries) {
 			auto table_id = entry.table.GetTableId();
 			auto &inserts = copies[table_id];

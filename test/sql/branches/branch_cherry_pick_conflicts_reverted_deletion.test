@@ -1,0 +1,86 @@
+# name: test/sql/branches/branch_cherry_pick_conflicts_reverted_deletion.test
+# description: the list names the answers that leave a row alone where a revert can have brought it back
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table returned removed
+
+statement ok
+CREATE TABLE lake.{table} AS SELECT i AS id FROM range(4) r(i)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 3 of dev deletes rows 0 and 1 of both tables, 4 and 5 of main row 0
+statement ok
+BEGIN
+
+foreach table returned removed
+
+statement ok
+DELETE FROM dev.{table} WHERE id < 2
+
+endloop
+
+statement ok
+COMMIT
+
+foreach table returned removed
+
+statement ok
+DELETE FROM lake.{table} WHERE id = 0
+
+endloop
+
+query ITTT
+SELECT rowid, table_name, attached_row, answers FROM ducklake_cherry_pick_conflicts('lake', 'dev', 3) ORDER BY ALL
+----
+0	removed	missing	[prefer_commit, prefer_attached, both, both_prefer_commit, both_prefer_attached]
+0	returned	missing	[prefer_commit, prefer_attached, both, both_prefer_commit, both_prefer_attached]
+
+# the revert brings row 0 of the first table back as row 4
+statement ok
+CALL ducklake_revert('lake', 4)
+
+query ITTT
+SELECT rowid, table_name, commit_change, answers FROM ducklake_cherry_pick_conflicts('lake', 'dev', 3) ORDER BY ALL
+----
+0	removed	delete	[prefer_commit, prefer_attached, both, both_prefer_commit, both_prefer_attached]
+0	returned	delete	[prefer_attached, both_prefer_attached]
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 3, resolve_tables => MAP {1: 'both_prefer_commit', 2: 'both_prefer_commit'})
+----
+Cannot cherry pick snapshot 3 of branch "dev": it deletes row 0 of table "returned", which the attached branch does not hold, a revert can have brought it back under another row id, 'both_prefer_attached' leaves it as it is
+
+query TTIII
+FROM ducklake_cherry_pick('lake', 'dev', 3, resolve_tables => MAP {1: 'both_prefer_attached', 2: 'both_prefer_commit'}) ORDER BY ALL
+----
+main	removed	0	0	1
+main	returned	0	0	1
+
+query TII
+SELECT 'returned', rowid, id FROM lake.returned UNION ALL SELECT 'removed', rowid, id FROM lake.removed ORDER BY ALL
+----
+removed	2	2
+removed	3	3
+returned	2	2
+returned	3	3
+returned	4	0
