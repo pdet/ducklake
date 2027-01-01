@@ -870,7 +870,7 @@ structure DeleteScanEntry {
     /// The first snapshot of the range.
     start_snapshot: UInt64
 
-    /// The last snapshot of the range.
+    /// The last snapshot of the range, or the end of the data file where that comes first.
     end_snapshot: UInt64
 
     /// Only the deletes of the previous delete file that are dated up to this snapshot were made before the range.

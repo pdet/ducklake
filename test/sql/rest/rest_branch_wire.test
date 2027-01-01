@@ -370,7 +370,7 @@ FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/cha
     '{"start_snapshot_id": 0, "changes": "deletions"}', part := 'deletions') ORDER BY snapshot_id
 ----
 7	false	true	NULL	0	8
-10	true	NULL	true	0	11
+10	true	NULL	true	0	10
 
 # the files have their row counts, a data file, its delete file and the delete file ahead of the range
 query IIIIIII

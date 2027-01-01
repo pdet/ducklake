@@ -247,7 +247,7 @@ FROM (SELECT 'capped' AS feed, * FROM ducklake_rest_rows('{rest_server}', 'POST'
         '/v1/rest_lake_dev/tables/4/changes', '{"start_snapshot_id": 8, "changes": "deletions"}', part := 'deletions'))
 ORDER BY ALL
 ----
-capped	16	17	NULL	11	NULL
+capped	16	16	NULL	11	NULL
 dated	8	11	NULL	NULL	NULL
 dated	17	17	11	NULL	NULL
 undated	14	17	NULL	NULL	2
