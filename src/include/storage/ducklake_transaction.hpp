@@ -388,6 +388,8 @@ public:
 	//! Whether this transaction migrated the DuckLake and has not committed every step
 	bool MigratedCatalog() const;
 	void MarkCatalogMigrated();
+	//! Commits every step of a migration ahead of the rest of the transaction
+	void CommitMigration();
 	//! Marks the inlined data flushed up to the snapshot, the commit deletes its rows and the rehomed ends
 	void MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id, bool wrote_files,
 	                                vector<DuckLakeRehomedEnd> rehomed_ends);

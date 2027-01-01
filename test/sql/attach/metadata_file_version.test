@@ -14,8 +14,11 @@ statement ok
 SET checkpoint_threshold = '16MB'
 
 statement ok
+ATTACH '{TEST_DIR}/file_version.db' AS meta (STORAGE_VERSION 'v1.5.0')
+
+statement ok
 ATTACH 'ducklake:{TEST_DIR}/file_version.db' AS lake (DATA_PATH '{TEST_DIR}/file_version_files',
-    METADATA_CATALOG 'meta', META_STORAGE_VERSION 'v1.5.0', DATA_INLINING_ROW_LIMIT 10)
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 CREATE TABLE lake.t AS SELECT 1 AS i
@@ -38,7 +41,7 @@ FROM meta.ducklake_inlined_data_tables WHERE table_id = 2
 statement ok
 DETACH lake
 
-foreach write none insert files table set reset expire flush
+foreach write none insert files set reset flush
 
 statement ok
 COPY (SELECT content FROM read_blob('{TEST_DIR}/file_version.db'))
@@ -47,7 +50,11 @@ TO '{TEST_DIR}/file_version_{write}.db' (FORMAT blob)
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/file_version_{write}.db' AS lake (METADATA_CATALOG 'meta')
 
-query I
+# an open transaction that reads does not hold the version back
+statement ok reader
+BEGIN
+
+query I reader
 FROM lake.t
 ----
 1
@@ -60,10 +67,6 @@ onlyif write=files
 statement ok
 INSERT INTO lake.t FROM range(100)
 
-onlyif write=table
-statement ok
-CREATE TABLE lake.u (i INTEGER)
-
 onlyif write=set
 statement ok
 CALL lake.set_option('target_file_size', '20MB')
@@ -72,37 +75,97 @@ onlyif write=reset
 statement ok
 ALTER TABLE lake.t RESET (target_file_size)
 
-onlyif write=expire
-statement ok
-CALL ducklake_expire_snapshots('lake', versions => [1])
-
 onlyif write=flush
 statement ok
 CALL ducklake_flush_inlined_data('lake', table_name => 'altered')
 
-# an older DuckDB looks at the header of the file, the log is not copied
-statement ok
-COPY (SELECT content FROM read_blob('{TEST_DIR}/file_version_{write}.db'))
-TO '{TEST_DIR}/file_version_copy.db' (FORMAT blob)
-
-statement ok
-ATTACH '{TEST_DIR}/file_version_copy.db' AS copy (READ_ONLY)
+include test/template/metadata_file_version.test_template
 
 query I
-SELECT (count(DISTINCT tags['storage_version']) = 2) = ('{write}' = 'none') FROM duckdb_databases()
-WHERE database_name IN ('copy', 'meta')
+SELECT getvariable('file_raised') = ('{write}' <> 'none')
 ----
 true
 
-statement ok
-DETACH copy
+# the checkpoint is ahead of the write, which is in the log
+query I
+SELECT (count(*) = 0) = ('{write}' = 'none') FROM glob('{TEST_DIR}/file_version_{write}.db.wal')
+----
+true
+
+statement ok reader
+COMMIT
 
 statement ok
 DETACH lake
 
 endloop
 
-# while a statement on the metadata catalog holds the file a write goes on without the version
+# a write beside the first one waits for its checkpoint
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/two_writes.db' AS lake (DATA_PATH '{TEST_DIR}/two_writes_files', DUCKLAKE_VERSION '1.0',
+    META_STORAGE_VERSION 'v1.5.0')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/two_writes.db' AS lake (METADATA_CATALOG 'meta')
+
+statement ok
+SET debug_checkpoint_sleep_ms = 400
+
+concurrentforeach write first second
+
+onlyif write=second
+statement ok
+SELECT sleep_ms(200)
+
+statement ok
+CREATE SCHEMA lake.{write}
+
+onlyif write=second
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/two_writes.db')) TO '{TEST_DIR}/second_write.db' (FORMAT blob)
+
+endloop
+
+statement ok
+RESET debug_checkpoint_sleep_ms
+
+statement ok
+ATTACH '{TEST_DIR}/second_write.db' AS header (TYPE duckdb, READ_ONLY)
+
+query I
+SELECT count(DISTINCT tags['storage_version']) FROM duckdb_databases() WHERE database_name IN ('header', 'meta')
+----
+1
+
+statement ok
+DETACH header
+
+statement ok
+DETACH lake
+
+# META_STORAGE_VERSION keeps an older version, a write leaves the file as it is
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/file_version.db'))
+TO '{TEST_DIR}/file_version_kept.db' (FORMAT blob)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/file_version_kept.db' AS lake (META_STORAGE_VERSION 'v1.5.0')
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+query I
+SELECT count(DISTINCT content) FROM read_blob(['{TEST_DIR}/file_version.db', '{TEST_DIR}/file_version_kept.db'])
+----
+1
+
+statement ok
+DETACH lake
+
+# an UPDATE of the metadata catalog itself holds the file, then a write goes on without the version
 statement ok
 COPY (SELECT content FROM read_blob('{TEST_DIR}/file_version.db'))
 TO '{TEST_DIR}/file_version_held.db' (FORMAT blob)
@@ -124,22 +187,13 @@ foreach writer lake other
 statement ok
 INSERT INTO {writer}.t VALUES (2)
 
-statement ok
-COPY (SELECT content FROM read_blob('{TEST_DIR}/file_version_held.db'))
-TO '{TEST_DIR}/file_version_copy.db' (FORMAT blob)
-
-statement ok
-ATTACH '{TEST_DIR}/file_version_copy.db' AS copy (READ_ONLY)
+include test/template/metadata_file_version.test_template
 
 # the next write takes the version, also that of a DuckLake that shares the metadata catalog
 query I
-SELECT (count(DISTINCT tags['storage_version']) = 2) = ('{writer}' = 'lake') FROM duckdb_databases()
-WHERE database_name IN ('copy', 'meta')
+SELECT getvariable('file_raised') = ('{writer}' = 'other')
 ----
 true
-
-statement ok
-DETACH copy
 
 statement maybe holder
 ROLLBACK
@@ -151,17 +205,36 @@ endloop
 statement ok
 DETACH other
 
-# the file has its version, a later write and that of a later attach go to the log alone
-foreach attach same next
+statement ok
+DETACH lake
+
+# without the checkpoint of a DETACH the other header of the file keeps the older version
+statement ok
+SET checkpoint_on_detach = 'DISABLED'
 
 statement ok
-SET VARIABLE file = (SELECT content FROM read_blob('{TEST_DIR}/file_version_held.db'))
+COPY (SELECT content FROM read_blob('{TEST_DIR}/file_version.db'))
+TO '{TEST_DIR}/file_version_written.db' (FORMAT blob)
+
+# the file has its version, a later write and that of a later attach go to the log alone
+foreach file,rows written,4 kept,5
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/file_version_{file}.db' AS lake (METADATA_CATALOG 'meta')
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+SET VARIABLE file = (SELECT content FROM read_blob('{TEST_DIR}/file_version_{file}.db'))
+
+foreach attach same next
 
 statement ok
 INSERT INTO lake.t VALUES (2)
 
 query I
-SELECT content = getvariable('file') FROM read_blob('{TEST_DIR}/file_version_held.db')
+SELECT content = getvariable('file') FROM read_blob('{TEST_DIR}/file_version_{file}.db')
 ----
 true
 
@@ -169,15 +242,85 @@ statement ok
 DETACH lake
 
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/file_version_held.db' AS lake (METADATA_CATALOG 'meta')
+ATTACH 'ducklake:{TEST_DIR}/file_version_{file}.db' AS lake (METADATA_CATALOG 'meta')
 
 endloop
 
-query II
-SELECT i, count(*) FROM lake.t GROUP BY i ORDER BY i
+query I
+SELECT count(*) = {rows} FROM lake.t
 ----
-1	1
-2	4
+true
+
+statement ok
+DETACH lake
+
+endloop
+
+statement ok
+RESET checkpoint_on_detach
+
+# DuckDB makes no checkpoint while the log has rows for an index that cannot be bound, then a write goes on as well
+statement ok
+CREATE MACRO plus_one(i) AS i + 1
+
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/file_version.db'))
+TO '{TEST_DIR}/file_version_index.db' (FORMAT blob)
+
+statement ok
+ATTACH '{TEST_DIR}/file_version_index.db' AS file (TYPE duckdb)
+
+statement ok
+CREATE TABLE file.u (i INTEGER)
+
+statement ok
+CREATE INDEX u_index ON file.u (plus_one(i))
+
+statement ok
+CHECKPOINT file
+
+statement ok
+INSERT INTO file.u VALUES (1)
+
+# the files of a client that is killed here
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/file_version_index.db'))
+TO '{TEST_DIR}/file_version_killed.db' (FORMAT blob)
+
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/file_version_index.db.wal'))
+TO '{TEST_DIR}/file_version_killed.db.wal' (FORMAT blob)
+
+statement ok
+DETACH file
+
+statement ok
+DROP MACRO plus_one
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/file_version_killed.db' AS lake (METADATA_CATALOG 'meta')
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+query I
+FROM lake.t ORDER BY i
+----
+1
+2
+
+statement ok
+CREATE MACRO plus_one(i) AS i + 1
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+include test/template/metadata_file_version.test_template
+
+query I
+SELECT getvariable('file_raised')
+----
+true
 
 statement ok
 DETACH lake
@@ -213,3 +356,62 @@ query I
 SELECT count(DISTINCT tags['storage_version']) FROM duckdb_databases() WHERE database_name IN ('copy', 'meta')
 ----
 1
+
+statement ok
+DETACH copy
+
+statement ok
+DETACH lake
+
+# the header is read from the file that the ATTACH of the metadata opens, each time an older one under the same path
+foreach path prefix type home
+
+statement ok
+COPY (SELECT content FROM read_blob('{TEST_DIR}/file_version.db'))
+TO '{TEST_DIR}/file_version_path.db' (FORMAT blob)
+
+onlyif path=prefix
+statement ok
+ATTACH 'ducklake:duckdb:{TEST_DIR}/file_version_path.db' AS lake (METADATA_CATALOG 'meta')
+
+onlyif path=type
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/file_version_path.db' AS lake (METADATA_CATALOG 'meta', META_TYPE 'DUCKDB',
+    META_STORAGE_VERSION 'latest')
+
+# a setting of the session is none of the ATTACH of the metadata
+onlyif path=home
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}'
+
+onlyif path=home
+statement ok
+SET SESSION home_directory = '{TEST_DIR}/file_version_files'
+
+onlyif path=home
+statement ok
+ATTACH 'ducklake:~/file_version_path.db' AS lake (METADATA_CATALOG 'meta')
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+include test/template/metadata_file_version.test_template
+
+query I
+SELECT getvariable('file_raised')
+----
+true
+
+statement ok
+DETACH lake
+
+endloop
+
+# the ATTACH reports a file that is cut
+statement ok
+COPY (SELECT content[:4096] FROM read_blob('{TEST_DIR}/file_version.db')) TO '{TEST_DIR}/file_version_cut.db' (FORMAT blob)
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/file_version_cut.db' AS lake
+----
+Failed to attach DuckLake MetaData

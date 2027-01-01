@@ -20,6 +20,7 @@
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/storage/checkpoint/checkpoint_options.hpp"
 #include "duckdb/storage/database_size.hpp"
+#include "duckdb/storage/single_file_block_manager.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "storage/ducklake_initializer.hpp"
@@ -2127,7 +2128,6 @@ void DuckLakeCatalog::FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &
 		}
 		metadata_database = database;
 		metadata_file = other.metadata_file;
-		outdated_metadata_file = other.outdated_metadata_file;
 		attached_parameters = other.attached_parameters;
 		attaching_transaction = other.attaching_transaction;
 		return;
@@ -2153,7 +2153,7 @@ void DuckLakeCatalog::TakeMetadataCatalog(DuckLakeCatalog &other) {
 	options.takes_metadata_catalog = true;
 }
 
-void DuckLakeCatalog::SetMetadataDatabase(DuckLakeTransaction &transaction, bool opened, bool outdated_file) {
+void DuckLakeCatalog::SetMetadataDatabase(DuckLakeTransaction &transaction, bool opened) {
 	auto &database = transaction.GetMetadataCatalog().GetAttached();
 	lock_guard<mutex> guard(attached_catalogs->lock);
 	auto &metadata_catalog = database.GetCatalog();
@@ -2163,45 +2163,77 @@ void DuckLakeCatalog::SetMetadataDatabase(DuckLakeTransaction &transaction, bool
 		// a file that is attached READ_ONLY is not shared, DuckDB opens it again for each READ_ONLY ATTACH
 		if (opened && !database.IsReadOnly()) {
 			metadata_file = GetFileIdentity(database);
-			outdated_metadata_file = outdated_file ? make_shared_ptr<DuckLakeOutdatedFile>() : nullptr;
 		}
 		attached_parameters = options.metadata_parameters;
 		attaching_transaction = transaction.shared_from_this();
 	}
+	auto entry = attached_catalogs->file_versions.find(metadata_catalog.GetDBPath());
+	metadata_file_version = entry == attached_catalogs->file_versions.end() ? nullptr : entry->second;
+	if (opened && metadata_file_version) {
+		metadata_file_version->database_oid = database.oid;
+	}
+}
+
+void DuckLakeCatalog::SetMetadataFileVersion(const string &path, shared_ptr<DuckLakeFileVersion> file_version) {
+	lock_guard<mutex> guard(attached_catalogs->lock);
+	if (file_version) {
+		attached_catalogs->file_versions[path] = std::move(file_version);
+	} else {
+		attached_catalogs->file_versions.erase(path);
+	}
+}
+
+optional_ptr<DuckLakeFileVersion> DuckLakeCatalog::OutdatedFileVersion() const {
+	auto database = AttachedDatabase::TryGetReference(metadata_database);
+	if (!metadata_file_version || !database || metadata_file_version->database_oid != database->oid ||
+	    metadata_file_version->version >= database->GetStorageManager().GetStorageVersion()) {
+		return nullptr;
+	}
+	return metadata_file_version.get();
 }
 
 void DuckLakeCatalog::RaiseMetadataFileVersion(DuckLakeTransaction &transaction) {
+	auto file_version = OutdatedFileVersion();
 	// a migration can be refused or fail, so the ATTACH raises the file behind the last step
-	if (!outdated_metadata_file || !outdated_metadata_file->outdated || transaction.MigratedCatalog()) {
+	if (!file_version || file_version->old_main_header || transaction.MigratedCatalog()) {
 		return;
 	}
-	lock_guard<mutex> guard(outdated_metadata_file->lock);
-	if (outdated_metadata_file->outdated) {
-		// the next write tries again when another writer holds the file
-		outdated_metadata_file->outdated = !WriteMetadataFileVersion(transaction);
+	// a FORCE CHECKPOINT lets no transaction begin while it waits, so the connection comes ahead of both locks
+	auto &metadata_context = *transaction.GetConnection().context;
+	lock_guard<mutex> guard(file_version->lock);
+	if (OutdatedFileVersion()) {
+		WriteMetadataFileVersion(metadata_context);
 	}
 }
 
-bool DuckLakeCatalog::WriteMetadataFileVersion(DuckLakeTransaction &transaction) {
+bool DuckLakeCatalog::WriteMetadataFileVersion(ClientContext &metadata_context) {
 	// a statement that begins its own transaction comes here without one, so the catalog cannot be looked up
-	auto database = metadata_database.lock();
+	auto database = AttachedDatabase::TryGetReference(metadata_database);
 	if (!database) {
 		return false;
 	}
 	auto checkpoint_lock = database->GetTransactionManager().Cast<DuckTransactionManager>().TryGetCheckpointLock();
 	if (!checkpoint_lock) {
+		// another transaction that writes to the metadata catalog holds the file, the next write tries again
 		return false;
 	}
 	// the log has the new format at once, but an older DuckDB goes by the header, which only a checkpoint writes
-	auto &context = *transaction.GetConnection().context;
 	CheckpointOptions checkpoint_options;
 	checkpoint_options.action = CheckpointAction::ALWAYS_CHECKPOINT;
 	checkpoint_options.type = CheckpointType::CONCURRENT_CHECKPOINT;
-	database->GetStorageManager().CreateCheckpoint(context, checkpoint_options, &context);
+	auto &storage_manager = database->GetStorageManager();
+	auto &block_manager = storage_manager.GetBlockManager().Cast<SingleFileBlockManager>();
+	auto iteration = block_manager.GetCheckpointIteration();
+	storage_manager.CreateCheckpoint(metadata_context, checkpoint_options);
+	if (block_manager.GetCheckpointIteration() == iteration) {
+		// DuckDB skips the checkpoint while the log has rows for an index that cannot be bound
+		return false;
+	}
+	metadata_file_version->version = storage_manager.GetStorageVersion();
 	return true;
 }
 
-bool DuckLakeCatalog::SharesMetadataCatalog() {
+bool DuckLakeCatalog::SharesMetadataCatalog(bool same_database) {
 	if (!attached_catalogs) {
 		return false;
 	}
@@ -2212,7 +2244,8 @@ bool DuckLakeCatalog::SharesMetadataCatalog() {
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		if (&other == this || !other.OwnsMetadataDatabase() ||
-		    !(other.MetadataDatabaseName() == MetadataDatabaseName())) {
+		    !(other.MetadataDatabaseName() == MetadataDatabaseName()) ||
+		    (same_database && other.metadata_database.lock() != metadata_database.lock())) {
 			continue;
 		}
 		// a DuckLake whose ATTACH failed stays registered, one under its name has attached its metadata database

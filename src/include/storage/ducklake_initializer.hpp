@@ -10,7 +10,6 @@
 
 #include "storage/ducklake_catalog.hpp"
 #include "common/ducklake_version.hpp"
-#include "duckdb/common/prefetched_file_data.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/main/connection.hpp"
 
@@ -33,13 +32,15 @@ private:
 	//! Loads an existing DuckLake, retrying when another attach migrates it at the same time
 	void LoadExistingDuckLakeWithRetries(DuckLakeTransaction &transaction);
 	void AttachMetadata(DuckLakeTransaction &transaction);
-	//! The header of the DuckDB file that the ATTACH of the metadata opens to write, empty if there is none
-	PrefetchedFileData ReadMetadataFileHeader();
-	//! Gives an outdated metadata file its new storage version, before a creation and behind a migration
-	void RaiseMetadataFileVersion(DuckLakeTransaction &transaction);
+	//! Reads the storage version of the DuckDB file that the ATTACH of the metadata opens to write
+	void ReadMetadataFileVersion(DuckLakeTransaction &transaction);
+	//! Gives a metadata file with an old main header its new storage version and attaches it again
+	void RaiseOldMainHeader(DuckLakeTransaction &transaction);
 	//! Fails when the database that has the name of the metadata catalog cannot be the metadata database
 	void CheckMetadataCatalogName();
 	void RestartMetadataTransaction(DuckLakeTransaction &transaction);
+	//! Waits before the next attempt, false once the attempts or the time are used up
+	bool WaitForRetry(idx_t attempt, idx_t &waited_ms) const;
 	bool DuckLakeIsInitialized(DuckLakeTransaction &transaction);
 	void InitializeDataPath();
 	//! Throws unless the attach may create or migrate the DuckLake, which an attach at a branch never does
@@ -56,8 +57,6 @@ private:
 	bool migrating = false;
 	//! Whether creation, migration, or catalog reuse requires clearing the metadata cache.
 	bool metadata_cache_stale = false;
-	//! Whether the metadata file has an older storage version than the one it is attached with
-	bool outdated_file = false;
 };
 
 } // namespace duckdb

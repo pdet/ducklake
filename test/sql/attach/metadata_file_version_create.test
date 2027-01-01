@@ -25,23 +25,56 @@ CREATE TABLE file.t AS SELECT 42 AS i
 statement ok
 DETACH file
 
+# a refused ATTACH leaves the file as it is
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/{version}.db' AS lake (DATA_PATH '{TEST_DIR}/{version}_files', METADATA_CATALOG 'meta')
+SET VARIABLE file = (SELECT content FROM read_blob('{TEST_DIR}/{version}.db'))
 
-# an older DuckDB looks at the header of the file, the log is not copied
-statement ok
-COPY (SELECT content FROM read_blob('{TEST_DIR}/{version}.db')) TO '{TEST_DIR}/{version}_header.db' (FORMAT blob)
-
-statement ok
-ATTACH '{TEST_DIR}/{version}_header.db' AS file (TYPE duckdb, READ_ONLY)
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{version}.db' AS lake (DATA_PATH '{TEST_DIR}/{version}_files', BRANCH 'main',
+    DUCKLAKE_VERSION '1.0')
+----
+DuckLake 1.0 does not support branches
 
 query I
-SELECT count(DISTINCT tags['storage_version']) FROM duckdb_databases() WHERE database_name IN ('file', 'meta')
+SELECT content = getvariable('file') FROM read_blob('{TEST_DIR}/{version}.db')
 ----
-1
+true
+
+# the DuckLake takes the name of one in another file
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{version}_replaced.db' AS lake (DATA_PATH '{TEST_DIR}/{version}_replaced_files',
+    METADATA_CATALOG 'meta')
 
 statement ok
-DETACH file
+USE meta
+
+statement ok
+CALL enable_logging('FileSystem', level => 'trace')
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{version}.db' AS lake (DATA_PATH '{TEST_DIR}/{version}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CALL disable_logging()
+
+statement ok
+USE memory
+
+# the file is closed again for a new identifier alone, another process could take it then
+query I
+SELECT (count(*) > 0) = ('{version}' = 'v1.0.0') FROM duckdb_logs_parsed('FileSystem')
+WHERE path LIKE '%/{version}.db' AND op = 'CLOSE' AND timestamp > (
+    SELECT min(timestamp) FROM duckdb_logs_parsed('FileSystem') WHERE path LIKE '%/{version}.db' AND op = 'WRITE')
+----
+true
+
+include test/template/metadata_file_version.test_template
+
+query I
+SELECT getvariable('file_raised')
+----
+true
 
 statement ok
 CREATE TABLE lake.t AS SELECT 1 AS i
@@ -112,3 +145,64 @@ FROM lake.t ORDER BY i
 ----
 1
 2
+
+statement ok
+DETACH lake
+
+# a database that is attached by hand stays attached, also behind a refused ATTACH that has read the same file
+statement ok
+ATTACH '{TEST_DIR}/refused.db' AS meta (STORAGE_VERSION 'v1.0.0')
+
+statement ok
+DETACH meta
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/refused.db' AS lake (CREATE_IF_NOT_EXISTS false)
+----
+creating a new DuckLake is explicitly disabled
+
+statement ok
+ATTACH '{TEST_DIR}/refused.db' AS meta (STORAGE_VERSION 'latest')
+
+statement ok
+SET VARIABLE meta_oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'meta')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/refused.db' AS lake (METADATA_CATALOG 'meta', DATA_PATH '{TEST_DIR}/refused_files')
+
+query I
+SELECT database_oid = getvariable('meta_oid') FROM duckdb_databases() WHERE database_name = 'meta'
+----
+true
+
+statement ok
+DETACH lake
+
+# a transaction that lists the tables during the checkpoint keeps the file open, the ATTACH waits for its end
+statement ok
+ATTACH '{TEST_DIR}/listed.db' AS file (STORAGE_VERSION 'v1.0.0')
+
+statement ok
+DETACH file
+
+statement ok
+SET debug_checkpoint_sleep_ms = 300
+
+concurrentforeach client create list
+
+onlyif client=create
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/listed.db' AS listed (METADATA_CATALOG 'meta')
+
+onlyif client=list
+statement ok
+SELECT sleep_ms(100);
+BEGIN;
+SELECT count(*) FROM duckdb_tables();
+SELECT sleep_ms(500);
+COMMIT;
+
+endloop
+
+statement ok
+RESET debug_checkpoint_sleep_ms

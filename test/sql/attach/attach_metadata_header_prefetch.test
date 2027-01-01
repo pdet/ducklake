@@ -1,5 +1,5 @@
 # name: test/sql/attach/attach_metadata_header_prefetch.test
-# description: Reattaching a DuckLake reads the DuckDB metadata header in two reads, for its storage version and to open it
+# description: Reattaching a DuckLake reads the DuckDB metadata header twice, for its storage version and to open it
 # group: [attach]
 
 require ducklake
@@ -22,3 +22,23 @@ query I
 SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE path LIKE '%header_prefetch.ducklake' AND op = 'READ' AND pos < 12288
 ----
 2
+
+# closing a second handle of an attached file would end its lock, so another DuckLake in it opens none
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/header_prefetch.ducklake' AS other
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE path LIKE '%header_prefetch.ducklake' AND op = 'CLOSE'
+----
+2
+
+# an ATTACH that only reads writes no version and reads the header once
+statement ok
+DETACH other;
+DETACH lake;
+ATTACH 'ducklake:{TEST_DIR}/header_prefetch.ducklake' AS lake (READ_ONLY)
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE path LIKE '%header_prefetch.ducklake' AND op = 'READ' AND pos < 12288
+----
+3

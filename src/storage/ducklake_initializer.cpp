@@ -3,6 +3,7 @@
 #include "duckdb/common/thread.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/prefetched_file_data.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/storage/data_table.hpp"
@@ -12,6 +13,7 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/database_path_and_type.hpp"
 #include "duckdb/main/extension_helper.hpp"
+#include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/storage/magic_bytes.hpp"
 #include "duckdb/storage/storage_info.hpp"
 #include "duckdb/storage/storage_manager.hpp"
@@ -164,6 +166,12 @@ void DuckLakeInitializer::Initialize() {
 		// if the user specified a snapshot try to load it to trigger an error if it does not exist
 		transaction.GetSnapshot();
 	}
+	if (transaction.MigratedCatalog() && catalog.OutdatedFileVersion()) {
+		// a later write of the transaction would be committed with the migration, ahead of the storage version
+		transaction.CommitMigration();
+		catalog.RaiseMetadataFileVersion(transaction);
+		RaiseOldMainHeader(transaction);
+	}
 }
 
 void DuckLakeInitializer::ResolveAttachedChain(DuckLakeMetadataManager &metadata_manager) {
@@ -198,10 +206,22 @@ static bool PermanentLoadError(const ErrorData &error) {
 	}
 }
 
-void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &transaction) {
-	// wait for a migration of another attach, whose errors we cannot tell from a real failure
+bool DuckLakeInitializer::WaitForRetry(idx_t attempt, idx_t &waited_ms) const {
 	static constexpr idx_t MAX_WAIT_MS = 3000;
 	auto retry_config = DuckLakeRetryConfig::FromContext(context);
+	if (waited_ms >= MAX_WAIT_MS || attempt >= retry_config.max_retry_count) {
+		return false;
+	}
+	auto wait_ms = retry_config.WaitMs(attempt, MAX_WAIT_MS - waited_ms);
+#ifndef DUCKDB_NO_THREADS
+	ThreadUtil::SleepMs(wait_ms, context.GetContext());
+#endif
+	waited_ms += wait_ms;
+	return true;
+}
+
+void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &transaction) {
+	// wait for a migration of another attach, whose errors we cannot tell from a real failure
 	ErrorData first_error;
 	idx_t waited_ms = 0;
 	for (idx_t attempt = 0;; attempt++) {
@@ -218,14 +238,9 @@ void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &t
 				first_error = error;
 			}
 		}
-		if (waited_ms >= MAX_WAIT_MS || attempt >= retry_config.max_retry_count) {
+		if (!WaitForRetry(attempt, waited_ms)) {
 			first_error.Throw();
 		}
-		auto wait_ms = retry_config.WaitMs(attempt, MAX_WAIT_MS - waited_ms);
-#ifndef DUCKDB_NO_THREADS
-		ThreadUtil::SleepMs(wait_ms, context.GetContext());
-#endif
-		waited_ms += wait_ms;
 		RestartMetadataTransaction(transaction);
 	}
 }
@@ -235,12 +250,8 @@ void DuckLakeInitializer::RestartMetadataTransaction(DuckLakeTransaction &transa
 	AttachMetadata(transaction);
 }
 
-bool DuckLakeInitializer::IsMetadataDatabase(const DuckLakeCatalog &catalog, AttachedDatabase &database) {
-	// a database in memory has no path that tells it from the metadata database
-	if (database.IsSystem() || database.GetCatalog().InMemory()) {
-		return false;
-	}
-	// the type and the path as DuckDB compares them, it takes an empty type from the prefix of the path
+//! The path and the type as DuckDB compares them, it takes an empty type from the prefix of the path
+static pair<string, string> GetMetadataPathAndType(const DuckLakeCatalog &catalog) {
 	string type;
 	auto entry = catalog.MetadataParameters().find("type");
 	if (entry != catalog.MetadataParameters().end()) {
@@ -250,6 +261,17 @@ bool DuckLakeInitializer::IsMetadataDatabase(const DuckLakeCatalog &catalog, Att
 	if (type.empty()) {
 		DBPathAndType::ExtractExtensionPrefix(path, type);
 	}
+	return make_pair(std::move(path), std::move(type));
+}
+
+bool DuckLakeInitializer::IsMetadataDatabase(const DuckLakeCatalog &catalog, AttachedDatabase &database) {
+	// a database in memory has no path that tells it from the metadata database
+	if (database.IsSystem() || database.GetCatalog().InMemory()) {
+		return false;
+	}
+	auto path_and_type = GetMetadataPathAndType(catalog);
+	auto &path = path_and_type.first;
+	auto &type = path_and_type.second;
 	unordered_map<string, Value> type_option;
 	if (!type.empty()) {
 		type_option["type"] = Value(type);
@@ -282,55 +304,64 @@ void DuckLakeInitializer::CheckMetadataCatalogName() {
 	metadata_cache_stale = true;
 }
 
-PrefetchedFileData DuckLakeInitializer::ReadMetadataFileHeader() {
-	PrefetchedFileData header;
-	auto path = catalog.MetadataPath();
-	auto type = catalog.MetadataType();
-	if (type.empty()) {
-		DBPathAndType::ExtractExtensionPrefix(path, type);
-	}
-	bool is_duckdb = type.empty() || type == "duckdb";
-	if (!is_duckdb || options.access_mode == AccessMode::READ_ONLY || FileSystem::IsRemoteFile(path)) {
-		return header;
-	}
-	// closing a second handle of a file that is attached already would end its lock
-	if (!DatabaseManager::Get(context).IsAttachedDatabaseFile(context, path)) {
-		MagicBytes::CheckMagicBytes(context, FileSystem::GetFileSystem(context), path, &header);
-	}
-	return header;
-}
-
-//! Whether the header of a DuckDB file holds an older storage version than the given one
-static bool HasOlderStorageVersion(const PrefetchedFileData &file, StorageVersion version, bool &old_main_header) {
-	old_main_header = false;
+//! The storage version of a DuckDB file, none for a new file and for the newest version
+static shared_ptr<DuckLakeFileVersion> GetFileVersion(const string &path, const PrefetchedFileData &file) {
 	if (!file.HasHeader()) {
-		return false;
+		return nullptr;
 	}
 	MemoryStream stream;
 	stream.WriteData(const_data_ptr_cast(file.header->data()), file.header->size());
 	stream.SetPosition(Storage::DEFAULT_BLOCK_HEADER_SIZE);
 	auto main_header = MainHeader::Read(stream);
-	old_main_header = static_cast<StorageVersion>(main_header.version_number) == StorageVersion::V0_10_2 &&
-	                  version >= StorageVersion::V1_2_0;
-	if (main_header.IsEncrypted()) {
-		// only the key tells the version
-		return true;
+	// only the key tells the version of an encrypted file, so it counts as older than any other
+	auto version = StorageVersion::INVALID;
+	if (!main_header.IsEncrypted()) {
+		stream.SetPosition(Storage::FILE_HEADER_SIZE + Storage::DEFAULT_BLOCK_HEADER_SIZE);
+		auto first = DatabaseHeader::Read(main_header, stream);
+		stream.SetPosition(2 * Storage::FILE_HEADER_SIZE + Storage::DEFAULT_BLOCK_HEADER_SIZE);
+		auto second = DatabaseHeader::Read(main_header, stream);
+		version = (first.iteration > second.iteration ? first : second).storage_compatibility;
 	}
-	stream.SetPosition(Storage::FILE_HEADER_SIZE + Storage::DEFAULT_BLOCK_HEADER_SIZE);
-	auto first = DatabaseHeader::Read(main_header, stream);
-	stream.SetPosition(2 * Storage::FILE_HEADER_SIZE + Storage::DEFAULT_BLOCK_HEADER_SIZE);
-	auto second = DatabaseHeader::Read(main_header, stream);
-	auto &active = first.iteration > second.iteration ? first : second;
-	return active.storage_compatibility < version;
+	if (version >= StorageVersion::LATEST) {
+		return nullptr;
+	}
+	bool old_main_header = static_cast<StorageVersion>(main_header.version_number) == StorageVersion::V0_10_2;
+	return make_shared_ptr<DuckLakeFileVersion>(path, version, old_main_header);
+}
+
+void DuckLakeInitializer::ReadMetadataFileVersion(DuckLakeTransaction &transaction) {
+	auto path_and_type = GetMetadataPathAndType(catalog);
+	auto &path = path_and_type.first;
+	bool is_file = (path_and_type.second.empty() || path_and_type.second == "duckdb") && !path.empty() &&
+	               path != IN_MEMORY_PATH && !FileSystem::IsRemoteFile(path);
+	if (!is_file || options.access_mode == AccessMode::READ_ONLY) {
+		return;
+	}
+	// the settings of the session can lead the path elsewhere than those of the connection that attaches it
+	auto &metadata_context = *transaction.GetConnection().context;
+	auto &fs = FileSystem::GetFileSystem(metadata_context);
+	AttachInfo attach_info;
+	attach_info.name = catalog.MetadataDatabaseName();
+	attach_info.path = fs.CanonicalizePath(path);
+	AttachOptions attach_options(DBConfig::GetConfig(metadata_context).options);
+	attach_options.access_mode = AccessMode::READ_WRITE;
+	try {
+		// closing a handle ends the lock of each other one of the process, so no ATTACH opens the file meanwhile
+		DatabaseManager::Get(context).InsertDatabasePath(attach_info, attach_options);
+		PrefetchedFileData file;
+		MagicBytes::CheckMagicBytes(metadata_context, fs, attach_info.path, &file);
+		catalog.SetMetadataFileVersion(attach_info.path, GetFileVersion(attach_info.path, file));
+	} catch (std::exception &) {
+		// the file is attached already or cannot be read, the ATTACH shares it or fails
+	}
 }
 
 void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	weak_ptr<AttachedDatabase> standing = DatabaseManager::Get(context).GetDatabase(catalog.MetadataDatabaseName());
 	CheckMetadataCatalogName();
-	PrefetchedFileData file_header;
 	// another secret or link can lead the same path elsewhere, so a switch keeps what is attached
 	if (!catalog.VerifySwitchBranch(context)) {
-		file_header = ReadMetadataFileHeader();
+		ReadMetadataFileVersion(transaction);
 		const string attach_query =
 		    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
 		auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
@@ -338,13 +369,7 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 		                     "\" at path + \"" + catalog.MetadataPath() + "\"");
 	}
 	bool opened = standing.lock().get() != &transaction.GetMetadataCatalog().GetAttached();
-	auto &database = transaction.GetMetadataCatalog().GetAttached();
-	bool old_main_header = false;
-	outdated_file =
-	    database.GetCatalog().IsDuckCatalog() &&
-	    HasOlderStorageVersion(file_header, database.GetStorageManager().GetStorageVersion(), old_main_header);
-	// a new main header changes the identifier of the file, which the log of this ATTACH would not have
-	catalog.SetMetadataDatabase(transaction, opened, outdated_file && !old_main_header);
+	catalog.SetMetadataDatabase(transaction, opened);
 	// the extension of the metadata database registers its profile when the ATTACH loads it
 	auto catalog_type = transaction.GetMetadataCatalog().GetCatalogType();
 	catalog.SetMetadataCatalogType(catalog_type);
@@ -357,16 +382,25 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	transaction.MarkMetadataWritten();
 }
 
-void DuckLakeInitializer::RaiseMetadataFileVersion(DuckLakeTransaction &transaction) {
+void DuckLakeInitializer::RaiseOldMainHeader(DuckLakeTransaction &transaction) {
+	auto file_version = catalog.OutdatedFileVersion();
 	// the metadata database stays attached while another DuckLake uses it
-	if (!outdated_file || catalog.SharesMetadataCatalog()) {
+	if (!file_version || !file_version->old_main_header || catalog.SharesMetadataCatalog(true) ||
+	    !catalog.WriteMetadataFileVersion(*transaction.GetConnection().context)) {
 		return;
 	}
-	transaction.ReleaseMetadataTransaction();
-	catalog.WriteMetadataFileVersion(transaction);
 	transaction.Rollback();
-	// a new main header changes the identifier of the file, which the log takes at the ATTACH
-	DatabaseManager::Get(context).DetachDatabase(context, catalog.MetadataDatabaseName(), OnEntryNotFound::RETURN_NULL);
+	auto &db_manager = DatabaseManager::Get(context);
+	db_manager.DetachDatabase(context, catalog.MetadataDatabaseName(), OnEntryNotFound::RETURN_NULL, true);
+	// another transaction that has seen the database keeps the file open until its end
+	idx_t attempt = 0;
+	idx_t waited_ms = 0;
+	while (!db_manager.GetDatabase(catalog.MetadataDatabaseName()) &&
+	       db_manager.IsAttachedDatabaseFile(context, file_version->path)) {
+		if (!WaitForRetry(attempt++, waited_ms)) {
+			break;
+		}
+	}
 	AttachMetadata(transaction);
 }
 
@@ -422,7 +456,10 @@ void DuckLakeInitializer::InitializeNewDuckLake(DuckLakeTransaction &transaction
 		options.data_path = path + ".files";
 		InitializeDataPath();
 	}
-	RaiseMetadataFileVersion(transaction);
+	if (!options.branch_name.empty() && !SupportsBranching(version)) {
+		ThrowUnsupportedByVersion(version, "branches");
+	}
+	RaiseOldMainHeader(transaction);
 	catalog.SetDuckLakeVersion(version);
 	auto &metadata_manager = transaction.GetMetadataManager();
 	metadata_manager.InitializeDuckLake(has_explicit_schema, catalog.Encryption());
@@ -579,9 +616,6 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 			resolved_version = catalog_version;
 		}
 		options.config_options[tag.key] = tag.value;
-	}
-	if (transaction.MigratedCatalog()) {
-		RaiseMetadataFileVersion(transaction);
 	}
 	for (auto &entry : metadata.schema_settings) {
 		options.schema_options[entry.schema_id][entry.tag.key] = entry.tag.value;

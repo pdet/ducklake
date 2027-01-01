@@ -1,0 +1,19 @@
+# Sets the variable file_raised, whether the DuckDB file of meta has the storage version that meta is attached with
+
+statement ok
+SET VARIABLE metadata_file = (SELECT path FROM duckdb_databases() WHERE database_name = 'meta')
+
+# an older DuckDB goes by the header of the file, the log is not copied
+statement ok
+COPY (SELECT content FROM read_blob(getvariable('metadata_file')))
+TO '{TEST_DIR}/{BASE_TEST_NAME}_header.db' (FORMAT blob)
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_header.db' AS header (TYPE duckdb, READ_ONLY)
+
+statement ok
+SET VARIABLE file_raised = (SELECT count(DISTINCT tags['storage_version']) = 1
+    FROM duckdb_databases() WHERE database_name IN ('header', 'meta'))
+
+statement ok
+DETACH header
