@@ -22,10 +22,6 @@ CREATE TABLE lake.{table} AS SELECT i AS id FROM range(4) r(i)
 
 endloop
 
-# a pick onto main inlines the row
-statement ok
-CALL lake.set_option('data_inlining_row_limit', 10, table_name => 'copied')
-
 foreach branch dev other first second
 
 statement ok
@@ -36,6 +32,10 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BAS
     METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
 
 endloop
+
+# a pick onto main inlines the row, the branches read no option set behind their attach
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 'copied')
 
 # snapshots 11 to 14 of main
 statement ok
