@@ -589,6 +589,19 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::TryCreateInlinedDataReader(c
 	return make_shared_ptr<DuckLakeInlinedDataReader>(read_info, file, Identifier(std::move(inlined_table_name)));
 }
 
+//! Parses the hive partitions of a path, a value that cannot be decoded stands for itself
+static map<string, string> ParseHivePartitions(const string &path) {
+	auto partitions = HivePartitioning::Parse(path);
+	for (auto &partition : partitions) {
+		try {
+			HivePartitioning::Unescape(partition.second);
+		} catch (InvalidInputException &) {
+			partition.second = HivePartitioning::EscapeValue(partition.second);
+		}
+	}
+	return partitions;
+}
+
 shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &context,
                                                                  GlobalTableFunctionState &gstate,
                                                                  const OpenFileInfo &file, idx_t file_idx,
@@ -645,7 +658,7 @@ static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, Mult
 			result_col.identifier = Value("__ducklake_unknown_identifier");
 			// replace the default value with the actual partition value
 			if (partitions.empty()) {
-				partitions = HivePartitioning::Parse(reader_data.reader->file.path);
+				partitions = ParseHivePartitions(reader_data.reader->file.path);
 			}
 			auto entry = partitions.find(column_map->source_name);
 			if (entry == partitions.end()) {
