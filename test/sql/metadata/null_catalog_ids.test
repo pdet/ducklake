@@ -1,0 +1,157 @@
+# name: test/sql/metadata/null_catalog_ids.test
+# description: an id or a counter that is NULL in the catalog gives an error that names it and leaves the database usable
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.added AS SELECT 100 AS k
+
+# a file of another writer, its columns are found with a name map
+statement ok
+COPY (SELECT range::INTEGER AS k FROM range(5)) TO '{DATA_PATH}/{BASE_TEST_NAME}_extra.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/{BASE_TEST_NAME}_extra.parquet')
+
+# the deletion stays in the catalog
+statement ok
+DELETE FROM dl.added WHERE k = 4
+
+# the first row stays in the inlined data table of the older version
+statement ok
+ALTER TABLE dl.added ADD COLUMN w INTEGER
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, part INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 't')
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (part)
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (id)
+
+statement ok
+INSERT INTO dl.t SELECT range, 0 FROM range(100)
+
+statement ok
+CREATE VIEW dl.v AS FROM dl.t
+
+statement ok
+CREATE MACRO dl.m(x) AS x + 1
+
+statement ok
+DETACH dl
+
+# these are read with the catalog, so every statement needs them
+foreach table,column metadata,scope_id table,schema_id table,table_id view,view_id view,schema_id macro,schema_id macro,macro_id partition_info,table_id partition_column,partition_key_index partition_column,column_id sort_info,table_id sort_expression,sort_key_index inlined_data_tables,schema_version table_stats,table_id table_stats,next_row_id snapshot,schema_version snapshot,next_catalog_id snapshot,next_file_id
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_{table}
+
+statement ok
+UPDATE meta.ducklake_{table} SET {column} = NULL
+
+statement ok
+DETACH meta
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl; SELECT max(estimated_size) FROM duckdb_tables() WHERE database_name = 'dl'; SELECT sum(k) FROM dl.added
+----
+<REGEX>:.*Corrupt DuckLake - ducklake_[a-z_]*.[a-z_]* is NULL.*
+
+statement ok
+DETACH DATABASE IF EXISTS dl
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl; CHECKPOINT dl
+----
+<REGEX>:.*Corrupt DuckLake - ducklake_[a-z_]*.[a-z_]* is NULL.*
+
+statement ok
+DETACH DATABASE IF EXISTS dl
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+DELETE FROM meta.ducklake_{table}
+
+statement ok
+INSERT INTO meta.ducklake_{table} FROM kept
+
+statement ok
+DETACH meta
+
+endloop
+
+# these are read with the rows of a table
+foreach table,column column_mapping,table_id name_mapping,column_id name_mapping,target_field_id data_file,path inlined_delete_1,file_id inlined_delete_1,row_id schema_versions,begin_snapshot
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_{table}
+
+statement ok
+UPDATE meta.ducklake_{table} SET {column} = NULL
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+
+statement error
+SELECT sum(k) FROM dl.added
+----
+<REGEX>:.*Corrupt DuckLake - ducklake_[a-z_]*.[a-z_]* is NULL.*
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+DELETE FROM meta.ducklake_{table}
+
+statement ok
+INSERT INTO meta.ducklake_{table} FROM kept
+
+statement ok
+DETACH meta
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+
+statement ok
+CHECKPOINT dl
+
+query II
+SELECT count(*), sum(id) FROM dl.t
+----
+100	4950
+
+query II
+SELECT count(*), sum(k) FROM dl.added
+----
+5	106

@@ -1,0 +1,103 @@
+# name: test/sql/metadata/null_catalog_flags.test
+# description: a flag that another writer left NULL in the catalog is read as its default
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.keep AS SELECT 7 AS i
+
+statement ok
+CREATE TABLE dl.t (id INTEGER NOT NULL, s STRUCT(a INTEGER))
+
+statement ok
+INSERT INTO dl.t SELECT range, {'a': range} FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE id < 3
+
+# a file of another writer, its columns are found with a name map
+statement ok
+CREATE TABLE dl.added AS SELECT 100 AS k
+
+statement ok
+COPY (SELECT range::INTEGER AS k FROM range(5)) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/extra.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/extra.parquet')
+
+statement ok
+UPDATE meta.ducklake_column SET nulls_allowed = NULL
+
+statement ok
+UPDATE meta.ducklake_schema SET path_is_relative = NULL
+
+statement ok
+UPDATE meta.ducklake_table SET path_is_relative = NULL
+
+statement ok
+UPDATE meta.ducklake_data_file SET path_is_relative = NULL
+
+statement ok
+UPDATE meta.ducklake_delete_file SET path_is_relative = NULL
+
+statement ok
+UPDATE meta.ducklake_name_mapping SET is_partition = NULL
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT i FROM dl.keep
+----
+7
+
+query III
+SELECT count(*), sum(id), sum(s.a) FROM dl.t WHERE id < 50
+----
+47	1222	1222
+
+query II
+SELECT count(*), sum(k) FROM dl.added
+----
+6	110
+
+# a column without the flag takes a NULL
+statement ok
+INSERT INTO dl.t VALUES (NULL, NULL)
+
+# no file of the DuckLake is an orphan
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+statement ok
+DELETE FROM dl.t WHERE id = 3
+
+statement ok
+CHECKPOINT dl
+
+query III
+SELECT count(*), count(id), sum(s.a) FROM dl.t
+----
+97	96	4944
+
+query II
+SELECT count(*), sum(k) FROM dl.added
+----
+6	110

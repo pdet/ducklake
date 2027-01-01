@@ -1,0 +1,181 @@
+# name: test/sql/metadata/null_catalog_ids_maintenance.test
+# description: maintenance gives an error for an id that is NULL in the catalog and leaves the database usable
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER)
+
+statement ok
+CALL dl.set_option('target_file_size', '10MB', schema => 'main')
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 't')
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE id % 2 = 0
+
+# a file of another writer, its columns are found with a name map
+statement ok
+CREATE TABLE dl.added (k INTEGER)
+
+statement ok
+COPY (SELECT range::INTEGER AS k FROM range(5)) TO '{DATA_PATH}/{BASE_TEST_NAME}_extra.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/{BASE_TEST_NAME}_extra.parquet')
+
+# the deletion stays in the catalog
+statement ok
+DELETE FROM dl.added WHERE k = 4
+
+statement ok
+CALL ducklake_create_tag('dl', 'first')
+
+statement ok
+DETACH dl
+
+# a compaction needs the table, the snapshot and the schema version of each file
+foreach table,column schema_versions,begin_snapshot schema_versions,schema_version schema_versions,table_id file_visibility,table_id file_visibility,snapshot_id delete_file_visibility,table_id delete_file_visibility,snapshot_id
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_{table}
+
+statement ok
+UPDATE meta.ducklake_{table} SET {column} = NULL
+
+statement ok
+DETACH meta
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl; CALL ducklake_merge_adjacent_files('dl'); CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
+----
+<REGEX>:.*Corrupt DuckLake - (the table_id of a (data|delete) file is NULL|(data|delete) file [0-9]+ has no (begin snapshot|schema version)).*
+
+statement ok
+DETACH DATABASE IF EXISTS dl
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+DELETE FROM meta.ducklake_{table}
+
+statement ok
+INSERT INTO meta.ducklake_{table} FROM kept
+
+statement ok
+DETACH meta
+
+endloop
+
+# an expiry reads the tags, a flush the deletions in the catalog
+foreach table,column metadata,scope_id snapshot_tag,snapshot_id snapshot_tag,begin_snapshot snapshot_tag,snapshot_branch_id inlined_delete_2,row_id
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_{table}
+
+statement ok
+UPDATE meta.ducklake_{table} SET {column} = NULL
+
+statement ok
+DETACH meta
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl; CALL ducklake_expire_snapshots('dl', older_than => now()); CHECKPOINT dl
+----
+<REGEX>:.*Corrupt DuckLake - ducklake_[a-z_]*.[a-z_]* is NULL.*
+
+statement ok
+DETACH DATABASE IF EXISTS dl
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+DELETE FROM meta.ducklake_{table}
+
+statement ok
+INSERT INTO meta.ducklake_{table} FROM kept
+
+statement ok
+DETACH meta
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+
+statement ok
+CHECKPOINT dl
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_name_mapping
+
+statement ok
+UPDATE meta.ducklake_name_mapping SET mapping_id = NULL
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+
+# a catalog behind a Quack server cleans up after the commit, the error is then a warning
+statement maybe
+CALL ducklake_expire_snapshots('dl', older_than => now())
+----
+Corrupt DuckLake - ducklake_name_mapping.mapping_id is NULL
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+DELETE FROM meta.ducklake_name_mapping
+
+statement ok
+INSERT INTO meta.ducklake_name_mapping FROM kept
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+
+query II
+SELECT count(*), sum(id) FROM dl.t
+----
+50	2500
+
+query II
+SELECT count(*), sum(k) FROM dl.added
+----
+4	6

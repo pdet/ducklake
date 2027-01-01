@@ -297,7 +297,7 @@ static string GenerateIDList(const C &entries, const string &separator = ", ") {
 static DuckLakePath ReadPath(const QueryResultRow &row, idx_t col) {
 	DuckLakePath path;
 	path.path = row.GetValue<string>(col);
-	path.path_is_relative = row.GetValue<bool>(col + 1);
+	path.path_is_relative = OptBoolTrue(row, col + 1);
 	return path;
 }
 
@@ -2001,14 +2001,14 @@ vector<DuckLakeMergedDeleteFile> DuckLakeMetadataManager::ReadMergedDeleteFiles(
 		if (!row.IsNull(4)) {
 			file.replaced.delete_file_id = DataFileIndex(row.GetValue<idx_t>(4));
 			file.replaced.path = row.GetValue<string>(5);
-			file.replaced_path_is_relative = row.GetValue<bool>(6);
+			file.replaced_path_is_relative = OptBoolTrue(row, 6);
 			file.replaced_begin_snapshot = row.GetValue<idx_t>(7);
 		}
 		file.path = row.GetValue<string>(8);
 		if (!row.IsNull(9)) {
 			file.partial_max = row.GetValue<idx_t>(9);
 		}
-		file.path_is_relative = row.GetValue<bool>(10);
+		file.path_is_relative = OptBoolTrue(row, 10);
 		if (!row.IsNull(11)) {
 			file.format = DeleteFileFormatFromString(row.GetValue<string>(11));
 		}
@@ -2018,7 +2018,7 @@ vector<DuckLakeMergedDeleteFile> DuckLakeMetadataManager::ReadMergedDeleteFiles(
 		}
 		ReadEncryptionKey(row, 14, file.encryption_key);
 		file.data_file_path = row.GetValue<string>(15);
-		file.data_file_path_is_relative = row.GetValue<bool>(16);
+		file.data_file_path_is_relative = OptBoolTrue(row, 16);
 		file.data_file_table_id = TableIndex(row.GetValue<idx_t>(17));
 		if (!row.IsNull(18)) {
 			file.end_snapshot = row.GetValue<idx_t>(18);
@@ -2152,7 +2152,7 @@ vector<DuckLakeMergedDataFile> DuckLakeMetadataManager::ReadMergedDatedDataFiles
 		file.data_file_id = DataFileIndex(row.GetValue<idx_t>(0));
 		file.table_id = TableIndex(row.GetValue<idx_t>(1));
 		file.path = row.GetValue<string>(2);
-		file.path_is_relative = row.GetValue<bool>(3);
+		file.path_is_relative = OptBoolTrue(row, 3);
 		file.begin_snapshot = row.GetValue<idx_t>(4);
 		file.file_size_bytes = row.GetValue<idx_t>(5);
 		if (!row.IsNull(6)) {
@@ -3728,7 +3728,7 @@ SELECT key, value FROM {METADATA_CATALOG}.ducklake_metadata
 		if (scope == "schema") {
 			// schema-level setting
 			DuckLakeSchemaSetting schema_setting;
-			schema_setting.schema_id = SchemaIndex(row.GetValue<idx_t>(3));
+			schema_setting.schema_id = SchemaIndex(RequiredIdx(row, 3, "ducklake_metadata.scope_id"));
 			schema_setting.tag = std::move(tag);
 			metadata.schema_settings.push_back(std::move(schema_setting));
 			continue;
@@ -3736,7 +3736,7 @@ SELECT key, value FROM {METADATA_CATALOG}.ducklake_metadata
 		if (scope == "table") {
 			// table-level setting
 			DuckLakeTableSetting table_setting;
-			table_setting.table_id = TableIndex(row.GetValue<idx_t>(3));
+			table_setting.table_id = TableIndex(RequiredIdx(row, 3, "ducklake_metadata.scope_id"));
 			table_setting.tag = std::move(tag);
 			metadata.table_settings.push_back(std::move(table_setting));
 			continue;
@@ -3799,7 +3799,8 @@ vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::LoadInlinedDataTables(
 		auto &struct_children = StructValue::GetChildren(val);
 		DuckLakeInlinedTableInfo inlined_data_table;
 		inlined_data_table.table_name = struct_children[0].GetValue<Identifier>();
-		inlined_data_table.schema_version = struct_children[1].GetValue<idx_t>();
+		inlined_data_table.schema_version =
+		    RequiredIdx(struct_children[1], "ducklake_inlined_data_tables.schema_version");
 		result.push_back(std::move(inlined_data_table));
 	}
 	return result;
@@ -3889,7 +3890,8 @@ LIMIT 1)",
 	auto result = Query(query);
 	result->ThrowIfError("Failed to get the version row of a schema version from DuckLake: ");
 	for (auto &row : *result) {
-		DuckLakeSnapshot snapshot(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1), 0, 0);
+		DuckLakeSnapshot snapshot(RequiredIdx(row, 0, "ducklake_schema_versions.begin_snapshot"),
+		                          row.GetValue<idx_t>(1), 0, 0);
 		// only cache rows that are already committed - a schema version written by this transaction can still
 		// be rolled back
 		if (!transaction.ChangesMade()) {
@@ -3908,7 +3910,7 @@ DuckLakeSnapshot DuckLakeMetadataManager::GetTableCreationSnapshot(TableIndex ta
 	    "SELECT schema_version FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id = %d", begin_snapshot));
 	result->ThrowIfError("Failed to get the schema version of the creation of a table from DuckLake: ");
 	for (auto &row : *result) {
-		return DuckLakeSnapshot(begin_snapshot, row.GetValue<idx_t>(0), 0, 0);
+		return DuckLakeSnapshot(begin_snapshot, RequiredIdx(row, 0, "ducklake_snapshot.schema_version"), 0, 0);
 	}
 	// the creation snapshot was expired (a catalog without version rows, migrated from before they existed): its
 	// version is unknown, so the table is read as created under the version that was asked for
@@ -4381,14 +4383,14 @@ ORDER BY table_id ASC, parent_column ASC NULLS FIRST, column_order ASC
 	// child indexes from the root column to each column, stable since children are only appended
 	unordered_map<idx_t, vector<idx_t>> column_paths;
 	for (auto &row : *result) {
-		auto table_id = TableIndex(row.GetValue<uint64_t>(1));
+		auto table_id = TableIndex(RequiredIdx(row, 1, "ducklake_table.table_id"));
 
 		// check if this column belongs to the current table or not
 		if (tables.empty() || tables.back().id != table_id) {
 			// new table
 			DuckLakeTableInfo table_info;
 			table_info.id = table_id;
-			table_info.schema_id = SchemaIndex(row.GetValue<uint64_t>(0));
+			table_info.schema_id = SchemaIndex(RequiredIdx(row, 0, "ducklake_table.schema_id"));
 			table_info.uuid = row.GetValue<string>(2);
 			table_info.name = row.GetValue<Identifier>(3);
 			if (!row.IsNull(4)) {
@@ -4434,7 +4436,7 @@ ORDER BY table_id ASC, parent_column ASC NULLS FIRST, column_order ASC
 		if (!row.IsNull(COLUMN_INDEX_START + 8)) {
 			column_info.default_value_type = row.GetValue<string>(COLUMN_INDEX_START + 8);
 		}
-		column_info.nulls_allowed = row.GetValue<bool>(COLUMN_INDEX_START + 5);
+		column_info.nulls_allowed = OptBoolTrue(row, COLUMN_INDEX_START + 5);
 		if (!row.IsNull(COLUMN_INDEX_START + 7)) {
 			auto tags = row.GetValue<Value>(COLUMN_INDEX_START + 7);
 			column_info.tags = LoadTags(tags);
@@ -4490,9 +4492,9 @@ WHERE %s
 	auto &views = catalog.views;
 	for (auto &row : *result) {
 		DuckLakeViewInfo view_info;
-		view_info.id = TableIndex(row.GetValue<uint64_t>(0));
+		view_info.id = TableIndex(RequiredIdx(row, 0, "ducklake_view.view_id"));
 		view_info.uuid = row.GetValue<string>(1);
-		view_info.schema_id = SchemaIndex(row.GetValue<uint64_t>(2));
+		view_info.schema_id = SchemaIndex(RequiredIdx(row, 2, "ducklake_view.schema_id"));
 		view_info.name = row.GetValue<Identifier>(3);
 		view_info.dialect = row.GetValue<string>(4);
 		view_info.sql = row.GetValue<string>(5);
@@ -4542,8 +4544,8 @@ WHERE  %s
 	auto &macros = catalog.macros;
 	for (auto &row : *result) {
 		DuckLakeMacroInfo macro_info;
-		macro_info.schema_id = SchemaIndex(row.GetValue<uint64_t>(0));
-		macro_info.macro_id = MacroIndex(row.GetValue<uint64_t>(1));
+		macro_info.schema_id = SchemaIndex(RequiredIdx(row, 0, "ducklake_macro.schema_id"));
+		macro_info.macro_id = MacroIndex(RequiredIdx(row, 1, "ducklake_macro.macro_id"));
 		macro_info.macro_name = row.GetValue<Identifier>(2);
 		// a macro without a row in ducklake_macro_impl has no list
 		if (!row.IsNull(3)) {
@@ -4566,7 +4568,7 @@ ORDER BY part.table_id ASC, partition_id ASC, partition_key_index ASC
 	auto &partitions = catalog.partitions;
 	for (auto &row : *result) {
 		auto partition_id = row.GetValue<uint64_t>(0);
-		auto table_id = TableIndex(row.GetValue<uint64_t>(1));
+		auto table_id = TableIndex(RequiredIdx(row, 1, "ducklake_partition_info.table_id"));
 
 		if (partitions.empty() || partitions.back().table_id != table_id) {
 			DuckLakePartitionInfo partition_info;
@@ -4577,8 +4579,8 @@ ORDER BY part.table_id ASC, partition_id ASC, partition_key_index ASC
 		auto &partition_entry = partitions.back();
 
 		DuckLakePartitionFieldInfo partition_field;
-		partition_field.partition_key_index = row.GetValue<uint64_t>(2);
-		partition_field.field_id = FieldIndex(row.GetValue<uint64_t>(3));
+		partition_field.partition_key_index = RequiredIdx(row, 2, "ducklake_partition_column.partition_key_index");
+		partition_field.field_id = FieldIndex(RequiredIdx(row, 3, "ducklake_partition_column.column_id"));
 		partition_field.transform = row.GetValue<string>(4);
 		partition_entry.fields.push_back(std::move(partition_field));
 	}
@@ -4596,7 +4598,7 @@ ORDER BY sort.table_id ASC, sort.sort_id ASC, sort_expr.sort_key_index ASC
 	auto &sorts = catalog.sorts;
 	for (auto &row : *result) {
 		auto sort_id = row.GetValue<uint64_t>(0);
-		auto table_id = TableIndex(row.GetValue<uint64_t>(1));
+		auto table_id = TableIndex(RequiredIdx(row, 1, "ducklake_sort_info.table_id"));
 
 		if (sorts.empty() || sorts.back().table_id != table_id) {
 			DuckLakeSortInfo sort_info;
@@ -4607,7 +4609,7 @@ ORDER BY sort.table_id ASC, sort.sort_id ASC, sort_expr.sort_key_index ASC
 		auto &sort_entry = sorts.back();
 
 		DuckLakeSortFieldInfo sort_field;
-		sort_field.sort_key_index = row.GetValue<uint64_t>(2);
+		sort_field.sort_key_index = RequiredIdx(row, 2, "ducklake_sort_expression.sort_key_index");
 		sort_field.expression = row.GetValue<string>(3);
 		sort_field.dialect = row.GetValue<string>(4);
 
@@ -4626,7 +4628,7 @@ ORDER BY sort.table_id ASC, sort.sort_id ASC, sort_expr.sort_key_index ASC
 
 static void TransformGlobalStatsRow(const QueryResultRow &row, vector<DuckLakeGlobalStatsInfo> &global_stats,
                                     idx_t from_column = 0, bool has_exactness = false) {
-	auto table_id = TableIndex(row.GetValue<uint64_t>(0 + from_column));
+	auto table_id = TableIndex(RequiredIdx(row, from_column, "ducklake_table_stats.table_id"));
 
 	if (global_stats.empty() || global_stats.back().table_id != table_id) {
 		DuckLakeGlobalStatsInfo new_entry;
@@ -4634,7 +4636,7 @@ static void TransformGlobalStatsRow(const QueryResultRow &row, vector<DuckLakeGl
 		new_entry.initialized = true;
 		new_entry.record_count_unknown = row.IsNull(2 + from_column);
 		new_entry.record_count = new_entry.record_count_unknown ? 0 : row.GetValue<uint64_t>(2 + from_column);
-		new_entry.next_row_id = row.GetValue<uint64_t>(3 + from_column);
+		new_entry.next_row_id = RequiredIdx(row, 3 + from_column, "ducklake_table_stats.next_row_id");
 		new_entry.missing_table_size = row.IsNull(4 + from_column);
 		new_entry.table_size_bytes = new_entry.missing_table_size ? 0 : row.GetValue<uint64_t>(4 + from_column);
 		global_stats.push_back(std::move(new_entry));
@@ -4767,7 +4769,7 @@ map<TableIndex, idx_t> DuckLakeMetadataManager::GetTableRecordCounts(DuckLakeSna
 		if (row.IsNull(1)) {
 			continue;
 		}
-		record_counts.emplace(TableIndex(row.GetValue<idx_t>(0)), row.GetValue<idx_t>(1));
+		record_counts.emplace(TableIndex(RequiredIdx(row, 0, "ducklake_table_stats.table_id")), row.GetValue<idx_t>(1));
 	}
 	return record_counts;
 }
@@ -4849,6 +4851,9 @@ void DuckLakeMetadataManager::ReadFileCounts(const QueryResultRow &row, idx_t &c
 
 DuckLakeFileData DuckLakeMetadataManager::ReadDataFile(DuckLakeTableEntry &table, const QueryResultRow &row,
                                                        idx_t &col_idx, bool is_encrypted) {
+	if (row.IsNull(col_idx)) {
+		throw InvalidInputException("Corrupt DuckLake - ducklake_data_file.path is NULL");
+	}
 	auto data = ReadFile(table, row, col_idx, is_encrypted);
 	if (!row.IsNull(col_idx)) {
 		auto file_format = row.GetValue<string>(col_idx);
@@ -6841,6 +6846,15 @@ WHERE data.data_file_id IN (%s)
 	}
 }
 
+//! Reads a value that the catalog must hold for a file, it can come from another table than the file
+static idx_t RequiredFileIdx(const QueryResultRow &row, idx_t col, const char *file_type, DataFileIndex file_id,
+                             const char *name) {
+	if (row.IsNull(col)) {
+		throw InvalidInputException("Corrupt DuckLake - %s file %d has no %s", file_type, file_id.index, name);
+	}
+	return row.GetValue<idx_t>(col);
+}
+
 vector<DuckLakeCompactionFileEntry> DuckLakeMetadataManager::GetFilesForCompaction(DuckLakeTableEntry &table,
                                                                                    CompactionType type,
                                                                                    double deletion_threshold,
@@ -6968,10 +6982,10 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 		new_entry.file.id = DataFileIndex(row.GetValue<idx_t>(col_idx++));
 		new_entry.file.row_count = row.GetValue<idx_t>(col_idx++);
 		new_entry.file.row_id_start = OptIdx(row, col_idx++);
-		new_entry.file.begin_snapshot = row.GetValue<idx_t>(col_idx++);
+		new_entry.file.begin_snapshot = RequiredFileIdx(row, col_idx++, "data", new_entry.file.id, "begin snapshot");
 		new_entry.file.end_snapshot = OptIdx(row, col_idx++);
 		new_entry.file.mapping_id = ReadMappingId(row, col_idx);
-		new_entry.schema_version = row.GetValue<idx_t>(col_idx++);
+		new_entry.schema_version = RequiredFileIdx(row, col_idx++, "data", new_entry.file.id, "schema version");
 		new_entry.max_partial_file_snapshot = OptIdx(row, col_idx++);
 		new_entry.file.partition_id = OptIdx(row, col_idx++);
 		if (!row.IsNull(col_idx)) {
@@ -6996,7 +7010,8 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 		delete_file.id = DataFileIndex(row.GetValue<idx_t>(col_idx++));
 		delete_file.delete_file_id = DataFileIndex(row.GetValue<idx_t>(col_idx++));
 		delete_file.row_count = row.GetValue<idx_t>(col_idx++);
-		delete_file.begin_snapshot = row.GetValue<idx_t>(col_idx++);
+		delete_file.begin_snapshot =
+		    RequiredFileIdx(row, col_idx++, "delete", delete_file.delete_file_id, "begin snapshot");
 		delete_file.end_snapshot = OptIdx(row, col_idx++);
 		delete_file.max_snapshot = OptIdx(row, col_idx++);
 		delete_file.data = ReadDeleteFile(table, row, col_idx, IsEncrypted());
@@ -8440,8 +8455,8 @@ map<idx_t, set<idx_t>> DuckLakeMetadataManager::ReadInlinedFileDeletions(
 	query_result->ThrowIfError("Failed to read inlined file deletions from DuckLake: ");
 	auto attached_branch_id = transaction.GetCatalog().AttachedBranchId();
 	for (auto &row : *query_result) {
-		auto file_id = row.GetValue<idx_t>(0);
-		auto row_id = row.GetValue<idx_t>(1);
+		auto file_id = RequiredIdx(row, 0, "ducklake_inlined_delete.file_id");
+		auto row_id = RequiredIdx(row, 1, "ducklake_inlined_delete.row_id");
 		result[file_id].insert(row_id);
 		if (!inherited_deletions) {
 			continue;
@@ -8966,14 +8981,12 @@ WHERE %s OR data.data_file_id IS NULL
 		}
 		DuckLakeInlinedFileDeletionEntry entry;
 		entry.file_id = DataFileIndex(row.GetValue<idx_t>(0));
-		DuckLakePath data_file_path {row.GetValue<string>(1), row.GetValue<bool>(2)};
-		entry.data_file_path = FromRelativePath(data_file_path, table.DataPath(), separator);
-		entry.row_id = NumericCast<idx_t>(row.GetValue<int64_t>(3));
+		entry.data_file_path = FromRelativePath(ReadPath(row, 1), table.DataPath(), separator);
+		entry.row_id = RequiredIdx(row, 3, "ducklake_inlined_delete.row_id");
 		entry.begin_snapshot = row.GetValue<idx_t>(4);
 		if (!row.IsNull(5)) {
 			entry.delete_file_id = DataFileIndex(row.GetValue<idx_t>(5));
-			DuckLakePath delete_file_path {row.GetValue<string>(6), row.GetValue<bool>(7)};
-			entry.delete_file.path = FromRelativePath(delete_file_path, table.DataPath(), separator);
+			entry.delete_file.path = FromRelativePath(ReadPath(row, 6), table.DataPath(), separator);
 			entry.delete_file_begin_snapshot = row.GetValue<idx_t>(8);
 			ReadEncryptionKey(row, 9, entry.delete_file.encryption_key);
 			if (!row.IsNull(10)) {
@@ -9928,17 +9941,17 @@ ORDER BY mapping_id ASC, parent_column ASC NULLS FIRST
 		if (column_maps.empty() || column_maps.back().mapping_id != mapping_id) {
 			DuckLakeColumnMappingInfo mapping_info;
 			mapping_info.mapping_id = mapping_id;
-			mapping_info.table_id = TableIndex(row.GetValue<idx_t>(1));
+			mapping_info.table_id = TableIndex(RequiredIdx(row, 1, "ducklake_column_mapping.table_id"));
 			mapping_info.map_type = row.GetValue<string>(2);
 			column_maps.push_back(std::move(mapping_info));
 		}
 		auto &mapping_info = column_maps.back();
 		DuckLakeNameMapColumnInfo name_map_column;
-		name_map_column.column_id = row.GetValue<idx_t>(3);
+		name_map_column.column_id = RequiredIdx(row, 3, "ducklake_name_mapping.column_id");
 		name_map_column.source_name = row.GetValue<string>(4);
-		name_map_column.target_field_id = FieldIndex(row.GetValue<idx_t>(5));
+		name_map_column.target_field_id = FieldIndex(RequiredIdx(row, 5, "ducklake_name_mapping.target_field_id"));
 		name_map_column.parent_column = OptIdx(row, 6);
-		name_map_column.hive_partition = row.GetValue<bool>(7);
+		name_map_column.hive_partition = OptBoolFalse(row, 7);
 		mapping_info.map_columns.push_back(std::move(name_map_column));
 	}
 	return column_maps;
@@ -10077,10 +10090,11 @@ SnapshotChangeInfo DuckLakeMetadataManager::ParseSnapshotAndStatsAndChanges(Quer
 				// a stats row comes first when the lineage of the branch holds no snapshot, the head stays unset
 				return change_info;
 			}
-			current_snapshot.snapshot.snapshot_id = row.GetValue<idx_t>(0);
-			current_snapshot.snapshot.schema_version = row.GetValue<idx_t>(1);
-			current_snapshot.snapshot.next_catalog_id = row.GetValue<idx_t>(2);
-			current_snapshot.snapshot.next_file_id = row.GetValue<idx_t>(3);
+			// a stats row without a table comes ahead of the snapshot
+			current_snapshot.snapshot.snapshot_id = RequiredIdx(row, 0, "ducklake_table_stats.table_id");
+			current_snapshot.snapshot.schema_version = RequiredIdx(row, 1, "ducklake_snapshot.schema_version");
+			current_snapshot.snapshot.next_catalog_id = RequiredIdx(row, 2, "ducklake_snapshot.next_catalog_id");
+			current_snapshot.snapshot.next_file_id = RequiredIdx(row, 3, "ducklake_snapshot.next_file_id");
 			change_info.changes_made = row.GetValue<string>(4);
 		} else {
 			TransformGlobalStatsRow(row, current_snapshot.stats, 5, has_exactness);
@@ -10113,9 +10127,9 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::ParseSnapshot(QueryResult 
 			throw InvalidInputException("Corrupt DuckLake - multiple snapshots returned from database");
 		}
 		auto snapshot_id = row.GetValue<idx_t>(0);
-		auto schema_version = row.GetValue<idx_t>(1);
-		auto next_catalog_id = row.GetValue<idx_t>(2);
-		auto next_file_id = row.GetValue<idx_t>(3);
+		auto schema_version = RequiredIdx(row, 1, "ducklake_snapshot.schema_version");
+		auto next_catalog_id = RequiredIdx(row, 2, "ducklake_snapshot.next_catalog_id");
+		auto next_file_id = RequiredIdx(row, 3, "ducklake_snapshot.next_file_id");
 		snapshot = make_uniq<DuckLakeSnapshot>(snapshot_id, schema_version, next_catalog_id, next_file_id);
 		if (catalog_version && result.ColumnCount() > 4 && !row.IsNull(4)) {
 			*catalog_version = row.GetValue<string>(4);
@@ -10218,9 +10232,9 @@ static void ReadPickedCommitRow(const QueryResultRow &row, idx_t col, DuckLakePi
 	// an expiry removes the snapshot row of a commit and keeps its changes row
 	commit.snapshot_expired = row.IsNull(col + 4);
 	if (!commit.snapshot_expired) {
-		commit.snapshot.schema_version = row.GetValue<idx_t>(col + 5);
-		commit.snapshot.next_catalog_id = row.GetValue<idx_t>(col + 6);
-		commit.snapshot.next_file_id = row.GetValue<idx_t>(col + 7);
+		commit.snapshot.schema_version = RequiredIdx(row, col + 5, "ducklake_snapshot.schema_version");
+		commit.snapshot.next_catalog_id = RequiredIdx(row, col + 6, "ducklake_snapshot.next_catalog_id");
+		commit.snapshot.next_file_id = RequiredIdx(row, col + 7, "ducklake_snapshot.next_file_id");
 	}
 }
 
@@ -11076,12 +11090,12 @@ vector<DuckLakeSnapshotInfo> DuckLakeMetadataManager::GetAllSnapshots(const Duck
 		DuckLakeSnapshotInfo snapshot_info;
 		snapshot_info.id = row.GetValue<idx_t>(0);
 		snapshot_info.time = row.GetBaseValue(1).CastAs(context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
-		snapshot_info.schema_version = row.GetValue<idx_t>(2);
+		snapshot_info.schema_version = RequiredIdx(row, 2, "ducklake_snapshot.schema_version");
 		snapshot_info.change_info.changes_made = row.IsNull(3) ? string() : row.GetValue<string>(3);
 		snapshot_info.author = row.GetBaseValue(4);
 		snapshot_info.commit_message = row.GetBaseValue(5);
 		snapshot_info.commit_extra_info = row.GetBaseValue(6);
-		snapshot_info.next_file_id = row.GetValue<idx_t>(7);
+		snapshot_info.next_file_id = RequiredIdx(row, 7, "ducklake_snapshot.next_file_id");
 		snapshots.push_back(std::move(snapshot_info));
 	}
 	return snapshots;
@@ -11691,14 +11705,14 @@ ORDER BY tag.begin_snapshot ASC, tag.tag_name ASC;)",
 	for (auto &row : *result) {
 		DuckLakeSnapshotTagInfo tag;
 		tag.name = row.GetValue<string>(0);
-		tag.snapshot_id = row.GetValue<idx_t>(1);
+		tag.snapshot_id = RequiredIdx(row, 1, "ducklake_snapshot_tag.snapshot_id");
 		tag.snapshot_time = row.IsNull(2) ? Value(LogicalType::TIMESTAMP_TZ)
 		                                  : row.GetBaseValue(2).CastAs(context, LogicalType::TIMESTAMP_TZ);
-		tag.created_snapshot_id = row.GetValue<idx_t>(3);
+		tag.created_snapshot_id = RequiredIdx(row, 3, "ducklake_snapshot_tag.begin_snapshot");
 		if (!row.IsNull(4)) {
 			tag.expires_at = row.GetBaseValue(4).CastAs(context, LogicalType::TIMESTAMP_TZ);
 		}
-		tag.snapshot_branch_id = row.GetValue<idx_t>(5);
+		tag.snapshot_branch_id = RequiredIdx(row, 5, "ducklake_snapshot_tag.snapshot_branch_id");
 		tag.created_branch_id = row.GetValue<idx_t>(6);
 		tags.push_back(std::move(tag));
 	}
@@ -12399,7 +12413,8 @@ WHERE NOT EXISTS (
 );)");
 		result->ThrowIfError("Failed to list deleted name mappings in DuckLake: ");
 		for (auto &row : *result) {
-			transaction.DeferNameMapCacheInvalidation(MappingIndex(row.GetValue<idx_t>(0)));
+			MappingIndex mapping_id(RequiredIdx(row, 0, "ducklake_name_mapping.mapping_id"));
+			transaction.DeferNameMapCacheInvalidation(mapping_id);
 		}
 
 		result = Execute(R"(
@@ -12532,7 +12547,7 @@ DuckLakeMetadataManager::GetTablesWithMergeCandidates(const DuckLakeMergeAdjacen
 	result->ThrowIfError("Failed to get the tables with merge candidates from DuckLake: ");
 	unordered_set<idx_t> table_ids;
 	for (auto &row : *result) {
-		table_ids.insert(row.GetValue<idx_t>(0));
+		table_ids.insert(RequiredIdx(row, 0, "the table_id of a data file"));
 	}
 	return table_ids;
 }
@@ -12544,7 +12559,7 @@ unordered_set<idx_t> DuckLakeMetadataManager::GetTablesWithRewriteCandidates(con
 	result->ThrowIfError("Failed to get the tables with rewrite candidates from DuckLake: ");
 	unordered_set<idx_t> candidates;
 	for (auto &row : *result) {
-		candidates.insert(row.GetValue<idx_t>(0));
+		candidates.insert(RequiredIdx(row, 0, "the table_id of a delete file"));
 	}
 	// inlined deletions live in a table per data table, listed once
 	auto inlined_deletion_tables = InlinedDeletionTables();
@@ -12597,8 +12612,8 @@ WHERE %s
 	                                                 LiveRowFilter(row_visibility, chain, "tbl", "table")));
 	for (auto &row : *result) {
 		DuckLakeTableSizeInfo table_size;
-		table_size.schema_id = SchemaIndex(row.GetValue<idx_t>(0));
-		table_size.table_id = TableIndex(row.GetValue<idx_t>(1));
+		table_size.schema_id = SchemaIndex(RequiredIdx(row, 0, "ducklake_table.schema_id"));
+		table_size.table_id = TableIndex(RequiredIdx(row, 1, "ducklake_table.table_id"));
 		table_size.table_name = row.GetValue<string>(2);
 		table_size.table_uuid = row.GetValue<string>(3);
 		TryReadValue(row, 4, table_size.file_count);
