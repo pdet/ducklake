@@ -1836,6 +1836,7 @@
         "test/sql/branches/branch_rebase_answers_stats.test",
         "test/sql/branches/branch_rebase_answers_rewrite.test",
         "test/sql/branches/branch_rebase_answers_expiry.test",
+        "test/sql/branches/branch_rebase_answers_unfollowed.test",
         "test/sql/branches/branch_rebase_answers_tags.test",
         "test/sql/branches/branch_rebase_answers_dated.test",
         "test/sql/branches/branch_merge_replay_delete_files_without_ids.test",

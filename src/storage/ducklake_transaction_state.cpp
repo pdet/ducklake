@@ -1251,7 +1251,7 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 				try {
 					context.follow_rewrite(followed, delete_files, fork, merge.snapshot_offset);
 				} catch (InvalidInputException &ex) {
-					if (!merge.LandsOnCommit()) {
+					if (merge.branch.parent_id.GetIndex() != 0) {
 						throw;
 					}
 					// the plan reads no data file, so the list of the conflicts does not tell this
