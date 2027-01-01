@@ -1,0 +1,84 @@
+# name: test/sql/branches/branch_merge_resolve_files_reverted_deletion.test
+# description: a row both sides deleted keeps the answer both away where main reverted its deletion
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table brought_back beside
+
+statement ok
+CREATE TABLE dl.{table} AS SELECT range AS i FROM range(10)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+foreach table brought_back beside
+
+statement ok
+DELETE FROM dl.{table} WHERE i = 1
+
+endloop
+
+statement ok
+INSERT INTO dl.beside VALUES (10)
+
+# the first revert writes row 1 again under another row id, the second one takes the inserted row back
+foreach snapshot 4 6
+
+statement ok
+CALL ducklake_revert('dl', {snapshot})
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach table brought_back beside
+
+statement ok
+DELETE FROM dev.{table} WHERE i = 1
+
+endloop
+
+statement ok
+DETACH dev
+
+query TT
+SELECT DISTINCT table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+beside	[main, both]
+brought_back	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+table 1 cannot take both: snapshot 3 of the branch and snapshot 4 of main both deleted position 1 of data file 0, and snapshot 7 of main reverted snapshot 4
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'both'}) ORDER BY source_snapshot
+----
+3	9	NULL	{main=[1]}
+4	10	NULL	{both=[2]}
+
+query TII
+SELECT 'brought_back', count(*), count(*) FILTER (i = 1) FROM dl.brought_back
+UNION ALL
+SELECT 'beside', count(*), count(*) FILTER (i = 1) FROM dl.beside
+ORDER BY ALL
+----
+beside	9	0
+brought_back	10	1
