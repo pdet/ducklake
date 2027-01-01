@@ -1105,6 +1105,7 @@ vector<DuckLakeBranchMerge> DuckLakeTransactionState::ReadBranchMerges(
 			}
 			// every attempt plans with the answers the call applied
 			merge.answers = call->second.answers;
+			merge.first_later_snapshot = call->second.first_later_snapshot;
 			merge.commit_attempt = true;
 		}
 		auto target_head = main_head;
@@ -1677,7 +1678,17 @@ struct MergeBothObstacle {
 	//! What main holds on the file: a delete file or the end of the file, an inlined deletion, no row any more, a
 	//! deletion of a row the branch deleted as well, rows it added behind the fork to a file the branch ended, or a
 	//! column set NOT NULL
-	enum class Kind : uint8_t { NONE, FILE_CHANGE, INLINED_DELETION, NO_ROW, SHARED_DELETION, LATER_ROWS, NULL_VALUE };
+	enum class Kind : uint8_t {
+		NONE,
+		FILE_CHANGE,
+		INLINED_DELETION,
+		NO_ROW,
+		SHARED_DELETION,
+		LATER_ROWS,
+		NULL_VALUE,
+		//! Commits behind the fork that DuckDB 1.5 or older can have made
+		OLD_RELEASE
+	};
 	Kind kind = Kind::NONE;
 	DataFileIndex data_file_id;
 	//! The column main set NOT NULL
@@ -1706,6 +1717,11 @@ string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ende
 		return StringUtil::Format("main set column \"%s\" NOT NULL since snapshot %d, and data file %d of the branch "
 		                          "may hold a NULL in it",
 		                          obstacle.column_name, fork, file_id);
+	}
+	if (obstacle.kind == MergeBothObstacle::Kind::OLD_RELEASE) {
+		return StringUtil::Format("DuckDB 1.5 or older can have written to main since snapshot %d, and both sides "
+		                          "changed data file %d",
+		                          fork, file_id);
 	}
 	if (obstacle.kind == MergeBothObstacle::Kind::LATER_ROWS) {
 		return StringUtil::Format("data file %d holds rows main added since snapshot %d, and snapshot %d of the branch "
@@ -3089,6 +3105,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			return missing_files.find(file) == missing_files.end() && own_delete_file != own_delete_files.end() &&
 			       own_delete_file->second.IsValid();
 		};
+		// DuckDB 1.4 dates no deleted row, and DuckDB 1.5 and older give rows other row ids or those of other rows
+		bool old_release = fork + 1 < merge.first_later_snapshot;
 		for (const auto &file : files) {
 			if (followed_rewrite(file.first, table_id).IsValid()) {
 				// main only rewrote the file: what the branch deleted from it follows its rows under every answer
@@ -3106,7 +3124,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				bool own_file = !own_rows_alone && holds_delete_file(file.first);
 				auto own_end = own_rows_alone || !has_row ? optional_idx() : ended_at(source.BranchId(), file.first);
 				bool own_end_alone = own_end.IsValid() && own_delete_files.find(file.first) == own_delete_files.end();
-				bool stands = own_rows_alone || own_file || own_end_alone;
+				bool stands = !old_release && (own_rows_alone || own_file || own_end_alone);
 				auto other_end = stands && with_file ? ended_at(target, file.first) : optional_idx();
 				if (stands && (!other_end.IsValid() || deleted_by_main(other_end.GetIndex()))) {
 					// what the branch holds stands beside what main deleted since the fork where no row is in doubt,
@@ -3132,6 +3150,9 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				kind = with_file ? MergeBothObstacle::Kind::FILE_CHANGE : MergeBothObstacle::Kind::INLINED_DELETION;
 			} else if (has_row) {
 				continue;
+			}
+			if (old_release) {
+				kind = MergeBothObstacle::Kind::OLD_RELEASE;
 			}
 			if (keeps_both_out(file.first, kind, file.second)) {
 				return obstacle;
