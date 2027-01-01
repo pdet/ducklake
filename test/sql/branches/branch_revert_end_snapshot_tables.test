@@ -182,7 +182,7 @@ main	items	0	0	1
 
 # a table that a commit of the range created is refused, the text names that commit
 statement error
-CALL ducklake_revert('lake', 0, end_snapshot => 1, tables => [1])
+CALL ducklake_revert('lake', 0, end_snapshot => 2, tables => [1])
 ----
 Cannot revert snapshot 1 of branch "main": for the named tables, it created or renamed table "orders", which a revert
 

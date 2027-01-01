@@ -228,11 +228,11 @@ CALL ducklake_revert('lake', 15, tables => [2])
 ----
 main	k2	1	0	0
 
-# 17 takes 16 back, 18 undoes 15 once more, a revert of 17 would let 16 stand beside it
-foreach k 16 15
+# 17 takes 16 back, 18 undoes 15 once more in a range, a revert of 17 would let 16 stand beside it
+foreach i,j 16,16 14,15
 
 statement ok
-CALL ducklake_revert('lake', {k}, tables => [2])
+CALL ducklake_revert('lake', {i}, end_snapshot => {j}, tables => [2])
 
 endloop
 

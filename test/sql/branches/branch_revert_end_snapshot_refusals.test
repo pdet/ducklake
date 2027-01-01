@@ -87,6 +87,21 @@ CALL ducklake_revert('lake', 8, end_snapshot => 9)
 ----
 Cannot revert snapshot 8 of branch "main": its range to snapshot 9 changed no rows
 
+# a transaction that undid 10, which changed t alone, meets it in the range, the text names no table
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_revert('lake', 10)
+
+statement error
+CALL ducklake_revert('lake', 8, end_snapshot => 10)
+----
+<REGEX>:.*snapshot 8 of branch "main": this transaction has reverted snapshot 10 already\n
+
+statement ok
+ROLLBACK
+
 query TTIII rowsort
 CALL ducklake_revert('lake', 8, end_snapshot => 10)
 ----

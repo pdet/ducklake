@@ -527,6 +527,45 @@ COMMIT
 statement ok
 CALL ducklake_revert('lake', 54, tables => [1])
 
+# 58 changes d, 59 both tables and 60 t, two calls for t land beside the reverts of 58 and of what 59 did to d
+statement ok
+INSERT INTO lake.d VALUES (58)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE id = 1
+
+statement ok
+INSERT INTO lake.d VALUES (59)
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM lake.t WHERE id = 2
+
+statement ok con1
+BEGIN
+
+foreach call 58,end_snapshot=>59 60
+
+statement ok con1
+CALL ducklake_revert('lake', {call}, tables => [1])
+
+endloop
+
+foreach call 58 59,tables=>[2]
+
+statement ok con2
+CALL ducklake_revert('lake', {call})
+
+endloop
+
+statement ok con1
+COMMIT
+
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 34 ORDER BY snapshot_id
 ----
@@ -553,6 +592,12 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 55	{tables_deleted_from=[1]}
 56	{tables_inserted_into=[1], snapshots_partly_reverted=['55:1']}
 57	{tables_inserted_into=[1], snapshots_partly_reverted=['54:1']}
+58	{tables_inserted_into=[2]}
+59	{tables_inserted_into=[2], tables_deleted_from=[1]}
+60	{tables_deleted_from=[1]}
+61	{tables_deleted_from=[2], snapshots_reverted=[58]}
+62	{tables_deleted_from=[2], snapshots_partly_reverted=['59:2']}
+63	{tables_inserted_into=[1], snapshots_partly_reverted=['59:1', '60:1']}
 
 query TT
 SELECT 'd', list(id ORDER BY id) FROM lake.d UNION ALL SELECT 't', list(id ORDER BY id) FROM lake.t ORDER BY 1
