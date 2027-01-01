@@ -1,0 +1,99 @@
+# name: test/sql/functions/ducklake_writes_in_pivot.test
+# description: a call that writes is refused in a statement that the engine runs as several, also where that only explains it
+# group: [functions]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+statement ok
+SET VARIABLE snapshots = (SELECT count(*) FROM meta.ducklake_snapshot)
+
+# a PIVOT without an IN list is two statements of the engine, the first one runs the call for an EXPLAIN too
+foreach call create_branch('lake','qa') drop_branch('lake','dev') reset_branch('lake','dev',version=>2) rebase_branch('lake','dev') create_tag('lake','v1') set_option('lake','parquet_compression','zstd')
+
+statement error
+EXPLAIN PIVOT (SELECT 1 AS k FROM ducklake_{call}) ON k USING count(*)
+----
+Binder Error: This call cannot stand in a statement that the engine runs as several, name the values of a PIVOT in an IN list
+
+endloop
+
+foreach call expire_snapshots('lake',versions=>[1]) flush_inlined_data('lake') merge_adjacent_files('lake') rewrite_data_files('lake') cleanup_old_files('lake',cleanup_all=>true) delete_orphaned_files('lake',cleanup_all=>true)
+
+statement error
+EXPLAIN PIVOT (SELECT 1 AS k FROM ducklake_{call}) ON k USING count(*)
+----
+Binder Error: This call cannot stand in a statement that the engine runs as several, name the values of a PIVOT in an IN list
+
+endloop
+
+foreach prefix EXPLAIN DESCRIBE
+
+statement error
+{prefix} PIVOT (SELECT 1 AS k FROM ducklake_merge_branch('lake', 'dev')) ON k USING count(*)
+----
+Binder Error: This call cannot stand in a statement that the engine runs as several, name the values of a PIVOT in an IN list
+
+endloop
+
+statement error
+PREPARE merge_dev AS PIVOT (SELECT 1 AS k FROM ducklake_merge_branch('lake', 'dev')) ON k USING count(*)
+----
+Binder Error: This call cannot stand in a statement that the engine runs as several, name the values of a PIVOT in an IN list
+
+statement error
+PIVOT (SELECT 1 AS k FROM ducklake_merge_branch('lake', 'dev')) ON k USING count(*)
+----
+Binder Error: This call cannot stand in a statement that the engine runs as several, name the values of a PIVOT in an IN list
+
+query II
+SELECT count(*) = getvariable('snapshots'), count(*) FILTER (WHERE branch_id > 0) FROM meta.ducklake_snapshot
+----
+true	1
+
+query I
+SELECT count(*) FROM meta.ducklake_metadata WHERE key = 'parquet_compression'
+----
+0
+
+# a dry run writes nothing, and a text of several statements runs each of them once
+query I
+PIVOT (SELECT 1 AS k FROM ducklake_merge_branch('lake', 'dev', dry_run => true)) ON k USING count(*)
+----
+1
+
+statement ok
+CALL ducklake_flush_inlined_data('lake'); SELECT 1;
+
+query I
+PIVOT (SELECT 1 AS k FROM ducklake_merge_branch('lake', 'dev')) ON k IN (1) USING count(*)
+----
+1
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2]

@@ -438,28 +438,56 @@ snapshot 4 of branch "dev": it updates row 0 of table "t", which the attached br
 statement ok
 ROLLBACK
 
-# a PIVOT without an IN list is two statements of the engine, each runs the call, a commit that inserts lands twice
+# a PIVOT that reads its values from the data is two statements of the engine, a call in the first of them is refused
+foreach prefix EXPLAIN DESCRIBE
+
+statement error
+{prefix} PIVOT (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 8)) ON table_name USING sum(rows_inserted)
+----
+Binder Error: This call cannot stand in a statement that the engine runs as several, name the values of a PIVOT in an IN list
+
+endloop
+
+statement error
+PREPARE pick AS PIVOT (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 8)) ON table_name USING sum(rows_inserted)
+----
+Binder Error: This call cannot stand in a statement that the engine runs as several, name the values of a PIVOT in an IN list
+
+statement error
+PIVOT (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 7)) ON table_name USING sum(rows_deleted)
+----
+Binder Error: This call cannot stand in a statement that the engine runs as several, name the values of a PIVOT in an IN list
+
+statement error
+PIVOT (SELECT 'main' AS name) ON name IN (SELECT schema_name FROM ducklake_cherry_pick('lake', 'dev', 8))
+----
+Binder Error: This call cannot stand in a statement that the engine runs as several, name the values of a PIVOT in an IN list
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM lake.t WHERE id IN (10, 11)
+----
+0	0
+
+# a call that the last of the statements runs alone lands once
+foreach values 't' VALUES('t')
+
 statement ok
 BEGIN
 
 query TIII
-PIVOT (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 8)) ON table_name USING sum(rows_inserted)
+PIVOT (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 8)) ON table_name IN ({values}) USING sum(rows_inserted)
 ----
 main	0	0	2
 
 query II
 SELECT count(*), count(DISTINCT rowid) FROM lake.t WHERE id IN (10, 11)
 ----
-4	4
+2	2
 
 statement ok
 ROLLBACK
 
-# a commit that deletes is refused by the check of the second of the two, which finds its row gone
-statement error
-PIVOT (SELECT * FROM ducklake_cherry_pick('lake', 'dev', 7)) ON table_name USING sum(rows_deleted)
-----
-Cannot cherry pick snapshot 7 of branch "dev": it deletes row 2 of table "t", which the attached branch does not hold
+endloop
 
 # a statement holds no pick beside a scan of a table of the same attach, it is refused where it plans the pick
 statement error

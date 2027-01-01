@@ -301,11 +301,16 @@ SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.tc)
 ----
 19	5
 
-# a PIVOT without an IN list runs the call twice, the second run is refused and nothing is written
+# the first of the two statements of a PIVOT without an IN list would run the call, also for an EXPLAIN
 statement error
 PIVOT (SELECT * FROM ducklake_revert('lake', 8)) ON table_name USING sum(rows_inserted)
 ----
-Cannot revert snapshot 8 of branch "main": this transaction has reverted snapshot 8 already
+Binder Error: This call cannot stand in a statement that the engine runs as several, name the values of a PIVOT in an IN list
+
+statement error
+EXPLAIN PIVOT (SELECT * FROM ducklake_revert('lake', 8)) ON table_name USING sum(rows_inserted)
+----
+Binder Error: This call cannot stand in a statement that the engine runs as several, name the values of a PIVOT in an IN list
 
 query II
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.tc)
