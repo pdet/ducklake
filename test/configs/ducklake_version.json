@@ -1072,6 +1072,7 @@
         "test/sql/branches/branch_merge_resolve_repeated_row_id.test",
         "test/sql/branches/branch_merge_resolve_repeated_row_id_commit.test",
         "test/sql/branches/branch_merge_resolve_files_old_release_commit.test",
+        "test/sql/branches/branch_merge_resolve_files_reverted_again.test",
         "test/sql/branches/branch_merge_resolve_files_reverted_deletion.test",
         "test/sql/branches/branch_merge_resolve_files_old_release.test",
         "test/sql/branches/branch_merge_resolve_flushed.test",
