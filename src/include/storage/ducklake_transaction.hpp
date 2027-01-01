@@ -634,7 +634,7 @@ private:
 	//! Fails for a revert that undoes a commit a second time, notes the reverts it rests on and the compacted tables
 	void CheckNotReverted(DuckLakePickedCommit &commit);
 	//! The reason why the commits hold a revert back in a table, or without one in all tables, empty for none
-	string HeldBy(DuckLakePickedCommit &commit, const map<idx_t, SnapshotChangeInformation> &commits, TableIndex table);
+	string HeldBy(DuckLakePickedCommit &commit, map<idx_t, SnapshotChangeInformation> &commits, TableIndex table);
 	//! Queues a branch that continues from the snapshot of its parent and notes whether that parent holds a name
 	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot,
 	                    const vector<DuckLakeBranchInfo> &branches);

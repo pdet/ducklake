@@ -102,16 +102,20 @@ DELETE FROM lake.items WHERE id = 4
 statement ok
 COMMIT
 
-# 8 undid snapshot 7 in orders alone, the refusal of the whole commit names no table while no list does
+# the refusal of the whole commit names no table while no list does
 statement error
 CALL ducklake_revert('lake', 7)
 ----
 <REGEX>:.*snapshot 7 of branch "main": snapshot 8 has reverted snapshot 7 already\n
 
-query TTIII
+# an entry without a table holds in items too, where the transaction of 8 left no change
+statement error
 CALL ducklake_revert('lake', 7, tables => [2])
 ----
-main	items	1	0	0
+<REGEX>:.*snapshot 7 of branch "main": for the named tables, snapshot 8 has reverted snapshot 7 already\n
+
+statement ok
+INSERT INTO lake.items VALUES (4, 40)
 
 # a later change of items, snapshot 10, holds back the whole commit and not what it did to orders
 statement ok
@@ -429,7 +433,7 @@ INSERT INTO lake.notes VALUES (7)
 statement ok
 COMMIT
 
-# in notes 32 and 34 stand side by side, one read of the list of 31 tells that it changed no row there
+# outside of orders 32 and 34 stand side by side, as 26 and 28 do, the call reads the lists of 31 and 24 once each
 statement ok
 INSERT INTO lake.notes VALUES (8)
 
@@ -447,7 +451,7 @@ CALL disable_logging()
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'WHERE c.snapshot_id >= ')
 ----
-1
+2
 
 # 37 renames orders
 statement ok

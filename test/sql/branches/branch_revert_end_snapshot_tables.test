@@ -180,6 +180,63 @@ CALL ducklake_revert('lake', 17, end_snapshot => 18, tables => [1, 2])
 main	orders	0	0	0
 main	items	0	0	1
 
+# 20 deletes an order, 21 takes that back, 22 deletes it again beside a new item, the revert of 21 and 22 is whole
+statement ok
+DELETE FROM lake.orders WHERE id = 6
+
+statement ok
+CALL ducklake_revert('lake', 20)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.orders WHERE id = 6
+
+statement ok
+INSERT INTO lake.items VALUES (22)
+
+statement ok
+COMMIT
+
+query TTIII
+CALL ducklake_revert('lake', 21, end_snapshot => 22)
+----
+main	orders	0	0	0
+main	items	0	0	1
+
+# both are undone in orders too, where their changes cancel out, so 20 stands there and no later revert is held back
+statement error
+CALL ducklake_revert('lake', 22, tables => [1])
+----
+<REGEX>:.*snapshot 22 of branch "main": for the named tables, snapshot 23 has reverted snapshot 22 already\n
+
+query TTIII
+CALL ducklake_revert('lake', 20, tables => [1])
+----
+main	orders	1	0	0
+
+# with 23 undone 21 would take 20 back beside 24, in a table whose rows 23 did not change
+statement error
+CALL ducklake_revert('lake', 23)
+----
+<REGEX>:.*snapshot 23 of branch "main": snapshot 24 and snapshot 21 would both revert snapshot 20 for table 1, the option tables can leave it out\n
+
+statement ok
+INSERT INTO lake.orders VALUES (25)
+
+query TTIII
+CALL ducklake_revert('lake', 25, tables => [1])
+----
+main	orders	0	0	1
+
+# a whole range takes 23 back in orders as well, what 23 undid is no second revert there
+query TTIII
+CALL ducklake_revert('lake', 21, end_snapshot => 26)
+----
+main	orders	0	0	1
+main	items	0	0	0
+
 # a table that a commit of the range created is refused, the text names that commit
 statement error
 CALL ducklake_revert('lake', 0, end_snapshot => 2, tables => [1])
@@ -189,7 +246,7 @@ Cannot revert snapshot 1 of branch "main": for the named tables, it created or r
 query II
 SELECT (SELECT list(id ORDER BY id) FROM lake.orders), (SELECT list(id ORDER BY id) FROM lake.items)
 ----
-[1, 5, 6]	[1, 2, 3, 4, 5, 6, 10, 11]
+[1, 5]	[1, 2, 3, 4, 5, 6, 10, 11]
 
 # with tables a snapshot is listed for those of them whose rows it and the revert changed
 query IT
@@ -209,6 +266,14 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 17	inserted_into_table:1
 18	inserted_into_table:2,deleted_from_table:1
 19	deleted_from_table:2,partly_reverted_snapshot:18:2
+20	deleted_from_table:1
+21	inserted_into_table:1,reverted_snapshot:20
+22	inserted_into_table:2,deleted_from_table:1
+23	deleted_from_table:2,reverted_snapshot:21,reverted_snapshot:22
+24	inserted_into_table:1,partly_reverted_snapshot:20:1
+25	inserted_into_table:1
+26	deleted_from_table:1,partly_reverted_snapshot:25:1
+27	deleted_from_table:1,reverted_snapshot:21,reverted_snapshot:22,reverted_snapshot:23,reverted_snapshot:24,reverted_snapshot:25,reverted_snapshot:26
 
 include test/template/branch_stored_files.test_template
 

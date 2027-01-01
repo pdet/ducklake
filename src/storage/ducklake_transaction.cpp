@@ -3190,9 +3190,20 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 	}
 	string held;
 	set<string> answers;
-	for (auto &table : tables) {
+	auto ask = [&](TableIndex table) {
 		auto &answer = *answers.insert(HeldBy(commit, commits, table)).first;
 		held = answer.empty() || !held.empty() ? held : answer + " for table " + to_string(table.index);
+	};
+	for (auto &table : tables) {
+		ask(table);
+	}
+	for (auto &other : commits) {
+		for (auto &table : other.second.row_changes) {
+			if (named && !commit.tables && held.empty() && tables.insert(table).second) {
+				// a revert that stands again can meet another one in a table that the call leaves as it is
+				ask(table);
+			}
+		}
 	}
 	if (!held.empty()) {
 		held += answers.count("") > 0 ? ", the option tables can leave it out" : "";
@@ -3200,7 +3211,7 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 	}
 }
 
-string DuckLakeTransaction::HeldBy(DuckLakePickedCommit &commit, const map<idx_t, SnapshotChangeInformation> &commits,
+string DuckLakeTransaction::HeldBy(DuckLakePickedCommit &commit, map<idx_t, SnapshotChangeInformation> &commits,
                                    TableIndex table) {
 	auto snapshot_id = commit.snapshot.snapshot_id;
 	map<idx_t, idx_t> reverted_by;
@@ -3211,22 +3222,27 @@ string DuckLakeTransaction::HeldBy(DuckLakePickedCommit &commit, const map<idx_t
 				commit.compacted_tables[table_id] = other_id;
 			}
 		}
-		if (commit.standing_reverts.count({table, other_id}) > 0 ||
-		    (table.IsValid() && other_id != DConstants::INVALID_INDEX && entry->second.row_changes.count(table) == 0)) {
+		bool in_call = !commit.tables && other_id >= snapshot_id && other_id <= commit.Last().snapshot.snapshot_id;
+		if (in_call || commit.standing_reverts.count({table, other_id}) > 0) {
 			// a revert stands until a newer one that stands undoes it, the one of this call undoes its own snapshots
-			// a commit that changed no row of the table undid nothing in it
 			continue;
 		}
+		bool changed = other_id == DConstants::INVALID_INDEX || entry->second.row_changes.count(table) > 0;
 		for (auto &reverted : entry->second.reverted_snapshots) {
-			if (reverted.first.IsValid() && reverted.first != table) {
+			if (reverted.first.IsValid() && (reverted.first != table || !changed)) {
+				// an entry for a table holds where its commit changed rows of it, one without a table in every table
 				continue;
 			}
 			auto reverted_id = reverted.second;
 			auto standing_id = reverted_by.emplace(reverted_id, other_id).first->second;
 			if (standing_id != other_id && table.IsValid()) {
-				// two reverts of one snapshot meet in the tables whose rows it changed
-				auto undone = GetMetadataManager().ReadPickedCommits(commit, reverted_id, reverted_id).at(reverted_id);
-				if (SnapshotChangeInformation::ParseChangesMade(undone.changes_made).row_changes.count(table) == 0) {
+				// two reverts of one snapshot meet in the tables whose rows it changed, its list is read once a call
+				if (commits.count(reverted_id) == 0) {
+					auto undone =
+					    GetMetadataManager().ReadPickedCommits(commit, reverted_id, reverted_id).at(reverted_id);
+					commits.emplace(reverted_id, SnapshotChangeInformation::ParseChangesMade(undone.changes_made));
+				}
+				if (commits.at(reverted_id).row_changes.count(table) == 0) {
 					continue;
 				}
 			}
