@@ -1,0 +1,128 @@
+# name: test/sql/migration/added_buckets_of_older_versions.test
+# description: the migration to 2.0 removes the buckets that DuckDB 1.5 may have stored wrong for added files, no others
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/added_buckets_of_older_versions.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/added_buckets_of_older_versions',
+	METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1')
+
+foreach table_name written added merged checked former
+
+statement ok
+CREATE TABLE dl.{table_name} (id INTEGER, k INTEGER)
+
+statement ok
+ALTER TABLE dl.{table_name} SET PARTITIONED BY (bucket(4, k))
+
+endloop
+
+foreach table_name added merged checked former
+
+statement ok
+COPY (SELECT * FROM (VALUES (1, 1, 0), (2, 10, 0), (3, 4, 2)) t(id, k, bucket))
+TO '{DATA_PATH}/added_buckets_{table_name}' (FORMAT parquet, PARTITION_BY (bucket))
+
+statement ok
+CALL ducklake_add_data_files('dl', '{table_name}', '{DATA_PATH}/added_buckets_{table_name}/**/*.parquet')
+
+endloop
+
+statement ok
+CREATE TABLE dl.plain_key (id INTEGER, k INTEGER)
+
+statement ok
+ALTER TABLE dl.plain_key SET PARTITIONED BY (k)
+
+statement ok
+COPY (SELECT * FROM (VALUES (1, 1), (2, 10), (3, 4)) t(id, k))
+TO '{DATA_PATH}/added_buckets_plain_key' (FORMAT parquet, PARTITION_BY (k))
+
+statement ok
+CALL ducklake_add_data_files('dl', 'plain_key', '{DATA_PATH}/added_buckets_plain_key/**/*.parquet')
+
+foreach table_name written added merged checked former plain_key
+
+statement ok
+INSERT INTO dl.{table_name} VALUES (4, 0), (5, 10), (6, 4)
+
+endloop
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'merged')
+
+statement ok
+ALTER TABLE dl.former SET PARTITIONED BY (k)
+
+# DuckDB 1.5 counted no row groups and could store the value of the column, a compaction passed it on
+statement ok
+UPDATE meta.ducklake_data_file SET row_group_count = NULL
+WHERE mapping_id IS NOT NULL AND table_id <> (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'checked')
+
+statement ok
+UPDATE meta.ducklake_file_partition_value SET partition_value = '1'
+WHERE partition_value = '0' AND data_file_id IN (
+	SELECT data_file_id FROM meta.ducklake_data_file JOIN meta.ducklake_table USING (table_id)
+	WHERE table_name = 'merged' OR (table_name IN ('added', 'former') AND mapping_id IS NOT NULL))
+
+foreach migrate FALSE TRUE
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/added_buckets_of_older_versions',
+	METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION {migrate})
+
+foreach table_name added merged checked former plain_key
+
+query I
+SELECT id FROM dl.{table_name} WHERE k = 1
+----
+1
+
+endloop
+
+query II
+EXPLAIN ANALYZE FROM dl.written WHERE k = 4
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1 .*
+
+endloop
+
+# files of the table, files that were added and files that keep a partition, with the number of their values
+query IIIII
+SELECT table_name, count(*), count(mapping_id), count(partition_id), count(partition_value)
+FROM meta.ducklake_data_file
+JOIN meta.ducklake_table USING (table_id)
+LEFT JOIN meta.ducklake_file_partition_value USING (data_file_id)
+GROUP BY ALL
+ORDER BY ALL
+----
+added	4	2	0	0
+checked	4	2	2	2
+former	4	2	0	0
+merged	2	0	0	0
+plain_key	6	3	6	6
+written	2	0	2	2
+
+# of the four files only an added one without the value is left out by its bucket
+query II
+EXPLAIN ANALYZE FROM dl.checked WHERE k = 4
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 3 .*
+
+statement ok
+DELETE FROM dl.added WHERE id NOT IN (SELECT id FROM dl.added WHERE k = 1)
+
+query II
+FROM dl.added
+----
+1	1

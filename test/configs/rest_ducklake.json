@@ -508,6 +508,7 @@
         "test/sql/migration/inlined_column_rename.test",
         "test/sql/migration/inlined_column_rename_conflict.test",
         "test/sql/migration/inlined_column_rename_partial.test",
+        "test/sql/migration/added_buckets_of_older_versions.test",
         "test/sql/migration/schema_parent_column.test",
         "test/sql/migration/v10_row_group_count.test",
         "test/sql/migration/v11_stats_exactness.test",

@@ -1,0 +1,44 @@
+# name: test/sql/migration/added_buckets_v156.test
+# description: a bucket filter finds the rows of the Hive files that DuckDB 1.5.6 added with another value as their bucket
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# the files of sales stand in folders like country=NL, visits and orders have two keys on one column, orders is compacted
+unzip data/old_ducklake/added_buckets_v156.db.gz {TEST_DIR}/added_buckets_v156.db
+
+foreach migrate FALSE TRUE
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/added_buckets_v156.db' AS dl (
+	DATA_PATH 'data/old_ducklake/added_buckets_v156/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION {migrate}
+)
+
+query I
+SELECT id FROM dl.sales WHERE country = 'NL'
+----
+3
+
+query I
+SELECT id FROM dl.visits WHERE ts = TIMESTAMP '2025-03-03 08:00:00'
+----
+3
+
+query I
+SELECT id FROM dl.orders WHERE customer = 42 ORDER BY id
+----
+2
+5
+
+# no file was added to this table
+query II
+EXPLAIN ANALYZE FROM dl.written WHERE country = 'FR'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1 .*
+
+statement ok
+DETACH dl
+
+endloop
