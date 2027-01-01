@@ -115,6 +115,8 @@ public:
 	optional_ptr<const DuckLakeFieldId> GetByFieldIndex(FieldIndex id) const;
 	optional_ptr<const DuckLakeFieldId> GetByNames(PhysicalIndex id, const vector<Identifier> &column_names,
 	                                               optional_ptr<optional_idx> name_offset = nullptr) const;
+	//! The fields from a column down to the field, empty when no column holds it or a list or map does
+	vector<const_reference<DuckLakeFieldId>> GetFieldPath(FieldIndex id) const;
 	idx_t GetColumnCount() const {
 		return field_ids.size();
 	}

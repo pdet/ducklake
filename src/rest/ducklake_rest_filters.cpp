@@ -26,36 +26,13 @@ namespace duckdb {
 //===--------------------------------------------------------------------===//
 // Filters to SQL
 //===--------------------------------------------------------------------===//
-static bool FindFieldPath(const DuckLakeFieldId &field, FieldIndex field_index, vector<string> &path) {
-	path.push_back(field.Name().GetIdentifierName());
-	if (field.GetFieldIndex() == field_index) {
-		return true;
-	}
-	// only fields of structs can be referred to by name
-	if (field.Type().id() == LogicalTypeId::STRUCT) {
-		for (auto &child : field.Children()) {
-			if (FindFieldPath(*child, field_index, path)) {
-				return true;
-			}
-		}
-	}
-	path.pop_back();
-	return false;
-}
-
 //! The SQL that refers to a (nested) field of the table, empty if it cannot be referred to
 static string ColumnSQL(const DuckLakeTableEntry &table, idx_t field_index) {
-	for (auto &field : table.GetFieldData().GetFieldIds()) {
-		vector<string> path;
-		if (FindFieldPath(*field, FieldIndex(field_index), path)) {
-			vector<string> quoted;
-			for (auto &name : path) {
-				quoted.push_back(SQLIdentifier::ToString(name));
-			}
-			return StringUtil::Join(quoted, ".");
-		}
+	vector<string> quoted;
+	for (auto &field : table.GetFieldData().GetFieldPath(FieldIndex(field_index))) {
+		quoted.push_back(SQLIdentifier::ToString(field.get().Name()));
 	}
-	return string(); // LCOV_EXCL_LINE: pushed down filters are on fields of the table
+	return StringUtil::Join(quoted, ".");
 }
 
 static string ComparisonOperator(ExpressionType type) {
