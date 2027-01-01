@@ -3268,12 +3268,8 @@ string DuckLakeTransaction::HeldBy(DuckLakePickedCommit &commit, const map<idx_t
 			// a revert stands until a newer one that stands undoes it, the one of this call undoes its own snapshots
 			continue;
 		}
-		auto &reverts = entry->second.reverted_snapshots;
-		// an entry for a table holds where its commit changed rows of it or has one that holds in every table as well
-		bool holds = other_id == DConstants::INVALID_INDEX || entry->second.row_changes.count(table) > 0 ||
-		             (!reverts.empty() && !reverts.rbegin()->first.IsValid());
-		for (auto &reverted : reverts) {
-			if (reverted.first.IsValid() && (reverted.first != table || !holds)) {
+		for (auto &reverted : entry->second.reverted_snapshots) {
+			if (reverted.first.IsValid() && reverted.first != table) {
 				continue;
 			}
 			auto reverted_id = reverted.second;

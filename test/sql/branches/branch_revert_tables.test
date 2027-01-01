@@ -559,7 +559,7 @@ CALL ducklake_revert('lake', 41)
 ----
 Cannot revert snapshot 41 of branch "main": it holds the change altered_table:5, only inserts, updates and deletes of
 
-# 46 deletes a row of sales, 47 reverts that there and deletes the row again, its list still names the table
+# 46 deletes a row of sales, 47 reverts that there and deletes the row again, so its list names no revert
 statement ok
 DELETE FROM lake.sales WHERE id = 1
 
@@ -581,7 +581,7 @@ COMMIT
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 47
 ----
-deleted_from_table:3,partly_reverted_snapshot:46:1
+deleted_from_table:3
 
 statement ok
 CALL ducklake_revert('lake', 46, tables => [1])

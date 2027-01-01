@@ -3161,7 +3161,7 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 		for (auto id = commit.snapshot.snapshot_id; commit.revert && id <= commit.Last().snapshot.snapshot_id; id++) {
 			auto changed = SnapshotChangeInformation::ParseChangesMade(commit.At(id).changes_made).row_changes;
 			for (auto &table : commit.tables ? changed : set<TableIndex> {TableIndex()}) {
-				if (table.IsValid() && !commit.range.empty() && !whole && written.count(table) == 0) {
+				if (table.IsValid() && !whole && written.count(table) == 0) {
 					continue; // the transaction leaves no row change in the table and no revert of all tables
 				}
 				auto entry = "reverted_snapshot:" + to_string(id);
