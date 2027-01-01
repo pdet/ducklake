@@ -1,0 +1,89 @@
+# name: test/sql/branches/branch_merge_resolve_rows_whole_file_twice.test
+# description: prefer_main and prefer_branch where both sides updated a whole data file and main one of its rows again
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table b_counted m_counted b_stored m_stored
+
+statement ok
+CREATE TABLE dl.{table} (i INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.{table} SELECT range, 0 FROM range(6)
+
+endloop
+
+# the file a rewrite writes stores the row ids of its rows, those of any other file count from its first one
+foreach table b_stored m_stored
+
+statement ok
+DELETE FROM dl.{table} WHERE i = 0
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', '{table}', delete_threshold => 0)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table b_counted m_counted b_stored m_stored
+
+statement ok
+UPDATE dl.{table} SET v = 1
+
+statement ok
+UPDATE dl.{table} SET v = 2 WHERE i = 3
+
+statement ok
+UPDATE dev.{table} SET v = 5
+
+endloop
+
+statement ok
+DETACH dev
+
+query T
+SELECT DISTINCT answers FROM ducklake_merge_conflicts('dl', 'dev')
+----
+[main, prefer_main, prefer_branch]
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_main', 3: 'prefer_branch', 4: 'prefer_main'})
+ORDER BY source_snapshot
+----
+13	22	NULL	{prefer_branch=[1]}
+14	23	NULL	{prefer_main=[2]}
+15	24	NULL	{prefer_branch=[3]}
+16	25	NULL	{prefer_main=[4]}
+
+query TTT
+SELECT 'b_counted', list(i ORDER BY i), list(v ORDER BY i) FROM dl.b_counted
+UNION ALL
+SELECT 'm_counted', list(i ORDER BY i), list(v ORDER BY i) FROM dl.m_counted
+UNION ALL
+SELECT 'b_stored', list(i ORDER BY i), list(v ORDER BY i) FROM dl.b_stored
+UNION ALL
+SELECT 'm_stored', list(i ORDER BY i), list(v ORDER BY i) FROM dl.m_stored
+ORDER BY ALL
+----
+b_counted	[0, 1, 2, 3, 4, 5]	[5, 5, 5, 5, 5, 5]
+b_stored	[1, 2, 3, 4, 5]	[5, 5, 5, 5, 5]
+m_counted	[0, 1, 2, 3, 4, 5]	[1, 1, 1, 2, 1, 1]
+m_stored	[1, 2, 3, 4, 5]	[1, 1, 2, 1, 1]

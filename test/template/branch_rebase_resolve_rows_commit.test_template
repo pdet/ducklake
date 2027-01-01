@@ -200,6 +200,47 @@ SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dl.im), (SELECT list(id || 
 ----
 [1 main later, 2 main later, 4 main later, 5 fork, 6 second, 7 main]	[1 main later, 2 main later, 4 main later, 5 fork, 6 third, 7 main]
 
+# a revert of main passes a rebase behind its call that keeps the row on the branch, the next merge takes main alone
+statement ok
+CALL ducklake_create_branch('dl', 'dev4')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev4 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev4', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE dev4.m SET v = 'fourth' WHERE id = 7
+
+statement ok
+DETACH dev4
+
+statement ok
+DELETE FROM dl.m WHERE id = 7
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('dl', 46)
+----
+main	m	1	0	0
+
+statement ok con2
+CALL ducklake_rebase_branch('dl', 'dev4', resolve_tables => MAP {1: 'prefer_branch'})
+
+statement ok con1
+COMMIT
+
+query I
+SELECT v FROM dl.m WHERE id = 7
+----
+main
+
+query TIT
+SELECT table_name, main_snapshot, answers FROM ducklake_merge_conflicts('dl', 'dev4')
+----
+m	48	[main]
+
 # the catalog names every file
 query I
 SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
