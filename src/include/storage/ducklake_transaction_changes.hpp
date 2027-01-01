@@ -131,8 +131,7 @@ struct SnapshotChangeInformation {
 	//! The snapshots whose commits the reverts of the commit undid
 	set<idx_t> reverted_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
-	//! Finds the first entry a pick or a revert does not take, inlined_rows lets those of inlined rows pass and range
-	//! those that change neither a row nor a schema
+	//! Finds the first entry a pick or a revert refuses, inlined_rows admits inlined rows and range what changes no row
 	static bool FindChangeNotPicked(const string &changes_made, bool inlined_rows, bool range, string &entry);
 	//! The change list without created branches and without the expired snapshots above the given one
 	static string WithoutExpiredSnapshots(const string &changes_made, idx_t after_snapshot);

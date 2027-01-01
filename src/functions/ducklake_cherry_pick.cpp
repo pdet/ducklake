@@ -811,7 +811,7 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 	}
 }
 
-//! Adds the tables a commit inserted into and deleted from, fails for a change of another kind and in a range for none
+//! Adds the tables a commit inserted into and deleted from, fails for a change not taken and in a range for none
 static SnapshotChangeInformation AddPickedTables(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
                                                  bool range, set<TableIndex> &inserted_tables,
                                                  set<TableIndex> &deleted_tables) {
