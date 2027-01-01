@@ -1,0 +1,94 @@
+# What a merge with the answer both does at its commit when main changed a data file of the branch behind its call, in a
+# lake where DuckDB 1.4 can have written the commits behind the fork
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a commit behind a commit of main is tried again, the default number of retries is set here
+statement ok
+SET ducklake_max_retry_count = 10
+
+# t is table 1 with the data files 0 and 1 of the snapshots 2 and 3, snapshot 4 deletes from the second one
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(40)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(40, 50)
+
+statement ok
+DELETE FROM dl.t WHERE i = 45
+
+# as DuckDB 1.4.4 leaves the lake
+statement ok
+UPDATE meta.ducklake_metadata SET value = 'DuckDB 6ddac802ff' WHERE key = 'created_by'
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_group_count = NULL
+
+statement ok
+UPDATE meta.ducklake_delete_file SET row_group_count = NULL
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the creation is snapshot 5, the branch deletes a row of the first file inlined at 4 and adds a file at 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(50, 70)
+
+statement ok
+DETACH dev
+
+# no data file is one of both sides at the call
+query TIT
+SELECT unit, data_file_id, answers FROM ducklake_merge_conflicts('dl', 'dev')
+----
+table	NULL	[main, both]
+
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+4	6	{both=[1]}
+5	7	{both=[1]}
+
+# main deletes from the first file behind the call, at 6
+statement ok con2
+DELETE FROM dl.t WHERE i = 9
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "dev" with answers - but table 1 cannot take both any more: DuckDB 1.5 or older can have written to main since snapshot 3, and both sides changed data file 0. Run the dry run again, in a new transaction
+
+# main and the branch stay as they were
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM ducklake_branches('dl')),
+    (SELECT count(*) FROM dl.t)
+----
+6	2	48
+
+statement ok
+DETACH dl

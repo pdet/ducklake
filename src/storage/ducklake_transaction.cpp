@@ -2963,6 +2963,9 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayCommittedBranch(
 		}
 		plan_head = *parent_head;
 	}
+	if (collect_conflicts || !answers.empty()) {
+		merge.first_later_snapshot = GetMetadataManager().FirstLaterReleaseSnapshot();
+	}
 	merge.collect_conflicts = collect_conflicts;
 	merge.answers = answers;
 	// the path a read of the plan takes for a file of a table
@@ -3024,6 +3027,7 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayCommittedBranch(
 		call.answers = answers;
 		// a commit of the branch behind the call holds changes that no answer of the call saw
 		call.head = merge.head;
+		call.first_later_snapshot = merge.first_later_snapshot;
 	}
 	replayed_branches.push_back(merge.branch);
 	return merge;
