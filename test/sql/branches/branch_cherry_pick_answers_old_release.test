@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_answers_old_release.test
-# description: a pick takes no answer where MERGE INTO of DuckDB 1.4 can have given rows other row ids since the branches part
+# description: a pick takes no answer where DuckDB 1.5 or older can have given rows other row ids since the branches part
 # group: [branches]
 
 require ducklake
@@ -90,16 +90,29 @@ SELECT rowid, id FROM early.orders ORDER BY ALL
 1	2
 2	3
 
-# the answer would take order 1 of main for order 2
+# the answer would take order 1 of main for order 2, a merge of files by DuckDB 1.5.6 gives updated rows other row ids too
+foreach created_by 069cc9f9b5 b8a06e4a22
+
+statement ok
+UPDATE meta.ducklake_metadata SET value = 'DuckDB {created_by}' WHERE key = 'created_by'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
 statement error
 CALL ducklake_cherry_pick('lake', 'early', 3, resolve_tables => MAP {1: 'prefer_commit'})
 ----
-Cannot cherry pick snapshot 3 of branch "early": no table can take an answer, DuckDB 1.4 or older can have given its rows other row ids
+Cannot cherry pick snapshot 3 of branch "early": no table can take an answer, DuckDB 1.5 or older can have given its rows other row ids
+
+endloop
 
 statement error
 CALL ducklake_cherry_pick('early', 'main', 3, resolve_tables => MAP {1: 'prefer_attached'})
 ----
-Cannot cherry pick snapshot 3 of branch "main": no table can take an answer, DuckDB 1.4 or older can have given its rows other row ids
+Cannot cherry pick snapshot 3 of branch "main": no table can take an answer, DuckDB 1.5 or older can have given its rows other row ids
 
 # both branches start ahead of that commit
 statement ok
@@ -156,7 +169,7 @@ CALL ducklake_expire_snapshots('lake', versions => [3])
 statement error
 CALL ducklake_cherry_pick('lake', 'early', 3, resolve_tables => MAP {1: 'prefer_commit'})
 ----
-no table can take an answer, DuckDB 1.4 or older can have given its rows other row ids
+no table can take an answer, DuckDB 1.5 or older can have given its rows other row ids
 
 # an expiry of DuckDB 1.4 removed the changes of the snapshot too
 statement ok
@@ -165,21 +178,17 @@ DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id =
 statement error
 CALL ducklake_cherry_pick('lake', 'early', 3, resolve_tables => MAP {1: 'prefer_commit'})
 ----
-no table can take an answer, DuckDB 1.4 or older can have given its rows other row ids
+no table can take an answer, DuckDB 1.5 or older can have given its rows other row ids
 
-# MERGE INTO of DuckDB 1.5 keeps the row ids
+# a later release created the lake
 statement ok
 UPDATE early.orders SET amount = 36 WHERE id = 3
 
 statement ok
-UPDATE meta.ducklake_metadata SET value = 'DuckDB 069cc9f9b5' WHERE key = 'created_by'
-
-foreach attached lake early
+UPDATE meta.ducklake_metadata SET value = 'DuckDB 0123456789' WHERE key = 'created_by'
 
 statement ok
-DETACH {attached}
-
-endloop
+DETACH lake
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
