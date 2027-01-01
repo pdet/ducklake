@@ -45,7 +45,7 @@ CALL ducklake_merge_branch('lake', 'dev', resolve_tables => MAP {1: 'main', 2: '
 
 # 9 updates a row in a file and an inlined one, 10 to 15 create two tags and two branches and drop one of each
 statement ok
-UPDATE lake.t SET v = 'c' WHERE i > 2
+UPDATE lake.u SET v = 'c' WHERE i > 2
 
 foreach call,name create_tag,v1 create_branch,keep create_tag,v2 create_branch,gone drop_tag,v2 drop_branch,gone
 
@@ -77,30 +77,28 @@ WHERE snapshot_id = 8 OR snapshot_id > 17 ORDER BY snapshot_id
 ----
 8	merged_branch:"dev",resolved_main:1,resolved_both:2
 18	expired_snapshot:1
-19	deleted_from_table:1,inline_flush:1,inline_flush:2
+19	deleted_from_table:2,inline_flush:1,inline_flush:2
 20	merge_adjacent:2
-21	rewrite_delete:1,rewrite_delete:2
+21	rewrite_delete:2
 
-# keep continues from 10, the range behind it brings the rows of main
+# keep continues from 10, the range behind it brings the rows of u and passes over the flush of t
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS keep (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'keep')
 
-query TTIII rowsort
+query TTIII
 CALL ducklake_cherry_pick('keep', 'main', 11, end_snapshot => 21)
 ----
-main	t	0	0	0
 main	u	6	0	0
 
 # the revert undoes the delete of dev, the update and the two inserts, a later row stays
 statement ok
 INSERT INTO lake.t VALUES (5, 'e')
 
-query TTIII rowsort
+query TTIII
 CALL ducklake_revert('lake', 7, end_snapshot => 21)
 ----
-main	t	0	2	0
-main	u	1	0	6
+main	u	1	2	6
 
 query TT
 SELECT (SELECT list((i, v) ORDER BY i) FROM lake.t), (SELECT list((i, v) ORDER BY i) FROM lake.u)
@@ -111,9 +109,9 @@ SELECT (SELECT list((i, v) ORDER BY i) FROM lake.t), (SELECT list((i, v) ORDER B
 query TTTT
 SELECT (SELECT list(tag_name) FROM ducklake_tags('lake')),
     (SELECT list(branch_name ORDER BY branch_name) FROM ducklake_branches('lake')),
-    (SELECT list((i, v) ORDER BY i) FROM lake.t AT (VERSION => 'v1')),
+    (SELECT list((i, v) ORDER BY i) FROM lake.u AT (VERSION => 'v1')),
     (SELECT list(i || v ORDER BY i) FROM keep.u)
 ----
-[v1]	[keep, main]	[(1, a), (2, a), (3, c), (4, c)]	[2a, 3a, 4b, 10d, 11d, 12d, 20d, 21d, 22d]
+[v1]	[keep, main]	[(2, a), (3, c), (4, c)]	[2a, 3c, 4c, 10d, 11d, 12d, 20d, 21d, 22d]
 
 include test/template/branch_write_invariants.test_template

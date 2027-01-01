@@ -906,6 +906,10 @@ static SnapshotChangeInformation AddPickedTables(DuckLakeTransaction &transactio
 	inserted_tables.insert(changes.tables_inserted_inlined.begin(), changes.tables_inserted_inlined.end());
 	deleted_tables.insert(changes.tables_deleted_from.begin(), changes.tables_deleted_from.end());
 	deleted_tables.insert(changes.tables_deleted_inlined.begin(), changes.tables_deleted_inlined.end());
+	if (range && RowIdsCanRepeat(transaction.GetCatalog())) {
+		// DuckDB 1.5 lists no row that a transaction deletes beside a flush
+		deleted_tables.insert(changes.tables_flushed_inlined.begin(), changes.tables_flushed_inlined.end());
+	}
 	return changes;
 }
 
