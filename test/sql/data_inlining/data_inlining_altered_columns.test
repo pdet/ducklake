@@ -56,8 +56,20 @@ INSERT INTO dl.t VALUES (3, 4)
 statement ok con2
 CREATE TABLE dl.edited (a INTEGER, b INTEGER)
 
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
 statement ok con1
 COMMIT
+
+statement ok
+CALL disable_logging()
+
+# only the schema of the transaction snapshot may load, not the one of the latest snapshot
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE query LIKE '%ducklake_macro%') <= 1 FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	true
 
 query II
 FROM dl.t ORDER BY a
