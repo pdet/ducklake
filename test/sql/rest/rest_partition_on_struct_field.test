@@ -43,10 +43,11 @@ SELECT id FROM dl.t WHERE s.x = 1 AND s."y z" = 'inlined'
 ----
 20
 
-statement error
-ALTER TABLE dl.t DROP COLUMN s
+# the server finds the one file by the names of the fields
+query II
+EXPLAIN ANALYZE SELECT id FROM dl.t WHERE s.x = 1 AND s."y z" = 'inlined'
 ----
-Cannot drop column "s.x" - the table is partitioned by this column
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
 
 statement ok
 DETACH dl
