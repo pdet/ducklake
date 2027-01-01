@@ -1,0 +1,62 @@
+# name: test/sql/branches/branch_merge_resolve_rows_kept_revert_inlined.test
+# description: a revert writes back no inlined row that a merge with prefer_branch kept on main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i, 0 AS v FROM range(1, 4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# 3 deletes the row that the branch updates, 4 one that it leaves alone
+foreach i 1 2
+
+statement ok
+DELETE FROM dl.t WHERE i = {i}
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+UPDATE dev.t SET v = 2 WHERE i = 1
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch'})
+
+statement error
+CALL ducklake_revert('dl', 3)
+----
+Cannot revert snapshot 3 of branch "main": it deleted row 0 of table "t", which the attached branch holds again
+
+query TTIII
+CALL ducklake_revert('dl', 4)
+----
+main	t	1	0	0
+
+query II
+SELECT i, v FROM dl.t ORDER BY i
+----
+1	2
+2	0
+3	0
+
+statement ok
+DETACH dl

@@ -3267,6 +3267,8 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 			for (auto &table_id : entry->second.tables_compacted) {
 				commit.compacted_tables[table_id] = other_id;
 			}
+			auto &preferred = entry->second.tables_resolved_prefer_branch;
+			commit.preferred_tables.insert(preferred.begin(), preferred.end());
 		}
 		if (commit.standing_reverts.find(other_id) != commit.standing_reverts.end()) {
 			// a revert stands until a newer one that stands undoes it, the one of this call undoes its own snapshots
@@ -3623,11 +3625,10 @@ bool DuckLakeTransaction::HasRepeatedRowId(ClientContext &context, TableIndex ta
 	}
 	Connection connection(*context.db);
 	DuckLakeUtil::CopyExtensionSettings(context, *connection.context);
-	auto result = connection.Query(
-	    StringUtil::Format("SELECT COUNT(*) <> COUNT(DISTINCT rowid) FROM %s.%s.%s AS fork_rows(%s) AT (VERSION => %d)",
-	                       SQLIdentifier(ducklake_catalog.GetName()), SQLIdentifier(table.schema.name),
-	                       SQLIdentifier(table.name), StringUtil::Join(names, ", "), snapshot_id));
-	result->ThrowIfError("Failed to read the row ids of a table of a merged branch: ");
+	auto result = connection.Query(StringUtil::Format(
+	    "SELECT COUNT(*) <> COUNT(DISTINCT rowid) FROM %s AS fork_rows(%s) AT (VERSION => %d)",
+	    table.ParentSchema().GetQualifiedName(table.name).ToString(), StringUtil::Join(names, ", "), snapshot_id));
+	result->ThrowIfError("Failed to read the row ids of a table from DuckLake: ");
 	return result->Fetch()->GetValue(0, 0).GetValue<bool>();
 }
 
