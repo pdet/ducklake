@@ -1,0 +1,119 @@
+# name: test/sql/branches/branch_merge_across_rewrite_repeated_row_id.test
+# description: a merge is refused where two rows of the files main rewrote share a row id and the branch emptied a file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# DuckDB 1.4 can give rows of two files one row id: here the files count from other row ids, by hand
+foreach table,first,second,gone,alone,updated healthy,0,10,7,12,1000 emptied,0,10,7,12,1000 turned,3,0,7,12,1000 repeated,0,2,7,12,1000 stored,5,10,7,12,10 above,0,2,2,12,1000 below,10,8,0,10,1000
+
+statement ok
+CREATE TABLE dl.{table} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{table} SELECT range FROM range(10)
+
+statement ok
+INSERT INTO dl.{table} SELECT range FROM range(10, 13)
+
+# the file of an UPDATE stores the row ids of its rows
+statement ok
+UPDATE dl.{table} SET i = i + 100 WHERE i >= {updated}
+
+statement ok
+DELETE FROM dl.{table} WHERE i % 100 IN ({gone}, {gone} + 1, {gone} + 2, {alone})
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = CASE row_id_start WHEN 0 THEN {first} ELSE {second} END
+WHERE row_id_start IS NOT NULL
+  AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = '{table}')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev_{table}')
+
+query II
+SELECT files_processed, files_created
+FROM ducklake_rewrite_data_files('dl', '{table}', delete_threshold => 0.1)
+----
+2	1
+
+endloop
+
+# each branch deletes what the second file of its table has left, four of them empty the first file as well
+foreach table,first_row healthy,10 emptied,0 turned,0 repeated,10 stored,10 above,0 below,0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev_{table}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.{table} WHERE i >= {first_row}
+
+statement ok
+DETACH dev
+
+endloop
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev_repeated')
+----
+<REGEX>:.*Cannot read the row ids of the data file .*parquet, it holds a second row with the row id 2.*
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev_stored')
+----
+<REGEX>:.*Cannot read the row ids of the data file .*parquet, it holds a second row with the row id 10.*
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev_above')
+----
+Cannot merge the deletion of all rows of a data file of table 6 that main rewrote or merged, the 1 files it wrote hold 2 of its 7 rows
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev_below')
+----
+Cannot merge the deletion of all rows of a data file of table 7 that main rewrote or merged, the 1 files it wrote hold 1 of its 2 rows
+
+# no row id stands twice where one file counts on behind the other
+foreach table healthy emptied turned
+
+query I
+SELECT conflict FROM ducklake_merge_branch('dl', 'dev_{table}')
+----
+NULL
+
+endloop
+
+query TIT
+SELECT 'healthy', count(*), list(i ORDER BY i)::VARCHAR FROM dl.healthy
+UNION ALL
+SELECT 'emptied', count(*), list(i ORDER BY i)::VARCHAR FROM dl.emptied
+UNION ALL
+SELECT 'turned', count(*), list(i ORDER BY i)::VARCHAR FROM dl.turned
+UNION ALL
+SELECT 'repeated', count(*), list(i ORDER BY i)::VARCHAR FROM dl.repeated
+UNION ALL
+SELECT 'stored', count(*), list(i ORDER BY i)::VARCHAR FROM dl.stored
+UNION ALL
+SELECT 'above', count(*), list(i ORDER BY i)::VARCHAR FROM dl.above
+UNION ALL
+SELECT 'below', count(*), list(i ORDER BY i)::VARCHAR FROM dl.below
+ORDER BY ALL
+----
+above	9	[0, 1, 5, 6, 7, 8, 9, 10, 11]
+below	9	[3, 4, 5, 6, 7, 8, 9, 11, 12]
+emptied	0	NULL
+healthy	7	[0, 1, 2, 3, 4, 5, 6]
+repeated	9	[0, 1, 2, 3, 4, 5, 6, 10, 11]
+stored	9	[0, 1, 2, 3, 4, 5, 6, 110, 111]
+turned	0	NULL
