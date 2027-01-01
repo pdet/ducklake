@@ -143,12 +143,14 @@ SELECT (SELECT count(*) FROM late.t), (SELECT count(*) FROM late.inlined),
 ----
 3	0	5
 
-# with a list for each commit that names both tables between them, the insert that 8 does not list adds nothing
+# with lists that name both tables the range inserts into, neither the insert that 8 lacks nor the gap at 9 counts
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:1' WHERE snapshot_id = 8 AND branch_id = 0
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:3' WHERE snapshot_id = 8 AND branch_id = 0;
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 9 AND branch_id = 0
 
 query TTIII
 CALL ducklake_cherry_pick('late', 'main', 6, end_snapshot => 8)
 ----
 main	t	2	0	2
 main	inlined	2	0	0
+main	w	0	0	0

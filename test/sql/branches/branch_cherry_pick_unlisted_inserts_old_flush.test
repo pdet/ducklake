@@ -38,11 +38,13 @@ CREATE TABLE lake.later AS SELECT range AS i FROM range(2);
 BEGIN;
 DELETE FROM lake.later WHERE i = 1;
 CALL ducklake_flush_inlined_data('lake');
+CALL ducklake_create_branch('lake', 'second');
 COMMIT
 
 # the lists from here on are those of another release, the flush of DuckDB 1.4 wrote living rows alone
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'flushed_inlined:1,flushed_inlined:3' WHERE snapshot_id = 10
+UPDATE meta.ducklake_snapshot_changes
+SET changes_made = 'created_table:"main"."created_branch",flushed_inlined:1,flushed_inlined:3' WHERE snapshot_id = 10
 
 # the rows that 6 and 7 deleted ahead of the flush can be rows of 5, no list tells
 statement error
