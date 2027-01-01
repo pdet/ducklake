@@ -708,11 +708,10 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 		auto separator = catalog.PathSeparator(table_path);
 		auto partition_table = ResolvePartitionSpecTable(table, source_files[0], partition_id.GetIndex());
 		auto spec = partition_table ? partition_table->GetPartitionData() : nullptr;
-		// a file written while two specs had one id has the values of both, one with fewer values has no directory
 		if (spec && !spec->has_reused_id && spec->fields.size() == partition_values.size()) {
 			data_path = DuckLakePartitionUtils::BuildHivePartitionPath(*partition_table, partition_values, separator);
 		} else if (!spec || spec->fields.size() <= partition_values.size()) {
-			// no schema version has the spec, as when it was set and reset in one transaction
+			// no one spec has these values, it was set and reset in one transaction or shares its id with another
 			auto &file_path = source_files[0].file.data.path;
 			if (StringUtil::StartsWith(file_path, table_path)) {
 				// keep the directory of the source files, which is the table directory without hive_file_pattern
@@ -724,6 +723,7 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 			}
 			// files outside the table directory, as added files can be, are written to the table directory
 		}
+		// files that lack a value of their spec are written to the table directory as well
 	}
 
 	bool write_snapshot_id = type == CompactionType::MERGE_ADJACENT_TABLES;
