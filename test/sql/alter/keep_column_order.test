@@ -28,17 +28,24 @@ endloop
 statement ok
 CREATE TABLE dl.nested (i INTEGER, s STRUCT(x INTEGER, y INTEGER), j INTEGER)
 
+# the fields are further from their ids than the columns, and one column has no order
 statement ok
-UPDATE meta.ducklake_column SET column_order = 10 - column_id
+UPDATE meta.ducklake_column
+SET column_order = CASE WHEN column_name = 'j' THEN NULL WHEN parent_column IS NULL THEN 10 ELSE 20 END - column_id
 WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'nested')
+
+statement ok
+CREATE TABLE dl.maps (i INTEGER, m MAP(INTEGER, INTEGER), n MAP(INTEGER, STRUCT(x INTEGER)))
 
 # the value of this map has a smaller id than its key
 statement ok
-CREATE TABLE dl.maps (i INTEGER, m MAP(INTEGER, INTEGER))
-
-statement ok
 UPDATE meta.ducklake_column SET column_order = 7 - column_id, column_name = CASE column_id WHEN 3 THEN 'value' ELSE 'key' END
-WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'maps') AND column_id > 2
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'maps') AND parent_column = 2
+
+# an older version moved the key of this map behind its value
+statement ok
+UPDATE meta.ducklake_column SET column_order = CASE column_name WHEN 'key' THEN column_id ELSE 1 END
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'maps') AND parent_column = 5
 
 statement ok
 DETACH dl
@@ -159,8 +166,14 @@ from_zero	a b2 c d2 e
 gaps	a b2 c d2 e
 
 query II
-SELECT column_name, column_order FROM meta.ducklake_column WHERE column_name IN ('d2', 'e') ORDER BY ALL
+SELECT column_name, column_order FROM meta.ducklake_column WHERE column_name IN ('b2', 'd2', 'e') ORDER BY ALL
 ----
+b2	1
+b2	1
+b2	3
+b2	3
+b2	20
+b2	20
 d2	4
 d2	7
 d2	31
@@ -186,10 +199,10 @@ statement ok
 BEGIN
 
 statement ok
-ALTER TABLE dl.nested RENAME COLUMN s.x TO x2
+ALTER TABLE dl.nested RENAME COLUMN s.x TO key
 
 statement ok
-ALTER TABLE dl.nested ALTER COLUMN s SET DATA TYPE STRUCT(x2 BIGINT, y INTEGER, w INTEGER)
+ALTER TABLE dl.nested ALTER COLUMN s SET DATA TYPE STRUCT(key BIGINT, y INTEGER, w INTEGER)
 
 statement ok
 ALTER TABLE dl.nested ADD COLUMN s.z INTEGER
@@ -203,18 +216,21 @@ COMMIT
 query II
 SELECT column_name, column_type FROM (DESCRIBE dl.nested)
 ----
-j	INTEGER
-s2	STRUCT(y INTEGER, x2 BIGINT, w INTEGER, z INTEGER)
+s2	STRUCT(y INTEGER, "key" BIGINT, w INTEGER, z INTEGER)
 i	INTEGER
+j	INTEGER
 
 # and a map its key
 statement ok
-INSERT INTO dl.maps VALUES (1, MAP {1: 10})
+INSERT INTO dl.maps VALUES (1, MAP {1: 10}, MAP {2: {'x': 20}})
 
 statement ok
-ALTER TABLE dl.maps ALTER COLUMN m SET DATA TYPE MAP(BIGINT, INTEGER)
+ALTER TABLE dl.maps ALTER COLUMN m SET DATA TYPE MAP(BIGINT, BIGINT)
 
-query IIT
-SELECT i, m, typeof(m) FROM dl.maps
+statement ok
+ALTER TABLE dl.maps ALTER COLUMN n SET DATA TYPE MAP(BIGINT, STRUCT(x INTEGER))
+
+query IIITT
+SELECT i, m, n, typeof(m), typeof(n) FROM dl.maps
 ----
-1	{1=10}	MAP(BIGINT, INTEGER)
+1	{1=10}	{2={'x': 20}}	MAP(BIGINT, BIGINT)	MAP(BIGINT, STRUCT(x INTEGER))

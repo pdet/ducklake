@@ -41,11 +41,11 @@ INSERT INTO dl.encoded VALUES (1, 2, 3)
 statement ok
 INSERT INTO dl.renamed VALUES (1, 2)
 
-# an older version wrote the id of a column as its order when it changed the column, the inlined data tables kept theirs
+# a change by an older version could move a column, the inlined data tables kept their order
 statement ok
 UPDATE meta.ducklake_column SET column_order = 10 WHERE column_name = 'a' AND table_id IN (2, 3)
 
-# this could also give two columns one order
+# or give two columns one order
 statement ok
 CREATE TEMPORARY TABLE changed AS FROM meta.ducklake_column WHERE table_id = 1 AND column_name = 'b'
 

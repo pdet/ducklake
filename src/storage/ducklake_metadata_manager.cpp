@@ -4125,7 +4125,7 @@ string DuckLakeMetadataManager::GetTableColumnSchemaSql(TableIndex table_id, boo
                                                         const DuckLakeBranchChain &chain, bool initial_defaults) {
 	// Return the full flattened schema: top-level roots (parent_column IS NULL) and every nested leaf, each with its
 	// own column_id (== FieldIndex) and its own leaf column_type. Callers distinguish roots from leaves via
-	// parent_column. Siblings come in the order of the table.
+	// parent_column. Siblings come in the order of their positions.
 	return StringUtil::Format(R"(
 SELECT column_id, column_name, column_type, parent_column%s
 FROM {METADATA_CATALOG}.ducklake_column col
@@ -4461,6 +4461,12 @@ ORDER BY table_id ASC, parent_column ASC NULLS FIRST, column_order ASC, column_i
 			column_path.push_back(parent.children.size());
 			column_paths.emplace(column_info.id.index, std::move(column_path));
 			parent.children.push_back(std::move(column_info));
+			auto &fields = parent.children;
+			if (fields.size() == 2 && fields[1].name == "key" && StringUtil::CIEquals(parent.type, "map")) {
+				// older versions moved the key of a map behind its value when they changed its type
+				std::swap(column_paths[fields[0].id.index], column_paths[fields[1].id.index]);
+				std::swap(fields[0], fields[1]);
+			}
 		}
 	}
 	// load view information
