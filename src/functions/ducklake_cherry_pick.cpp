@@ -728,6 +728,8 @@ static unique_ptr<LogicalOperator> PlanPickedDelete(ClientContext &context, Bind
 	auto removed_rows = ScanPickedChanges(context, binder, transaction, commit, table, RemovedScan(commit), false, true,
 	                                      !commit.range.empty() && writes_rows);
 	auto del = make_uniq<LogicalDelete>(table, binder.GenerateTableIndex());
+	// the plan of a delete takes back one scan of its table, the scans of a pick are not counted
+	transaction.MarkTableScanned(table.GetTableId());
 	// the row id and the place of a row in its file, as the delete of the table takes them
 	del->expressions = ColumnRefs(*attached_rows);
 	auto removed = ColumnRefs(*removed_rows);

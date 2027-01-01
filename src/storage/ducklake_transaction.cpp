@@ -4278,6 +4278,7 @@ void DuckLakeTransaction::MarkTableScanned(TableIndex table_id) {
 void DuckLakeTransaction::UnmarkTableScanned(TableIndex table_id) {
 	lock_guard<mutex> guard(delete_attempted_lock);
 	auto entry = state->table_scans.find(table_id);
+	D_ASSERT(entry != state->table_scans.end());
 	if (entry != state->table_scans.end() && --entry->second == 0) {
 		state->table_scans.erase(entry);
 	}
