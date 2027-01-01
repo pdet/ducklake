@@ -37,7 +37,7 @@ BEGIN
 statement ok con1
 ALTER TABLE lake.t SET PARTITIONED BY (i)
 
-# this commit fails the first attempt of the other one and leaves the counter where it was
+# this commit fails the first attempt of the other one, the counter stays below the id of the spec
 statement ok con2
 CREATE TABLE lake.unrelated (i INTEGER)
 

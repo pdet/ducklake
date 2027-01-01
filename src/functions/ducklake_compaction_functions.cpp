@@ -707,10 +707,11 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 		auto &table_path = table.DataPath();
 		auto separator = catalog.PathSeparator(table_path);
 		auto partition_table = ResolvePartitionSpecTable(table, source_files[0], partition_id.GetIndex());
-		// a file written while two tables had specs with one id has the values of both
-		if (partition_table && partition_table->GetPartitionData()->fields.size() == partition_values.size()) {
+		auto spec = partition_table ? partition_table->GetPartitionData() : nullptr;
+		// a file written while two specs had one id has the values of both, one with fewer values has no directory
+		if (spec && !spec->has_reused_id && spec->fields.size() == partition_values.size()) {
 			data_path = DuckLakePartitionUtils::BuildHivePartitionPath(*partition_table, partition_values, separator);
-		} else {
+		} else if (!spec || spec->fields.size() <= partition_values.size()) {
 			// no schema version has the spec, as when it was set and reset in one transaction
 			auto &file_path = source_files[0].file.data.path;
 			if (StringUtil::StartsWith(file_path, table_path)) {

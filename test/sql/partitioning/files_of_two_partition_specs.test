@@ -13,15 +13,15 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/files_of_two_partition_specs', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-# days is table 1, buckets is table 3, altered is table 5 with the specs 6 and 7
+# days is table 1, buckets is table 3, altered is table 5 with the specs 6 and 7, twice is table 8 with 9 and 10
 statement ok
-CREATE TABLE lake.days (d DATE)
+CREATE TABLE lake.days (d DATE, i INTEGER)
 
 statement ok
-ALTER TABLE lake.days SET PARTITIONED BY (d)
+ALTER TABLE lake.days SET PARTITIONED BY (d, i)
 
 statement ok
-INSERT INTO lake.days VALUES (DATE '2022-03-01'), (DATE '2022-03-02')
+INSERT INTO lake.days VALUES (DATE '2022-03-01', 1), (DATE '2022-03-02', 2)
 
 statement ok
 CREATE TABLE lake.buckets (b INTEGER)
@@ -44,17 +44,28 @@ INSERT INTO lake.altered VALUES (4, 1), (5, 2)
 statement ok
 ALTER TABLE lake.altered SET PARTITIONED BY (bucket(4, b), i)
 
+statement ok
+CREATE TABLE lake.twice (i INTEGER, j INTEGER)
+
+statement ok
+ALTER TABLE lake.twice SET PARTITIONED BY (i)
+
+statement ok
+ALTER TABLE lake.twice SET PARTITIONED BY (j)
+
 include test/template/hand_batch.test_template
 
 # by hand the files of days and buckets hold the value of another spec as well, ahead of their own
-# both specs of altered have the id 6, the lookup of the files by an identity key needs a catalog with many files
+# both specs of altered have the id 6 and those of twice the id 9
+# the lookup of the files by an identity key needs a catalog with many files
 statement ok
 {batch_begin}
-UPDATE {batch_tables}ducklake_file_partition_value SET partition_key_index = 1 WHERE table_id < 5;
+UPDATE {batch_tables}ducklake_file_partition_value SET partition_key_index = partition_key_index + 1 WHERE table_id < 5;
 INSERT INTO {batch_tables}ducklake_file_partition_value
-SELECT data_file_id, table_id, 0, '2022' FROM {batch_tables}ducklake_file_partition_value WHERE table_id < 5;
-UPDATE {batch_tables}ducklake_partition_info SET partition_id = 6 WHERE partition_id = 7;
-UPDATE {batch_tables}ducklake_partition_column SET partition_id = 6 WHERE partition_id = 7;
+SELECT data_file_id, table_id, 0, '2022' FROM {batch_tables}ducklake_file_partition_value
+WHERE table_id < 5 AND partition_key_index = 1;
+UPDATE {batch_tables}ducklake_partition_info SET partition_id = partition_id - 1 WHERE partition_id IN (7, 10);
+UPDATE {batch_tables}ducklake_partition_column SET partition_id = partition_id - 1 WHERE partition_id IN (7, 10);
 UPDATE {batch_tables}ducklake_snapshot SET next_file_id = 50000;
 {batch_end}
 
@@ -64,10 +75,16 @@ DETACH lake
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/files_of_two_partition_specs', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-query I
-SELECT d FROM lake.days WHERE d = DATE '2022-03-02'
+query II
+SELECT * FROM lake.days WHERE d = DATE '2022-03-02' AND i = 2
 ----
-2022-03-02
+2022-03-02	2
+
+# the statistics of such a file are still checked
+query II
+EXPLAIN ANALYZE SELECT * FROM lake.days WHERE d = DATE '2022-03-02' AND i = 2
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
 
 query I
 SELECT b FROM lake.buckets WHERE b = 3
@@ -83,3 +100,18 @@ query I
 SELECT i FROM lake.altered WHERE i = 2
 ----
 2
+
+# the keys of both specs have the index 0, a merge keeps the directory of its files
+statement ok
+INSERT INTO lake.twice VALUES (1, 2)
+
+statement ok
+INSERT INTO lake.twice VALUES (1, 2)
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake', 'twice')
+
+query II
+SELECT count(*), bool_and(regexp_matches(data_file, '[/\\]i=1[/\\]j=2[/\\]')) FROM ducklake_list_files('lake', 'twice')
+----
+1	true

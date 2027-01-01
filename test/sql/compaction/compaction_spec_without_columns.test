@@ -158,3 +158,29 @@ SELECT c FROM lake.gaps WHERE c = 3
 ----
 3
 3
+
+# a merged file stands in no directory of a key whose value its files lack
+statement ok
+CREATE TABLE lake.lacking (k INTEGER, j INTEGER)
+
+statement ok
+ALTER TABLE lake.lacking SET PARTITIONED BY (k, j)
+
+statement ok
+INSERT INTO lake.lacking VALUES (1, 2)
+
+statement ok
+INSERT INTO lake.lacking VALUES (1, 3)
+
+statement ok
+{batch_begin}
+DELETE FROM {batch_tables}ducklake_file_partition_value WHERE partition_key_index = 1;
+{batch_end}
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake', 'lacking')
+
+query II
+SELECT count(*), bool_and(regexp_matches(data_file, '[/\\]main[/\\]lacking[/\\][^/\\]+\.parquet$')) FROM ducklake_list_files('lake', 'lacking')
+----
+1	true
