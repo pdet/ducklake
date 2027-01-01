@@ -6574,7 +6574,7 @@ FROM main_results
 		entry.previous_delete_file = ReadDeleteFile(table, row, col_idx, IsEncrypted());
 		entry.snapshot_id = row.GetValue<idx_t>(col_idx++);
 		entry.file_deleted = row.GetValue<bool>(col_idx++);
-		// DuckDB 1.5 can date a deletion past the end of its data file, where it deletes nothing
+		// DuckDB 1.5.1 to 1.5.6 can date a deletion past the end of its data file, where it deletes nothing
 		auto last_deletion = end_snapshot.snapshot_id;
 		if (file_end.IsValid()) {
 			last_deletion = MinValue(last_deletion, file_end.GetIndex());
