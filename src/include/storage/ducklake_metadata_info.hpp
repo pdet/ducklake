@@ -499,6 +499,8 @@ struct DuckLakeRewriteSource {
 	//! The positions of the rows both sides changed whose newer versions an answer gives to one side, each with the
 	//! snapshot of the first change of the branch
 	map<idx_t, idx_t> contested_positions;
+	//! Whether both sides ended the file so that each row the end took is such a row
+	bool contested_end = false;
 };
 
 //! An inlined deletion of a merged branch at the place its row has in a file a rewrite of the target wrote
@@ -690,6 +692,11 @@ struct DuckLakeMergeCall {
 	map<TableIndex, DuckLakeMergeAnswer> answers;
 	//! The newest snapshot of the branch the plan of the call read
 	idx_t head = 0;
+	//! The snapshots of main below this one can be of DuckDB 1.5 or older
+	idx_t first_later_snapshot = 0;
+	//! Whether two rows of a table can share a row id, and the tables the plan of the call asked for
+	bool can_repeat_row_ids = false;
+	map<TableIndex, bool> repeated_row_ids;
 	//! The entries with a conflict about the call of a macro, which an attempt of the commit does not look for
 	set<TableIndex> macro_calls;
 };
@@ -826,6 +833,12 @@ struct DuckLakeBranchMerge {
 	bool commit_attempt = false;
 	//! Whether the plan keeps every conflict of the merge, not only the first of each snapshot
 	bool collect_conflicts = false;
+	//! The snapshots of main below this one can be of DuckDB 1.5 or older, asked for the list and a call with answers
+	idx_t first_later_snapshot = 0;
+	//! Whether DuckDB 1.4 or older can have given two rows of a table one row id, asked at the same place
+	bool can_repeat_row_ids = false;
+	//! Whether two rows shared a row id at the fork, by table, for the tables the plan asked for
+	map<TableIndex, bool> repeated_row_ids;
 	//! The conflicts the plan kept, in the order they are listed
 	vector<DuckLakeMergeConflict> conflicts;
 	//! The tables with the answer both that the target altered since the fork, each with the columns whose bounds in

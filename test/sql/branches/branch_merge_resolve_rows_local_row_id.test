@@ -1,0 +1,94 @@
+# name: test/sql/branches/branch_merge_resolve_rows_local_row_id.test
+# description: no side is preferred for a row with a transaction local row id, an update gives it another one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 3)
+
+# DuckDB 2.0 and older stored rows under the row ids a transaction counts for itself, by hand here in t and u
+foreach table,first t,1000000000000000000 u,1000000000000000000 v,0
+
+statement ok
+CREATE TABLE dl.{table} AS SELECT range AS i, 0 AS n FROM range(4)
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = {first}
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = '{table}')
+
+statement ok
+DELETE FROM dl.{table} WHERE i = 3
+
+query I
+SELECT files_processed FROM ducklake_rewrite_data_files('dl', '{table}', delete_threshold => 0)
+----
+1
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 3)
+
+# both sides update one row of t and v and every row of u
+foreach side,value dev,1 dl,2
+
+foreach table,rows t,1 u,3 v,1
+
+statement ok
+UPDATE {side}.{table} SET n = {value} WHERE i < {rows}
+
+endloop
+
+endloop
+
+statement ok
+DETACH dev
+
+query IT
+SELECT DISTINCT table_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[main, prefer_main, prefer_branch]
+2	[main, prefer_main, prefer_branch]
+3	[main, prefer_main, prefer_branch]
+
+foreach first,second prefer_main,main prefer_branch,main main,prefer_main main,prefer_branch
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: '{first}', 2: '{second}', 3: 'prefer_branch'})
+----
+<REGEX>:.*Cannot find the newer versions of row 1000000000000000000 of table [12], an update gives a row with a transaction local row id another one.*
+
+endloop
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'prefer_branch'})
+
+query TII
+SELECT 't', i, n FROM dl.t
+UNION ALL
+SELECT 'u', i, n FROM dl.u
+UNION ALL
+SELECT 'v', i, n FROM dl.v
+ORDER BY ALL
+----
+t	0	2
+t	1	0
+t	2	0
+u	0	2
+u	1	2
+u	2	2
+v	0	1
+v	1	0
+v	2	0
