@@ -234,7 +234,49 @@ CALL ducklake_revert('lake', 25, tables => [1])
 ----
 main	orders	0	0	1
 
+# 30 undoes 28 in orders, where its rows cancel out, and then the insert of 11 into items in every table
+statement ok
+DELETE FROM lake.orders WHERE id = 2
+
+statement ok
+CALL ducklake_revert('lake', 27, tables => [1])
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.orders WHERE id = 2
+
+statement ok
+INSERT INTO lake.items VALUES (60)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_revert('lake', 28, end_snapshot => 29, tables => [1, 2])
+
+statement ok
+CALL ducklake_revert('lake', 11)
+
+statement ok
+COMMIT
+
+# once 27 is undone again, 28 cannot stand again beside that revert, though 30 changed no order
+query TTIII
+CALL ducklake_revert('lake', 27, tables => [1])
+----
+main	orders	1	0	0
+
+statement error
+CALL ducklake_revert('lake', 30)
+----
+Cannot revert snapshot 30 of branch "main": snapshot 31 and snapshot 28 would both revert snapshot 27 for table 1, the option tables can leave it out
+
 query II
 SELECT (SELECT list(id ORDER BY id) FROM lake.orders), (SELECT list(id ORDER BY id) FROM lake.items)
 ----
-[1, 2]	[1, 10, 11, 12, 14, 20, 21, 40]
+[1, 2]	[1, 10, 11, 12, 20, 21, 40]

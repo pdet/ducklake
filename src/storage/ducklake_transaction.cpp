@@ -3228,13 +3228,13 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 		for (auto &stands : commits[id].reverted_snapshots) {
 			auto &again = commits[stands.second].reverted_snapshots;
 			for (auto &reverted : again) {
-				if (!held.empty() || stands.first.IsValid()) {
-					continue;
+				if (!held.empty()) {
+					break;
 				}
 				// a revert that stands again can meet another one in a table that the call leaves as it is
-				ask(reverted.first.IsValid() ? set<TableIndex> {reverted.first}
-				                             : row_changes(reverted.second, again.rbegin()->second));
-				if (!reverted.first.IsValid()) {
+				auto &table = stands.first.IsValid() ? stands.first : reverted.first;
+				ask(table.IsValid() ? set<TableIndex> {table} : row_changes(reverted.second, again.rbegin()->second));
+				if (!table.IsValid()) {
 					undone.insert(reverted.second);
 				}
 			}
