@@ -17,3 +17,47 @@ statement error
 CREATE TABLE ducklake.conflict(id INTEGER, _ducklake_internal_snapshot_id INTEGER);
 ----
 Column name "_ducklake_internal_snapshot_id" is reserved by DuckLake for internal use
+
+# the Parquet writer expects a field id under this name
+statement error
+CREATE TABLE ducklake.conflict (__duckdb_field_id INTEGER)
+----
+Column name "__duckdb_field_id" is reserved by DuckLake for internal use
+
+statement error
+CREATE TABLE ducklake.conflict (l STRUCT(__DuckDB_Field_Id INTEGER)[])
+----
+Column name "__DuckDB_Field_Id" is reserved by DuckLake for internal use
+
+statement error
+CREATE TABLE ducklake.conflict AS SELECT {'__duckdb_field_id': 1} AS s
+----
+Column name "__duckdb_field_id" is reserved by DuckLake for internal use
+
+statement ok
+CREATE TABLE ducklake.t (i INTEGER, s STRUCT(x INTEGER))
+
+statement error
+ALTER TABLE ducklake.t ADD COLUMN __duckdb_field_id INTEGER
+----
+Column name "__duckdb_field_id" is reserved by DuckLake for internal use
+
+statement error
+ALTER TABLE ducklake.t ADD COLUMN s.__duckdb_field_id INTEGER
+----
+Column name "__duckdb_field_id" is reserved by DuckLake for internal use
+
+statement error
+ALTER TABLE ducklake.t ALTER COLUMN s TYPE STRUCT(x INTEGER, __duckdb_field_id INTEGER)
+----
+Column name "__duckdb_field_id" is reserved by DuckLake for internal use
+
+statement error
+ALTER TABLE ducklake.t RENAME COLUMN i TO __duckdb_field_id
+----
+Column name "__duckdb_field_id" is reserved by DuckLake for internal use
+
+statement error
+ALTER TABLE ducklake.t RENAME COLUMN s.x TO __duckdb_field_id
+----
+Column name "__duckdb_field_id" is reserved by DuckLake for internal use

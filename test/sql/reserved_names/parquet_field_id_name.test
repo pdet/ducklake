@@ -1,0 +1,46 @@
+# name: test/sql/reserved_names/parquet_field_id_name.test
+# description: a table of an older version with a field named __duckdb_field_id takes no rows until the field is renamed
+# group: [reserved_names]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/parquet_field_id_name.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/parquet_field_id_name', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, s STRUCT(f INTEGER))
+
+statement ok
+UPDATE meta.ducklake_column SET column_name = '__duckdb_field_id' WHERE column_name = 'f'
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/parquet_field_id_name', METADATA_CATALOG 'meta')
+
+# a reader would find NULL in place of the struct
+statement error
+INSERT INTO dl.t VALUES (1, {'__duckdb_field_id': 7})
+----
+Column name "__duckdb_field_id" is reserved by DuckLake for internal use
+
+statement ok
+ALTER TABLE dl.t RENAME COLUMN s.__duckdb_field_id TO f
+
+statement ok
+INSERT INTO dl.t VALUES (1, {'f': 7})
+
+statement ok
+CHECKPOINT dl
+
+query II
+FROM dl.t
+----
+1	{'f': 7}

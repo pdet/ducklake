@@ -40,6 +40,10 @@ struct DuckLakeColumnData {
 
 class DuckLakeFieldId {
 public:
+	//! The name under which the Parquet writer takes the field id of a nested column
+	static constexpr const char *PARQUET_FIELD_ID = "__duckdb_field_id";
+
+public:
 	DuckLakeFieldId(DuckLakeColumnData column_data, Identifier name, LogicalType type);
 	DuckLakeFieldId(DuckLakeColumnData column_data, Identifier name, LogicalType type,
 	                vector<unique_ptr<DuckLakeFieldId>> children);
@@ -69,6 +73,8 @@ public:
 	//! The value of this field in rows written before it existed
 	unique_ptr<ParsedExpression> GetInitialDefault() const;
 
+	//! Throws if the Parquet writer cannot take the name of a column or field
+	static void VerifyName(const Identifier &name);
 	//! The context casts the default to its initial value in the time zone of the session, unless initial_default is
 	//! set
 	static unique_ptr<DuckLakeFieldId> FieldIdFromColumn(const ColumnDefinition &col, idx_t &column_id,

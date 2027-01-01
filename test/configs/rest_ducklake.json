@@ -529,6 +529,7 @@
         "test/sql/quack/noop_partition_alter_data_files.test",
         "test/sql/quack/server_side_commit_atomicity.test",
         "test/sql/remove_orphans/puffin_orphan.test",
+        "test/sql/reserved_names/parquet_field_id_name.test",
         "test/sql/rewrite_data_files/rewrite_deletion_vectors.test",
         "test/sql/rewrite_data_files/test_last_snapshot_rewrite.test",
         "test/sql/rewrite_data_files/test_rewrite_after_partition_evolution.test",

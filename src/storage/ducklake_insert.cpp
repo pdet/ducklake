@@ -370,6 +370,8 @@ CopyFunctionCatalogEntry &DuckLakeFunctions::GetCopyFunction(ClientContext &cont
 }
 
 static Value GetFieldIdValue(const DuckLakeFieldId &field_id) {
+	// the writer would take a field of this name for the id of its column, and no reader would find its values
+	DuckLakeFieldId::VerifyName(field_id.Name());
 	auto field_id_value = Value::BIGINT(NumericCast<int64_t>(field_id.GetFieldIndex().index));
 	if (!field_id.HasChildren()) {
 		// primitive type - return the field-id directly
@@ -377,7 +379,7 @@ static Value GetFieldIdValue(const DuckLakeFieldId &field_id) {
 	}
 	// nested type - generate a struct and recurse into children
 	child_list_t<Value> values;
-	values.emplace_back("__duckdb_field_id", std::move(field_id_value));
+	values.emplace_back(DuckLakeFieldId::PARQUET_FIELD_ID, std::move(field_id_value));
 	for (auto &child : field_id.Children()) {
 		values.emplace_back(child->Name(), GetFieldIdValue(*child));
 	}
@@ -606,7 +608,7 @@ static Value FileFieldIds(const LogicalType &type, const MultiFileColumnDefiniti
 	}
 	D_ASSERT(children.get().size() == child_types.size());
 	child_list_t<Value> values;
-	values.emplace_back("__duckdb_field_id", std::move(field_id));
+	values.emplace_back(DuckLakeFieldId::PARQUET_FIELD_ID, std::move(field_id));
 	for (auto &child_type : child_types) {
 		auto &child = children.get()[values.size() - 1];
 		LogicalType written_child_type;

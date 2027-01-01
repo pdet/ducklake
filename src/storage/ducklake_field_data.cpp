@@ -2,6 +2,7 @@
 #include "common/ducklake_util.hpp"
 
 #include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/exception/catalog_exception.hpp"
 #include "duckdb/parser/column_list.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -95,10 +96,19 @@ static Value ExtractInitialValue(optional_ptr<const ParsedExpression> initial_ex
 	return context ? literal_value.CastAs(*context, type) : literal_value.DefaultCastAs(type);
 }
 
+void DuckLakeFieldId::VerifyName(const Identifier &name) {
+	if (name == PARQUET_FIELD_ID) {
+		throw BinderException("Column name %s is reserved by DuckLake for internal use: the Parquet writer expects a "
+		                      "field id under this name. Rename the column if the table already has it.",
+		                      name);
+	}
+}
+
 unique_ptr<DuckLakeFieldId> DuckLakeFieldId::FieldIdFromType(const Identifier &name, const LogicalType &type,
                                                              optional_ptr<const ParsedExpression> default_expr,
                                                              idx_t &column_id, optional_ptr<ClientContext> context,
                                                              bool add_column, const Value &initial_default) {
+	VerifyName(name);
 	DuckLakeColumnData column_data;
 	column_data.id = FieldIndex(column_id++);
 	vector<unique_ptr<DuckLakeFieldId>> field_children;
@@ -175,6 +185,7 @@ unique_ptr<DuckLakeFieldId> DuckLakeFieldId::Copy() const {
 }
 
 unique_ptr<DuckLakeFieldId> DuckLakeFieldId::Rename(const DuckLakeFieldId &field_id, const Identifier &new_name) {
+	VerifyName(new_name);
 	auto result = field_id.Copy();
 	result->name = new_name;
 	return result;
