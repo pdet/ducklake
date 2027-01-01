@@ -3150,9 +3150,11 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 		changes_made.push_back("expired_snapshot:" + to_string(snapshot_id));
 	}
 	set<TableIndex> written;
+	if (!picked_commits.empty()) {
+		written = SnapshotChangeInformation::ParseChangesMade(StringUtil::Join(changes_made, ",")).row_changes;
+	}
 	bool whole = false;
 	for (auto &commit : picked_commits) {
-		written = SnapshotChangeInformation::ParseChangesMade(StringUtil::Join(changes_made, ",")).row_changes;
 		whole |= commit.revert && !commit.tables;
 	}
 	for (auto &commit : picked_commits) {

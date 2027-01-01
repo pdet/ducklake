@@ -566,6 +566,58 @@ endloop
 statement ok con1
 COMMIT
 
+# 64 to 66 delete a row of t, undo that and delete it again with a row for d, 67 inserts into d, 68 undoes 65 to 67 and leaves t alone
+statement ok
+DELETE FROM lake.t WHERE id = 1
+
+statement ok
+CALL ducklake_revert('lake', 64)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE id = 1
+
+statement ok
+INSERT INTO lake.d VALUES (66)
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.d VALUES (67)
+
+statement ok
+BEGIN
+
+foreach call 65,end_snapshot=>66,tables=>[1,2] 67
+
+statement ok
+CALL ducklake_revert('lake', {call})
+
+endloop
+
+statement ok
+COMMIT
+
+# undoing 68 changes d alone, 65 would stand again in t, where the other connection undoes 64
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('lake', 68)
+----
+main	d	2	0	0
+
+statement ok con2
+CALL ducklake_revert('lake', 64, tables => [1])
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*revert snapshot 68 of branch main - but another transaction has reverted snapshot 64 for table 1\n
+
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 34 ORDER BY snapshot_id
 ----
@@ -598,6 +650,12 @@ SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 
 61	{tables_deleted_from=[2], snapshots_reverted=[58]}
 62	{tables_deleted_from=[2], snapshots_partly_reverted=['59:2']}
 63	{tables_inserted_into=[1], snapshots_partly_reverted=['59:1', '60:1']}
+64	{tables_deleted_from=[1]}
+65	{tables_inserted_into=[1], snapshots_reverted=[64]}
+66	{tables_inserted_into=[2], tables_deleted_from=[1]}
+67	{tables_inserted_into=[2]}
+68	{tables_deleted_from=[2], snapshots_partly_reverted=['65:1', '66:1', '66:2'], snapshots_reverted=[67]}
+69	{tables_inserted_into=[1], snapshots_partly_reverted=['64:1']}
 
 query TT
 SELECT 'd', list(id ORDER BY id) FROM lake.d UNION ALL SELECT 't', list(id ORDER BY id) FROM lake.t ORDER BY 1
