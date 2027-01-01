@@ -1,0 +1,85 @@
+# name: test/sql/branches/branch_revert_row_id_twice.test
+# description: a revert is refused where it would delete several rows by one row id
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+loop file 0 2
+
+statement ok
+INSERT INTO lake.t VALUES (7), (8)
+
+endloop
+
+# 4 writes two files
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (20)
+
+statement ok
+INSERT INTO lake.t VALUES (21)
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.t VALUES (100)
+
+# DuckDB 1.4.0 to 1.4.2 could give the rows of two files the same row ids
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE row_id_start = 2
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 4 WHERE row_id_start = 5
+
+query III
+SELECT snapshot_id, rowid, i FROM lake.t ORDER BY ALL
+----
+2	0	7
+2	1	8
+3	0	7
+3	1	8
+4	4	20
+4	4	21
+5	6	100
+
+# the rows of 3 have the row ids of the equal ones of 2
+statement error
+CALL ducklake_revert('lake', 3)
+----
+Cannot revert snapshot 3 of branch "main": several rows of table "t" have the row id 0
+
+statement error
+CALL ducklake_revert('lake', 4)
+----
+Cannot revert snapshot 4 of branch "main": several rows of table "t" have the row id 4
+
+query TTIII
+CALL ducklake_revert('lake', 5)
+----
+main	t	0	0	1
+
+query I
+SELECT i FROM lake.t ORDER BY ALL
+----
+7
+7
+8
+8
+20
+21
