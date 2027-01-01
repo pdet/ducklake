@@ -4460,6 +4460,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				    followed.sources.emplace(contested.first, std::move(held->second)).first->second;
 				contested_source.contested_positions = std::move(contested.second.contested_positions);
 				if (contested.second.end_snapshot.IsValid()) {
+					contested_source.contested_end = true;
 					contested_source.end_snapshot = contested.second.end_snapshot;
 					contested_source.dead_positions = std::move(contested.second.dead_positions);
 				}

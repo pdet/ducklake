@@ -492,6 +492,8 @@ struct DuckLakeRewriteSource {
 	//! The positions of the rows both sides changed whose newer versions an answer gives to one side, each with the
 	//! snapshot of the first change of the branch
 	map<idx_t, idx_t> contested_positions;
+	//! Whether both sides ended the file so that each row the end took is such a row
+	bool contested_end = false;
 };
 
 //! An inlined deletion of a merged branch at the place its row has in a file a rewrite of the target wrote

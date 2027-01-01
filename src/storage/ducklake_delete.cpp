@@ -451,6 +451,14 @@ FollowedRows::FollowedRows(ClientContext &context, const DuckLakeMergedRewrite &
 		// a file a rewrite or a flush wrote stores the row ids of its rows, as a reader takes them
 		auto read_row = [&](idx_t position, idx_t row_id) {
 			auto contested = source.contested_positions.find(position);
+			bool ended =
+			    source.end_snapshot.IsValid() && source.dead_positions.find(position) == source.dead_positions.end();
+			bool is_contested = contested != source.contested_positions.end() || (ended && source.contested_end);
+			if (is_contested && DuckLakeConstants::IsTransactionLocalRowId(NumericCast<int64_t>(row_id))) {
+				throw InvalidInputException("Cannot find the newer versions of row %d of table %d, an update gives a "
+				                            "row with a transaction local row id another one",
+				                            row_id, rewrite.table_id.index);
+			}
 			if (contested != source.contested_positions.end()) {
 				contested_rows.emplace(row_id, contested->second + offset);
 			}
@@ -466,7 +474,7 @@ FollowedRows::FollowedRows(ClientContext &context, const DuckLakeMergedRewrite &
 				                            "these files hold two rows with the row id %d",
 				                            rewrite.table_id.index, row_id);
 			}
-			if (source.end_snapshot.IsValid() && source.dead_positions.find(position) == source.dead_positions.end()) {
+			if (ended) {
 				ended_rows.emplace(row_id, source.end_snapshot.GetIndex() + offset);
 			}
 		};
@@ -659,13 +667,13 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 				return;
 			}
 			bool gone = deleted_by_target(position);
+			// old releases gave several rows one transaction local row id, and no newer file holds a version of one
 			bool local = DuckLakeConstants::IsTransactionLocalRowId(NumericCast<int64_t>(row_id));
 			if (is_found(row_id) && (local || !gone)) {
 				throw InvalidInputException("Cannot read the row ids of the data file %s, it stores the row id %d "
 				                            "twice",
 				                            output.path, row_id);
 			}
-			// old releases gave rows of several files one transaction local row id
 			if (local && (gone_rows.find(row_id) != gone_rows.end() || left_by_target(row_id))) {
 				throw InvalidInputException("Cannot read the row ids of the data file %s, a second row of table %d had "
 				                            "the row id %d",

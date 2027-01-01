@@ -2010,6 +2010,7 @@
         "test/sql/branches/branch_merge_resolve_rows_maintained.test",
         "test/sql/branches/branch_merge_resolve_rows_moved.test",
         "test/sql/branches/branch_merge_resolve_rows_refused.test",
+        "test/sql/branches/branch_merge_resolve_rows_local_row_id.test",
         "test/sql/branches/branch_merge_resolve_rows_repeated_row_id.test",
         "test/sql/branches/branch_merge_resolve_rows_replayed.test",
         "test/sql/branches/branch_merge_resolve_rows_rewrites.test",
