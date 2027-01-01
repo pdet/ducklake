@@ -2549,6 +2549,45 @@ WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIM
 	return result;
 }
 
+//! Clears the statistics of FLOAT, DOUBLE and VARIANT columns in which older versions may have left out values
+static string UnreliableFloatStatsSql() {
+	// before DuckDB 2.0.1 a DOUBLE bound of 2^81, 2^91 or 2^807 was stored as the text of another number
+	const string wrong_text = R"(-?(4\.835703278458517e\+24|4\.951760157141521e\+27|A\.070116948172427e\+242))";
+	auto wrong_bound = StringUtil::Format("(regexp_full_match(min_value, '%s') OR regexp_full_match(max_value, '%s'))",
+	                                      wrong_text, wrong_text);
+	// DuckDB 1.x read the NaN flag of a file from its last row group, its files have no count of row groups
+	string old_file = "data_file_id IN (SELECT data_file_id FROM {METADATA_CATALOG}.ducklake_data_file WHERE "
+	                  "row_group_count IS NULL)";
+	auto variant_column = StringUtil::Format("(table_id, column_id) IN (SELECT table_id, column_id FROM "
+	                                         "{METADATA_CATALOG}.ducklake_column WHERE column_type = '%s')",
+	                                         DuckLakeTypes::ToString(LogicalType::VARIANT()));
+	auto query = StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_file_column_stats SET contains_nan = NULL WHERE contains_nan = FALSE AND %s;
+UPDATE {METADATA_CATALOG}.ducklake_file_column_stats SET min_value = NULL, max_value = NULL, contains_nan = NULL
+WHERE %s;
+)",
+	                                old_file, wrong_bound);
+	// a compaction writes files with right statistics and keeps those of the table
+	query += StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_table_column_stats AS stats
+SET min_value = NULL, max_value = NULL, contains_nan = NULL
+WHERE contains_nan IS NOT NULL AND (%s OR EXISTS (
+    SELECT 1 FROM {METADATA_CATALOG}.ducklake_file_column_stats file
+    WHERE file.table_id = stats.table_id AND file.column_id = stats.column_id
+    AND (file.contains_nan IS NULL OR file.contains_nan > stats.contains_nan
+        OR TRY_CAST(file.min_value AS DOUBLE PRECISION) < TRY_CAST(stats.min_value AS DOUBLE PRECISION)
+        OR TRY_CAST(file.max_value AS DOUBLE PRECISION) > TRY_CAST(stats.max_value AS DOUBLE PRECISION))));
+)",
+	                            wrong_bound);
+	return query + StringUtil::Format(R"(
+DELETE FROM {METADATA_CATALOG}.ducklake_file_variant_stats WHERE %s OR %s;
+UPDATE {METADATA_CATALOG}.ducklake_file_column_stats SET extra_stats = NULL
+WHERE %s AND (%s OR regexp_matches(extra_stats, '"%s"'));
+UPDATE {METADATA_CATALOG}.ducklake_table_column_stats SET extra_stats = NULL WHERE %s;
+)",
+	                                  old_file, wrong_bound, variant_column, old_file, wrong_text, variant_column);
+}
+
 void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	// the renames of the first batch commit before the copies, so the copies see every commit a rename waited for
 	string from_version = from_dev1 ? "2.0-dev1" : "1.1";
@@ -2580,6 +2619,7 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
 	migrate_query += V2_0IdCounterSql(layout.id_counter);
 	migrate_query += V2_0ColumnIdCounterSql(layout.column_id_counter);
+	migrate_query += UnreliableFloatStatsSql();
 	migrate_query += "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '2.0-dev1' WHERE key = 'version';\n";
 	ExecuteMigration(migrate_query, false, from_version, "2.0-dev1");
 }
