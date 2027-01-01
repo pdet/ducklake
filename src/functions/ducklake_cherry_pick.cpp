@@ -384,7 +384,7 @@ public:
 	}
 };
 
-//! Writes versions of the rows a commit updated under the row ids they have, returns their count
+//! Writes rows under the row ids they have, versions of updated rows or those a revert brings back, returns their count
 class DuckLakeLogicalCherryPickUpdate : public DuckLakeLogicalPickOperator {
 public:
 	DuckLakeLogicalCherryPickUpdate(TableIndex table_index, shared_ptr<DuckLakePickedCommit> commit_p,
@@ -736,7 +736,7 @@ static unique_ptr<LogicalOperator> PlanPickedDelete(ClientContext &context, Bind
 	return std::move(del);
 }
 
-//! The rows the call writes, the versions of the rows the commit updated with their row ids or the other rows
+//! The rows the call writes, the versions of the rows the commit updated or the other rows, a pick numbers those anew
 static unique_ptr<LogicalOperator> ScanWrittenRows(ClientContext &context, Binder &binder,
                                                    DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
                                                    DuckLakeTableEntry &table, bool updated_rows) {
@@ -751,8 +751,7 @@ static unique_ptr<LogicalOperator> ScanWrittenRows(ClientContext &context, Binde
 	// a row is updated by the commit when its row id stands among the removed rows as well
 	auto rows = JoinRowIds(context, binder, updated_rows ? JoinType::SEMI : JoinType::ANTI, std::move(written_rows),
 	                       *written.back(), std::move(removed_rows), *removed[0]);
-	if (!updated_rows) {
-		// a row that is not updated gets a new row id
+	if (!updated_rows && !commit.revert) {
 		written.pop_back();
 	}
 	auto result = make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(written));
@@ -799,13 +798,18 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 		steps.push_back(PlanStepResult(binder, table, std::move(update), ROWS_UPDATED_COLUMN));
 	}
 	if (writes_rows) {
-		// the rows that are not updated get new row ids through the insert of the attached branch
-		auto insert = make_uniq<LogicalInsert>(table, binder.GenerateTableIndex());
-		if (removes_rows) {
-			insert->children.push_back(ScanWrittenRows(context, binder, transaction, *commit, table, false));
+		auto rows = removes_rows ? ScanWrittenRows(context, binder, transaction, *commit, table, false)
+		                         : ScanPickedChanges(context, binder, transaction, *commit, table, WrittenScan(*commit),
+		                                             true, commit->revert, false);
+		unique_ptr<LogicalOperator> insert;
+		if (commit->revert) {
+			auto update = make_uniq<DuckLakeLogicalCherryPickUpdate>(binder.GenerateTableIndex(), commit, table);
+			update->SetChild(std::move(rows));
+			insert = std::move(update);
 		} else {
-			insert->children.push_back(ScanPickedChanges(context, binder, transaction, *commit, table,
-			                                             WrittenScan(*commit), true, false, false));
+			// the rows of a pick get new row ids through the insert of the attached branch
+			insert = make_uniq<LogicalInsert>(table, binder.GenerateTableIndex());
+			insert->children.push_back(std::move(rows));
 		}
 		steps.push_back(PlanStepResult(binder, table, std::move(insert), ROWS_INSERTED_COLUMN));
 	}
