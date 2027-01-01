@@ -111,16 +111,16 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [0, 2, 5, 6, 7, 7, 8, 8, 9, 9, 30, 30]
 
-# the file index of another scan can name the other copy
+# a scan with a filter lists fewer files, its file index can name the other copy
 statement error
 DELETE FROM dl.t USING (SELECT max(filename) AS f, sum(file_index + file_row_number) AS n FROM dl.t WHERE i > 0) s
-WHERE i % 10 = 7 AND n > 0 AND f IS NOT NULL
+WHERE i % 10 = CASE WHEN n > 0 THEN 7 END AND f IS NOT NULL
 ----
 another scan of the statement reads file_index of the table, read rowid there instead
 
 query I
 DELETE FROM dl.t USING (SELECT sum(file_index + file_row_number) AS n FROM dl.t WHERE i > 0) s
-WHERE i % 10 = 7 AND n > 0
+WHERE i % 10 = CASE WHEN n > 0 THEN 7 END
 ----
 2
 
