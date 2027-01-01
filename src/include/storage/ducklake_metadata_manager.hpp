@@ -1110,6 +1110,8 @@ public:
 	static string V2_0FileRenameSql(const V2_0FileRanges &ranges);
 	//! Creates the event tables a catalog lacks and turns the ranges of the renamed tables into events
 	static string V2_0FileEventsSql(const V2_0FileRanges &ranges);
+	//! Leaves the files of a table with added files without a bucket, DuckDB 1.5 stored wrong ones for added files
+	static string V2_0BucketValuesSql();
 	//! The branch 0 events of the ranges a file table holds inline
 	static string VisibilityEventBackfillSql(const string &visibility_table, const string &file_table,
 	                                         const string &file_id_column);
