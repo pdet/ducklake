@@ -1,5 +1,5 @@
 # What a merge with the answer both does at its commit when main changed a data file of the branch behind its call, in a
-# lake where DuckDB 1.4 can have given two rows one row id
+# lake where DuckDB 1.5 or older can have given two rows one row id
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
@@ -42,9 +42,9 @@ DELETE FROM dl.{table} WHERE i = 45
 
 endloop
 
-# DuckDB 1.4.4 created the lake
+# DuckDB 1.5.6 created the lake
 statement ok
-UPDATE meta.ducklake_metadata SET value = 'DuckDB 6ddac802ff' WHERE key = 'created_by'
+UPDATE meta.ducklake_metadata SET value = 'DuckDB 069cc9f9b5' WHERE key = 'created_by'
 
 statement ok
 DETACH dl
@@ -72,9 +72,9 @@ attempting to merge branch "dev_t" with answers - but table 1 cannot take both a
 statement ok
 CALL ducklake_merge_branch('dl', 'dev_t', resolve_tables => MAP {1: 'both'})
 
-# DuckDB 1.5.6 created the lake, it gives no two rows one row id
+# DuckDB 2.0.1 created the lake, no merge asks there whether rows share one
 statement ok
-UPDATE meta.ducklake_metadata SET value = 'DuckDB 069cc9f9b5' WHERE key = 'created_by'
+UPDATE meta.ducklake_metadata SET value = 'DuckDB 8d78114e90' WHERE key = 'created_by'
 
 statement ok
 DETACH dl

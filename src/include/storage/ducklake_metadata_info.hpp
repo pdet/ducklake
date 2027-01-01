@@ -518,7 +518,7 @@ struct DuckLakeWrittenFileDeletions {
 //! A data file a rewrite of the target wrote that the target deleted from and rewrote again
 struct DuckLakeRewrittenAgainFile {
 	DuckLakeRewriteFile file;
-	//! The positions the target deleted from it, whose rows no later file holds
+	//! The positions the target deleted from it, whose versions of the rows the later rewrite left out
 	set<idx_t> deleted_positions;
 };
 
@@ -759,7 +759,7 @@ struct DuckLakeBranchMerge {
 	bool collect_conflicts = false;
 	//! The snapshots of main below this one can be of DuckDB 1.5 or older, asked for the list and a call with answers
 	idx_t first_later_snapshot = 0;
-	//! Whether DuckDB 1.4 or older can have given two rows of a table one row id, asked at the same place
+	//! Whether DuckDB 1.5 or older can have given two rows of a table one row id, asked at the same place
 	bool can_repeat_row_ids = false;
 	//! Whether two rows shared a row id at the fork, by table, for the tables the plan asked for
 	map<TableIndex, bool> repeated_row_ids;
