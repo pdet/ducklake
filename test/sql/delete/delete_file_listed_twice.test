@@ -119,7 +119,7 @@ WHERE i % 10 = 7 AND n > 0 AND f IS NOT NULL
 another scan of the statement reads file_index of the table, read rowid there instead
 
 query I
-DELETE FROM dl.t USING (SELECT sum(rowid + file_row_number) AS n FROM dl.t WHERE i > 0) s
+DELETE FROM dl.t USING (SELECT sum(file_index + file_row_number) AS n FROM dl.t WHERE i > 0) s
 WHERE i % 10 = 7 AND n > 0
 ----
 2

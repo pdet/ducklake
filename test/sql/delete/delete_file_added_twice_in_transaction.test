@@ -28,6 +28,11 @@ CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}.parquet')
 statement ok
 CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}.parquet')
 
+query II
+SELECT * FROM dl.t ORDER BY i LIMIT 1
+----
+1	1
+
 statement error
 DELETE FROM dl.t WHERE i = 1
 ----
