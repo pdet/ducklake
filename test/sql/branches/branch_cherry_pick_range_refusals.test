@@ -602,21 +602,30 @@ CALL ducklake_cherry_pick('tgt', 'main', 15, end_snapshot => 16)
 ----
 <REGEX>:.*snapshot 15 of branch "main": the columns of table "u".*are not the columns it had at that snapshot\n
 
-# a commit whose list is empty or NULL refuses the range as its first commit, as its last and between two that hold rows
+# a commit whose list is empty or NULL is passed over, a range that holds no row beside it changed no rows
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 34, end_snapshot => 35)
 ----
-<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 34 of branch "dev": its change list is empty\n
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 34 of branch "dev": its range to snapshot 35 changed no rows\n
 
 statement error
 CALL ducklake_cherry_pick('tgt', 'dev', 28, end_snapshot => 29)
 ----
-<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 29 of branch "dev": its change list is empty\n
+<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 28 of branch "dev": its range to snapshot 29 changed no rows\n
 
-statement error
+statement ok
+BEGIN
+
+statement ok
 CALL ducklake_cherry_pick('tgt', 'dev', 27, end_snapshot => 30)
+
+query T
+SELECT list(i ORDER BY i) FROM tgt.t
 ----
-<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 29 of branch "dev": its change list is empty\n
+[1, 2, 3, 4, 27, 30]
+
+statement ok
+ROLLBACK
 
 # a pick of it alone changed no rows, also with its own number as the end
 statement error

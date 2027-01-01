@@ -107,7 +107,7 @@ SELECT (SELECT list(i || v ORDER BY i) FROM lake.t), (SELECT list(i ORDER BY i) 
 ----
 [1a, 2B, 3c, 10x, 20later]	[5, 7]
 
-# kid is created from side and leaves it a snapshot without a change of rows, the merge copies it with an empty list
+# side creates kid and deletes a row of t that main updates, main wins t and the merge copies both without a list
 statement ok
 CALL ducklake_create_branch('lake', 'side')
 
@@ -125,50 +125,41 @@ statement ok
 DELETE FROM side.u WHERE i = 5
 
 statement ok
+DELETE FROM side.t WHERE i = 1
+
+statement ok
 DETACH side
 
 statement ok
 CALL ducklake_drop_branch('lake', 'kid')
 
 statement ok
-CALL ducklake_merge_branch('lake', 'side')
+UPDATE lake.t SET v = 'A' WHERE i = 1
+
+statement ok
+CALL ducklake_merge_branch('lake', 'side', resolve_tables => MAP {1: 'main'})
 
 query IT
-SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 18
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 19
 ORDER BY snapshot_id
 ----
-19	inserted_into_table:2
-20	NULL
-21	deleted_from_table:2
-22	merged_branch:"side"
+20	inserted_into_table:2
+21	NULL
+22	deleted_from_table:2
+23	NULL
+24	merged_branch:"side",resolved_main:1
 
-# no range crosses that copy, the undo is a revert on each side of it, the later side first, in one transaction
-statement error
-CALL ducklake_revert('lake', 19, end_snapshot => 21)
-----
-Cannot revert snapshot 20 of branch "main": its change list is empty
-
-statement ok
-BEGIN
-
+# the range from the first copy to the record of the merge undoes it, the update of main stays
 query TTIII
-CALL ducklake_revert('lake', 21)
+CALL ducklake_revert('lake', 20, end_snapshot => 24)
 ----
-main	u	1	0	0
+main	u	1	0	1
 
-query TTIII
-CALL ducklake_revert('lake', 19)
+query TTI
+SELECT (SELECT list(i || v ORDER BY i) FROM lake.t), (SELECT list(i ORDER BY i) FROM lake.u),
+    (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
 ----
-main	u	0	0	1
-
-statement ok
-COMMIT
-
-# it is one snapshot
-query TI
-SELECT (SELECT list(i ORDER BY i) FROM lake.u), (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
-----
-[5, 7]	23
+[1A, 2B, 3c, 10x, 20later]	[5, 7]	25
 
 # gap loses a snapshot to an expiry, the merge copies its change to main without a snapshot row, no range takes it in
 statement ok
@@ -178,7 +169,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS gap (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'gap', DATA_INLINING_ROW_LIMIT 0)
 
-loop i 1 4
+loop i 1 5
 
 statement ok
 INSERT INTO gap.u VALUES (100 + {i})
@@ -186,9 +177,9 @@ INSERT INTO gap.u VALUES (100 + {i})
 endloop
 
 query I
-SELECT snapshot_id FROM ducklake_expire_snapshots('gap', versions => [25])
+SELECT snapshot_id FROM ducklake_expire_snapshots('gap', versions => [27])
 ----
-25
+27
 
 statement ok
 DETACH gap
@@ -196,11 +187,22 @@ DETACH gap
 statement ok
 CALL ducklake_merge_branch('lake', 'gap')
 
-# the copies of its three inserts are 25 to 27
+# the copies of its four inserts are 27 to 30
 statement error
-CALL ducklake_revert('lake', 25, end_snapshot => 27)
+CALL ducklake_revert('lake', 27, end_snapshot => 30)
 ----
-Cannot revert snapshot 26 of branch "main": the snapshot was expired
+Cannot revert snapshot 28 of branch "main": the snapshot was expired
+
+# the copy of the commit of the expiry is 31 and lists nothing, a range passes over it
+query TTIII
+CALL ducklake_revert('lake', 30, end_snapshot => 32)
+----
+main	u	0	0	1
+
+query T
+SELECT list(i ORDER BY i) FROM lake.u
+----
+[5, 7, 101, 102, 103]
 
 include test/template/branch_stored_files.test_template
 

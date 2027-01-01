@@ -119,9 +119,22 @@ ORDER BY snapshot_id
 11	inserted_into_table:1
 12	merged_branch:"dev"
 
-statement error
-CALL ducklake_cherry_pick('tgt', 'main', 7, end_snapshot => 11)
+# the range of the copies gives a branch from snapshot 6 the rows of main
+statement ok
+CALL ducklake_create_branch('lake', 'late', version => 6)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+query TTIII
+CALL ducklake_cherry_pick('late', 'main', 7, end_snapshot => 11)
 ----
-<REGEX>:Invalid Input Error: Cannot cherry pick snapshot 9 of branch "main": its change list is empty\n
+main	t	2	1	1
+
+query T
+SELECT list(i || v ORDER BY i) FROM late.t
+----
+[1y, 3c, 4d, 10y, 11z]
 
 include test/template/branch_write_invariants.test_template

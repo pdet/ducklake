@@ -875,12 +875,13 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 	}
 }
 
-//! Adds the tables a commit inserted into and deleted from, fails for a change not taken and in a range for none
+//! Adds the tables a commit inserted into and deleted from, fails for a change not taken or possibly unlisted
 static SnapshotChangeInformation AddPickedTables(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
                                                  bool range, set<TableIndex> &inserted_tables,
                                                  set<TableIndex> &deleted_tables) {
-	if (range && commit.changes_made.empty()) {
-		// DuckDB 1.3 listed no change for rows it inlined, a merge lists none for the creation of a branch it copies
+	if (range && commit.changes_made.empty() &&
+	    DuckLakeMetadataManager::CreatedByOldRelease(transaction.GetCatalog())) {
+		// DuckDB 1.3 and 1.4 could leave changes unlisted, the copy a merge makes of the commit of an expiry lists none
 		DuckLakeTransaction::ThrowCannotCherryPick(commit, "its change list is empty");
 	}
 	string other_change;
