@@ -228,7 +228,7 @@ bool DuckLakeInlinedDataReader::NumberRows(ClientContext &context, vector<DuckLa
 		for (idx_t i = begin; end - begin > 1 && i < end; i++) {
 			// start above all row ids at a hash of the version, another scan can miss flushed rows beside it
 			auto &row = sorted_rows[i].get();
-			row.row_number = CombineHash(Hash(row.version.first), Hash(row.version.second)) >> 2 | idx_t(1) << 62;
+			row.row_number = CombineHashScalar(Hash(row.version.first), Hash(row.version.second)) >> 2 | idx_t(1) << 62;
 			while (!shared_row_numbers.insert(row.row_number).second) {
 				row.row_number++;
 			}

@@ -72,3 +72,47 @@ query III
 SELECT note, home, away FROM ducklake.scores ORDER BY away DESC, home DESC LIMIT 1
 ----
 x	1	2
+
+# another transaction deletes one of the rows between the two scans of a top N, the numbers of the others stay
+statement ok
+CREATE TABLE ducklake.matches (note VARCHAR, home INTEGER, away INTEGER)
+
+statement ok
+INSERT INTO ducklake.matches VALUES ('first', 1, 1), ('first', 1, 2)
+
+statement ok
+INSERT INTO ducklake.matches VALUES ('second', 2, 1), ('second', 2, 2)
+
+# each row id is the number of a snapshot too, (1, 1) and (2, 2) have the same number twice
+statement ok
+UPDATE meta.ducklake_inlined_data_4_4 SET _ducklake_row_id = CASE away
+    WHEN 1 THEN (SELECT min(_ducklake_begin_snapshot) FROM meta.ducklake_inlined_data_4_4)
+    ELSE (SELECT max(_ducklake_begin_snapshot) FROM meta.ducklake_inlined_data_4_4) END
+
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE ducklake_inlined_data_4_4 RENAME TO kept_rows')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE reads')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW ducklake_inlined_data_4_4 AS SELECT * FROM kept_rows
+    WHERE home + away > 2 OR (SELECT nextval(''reads'')) = 1')
+
+query III
+SELECT note, home, away FROM ducklake.matches ORDER BY home + away LIMIT 1
+----
+
+statement ok
+CALL postgres_execute('meta', 'DROP VIEW ducklake_inlined_data_4_4')
+
+statement ok
+CALL postgres_execute('meta', 'DROP SEQUENCE reads')
+
+statement ok
+CALL postgres_execute('meta', 'ALTER TABLE kept_rows RENAME TO ducklake_inlined_data_4_4')
+
+query III
+SELECT note, home, away FROM ducklake.matches ORDER BY home + away LIMIT 1
+----
+first	1	1
