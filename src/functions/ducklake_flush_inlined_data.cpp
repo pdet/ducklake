@@ -293,6 +293,17 @@ static string GetFlushSortOrderSQL(ClientContext &context, DuckLakeTransaction &
 	return DuckLakeSort::BuildSortOrderSQL(context, bound_orders, latest_table, table);
 }
 
+//! Whether the Parquet writer keeps the name of a column or field
+static bool HasReservedName(const vector<unique_ptr<DuckLakeFieldId>> &fields) {
+	for (auto &field : fields) {
+		if (field->Name() == DuckLakeFieldId::PARQUET_FIELD_ID || HasReservedName(field->Children())) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Returns nothing for an inlined data table without rows whose names the Parquet writer does not take
 static unique_ptr<LogicalOperator> GenerateFlushCommand(ClientContext &context, DuckLakeCatalog &catalog,
                                                         DuckLakeTransaction &transaction, Binder &binder,
                                                         TableIndex table_id,
@@ -303,6 +314,14 @@ static unique_ptr<LogicalOperator> GenerateFlushCommand(ClientContext &context, 
 		throw InternalException("DuckLakeDataFlusher: failed to find table entry for given schema version");
 	}
 	auto &table = *table_entry;
+	if (HasReservedName(table.GetFieldData().GetFieldIds())) {
+		auto rows = transaction.GetMetadataManager().Query(
+		    DuckLakeMetadataManager::InlinedTableHasRowsQuery(inlined_table.table_name));
+		rows->ThrowIfError("Failed to check emptiness of an inlined data table in DuckLake: ");
+		if (rows->begin() == rows->end()) {
+			return nullptr;
+		}
+	}
 
 	auto sort_order_sql = GetFlushSortOrderSQL(context, transaction, binder, table);
 	optional_idx partition_id;
@@ -673,8 +692,11 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 				// the rows of a table another branch registered leave by a flush of that branch
 				continue;
 			}
-			flushes.push_back(GenerateFlushCommand(context, ducklake_catalog, transaction, *input.binder,
-			                                       table_entry.GetTableId(), inlined_table));
+			auto flush = GenerateFlushCommand(context, ducklake_catalog, transaction, *input.binder,
+			                                  table_entry.GetTableId(), inlined_table);
+			if (flush) {
+				flushes.push_back(std::move(flush));
+			}
 		}
 		tables.push_back(table_entry);
 	}

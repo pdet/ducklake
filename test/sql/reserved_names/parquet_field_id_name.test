@@ -49,9 +49,19 @@ CALL dl.set_option('data_inlining_row_limit', 10)
 statement ok
 CREATE TABLE dl.beside (s STRUCT(f INTEGER, x INTEGER))
 
+# DuckDB 1.5 took rows where the name had capital letters
 statement ok
-UPDATE meta.ducklake_column SET column_name = CASE WHEN column_id > 7 AND table_id = 1 THEN '__DuckDB_Field_Id'
-    ELSE '__duckdb_field_id' END
+CREATE TABLE dl.capital (f INTEGER)
+
+statement ok
+INSERT INTO dl.capital VALUES (7)
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_4_4 RENAME COLUMN f TO __DuckDB_Field_Id
+
+statement ok
+UPDATE meta.ducklake_column SET column_name = CASE WHEN table_id = 4 OR (table_id = 1 AND column_id > 7)
+    THEN '__DuckDB_Field_Id' ELSE '__duckdb_field_id' END
 WHERE column_name = 'f'
 
 statement ok
@@ -82,7 +92,17 @@ Cannot write table "empty": the Parquet writer keeps the name of its column "__d
 statement error
 CALL ducklake_flush_inlined_data('dl')
 ----
-Cannot write table "beside": the Parquet writer keeps the name of its column "__duckdb_field_id" for field ids, rename it
+Cannot write table "capital": the Parquet writer keeps the name of its column "__DuckDB_Field_Id" for field ids, copy its rows into a table with another name for the column
+
+statement ok
+CREATE TABLE dl.copied AS SELECT __DuckDB_Field_Id AS f FROM dl.capital
+
+statement ok
+DROP TABLE dl.capital
+
+# tables without rows are no obstacle, neither before nor behind a rename
+statement ok
+CALL ducklake_flush_inlined_data('dl')
 
 statement ok
 ALTER TABLE dl.beside RENAME COLUMN s.__duckdb_field_id TO f
@@ -117,9 +137,13 @@ SELECT count(*) FROM ducklake_list_files('dl', 't')
 statement ok
 INSERT INTO dl.t VALUES (5, {'f': 5}, [{'f': 5}], {'f': 5}, [{'f': 5}])
 
-# another table still has the name
 statement ok
 CHECKPOINT dl
+
+query I
+FROM dl.copied
+----
+7
 
 query IIIII
 SELECT id, s.f, l[1].f, c.f, o[1].f FROM dl.t ORDER BY id
