@@ -371,14 +371,15 @@ CopyFunctionCatalogEntry &DuckLakeFunctions::GetCopyFunction(ClientContext &cont
 
 static Value GetFieldIdValue(const DuckLakeCopyInput &copy_input, const DuckLakeFieldId &field_id,
                              bool is_only_field = false) {
-	// the writer gives the id of an only field to its struct, where the reader finds the rows an older version wrote
+	// the writer gives the id of an only field of this name to its struct, where the reader looks for it
 	bool keeps_rows = copy_input.rewrites_rows && is_only_field && !field_id.HasChildren();
 	if (field_id.Name() == DuckLakeFieldId::PARQUET_FIELD_ID && !keeps_rows) {
 		// a flush and a compaction write the rows under the names they were inserted with
 		throw BinderException(
 		    "Cannot write table %s: the Parquet writer keeps the name of its column %s for field ids, %s",
 		    copy_input.table_name, field_id.Name(),
-		    copy_input.rewrites_rows ? "copy its rows into a table with another name for the column" : "rename it");
+		    copy_input.rewrites_rows ? "copy its rows into a table with another name for the column and drop this one"
+		                             : "rename it");
 	}
 	auto field_id_value = Value::BIGINT(NumericCast<int64_t>(field_id.GetFieldIndex().index));
 	if (!field_id.HasChildren()) {

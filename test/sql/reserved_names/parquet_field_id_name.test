@@ -60,6 +60,22 @@ INSERT INTO dl.capital VALUES (7)
 statement ok
 ALTER TABLE meta.ducklake_inlined_data_4_4 RENAME COLUMN f TO __DuckDB_Field_Id
 
+# the text of the struct is cast to its type in a DuckDB catalog and kept in a catalog that stores structs as text
+statement ok
+CREATE TABLE dl.inlined (s STRUCT(f INTEGER))
+
+statement ok
+INSERT INTO dl.inlined VALUES (NULL)
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_5_5 DROP COLUMN s
+
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_5_5 ADD COLUMN s VARCHAR
+
+statement ok
+UPDATE meta.ducklake_inlined_data_5_5 SET s = '{''__duckdb_field_id'': 8}'
+
 statement ok
 UPDATE meta.ducklake_column SET column_name = CASE WHEN table_id = 4 OR (table_id = 1 AND column_id > 7)
     THEN '__DuckDB_Field_Id' ELSE '__duckdb_field_id' END
@@ -84,7 +100,7 @@ SELECT id FROM dl.t WHERE s.__duckdb_field_id = 3
 ----
 3
 
-# the writer takes no new rows with a field of this name
+# new rows with a field of this name are refused
 statement error
 INSERT INTO dl.empty VALUES ({'__duckdb_field_id': 9})
 ----
@@ -93,7 +109,7 @@ Cannot write table "empty": the Parquet writer keeps the name of its column "__d
 statement error
 CALL ducklake_flush_inlined_data('dl')
 ----
-Cannot write table "capital": the Parquet writer keeps the name of its column "__DuckDB_Field_Id" for field ids, copy its rows into a table with another name for the column
+Cannot write table "capital": the Parquet writer keeps the name of its column "__DuckDB_Field_Id" for field ids, copy its rows into a table with another name for the column and drop this one
 
 statement ok
 CREATE TABLE dl.copied AS SELECT __DuckDB_Field_Id AS f FROM dl.capital
@@ -104,6 +120,17 @@ DROP TABLE dl.capital
 # tables without rows are no obstacle, neither before nor behind a rename
 statement ok
 CALL ducklake_flush_inlined_data('dl')
+
+# and a struct with this field alone keeps its values
+query I
+SELECT s.__duckdb_field_id FROM dl.inlined
+----
+8
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'inlined')
+----
+1
 
 statement ok
 ALTER TABLE dl.beside RENAME COLUMN s.__duckdb_field_id TO f

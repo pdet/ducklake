@@ -303,7 +303,7 @@ static bool HasReservedName(const vector<unique_ptr<DuckLakeFieldId>> &fields) {
 	return false;
 }
 
-//! Returns nothing for an inlined data table without rows whose names the Parquet writer does not take
+//! Returns nothing for an inlined data table without rows if the Parquet writer keeps one of its names
 static unique_ptr<LogicalOperator> GenerateFlushCommand(ClientContext &context, DuckLakeCatalog &catalog,
                                                         DuckLakeTransaction &transaction, Binder &binder,
                                                         TableIndex table_id,
