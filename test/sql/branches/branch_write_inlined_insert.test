@@ -299,10 +299,10 @@ INSERT INTO dev.t VALUES (41), (42)
 
 # the statement reads the version rows of t in the lineage of dev once, in front of the reads of its commit
 query II
-SELECT count(*) FILTER (WHERE query LIKE '%SELECT MIN(schema_version), MAX(schema_version) FROM %'
+SELECT count(*) FILTER (WHERE query LIKE '%SELECT MIN(schema_version), MAX(schema_version), EXISTS (%'
                         AND query LIKE '%ducklake_schema_versions WHERE table_id = 1 AND begin_snapshot <= %'
                         AND query LIKE '%AND (CAPPED OR branch_id = 1)%'),
-       min(position) FILTER (WHERE query LIKE '%SELECT MIN(schema_version), MAX(schema_version) FROM %')
+       min(position) FILTER (WHERE query LIKE '%SELECT MIN(schema_version), MAX(schema_version), EXISTS (%')
            < min(position) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %')
 FROM attach_statements('dev', 6)
 ----
