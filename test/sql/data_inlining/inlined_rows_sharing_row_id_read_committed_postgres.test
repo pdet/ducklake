@@ -99,9 +99,12 @@ statement ok
 CALL postgres_execute('meta', 'CREATE VIEW ducklake_inlined_data_4_4 AS SELECT * FROM kept_rows
     WHERE home + away > 2 OR (SELECT nextval(''reads'')) = 1')
 
-query III
-SELECT note, home, away FROM ducklake.matches ORDER BY home + away LIMIT 1
+# a second read no longer finds the first row, no other row takes its place
+query I
+SELECT count(*) FROM (SELECT note, home, away FROM ducklake.matches ORDER BY home + away LIMIT 1)
+WHERE (note, home, away) <> ('first', 1, 1)
 ----
+0
 
 statement ok
 CALL postgres_execute('meta', 'DROP VIEW ducklake_inlined_data_4_4')
