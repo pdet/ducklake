@@ -218,7 +218,9 @@ void DuckLakeInsert::AddWrittenFiles(DuckLakeInsertGlobalState &global_state, Da
 					// extract the min row_id so flushed files preserve the original row_id_start
 					auto row_id_stats = ParseColumnStats(LogicalType::BIGINT, col_stats);
 					if (row_id_stats.has_min) {
-						data_file.flush_row_id_start = StringUtil::ToUnsigned(row_id_stats.min);
+						// older versions can have given rows negative row ids
+						auto min_row_id = StringUtil::ToSigned(row_id_stats.min);
+						data_file.flush_row_id_start = NumericCast<idx_t>(MaxValue<int64_t>(min_row_id, 0));
 					}
 				}
 				continue;

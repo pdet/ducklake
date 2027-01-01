@@ -1,0 +1,130 @@
+# name: test/sql/data_inlining/inlined_rows_negative_row_id.test
+# description: inlined rows with a row id below zero are changed and deleted
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE ducklake.orders (id INTEGER, status VARCHAR)
+
+statement ok
+INSERT INTO ducklake.orders VALUES (1, 'new'), (2, 'new'), (3, 'new'), (4, 'new'), (5, 'new')
+
+# DuckDB 1.4 gave the updated rows of a partition its value as their row id
+statement ok
+UPDATE meta.ducklake_inlined_data_1_1 SET _ducklake_row_id = -id WHERE id > 1
+
+query II
+SELECT rowid, id FROM ducklake.orders ORDER BY id
+----
+0	1
+-2	2
+-3	3
+-4	4
+-5	5
+
+query I
+UPDATE ducklake.orders SET status = 'paid' WHERE id = 2
+----
+1
+
+query I
+DELETE FROM ducklake.orders WHERE id = 3
+----
+1
+
+query III
+SELECT rowid, id, status FROM ducklake.orders ORDER BY id
+----
+0	1	new
+-2	2	paid
+-4	4	new
+-5	5	new
+
+query III
+SELECT rowid, id, status FROM ducklake.orders ORDER BY status DESC, id LIMIT 1
+----
+-2	2	paid
+
+statement ok
+SET VARIABLE last_snapshot = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+query IIII
+SELECT change_type, rowid, id, status
+FROM ducklake_table_changes('ducklake', 'main', 'orders', getvariable('last_snapshot') - 1, getvariable('last_snapshot'))
+ORDER BY ALL
+----
+delete	-3	3	new
+update_postimage	-2	2	paid
+update_preimage	-2	2	new
+
+# a transaction reads what it changed and deleted, its flush leaves both out
+statement ok
+BEGIN
+
+query I
+UPDATE ducklake.orders SET status = 'sent' WHERE id = 4
+----
+1
+
+query I
+DELETE FROM ducklake.orders WHERE id = 5
+----
+1
+
+query III
+SELECT rowid, id, status FROM ducklake.orders ORDER BY id
+----
+0	1	new
+-2	2	paid
+-4	4	sent
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+statement ok
+COMMIT
+
+query III
+SELECT rowid, id, status FROM ducklake.orders ORDER BY id
+----
+0	1	new
+-2	2	paid
+-4	4	sent
+
+# DuckDB 1.5 cannot read a file whose first row id is below zero in the catalog
+query I
+SELECT min(row_id_start) FROM meta.ducklake_data_file
+----
+0
+
+# the row ids stay in the data file
+query I
+UPDATE ducklake.orders SET status = 'back' WHERE rowid = -2
+----
+1
+
+query I
+DELETE FROM ducklake.orders WHERE rowid IN (-4, -2)
+----
+2
+
+query III
+SELECT rowid, id, status FROM ducklake.orders ORDER BY id
+----
+0	1	new
+
+query I
+SELECT count(*) FROM ducklake.orders AT (VERSION => getvariable('last_snapshot'))
+----
+4

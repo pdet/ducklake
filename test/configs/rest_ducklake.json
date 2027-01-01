@@ -412,6 +412,7 @@
         "test/sql/data_inlining/flush_failure_removes_delete_files.test",
         "test/sql/data_inlining/inlined_data_table_leak.test",
         "test/sql/data_inlining/inlined_dead_rows_expire.test",
+        "test/sql/data_inlining/inlined_rows_negative_row_id.test",
         "test/sql/data_inlining/inlined_rows_sharing_row_id.test",
         "test/sql/data_inlining/inlined_rows_sharing_row_id_v10.test",
         "test/sql/data_inlining/inlined_rows_sharing_row_id_and_snapshot.test",
