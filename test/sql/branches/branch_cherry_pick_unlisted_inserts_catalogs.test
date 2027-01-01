@@ -70,6 +70,18 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS again (METADATA_CATALOG 'meta', BRANCH 'dev',
     DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
 
+# the flush of DuckDB 1.4 wrote living rows alone and lists itself by another name
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inlined_delete:1,flushed_inlined:1' WHERE snapshot_id = 5
+
+statement error
+CALL ducklake_cherry_pick('again', 'main', 3)
+----
+Cannot cherry pick snapshot 3 of branch "main": a flush or rewrite by DuckDB 1.5 or older can have dropped rows that it changed
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inline_flush:1,inline_flush:2' WHERE snapshot_id = 5
+
 query TTIII
 CALL ducklake_cherry_pick('again', 'main', 3)
 ----

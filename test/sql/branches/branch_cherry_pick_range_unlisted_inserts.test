@@ -62,3 +62,56 @@ query II
 SELECT (SELECT list((i, v) ORDER BY i) FROM early.t), (SELECT list((i, v) ORDER BY i) FROM lake.t)
 ----
 [(1, new), (3, c), (4, d)]	[(1, new), (3, c), (4, d)]
+
+# the flush of DuckDB 1.4 wrote living rows alone and lists itself by another name, 6 and 7 deleted rows ahead of it
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'flushed_inlined:1,flushed_inlined:2,flushed_inlined:3'
+WHERE snapshot_id = 10
+
+statement ok
+CALL ducklake_create_branch('lake', 'late', version => 5)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS late (METADATA_CATALOG 'meta', BRANCH 'late',
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', OVERRIDE_DATA_PATH TRUE)
+
+statement error
+CALL ducklake_cherry_pick('late', 'main', 6, end_snapshot => 7)
+----
+Cannot cherry pick snapshot 6 of branch "main": a flush or rewrite by DuckDB 1.5 or older can have dropped rows that it changed
+
+# the lists of 6 and 7 name both tables that 6 to 8 insert into, 8 has no list
+statement ok
+UPDATE meta.ducklake_snapshot_changes
+SET changes_made = 'inserted_into_table:' || (snapshot_id - 5) || ',deleted_from_table:1'
+WHERE snapshot_id IN (6, 7) AND branch_id = 0
+
+statement error
+CALL ducklake_cherry_pick('late', 'main', 6, end_snapshot => 8)
+----
+Cannot cherry pick snapshot 8 of branch "main": a flush or rewrite by DuckDB 1.5 or older can have dropped rows that it changed
+
+# a merge loses the commits of the rows that the range wrote to files
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'compacted_table:1' WHERE snapshot_id = 10
+
+statement error
+CALL ducklake_cherry_pick('late', 'main', 6, end_snapshot => 8)
+----
+Cannot cherry pick snapshot 8 of branch "main": a flush or rewrite by DuckDB 1.5 or older can have dropped rows that it changed
+
+query III
+SELECT (SELECT count(*) FROM late.t), (SELECT count(*) FROM late.inlined),
+    (SELECT max(snapshot_id) FROM late.snapshots())
+----
+3	0	5
+
+# with a list for each commit that names both tables between them, the insert that 8 does not list adds nothing
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:1' WHERE snapshot_id = 8 AND branch_id = 0
+
+query TTIII
+CALL ducklake_cherry_pick('late', 'main', 6, end_snapshot => 8)
+----
+main	t	2	0	2
+main	inlined	2	0	0

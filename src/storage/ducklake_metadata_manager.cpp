@@ -6769,9 +6769,7 @@ static bool HoldsRowOfSnapshot(ClientContext &context, const DuckLakeFileData &f
 
 void DuckLakeMetadataManager::AddUnlistedInserts(DuckLakePickedCommit &commit) {
 	// DuckDB 1.3.0, 1.3.1 and 1.3.2 wrote main alone and did not list the inserts of the rows they inlined
-	static const unordered_set<string> CREATED_BY {"DuckDB 71c5c07cdd", "DuckDB 2063dda3e6", "DuckDB 0b83e5d2f6"};
-	auto created_by = transaction.GetCatalog().GetConfigOption<string>("created_by", {}, "");
-	if (commit.snapshot.branch_id != 0 || CREATED_BY.count(created_by) == 0) {
+	if (commit.snapshot.branch_id != 0 || !CreatedByOldRelease(transaction.GetCatalog(), true)) {
 		return;
 	}
 	// the lists of later releases are whole, the first name that only they write shows where their commits begin
@@ -6809,7 +6807,22 @@ ORDER BY data.data_file_id ASC;)",
 			continue;
 		}
 		commit.changes_made += (commit.changes_made.empty() ? "" : ",") + insert;
+		commit.unlisted = commit.revert ? optional_idx() : commit.snapshot.snapshot_id;
 	}
+}
+
+bool DuckLakeMetadataManager::CanLackRows(const DuckLakePickedCommit &commit, idx_t table_count) {
+	auto query = StringUtil::Format(R"(
+SELECT (count(*) <= max(id) - min(id) OR regexp_matches(string_agg(changes, ';' ORDER BY id ASC),
+	'delete.*flushed_inlined|%scompacted_table|inlined_delete[^;]*inline_flush'))
+AND (bool_or(id <= {SNAPSHOT_ID} AND COALESCE(changes_made, '') = '') OR list_unique(regexp_extract_all(
+	string_agg(changes, ',') FILTER (id <= {SNAPSHOT_ID}), 'inserted_into_table:[0-9]+')) < %llu)
+FROM (SELECT snapshot_id AS id, changes_made, COALESCE(regexp_replace(changes_made, '"[^"]*"', '', 'g'), '') AS changes
+	FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id >= %llu);)",
+	                                commit.range.empty() ? "flushed.*" : "", table_count, commit.snapshot.snapshot_id);
+	auto result = Query(commit.Last().snapshot, query);
+	result->ThrowIfError("Failed to read the changes behind a cherry pick from DuckLake: ");
+	return result->Fetch()->GetValue(0, 0).GetValue<bool>();
 }
 
 vector<DuckLakeFileListExtendedEntry>
@@ -10335,8 +10348,7 @@ ORDER BY c.snapshot_id ASC;)",
 	return commits;
 }
 
-//! Whether DuckDB 1.3.0 to 1.3.2 or, unless asked for these alone, 1.4.0 to 1.4.5 created the lake
-static bool CreatedByOldRelease(const DuckLakeCatalog &catalog, bool only_1_3 = false) {
+bool DuckLakeMetadataManager::CreatedByOldRelease(const DuckLakeCatalog &catalog, bool only_1_3) {
 	static const unordered_set<string> SOURCES_1_3 {"DuckDB 71c5c07cdd", "DuckDB 2063dda3e6", "DuckDB 0b83e5d2f6"};
 	static const unordered_set<string> SOURCES_1_4 {"DuckDB b8a06e4a22", "DuckDB b390a7c376", "DuckDB 68d7555f68",
 	                                                "DuckDB d1dc88f950", "DuckDB 6ddac802ff", "DuckDB f31be57c18"};

@@ -1,0 +1,130 @@
+# name: test/sql/branches/branch_cherry_pick_unlisted_inserts_old_flush.test
+# description: a cherry pick of rows that DuckDB 1.3 inlined fails where an older release can have dropped some of them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DATA_PATH {TEST_DIR}
+
+# written by DuckDB 1.3.2, the commits 5, 8 and 9 list no change, 6 and 7 the rows they delete from t alone
+unzip data/old_ducklake/unlisted_inlined_inserts.db.gz {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', OVERRIDE_DATA_PATH TRUE)
+
+# the lists from here on are those of another release, the flush of DuckDB 1.4 wrote living rows alone
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'flushed_inlined:1,flushed_inlined:3' WHERE snapshot_id = 10
+
+# the rows that 6 and 7 deleted ahead of the flush can be rows of 5, no list tells
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 5)
+----
+Cannot cherry pick snapshot 5 of branch "main": a flush or rewrite by DuckDB 1.5 or older can have dropped rows that it changed
+
+# the commit deleted a row itself
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 7)
+----
+Cannot cherry pick snapshot 7 of branch "main": a flush or rewrite by DuckDB 1.5 or older can have dropped rows that it changed
+
+# a revert has a check of its own
+statement error
+CALL ducklake_revert('lake', 7)
+----
+Cannot revert snapshot 7 of branch "main": a flush by DuckDB 1.4 or older can have dropped inlined rows of table "t" that it changed
+
+query III
+SELECT (SELECT count(*) FROM dev.t), (SELECT count(*) FROM dev.w), (SELECT max(snapshot_id) FROM dev.snapshots())
+----
+3	0	4
+
+# nothing was deleted between 9 and the flush
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 9)
+----
+main	w	1	0	0
+
+# a merge behind the flush loses the commits of the rows
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = if(snapshot_id = 9, 'flushed_inlined:1', 'compacted_table:3')
+WHERE snapshot_id IN (9, 10)
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 8)
+----
+Cannot cherry pick snapshot 8 of branch "main": a flush or rewrite by DuckDB 1.5 or older can have dropped rows that it changed
+
+# a merge ahead of the flush meets no inlined row
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = if(snapshot_id = 9, 'compacted_table:3', 'flushed_inlined:1')
+WHERE snapshot_id IN (9, 10)
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 8)
+----
+main	t	1	0	0
+
+# DuckDB 1.5 dropped the rows that the transaction of its flush deleted
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inlined_delete:1,inline_flush:1' WHERE snapshot_id = 10
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 6)
+----
+Cannot cherry pick snapshot 6 of branch "main": a flush or rewrite by DuckDB 1.5 or older can have dropped rows that it changed
+
+# the flush of DuckDB 1.5.0 listed the older deletions of its rows
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:1,inline_flush:1' WHERE snapshot_id = 10
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 6)
+----
+main	t	1	0	1
+
+# an expiry by an older release removed the list of its snapshot
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 6 AND branch_id = 0
+
+statement error
+CALL ducklake_cherry_pick('dev', 'main', 5)
+----
+Cannot cherry pick snapshot 5 of branch "main": a flush or rewrite by DuckDB 1.5 or older can have dropped rows that it changed
+
+# the rows of 5 were in files ahead of each deletion, the name of a table is no flush
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made) VALUES (6, 'flushed_inlined:3');
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."flushed_inlined:1"'
+WHERE snapshot_id = 9
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 5)
+----
+main	w	2	0	0
+
+query III
+SELECT (SELECT list((i, v) ORDER BY i) FROM dev.t), (SELECT count(*) FROM dev.w),
+    (SELECT max(snapshot_id) FROM dev.snapshots())
+----
+[(1, new), (2, b), (3, c), (4, d)]	3	8

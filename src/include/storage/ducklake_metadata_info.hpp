@@ -997,6 +997,8 @@ struct DuckLakePickedCommit {
 	//! The change list, author, message and extra info of the commit
 	string changes_made;
 	DuckLakeSnapshotCommit commit_info;
+	//! The first commit of a pick that inserted rows its change list does not name
+	optional_idx unlisted;
 	//! The commits behind it that its call takes with it as one range, oldest first, none for a call of one commit
 	vector<DuckLakePickedCommit> range;
 	//! The snapshots a revert undoes, the reverts that stand at its call and the snapshots they undid

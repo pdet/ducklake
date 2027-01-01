@@ -873,6 +873,11 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	for (auto &table_id : tables) {
 		entries.push_back(GetPickedTable(transaction, *commit, table_id));
 	}
+	if (commit->unlisted.IsValid() && transaction.GetMetadataManager().CanLackRows(*commit, inserted_tables.size())) {
+		DuckLakeTransaction::ThrowCannotCherryPick(
+		    commit->At(commit->unlisted.GetIndex()),
+		    "a flush or rewrite by DuckDB 1.5 or older can have dropped rows that it changed");
+	}
 	// the steps of a table run one after the other, as the members of an ordered union
 	vector<unique_ptr<LogicalOperator>> steps;
 	for (auto &entry : entries) {

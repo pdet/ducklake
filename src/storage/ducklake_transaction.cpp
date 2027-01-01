@@ -3237,6 +3237,7 @@ void DuckLakeTransaction::ReadPickedRange(DuckLakePickedCommit &commit, idx_t en
 	GetMetadataManager().AddUnlistedInserts(commit);
 	for (auto &later : commit.range) {
 		GetMetadataManager().AddUnlistedInserts(later);
+		commit.unlisted = commit.unlisted.IsValid() ? commit.unlisted : later.unlisted;
 	}
 	if (commit.revert) {
 		CheckNotReverted(commit);

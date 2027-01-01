@@ -34,6 +34,7 @@
 
 namespace duckdb {
 class ColumnList;
+class DuckLakeCatalog;
 class DuckLakeCatalogSet;
 class DuckLakeSchemaEntry;
 class DuckLakeTableEntry;
@@ -635,6 +636,8 @@ public:
 	                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
 	//! Adds the inserts of a commit to its change list that DuckDB 1.3 left out of it
 	void AddUnlistedInserts(DuckLakePickedCommit &commit);
+	//! Whether a flush or compaction by DuckDB 1.4 or a flush by 1.5 beside a deletion can have dropped rows of a pick
+	bool CanLackRows(const DuckLakePickedCommit &commit, idx_t table_count);
 	//! Sets the schema version of the partition spec of the files written with an older spec
 	void SetPartitionSchemaVersions(DuckLakeTableEntry &table, vector<DuckLakeCompactionFileEntry> &files);
 	virtual vector<DuckLakeCompactionFileEntry> GetFilesForCompaction(DuckLakeTableEntry &table, CompactionType type,
@@ -969,6 +972,8 @@ public:
 	//! The reverts and old compactions of a chain, fails where an old lake lost a change list behind the commit
 	map<idx_t, SnapshotChangeInformation> ReadRevertsAndCompactions(const DuckLakePickedCommit &commit,
 	                                                                idx_t last_snapshot_id);
+	//! Whether DuckDB 1.3.0 to 1.3.2 or, unless asked for these alone, 1.4.0 to 1.4.5 created the lake
+	static bool CreatedByOldRelease(const DuckLakeCatalog &catalog, bool only_1_3 = false);
 	//! Whether DuckDB 1.4 or older can have flushed inlined rows of a table that a commit changed, listed or not
 	bool CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id, bool listed);
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
