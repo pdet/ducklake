@@ -583,7 +583,7 @@ public:
 	map<TableIndex, DroppedDataFileStats> dropped_file_stats;
 	set<TableIndex> tables_deleted_from;
 	set<TableIndex> tables_delete_attempted;
-	//! The number of scans with which the transaction read the current rows of a table
+	//! The number of scans of the current rows of a table, without those of its own deletes and updates
 	map<TableIndex, idx_t> table_scans;
 	unique_ptr<DuckLakeCatalogSet> new_schemas;
 	map<SchemaIndex, reference<DuckLakeSchemaEntry>> dropped_schemas;

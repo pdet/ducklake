@@ -3127,8 +3127,9 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 		// a merge and a rebase check the deletes a branch tried against the inserts of the branch it continues from
 		auto delete_attempted = changes.tables_dropped_after_read;
 		for (auto &table_id : changes.tables_delete_attempted) {
-			// a delete that ended inlined rows of the table is listed as an inlined delete
-			if (changes.tables_deleted_from.find(table_id) == changes.tables_deleted_from.end() &&
+			// a delete that ended inlined rows is listed as an inlined delete, a dropped table only behind a read
+			if (changes.dropped_tables.find(table_id) == changes.dropped_tables.end() &&
+			    changes.tables_deleted_from.find(table_id) == changes.tables_deleted_from.end() &&
 			    changes.tables_deleted_inlined.find(table_id) == changes.tables_deleted_inlined.end()) {
 				delete_attempted.insert(table_id);
 			}

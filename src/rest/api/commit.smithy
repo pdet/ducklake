@@ -295,8 +295,9 @@ structure DeleteDataRequest {
     dropped_files: DroppedFileList = []
 
     /// Whether a delete was evaluated against the table, even if it did not delete any rows. This makes the commit
-    /// conflict with concurrent inserts. A client also sets it when it read the table and then drops it or one of its
-    /// columns. A commit that drops the table then conflicts with concurrent deletes and alters too.
+    /// conflict with concurrent inserts. A client also sets it when it read the table and then drops one of its
+    /// columns. For a table that the commit drops, a client sets it only if it read the table before. The commit then
+    /// conflicts with concurrent deletes and alters too.
     delete_attempted: Boolean = false
 }
 
