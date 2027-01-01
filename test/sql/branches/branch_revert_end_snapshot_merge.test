@@ -89,6 +89,12 @@ SELECT list(branch_name) FROM ducklake_branches('lake')
 ----
 [main]
 
+# the undo lists the snapshot of the merge as well, a range that reaches it is refused
+statement error
+CALL ducklake_revert('lake', 10, end_snapshot => 11)
+----
+Cannot revert snapshot 10 of branch "main": snapshot 14 has reverted snapshot 10 already
+
 # the undo is snapshot 14, its revert is the merge again
 query TTIII rowsort
 CALL ducklake_revert('lake', 14)

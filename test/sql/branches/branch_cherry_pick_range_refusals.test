@@ -652,9 +652,9 @@ CALL ducklake_cherry_pick('lake', 'dev', 31, end_snapshot => 32)
 ----
 <REGEX>:Invalid Input Error: Cannot cherry pick snapshot 31 of branch "dev": its range to snapshot 32 changed no rows\n
 
-# the kinds are told ahead of the tables, 11 inserts into the table main dropped
+# the kinds are told ahead of the tables, that of the last commit too, 11 inserts into the table main dropped
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', 10, end_snapshot => 13)
+CALL ducklake_cherry_pick('lake', 'dev', 10, end_snapshot => 12)
 ----
 Cannot cherry pick snapshot 12 of branch "dev": it holds the change altered_table:1, only inserts
 
