@@ -223,7 +223,7 @@ string PostgresMetadataManager::CastStatsToTarget(const string &stats, const Log
 		return stats + "::" + GetPostgresStatsType(type);
 	}
 	if (type.id() == LogicalTypeId::VARCHAR || type.id() == LogicalTypeId::UUID) {
-		return DuckLakeUtil::WithBinaryCollation(stats);
+		return DuckLakeMetadataManager::CastStatsToTarget(DuckLakeUtil::WithBinaryCollation(stats), type, cast_type);
 	}
 	return string();
 }

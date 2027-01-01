@@ -4932,10 +4932,14 @@ string DuckLakeMetadataManager::CastValueToTarget(const Value &val, const Logica
 
 string DuckLakeMetadataManager::CastStatsToTarget(const string &stats, const LogicalType &type,
                                                   StatsCastType cast_type) {
-	// we need to cast numerics and temporals for correct comparison
-	if (!RequiresValueComparison(type)) {
+	if (StatsOrderedByText(type)) {
 		return stats;
 	}
+	if (type.id() == LogicalTypeId::UUID) {
+		// the lower case text sorts like the value
+		return "LOWER(" + stats + ")";
+	}
+	// we need to cast numerics and temporals for correct comparison
 	auto cast = "TRY_CAST(" + stats + " AS " + type.ToString() + ")";
 	if (cast_type == StatsCastType::ORDERING || !StatsBoundsRequireOffset(type)) {
 		return cast;
@@ -5137,7 +5141,7 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 				return "false";
 			}
 			const auto max_compared_values =
-			    RequiresValueComparison(requirement.lookups.type) ? MAX_COMPARED_LIST_VALUES : MAX_COMPARED_LIST_TEXTS;
+			    StatsOrderedByText(requirement.lookups.type) ? MAX_COMPARED_LIST_TEXTS : MAX_COMPARED_LIST_VALUES;
 			if (values.size() > max_compared_values) {
 				auto list_filter = GenerateListFilter(values, requirement, stats_alias);
 				if (!list_filter.empty()) {

@@ -74,11 +74,9 @@ string QuackMetadataManager::MetadataExistsQuery() const {
 }
 
 string QuackMetadataManager::CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) {
-	if (RequiresValueComparison(type)) {
-		return DuckLakeMetadataManager::CastStatsToTarget(stats, type, cast_type);
-	}
 	// the server compares text under its own default collation, the bounds are in byte order
-	return DuckLakeUtil::WithBinaryCollation(stats);
+	auto bound = RequiresValueComparison(type) ? stats : DuckLakeUtil::WithBinaryCollation(stats);
+	return DuckLakeMetadataManager::CastStatsToTarget(bound, type, cast_type);
 }
 
 unordered_set<string> QuackMetadataManager::ListMetadataTables(const string &prefix) {

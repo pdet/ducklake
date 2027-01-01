@@ -24,6 +24,11 @@ inline bool RequiresValueComparison(const LogicalType &type) {
 	return type.IsNumeric() || type.IsTemporal() || type.id() == LogicalTypeId::BOOLEAN;
 }
 
+//! Whether stored bounds are ordered by their text, another writer may store a UUID in upper case
+inline bool StatsOrderedByText(const LogicalType &type) {
+	return !RequiresValueComparison(type) && type.id() != LogicalTypeId::UUID;
+}
+
 //! Finite bounds need an explicit UTC offset
 inline bool StatsBoundsRequireOffset(const LogicalType &type) {
 	return type.id() == LogicalTypeId::TIMESTAMP_TZ || type.id() == LogicalTypeId::TIMESTAMP_TZ_NS;

@@ -250,12 +250,12 @@ bool StatsBoundLessThan(const Value &left, const Value &right) {
 
 //! Returns false when either bound is unknown
 static bool TryCompareBounds(const LogicalType &type, const string &left, const string &right, int32_t &result) {
-	if (!RequiresValueComparison(type)) {
+	if (StatsOrderedByText(type)) {
 		// for other types we can compare the strings directly
 		result = left < right ? -1 : (left == right ? 0 : 1);
 		return true;
 	}
-	// for numerics/temporals we need to parse the stats
+	// for numerics/temporals/UUIDs we need to parse the stats
 	auto left_value = TryCastStatsBound(left, type);
 	auto right_value = TryCastStatsBound(right, type);
 	if (!left_value || !right_value) {
