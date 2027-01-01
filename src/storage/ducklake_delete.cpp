@@ -542,8 +542,8 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 				return;
 			}
 			if (is_found(row_id)) {
-				throw InvalidInputException("Cannot read the row ids of the data file %s, it stores the row id %d "
-				                            "twice",
+				throw InvalidInputException("Cannot read the row ids of the data file %s, it holds a second row with "
+				                            "the row id %d",
 				                            output.path, row_id);
 			}
 			// old releases gave rows of several files one transaction local row id
