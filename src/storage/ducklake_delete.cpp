@@ -495,6 +495,9 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		if (!left_rows_read) {
 			for (const auto &entry : rewrite.rewritten_again) {
 				const auto &positions = entry.second.deleted_positions;
+				if (positions.empty()) {
+					continue;
+				}
 				DuckLakeInsert::ScanStoredRowIds(context, RewriteFileData(entry.second.file),
 				                                 [&](idx_t position, idx_t stored_row_id) {
 					                                 if (positions.find(position) != positions.end()) {
@@ -546,8 +549,8 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 				                            "the row id %d",
 				                            output.path, row_id);
 			}
-			// old releases gave rows of several files one transaction local row id
-			if (DuckLakeConstants::IsTransactionLocalRowId(NumericCast<int64_t>(row_id)) && left_by_target(row_id)) {
+			// the target deleted the row the branch changed, so the row with its id here is another one
+			if (left_by_target(row_id)) {
 				throw InvalidInputException("Cannot read the row ids of the data file %s, a second row of table %d had "
 				                            "the row id %d",
 				                            output.path, rewrite.table_id.index, row_id);

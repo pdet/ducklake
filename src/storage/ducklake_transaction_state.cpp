@@ -2852,7 +2852,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			    snapshot_id != first_snapshot &&
 			    (changes.tables_deleted_inlined.find(table_id) != changes.tables_deleted_inlined.end() ||
 			     changes.tables_deleted_from.find(table_id) != changes.tables_deleted_from.end());
-			chain.passes = chain.passes && kept && !rewrite.outputs.empty() && !deleted_beside;
+			chain.passes = chain.passes && kept && !rewrite.outputs.empty() && !deleted_beside &&
+			               !deletion_expired_before(table_id, snapshot_id);
 			for (const auto &output : rewrite.outputs) {
 				auto ended = other_ends.find(output.data_file_id.index);
 				if (ended == other_ends.end()) {
@@ -4139,7 +4140,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				deletions.path_is_relative = delete_file->second.path_is_relative;
 			}
 			for (const auto &again : rewritten_again) {
-				// the rows main deleted from a file it rewrote again stand in no file, the commit reads their row ids
+				// the later rewrite left out the rows main deleted from the file, the commit reads their row ids
 				auto place = rewrite_places.at(rewrite_place_of(table_id, *again.second.begin()));
 				auto &left = merge.rewrites[place].rewritten_again[again.first];
 				left.file = written_file_data.at(again.first);
