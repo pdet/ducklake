@@ -205,6 +205,9 @@ struct DuckLakeCopyInput {
 	string encryption_key;
 	SchemaIndex schema_id;
 	TableIndex table_id;
+	Identifier table_name;
+	//! Whether a flush or a compaction writes rows of the table again
+	bool rewrites_rows = false;
 	InsertVirtualColumns virtual_columns = InsertVirtualColumns::NONE;
 	optional_idx get_table_index;
 	//! Whether the rows reach the copy in the order they must be written in

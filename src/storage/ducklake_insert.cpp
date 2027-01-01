@@ -369,9 +369,15 @@ CopyFunctionCatalogEntry &DuckLakeFunctions::GetCopyFunction(ClientContext &cont
 	return *entry;
 }
 
-static Value GetFieldIdValue(const DuckLakeFieldId &field_id) {
-	// the writer would take a field of this name for the id of its column, and no reader would find its values
-	DuckLakeFieldId::VerifyName(field_id.Name());
+static Value GetFieldIdValue(const DuckLakeCopyInput &copy_input, const DuckLakeFieldId &field_id,
+                             bool is_only_field = false) {
+	// the writer gives the id of an only field to its struct, where the reader finds the rows an older version wrote
+	bool keeps_rows = copy_input.rewrites_rows && is_only_field && !field_id.HasChildren();
+	if (field_id.Name() == DuckLakeFieldId::PARQUET_FIELD_ID && !keeps_rows) {
+		throw BinderException(
+		    "Cannot write table %s: the Parquet writer keeps the name of its column %s for field ids, rename it",
+		    copy_input.table_name, field_id.Name());
+	}
 	auto field_id_value = Value::BIGINT(NumericCast<int64_t>(field_id.GetFieldIndex().index));
 	if (!field_id.HasChildren()) {
 		// primitive type - return the field-id directly
@@ -380,8 +386,9 @@ static Value GetFieldIdValue(const DuckLakeFieldId &field_id) {
 	// nested type - generate a struct and recurse into children
 	child_list_t<Value> values;
 	values.emplace_back(DuckLakeFieldId::PARQUET_FIELD_ID, std::move(field_id_value));
-	for (auto &child : field_id.Children()) {
-		values.emplace_back(child->Name(), GetFieldIdValue(*child));
+	auto &children = field_id.Children();
+	for (auto &child : children) {
+		values.emplace_back(child->Name(), GetFieldIdValue(copy_input, *child, children.size() == 1));
 	}
 	return Value::STRUCT(std::move(values));
 }
@@ -412,13 +419,14 @@ static vector<pair<Identifier, int32_t>> WrittenInternalColumns(const DuckLakeFi
 	return result;
 }
 
-static Value WrittenFieldIds(DuckLakeFieldData &field_data, InsertVirtualColumns virtual_columns) {
+static Value WrittenFieldIds(const DuckLakeCopyInput &copy_input) {
+	auto &field_data = *copy_input.field_data;
 	child_list_t<Value> values;
 	for (idx_t c_idx = 0; c_idx < field_data.GetColumnCount(); c_idx++) {
 		auto &field_id = field_data.GetByRootIndex(PhysicalIndex(c_idx));
-		values.emplace_back(field_id.Name(), GetFieldIdValue(field_id));
+		values.emplace_back(field_id.Name(), GetFieldIdValue(copy_input, field_id));
 	}
-	for (auto &column : WrittenInternalColumns(field_data, virtual_columns)) {
+	for (auto &column : WrittenInternalColumns(field_data, copy_input.virtual_columns)) {
 		values.emplace_back(column.first, Value::BIGINT(column.second));
 	}
 	return Value::STRUCT(std::move(values));
@@ -431,6 +439,7 @@ DuckLakeCopyInput::DuckLakeCopyInput(ClientContext &context, DuckLakeTableEntry 
 	field_data = table.GetFieldData();
 	schema_id = table.GetSchemaId();
 	table_id = table.GetTableId();
+	table_name = table.name;
 	table_options = table.GetTableOptions();
 	encryption_key = catalog.GenerateEncryptionKey(context);
 }
@@ -817,9 +826,7 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 DuckLakeCopyOptions DuckLakeInsert::GetCopyOptions(ClientContext &context, DuckLakeCopyInput &copy_input) {
 	auto &catalog = copy_input.catalog;
 	// generate the field ids to be written by the parquet writer
-	auto info =
-	    GetParquetCopyInfo(copy_input.data_path, WrittenFieldIds(*copy_input.field_data, copy_input.virtual_columns),
-	                       copy_input.encryption_key);
+	auto info = GetParquetCopyInfo(copy_input.data_path, WrittenFieldIds(copy_input), copy_input.encryption_key);
 	DuckLakeOptionScope scope(copy_input.schema_id, copy_input.table_id, &copy_input.table_options);
 	AddParquetOptions(catalog, scope, *info);
 	string per_thread_output_str;

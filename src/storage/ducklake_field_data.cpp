@@ -98,9 +98,8 @@ static Value ExtractInitialValue(optional_ptr<const ParsedExpression> initial_ex
 
 void DuckLakeFieldId::VerifyName(const Identifier &name) {
 	if (name == PARQUET_FIELD_ID) {
-		throw BinderException("Column name %s is reserved by DuckLake for internal use: the Parquet writer expects a "
-		                      "field id under this name. Rename the column if the table already has it.",
-		                      name);
+		throw BinderException(
+		    "Column name %s is reserved by DuckLake for internal use: the Parquet writer keeps it for field ids", name);
 	}
 }
 

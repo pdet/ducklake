@@ -89,12 +89,13 @@ static void NormalizeListChildNames(vector<MultiFileColumnDefinition> &columns, 
 	}
 }
 
-//! Find the parent of the primitive field with this id
+//! Find the struct with the primitive field of this id
 static optional_ptr<const MultiFileColumnDefinition> FindParent(const vector<MultiFileColumnDefinition> &columns,
                                                                 int32_t field_id) {
 	for (auto &column : columns) {
 		auto child_idx = FindColumnByFieldId(column.children, field_id);
-		if (child_idx.IsValid() && column.children[child_idx.GetIndex()].children.empty()) {
+		if (column.type.id() == LogicalTypeId::STRUCT && child_idx.IsValid() &&
+		    column.children[child_idx.GetIndex()].children.empty()) {
 			return column;
 		}
 		auto parent = FindParent(column.children, field_id);

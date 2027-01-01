@@ -594,6 +594,7 @@ unique_ptr<LogicalOperator> DuckLakeCompactor::PlanRewriteScan(
 	} else {
 		copy_input.virtual_columns = InsertVirtualColumns::WRITE_ROW_ID;
 	}
+	copy_input.rewrites_rows = true;
 	copy_input.get_table_index = table_idx.index;
 	auto copy_options = DuckLakeInsert::GetCopyOptions(context, copy_input);
 	copy = std::move(copy_options.copy);

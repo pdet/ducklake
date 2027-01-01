@@ -73,7 +73,7 @@ public:
 	//! The value of this field in rows written before it existed
 	unique_ptr<ParsedExpression> GetInitialDefault() const;
 
-	//! Throws if the Parquet writer cannot take the name of a column or field
+	//! Throws if the Parquet writer cannot take the name of a new column or field
 	static void VerifyName(const Identifier &name);
 	//! The context casts the default to its initial value in the time zone of the session, unless initial_default is
 	//! set
