@@ -490,6 +490,8 @@ public:
 	void ReadPickedCommit(DuckLakePickedCommit &commit, optional_idx end_snapshot_id);
 	//! Reads by table what the commits of a call inserted and what of the attached branch can hold rows of them
 	map<TableIndex, DuckLakeTableInserts> ReadPickedCopies(const DuckLakePickedCommit &commit);
+	//! Whether two rows of a table share a row id at a snapshot, reads the row id of each of its rows
+	bool HasRepeatedRowId(ClientContext &context, TableIndex table_id, idx_t snapshot_id);
 	//! Refuses a revert whose snapshots this transaction expired, fails when the branch or a found snapshot row is gone
 	void CheckPickedSource(const DuckLakePickedCommit &commit);
 	//! Notes that the client plans a call of the function, fails in a shared transaction or while a noted query runs

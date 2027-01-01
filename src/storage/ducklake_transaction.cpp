@@ -3264,6 +3264,28 @@ void DuckLakeTransaction::ReadPickedRange(DuckLakePickedCommit &commit, idx_t en
 	}
 }
 
+bool DuckLakeTransaction::HasRepeatedRowId(ClientContext &context, TableIndex table_id, idx_t snapshot_id) {
+	BoundAtClause at_clause("version", Value::BIGINT(NumericCast<int64_t>(snapshot_id)));
+	auto entry = ducklake_catalog.GetEntryById(*this, GetSnapshot(&at_clause), table_id);
+	if (!entry) {
+		return false;
+	}
+	// under other names no column of the table hides the row id
+	auto &table = entry->Cast<TableCatalogEntry>();
+	vector<string> names;
+	for (idx_t i = 0; i < table.GetColumns().LogicalColumnCount(); i++) {
+		names.push_back("c" + to_string(i));
+	}
+	Connection connection(*context.db);
+	DuckLakeUtil::CopyExtensionSettings(context, *connection.context);
+	auto result = connection.Query(
+	    StringUtil::Format("SELECT COUNT(*) <> COUNT(DISTINCT rowid) FROM %s.%s.%s AS fork_rows(%s) AT (VERSION => %d)",
+	                       SQLIdentifier(ducklake_catalog.GetName()), SQLIdentifier(table.schema.name),
+	                       SQLIdentifier(table.name), StringUtil::Join(names, ", "), snapshot_id));
+	result->ThrowIfError("Failed to read the row ids of a table from DuckLake: ");
+	return result->Fetch()->GetValue(0, 0).GetValue<bool>();
+}
+
 map<TableIndex, DuckLakeTableInserts> DuckLakeTransaction::ReadPickedCopies(const DuckLakePickedCommit &commit) {
 	auto read = [&](string query) {
 		auto result = GetMetadataManager().Query(GetSnapshot(), query);
