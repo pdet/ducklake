@@ -4840,7 +4840,7 @@ static string HoldsOnlyDefaultSql(const string &stats, const string &default_bou
 static string AddedColumnsSql(const string &table_ids) {
 	return StringUtil::Format(R"(
 	SELECT col.table_id, col.column_id, MIN(col.begin_snapshot) AS added_snapshot, MIN(%s) AS default_bound
-	FROM {METADATA_CATALOG}.ducklake_column col
+	FROM {METADATA_CATALOG}.ducklake_column AS col
 	WHERE col.table_id IN (%s)
 	GROUP BY col.table_id, col.column_id)",
 	                          DEFAULT_BOUND_SQL, table_ids);
