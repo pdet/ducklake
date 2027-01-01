@@ -2144,7 +2144,9 @@
         "test/sql/branches/branch_merge_across_rewrite_expired_by_release.test",
         "test/sql/branches/branch_merge_resolve_files_old_release_commit.test",
         "test/sql/branches/branch_merge_resolve_files_reverted_deletion.test",
-        "test/sql/branches/branch_merge_resolve_files_old_release.test"
+        "test/sql/branches/branch_merge_resolve_files_old_release.test",
+        "test/sql/branches/branch_merge_across_rewrite_expired_on_branch.test",
+        "test/sql/branches/branch_merge_resolve_files_reverted_again.test"
       ]
     },
     {
