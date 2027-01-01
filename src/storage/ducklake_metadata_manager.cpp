@@ -10584,6 +10584,11 @@ UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file
 	return !result->Fetch()->GetValue(0, 0).GetValue<bool>();
 }
 
+bool DuckLakeMetadataManager::CanRepeatRowIds() {
+	// MERGE INTO and a rewrite of DuckDB 1.4 counted the row ids of a file anew, it writes no lake of a later release
+	return CreatedByOldRelease(transaction.GetCatalog());
+}
+
 idx_t DuckLakeMetadataManager::FirstLaterReleaseSnapshot() {
 	auto &catalog = transaction.GetCatalog();
 	if (!CreatedByOldRelease(catalog) && !CreatedByRelease15(catalog)) {
