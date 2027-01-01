@@ -895,7 +895,8 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	}
 	for (auto &id : commit->tables.value_or(tables)) {
 		if (tables.count(id) == 0) {
-			DuckLakeTransaction::ThrowCannotCherryPick(*commit, "no change is listed for table " + to_string(id.index));
+			DuckLakeTransaction::ThrowCannotCherryPick(*commit,
+			                                           "no row change is listed for table " + to_string(id.index));
 		}
 	}
 	if (tables.empty()) {

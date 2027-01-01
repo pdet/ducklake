@@ -55,7 +55,7 @@ CALL ducklake_revert('lake', 3, end_snapshot => 4, tables => [2])
 statement error
 CALL ducklake_revert('lake', 3, end_snapshot => 4, tables => [1, 3])
 ----
-Cannot revert snapshot 3 of branch "main": for the named tables, no change is listed for table 3
+Cannot revert snapshot 3 of branch "main": for the named tables, no row change is listed for table 3
 
 query TTIII
 CALL ducklake_revert('lake', 3, end_snapshot => 4, tables => [1])
