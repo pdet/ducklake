@@ -6812,14 +6812,16 @@ ORDER BY data.data_file_id ASC;)",
 }
 
 bool DuckLakeMetadataManager::CanLackRows(const DuckLakePickedCommit &commit, idx_t table_count) {
+	// no older release opens a lake that holds a branch, the commits of a range can stand on two branches
 	auto query = StringUtil::Format(R"(
-SELECT (count(*) <= max(id) - min(id) OR regexp_matches(string_agg(changes, ';' ORDER BY id ASC),
-	'delete.*flushed_inlined|%scompacted_table|inlined_delete[^;]*inline_flush'))
-AND (bool_or(id <= {SNAPSHOT_ID} AND COALESCE(changes_made, '') = '') OR list_unique(regexp_extract_all(
-	string_agg(changes, ',') FILTER (id <= {SNAPSHOT_ID}), 'inserted_into_table:[0-9]+')) < %llu)
-FROM (SELECT snapshot_id AS id, changes_made, COALESCE(regexp_replace(changes_made, '"[^"]*"', '', 'g'), '') AS changes
-	FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id >= %llu);)",
-	                                commit.range.empty() ? "flushed.*" : "", table_count, commit.snapshot.snapshot_id);
+WITH lists AS (SELECT branch_id, snapshot_id AS id, COALESCE(regexp_replace(changes_made, '"[^"]*"', '', 'g'), '')
+	AS changes FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id >= %llu)
+SELECT (count(*) <= max(id) - min(id) OR regexp_matches(split_part(string_agg(changes, ';' ORDER BY id ASC),
+	'created_branch', 1), 'delete.*flushed_inlined|%scompacted_table|inlined_delete[^;]*inline_flush'))
+AND (SELECT bool_or(changes = '') OR list_unique(regexp_extract_all(string_agg(changes, ','),
+	'inserted_into_table:[0-9]+')) < %llu FROM lists WHERE %s) FROM lists WHERE branch_id = 0;)",
+	                                commit.snapshot.snapshot_id, commit.range.empty() ? "flushed.*" : "", table_count,
+	                                ChainView(commit.chain, "", "id", "{SNAPSHOT_ID}"));
 	auto result = Query(commit.Last().snapshot, query);
 	result->ThrowIfError("Failed to read the changes behind a cherry pick from DuckLake: ");
 	return result->Fetch()->GetValue(0, 0).GetValue<bool>();

@@ -636,7 +636,7 @@ public:
 	                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
 	//! Adds the inserts of a commit to its change list that DuckDB 1.3 left out of it
 	void AddUnlistedInserts(DuckLakePickedCommit &commit);
-	//! Whether a flush or compaction by DuckDB 1.4 or a flush by 1.5 beside a deletion can have dropped rows of a pick
+	//! Whether an older release can have dropped or redated rows of a pick that inserts into the given number of tables
 	bool CanLackRows(const DuckLakePickedCommit &commit, idx_t table_count);
 	//! Sets the schema version of the partition spec of the files written with an older spec
 	void SetPartitionSchemaVersions(DuckLakeTableEntry &table, vector<DuckLakeCompactionFileEntry> &files);

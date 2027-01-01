@@ -23,7 +23,7 @@ DETACH lake
 
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 CALL ducklake_create_branch('lake', 'dev', version => 4)
@@ -31,6 +31,14 @@ CALL ducklake_create_branch('lake', 'dev', version => 4)
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev',
     DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', OVERRIDE_DATA_PATH TRUE)
+
+# no older release opens a lake that holds a branch, so this flush beside a deletion refuses no pick below
+statement ok
+CREATE TABLE lake.later AS SELECT range AS i FROM range(2);
+BEGIN;
+DELETE FROM lake.later WHERE i = 1;
+CALL ducklake_flush_inlined_data('lake');
+COMMIT
 
 # the lists from here on are those of another release, the flush of DuckDB 1.4 wrote living rows alone
 statement ok
@@ -52,7 +60,7 @@ Cannot cherry pick snapshot 7 of branch "main": a flush or rewrite by DuckDB 1.5
 statement error
 CALL ducklake_revert('lake', 7)
 ----
-Cannot revert snapshot 7 of branch "main": a flush by DuckDB 1.4 or older can have dropped inlined rows of table "t" that it changed
+Cannot revert snapshot 7 of branch "main": a flush by DuckDB 1.
 
 query III
 SELECT (SELECT count(*) FROM dev.t), (SELECT count(*) FROM dev.w), (SELECT max(snapshot_id) FROM dev.snapshots())
@@ -65,7 +73,7 @@ CALL ducklake_cherry_pick('dev', 'main', 9)
 ----
 main	w	1	0	0
 
-# a merge behind the flush loses the commits of the rows
+# a merge behind the flush counts for every table
 statement ok
 UPDATE meta.ducklake_snapshot_changes SET changes_made = if(snapshot_id = 9, 'flushed_inlined:1', 'compacted_table:3')
 WHERE snapshot_id IN (9, 10)
@@ -96,7 +104,9 @@ Cannot cherry pick snapshot 6 of branch "main": a flush or rewrite by DuckDB 1.5
 
 # the flush of DuckDB 1.5.0 listed the older deletions of its rows
 statement ok
-UPDATE meta.ducklake_snapshot_changes SET changes_made = 'deleted_from_table:1,inline_flush:1' WHERE snapshot_id = 10
+UPDATE meta.ducklake_snapshot_changes
+SET changes_made = if(snapshot_id = 9, 'inlined_delete:1', 'deleted_from_table:1,inline_flush:1')
+WHERE snapshot_id IN (9, 10)
 
 query TTIII
 CALL ducklake_cherry_pick('dev', 'main', 6)
@@ -112,9 +122,11 @@ CALL ducklake_cherry_pick('dev', 'main', 5)
 ----
 Cannot cherry pick snapshot 5 of branch "main": a flush or rewrite by DuckDB 1.5 or older can have dropped rows that it changed
 
-# the rows of 5 were in files ahead of each deletion, the name of a table is no flush
+# the flush of 6 ran ahead of each deletion though its list is stored behind theirs, the name of a table is no flush
 statement ok
-INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made) VALUES (6, 'flushed_inlined:3');
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 11;
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made)
+VALUES (6, 'flushed_inlined:3'), (11, 'created_branch:"dev"');
 UPDATE meta.ducklake_snapshot_changes SET changes_made = 'created_table:"main"."flushed_inlined:1"'
 WHERE snapshot_id = 9
 

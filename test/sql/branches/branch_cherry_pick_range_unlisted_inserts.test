@@ -80,6 +80,43 @@ CALL ducklake_cherry_pick('late', 'main', 6, end_snapshot => 7)
 ----
 Cannot cherry pick snapshot 6 of branch "main": a flush or rewrite by DuckDB 1.5 or older can have dropped rows that it changed
 
+# a branch that left main at 6 inserts into w and then into t
+statement ok
+CALL ducklake_create_branch('lake', 'source', version => 6)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS source (METADATA_CATALOG 'meta', BRANCH 'source',
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', OVERRIDE_DATA_PATH TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO source.w VALUES (5);
+INSERT INTO source.t VALUES (5, 'e')
+
+# no list of this range names the insert of 6 into t, 7 of main and 8 of the branch name t
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made =
+    if(snapshot_id = 6, 'deleted_from_table:1,inserted_into_table:2,inserted_into_table:3', 'inserted_into_table:1')
+WHERE snapshot_id IN (6, 7) AND branch_id = 0
+
+statement error
+CALL ducklake_cherry_pick('late', 'source', 6, end_snapshot => 7)
+----
+Cannot cherry pick snapshot 6 of branch "source": a flush or rewrite by DuckDB 1.5 or older can have dropped rows that it changed
+
+# with 8 the lists of the range name each table that it inserts into
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('late', 'source', 6, end_snapshot => 8)
+----
+main	t	2	0	1
+main	inlined	0	0	0
+main	w	1	0	0
+
+statement ok
+ROLLBACK
+
 # the lists of 6 and 7 name both tables that 6 to 8 insert into, 8 has no list
 statement ok
 UPDATE meta.ducklake_snapshot_changes
