@@ -3285,14 +3285,11 @@ bool DuckLakeTransaction::HasRepeatedRowId(ClientContext &context, TableIndex ta
 	return result->Fetch()->GetValue(0, 0).GetValue<bool>();
 }
 
-set<TableIndex> DuckLakeTransaction::GetReturnedTables(idx_t after_snapshot_id) {
-	auto tables = GetMetadataManager().ReadReturnedTables(ducklake_catalog.AttachedChain(), after_snapshot_id,
-	                                                      GetSnapshot().snapshot_id);
+set<TableIndex> DuckLakeTransaction::GetCopiedTables(const DuckLakePickedCommit &commit) {
+	auto tables = GetMetadataManager().ReadCopiedTables(commit);
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	for (auto &commit : state->picked_commits) {
-		if (commit.revert) {
-			tables.insert(commit.inserted_tables.begin(), commit.inserted_tables.end());
-		}
+	for (auto &inserts : state->LocalInserts()) {
+		tables.insert(inserts.first);
 	}
 	return tables;
 }

@@ -37,6 +37,35 @@ UPDATE dev.t SET b = 'dev' WHERE id IN (0, 1) OR id IS NULL
 statement ok
 DELETE FROM dev.t WHERE id IN (2, 3)
 
+# main deletes two rows that snapshot 4 updates and one that snapshot 5 deletes
+statement ok
+DELETE FROM lake.t WHERE id IN (1, 3) OR id IS NULL
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5)
+----
+Cannot cherry pick snapshot 5 of branch "dev": it deletes row 3 of table "t", which the attached branch does not hold
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: 'prefer_commit'})
+----
+main	t	0	0	1
+
+query T
+SELECT changes FROM lake.snapshots() ORDER BY snapshot_id DESC LIMIT 1
+----
+{tables_deleted_from=[1], tables_resolved_prefer_commit=[1]}
+
+# both answers leave nothing of a commit whose rows are all gone
+foreach answer prefer_commit prefer_attached
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: '{answer}'})
+----
+Cannot cherry pick snapshot 5 of branch "dev": the answers in resolve_tables leave none of its changes
+
+endloop
+
 # main picks the inserted row, which gets a row id of main
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 2)
@@ -62,10 +91,6 @@ CALL ducklake_cherry_pick('lake', 'dev', 3, resolve_tables => MAP {1: 'prefer_at
 ----
 Cannot cherry pick snapshot 3 of branch "dev": the answers in resolve_tables leave none of its changes
 
-# main deletes two rows that snapshot 4 updates and one that snapshot 5 deletes
-statement ok
-DELETE FROM lake.t WHERE id IN (1, 3) OR id IS NULL
-
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_commit'})
 ----
@@ -76,36 +101,11 @@ CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'prefer_at
 ----
 main	t	0	1	0
 
-statement error
-CALL ducklake_cherry_pick('lake', 'dev', 5)
-----
-Cannot cherry pick snapshot 5 of branch "dev": it deletes row 3 of table "t", which the attached branch does not hold
-
-query TTIII
-CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: 'prefer_commit'})
-----
-main	t	0	0	1
-
 query IT
 SELECT id, b FROM lake.t ORDER BY id
 ----
 0	dev
 10	dev
-
-query T
-SELECT changes FROM lake.snapshots() ORDER BY snapshot_id DESC LIMIT 1
-----
-{tables_deleted_from=[1], tables_resolved_prefer_commit=[1]}
-
-# both answers leave nothing of a commit whose rows are all gone
-foreach answer prefer_commit prefer_attached
-
-statement error
-CALL ducklake_cherry_pick('lake', 'dev', 5, resolve_tables => MAP {1: '{answer}'})
-----
-Cannot cherry pick snapshot 5 of branch "dev": the answers in resolve_tables leave none of its changes
-
-endloop
 
 statement ok
 DETACH dev
