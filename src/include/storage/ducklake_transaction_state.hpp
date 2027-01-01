@@ -438,7 +438,8 @@ public:
 	                const std::function<map<idx_t, optional_idx>(const DuckLakeMergedDeleteFile &)> &read_delete_file,
 	                const std::function<DuckLakeStoredRows(TableIndex, const DuckLakeRewriteFile &, bool)> &read_rows,
 	                const std::function<optional_idx(idx_t, idx_t)> &first_deletion_after,
-	                const std::function<map<idx_t, idx_t>(idx_t, DataFileIndex)> &deleted_positions);
+	                const std::function<map<idx_t, idx_t>(idx_t, DataFileIndex)> &deleted_positions,
+	                const std::function<bool(TableIndex)> &has_repeated_row_id);
 	//! The path a reader takes for a file of a table, from the path its row stores
 	static string StoredFilePath(TableIndex table_id, const DuckLakePath &path,
 	                             const std::function<string(TableIndex)> &known_path,

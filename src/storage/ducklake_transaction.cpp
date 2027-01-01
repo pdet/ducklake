@@ -2991,6 +2991,10 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayCommittedBranch(
 		}
 		plan_head = *parent_head;
 	}
+	if (collect_conflicts || !answers.empty()) {
+		merge.first_later_snapshot = GetMetadataManager().FirstLaterReleaseSnapshot();
+		merge.can_repeat_row_ids = GetMetadataManager().CanRepeatRowIds();
+	}
 	merge.collect_conflicts = collect_conflicts;
 	merge.answers = answers;
 	// the path a read of the plan takes for a file of a table
@@ -3026,7 +3030,8 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayCommittedBranch(
 			    return GetMetadataManager().Query(target_head, std::move(sql));
 		    };
 		    return DeletedPositions(context, target_head, query, branch_id, data_file_id);
-	    });
+	    },
+	    [&](TableIndex table_id) { return merge.can_repeat_row_ids && HasRepeatedRowId(context, table_id, fork); });
 	bool conflicts = false;
 	for (const auto &snapshot : merge.snapshots) {
 		conflicts = conflicts || !snapshot.conflict.empty();
@@ -3053,6 +3058,9 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayCommittedBranch(
 		call.answers = answers;
 		// a commit of the branch behind the call holds changes that no answer of the call saw
 		call.head = merge.head;
+		call.first_later_snapshot = merge.first_later_snapshot;
+		call.can_repeat_row_ids = merge.can_repeat_row_ids;
+		call.repeated_row_ids = merge.repeated_row_ids;
 	}
 	replayed_branches.push_back(merge.branch);
 	return merge;
@@ -3599,6 +3607,28 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshots(const DuckLake
 		expiry_filters.push_back(filter);
 	}
 	return ExpireSnapshotsNow(filter);
+}
+
+bool DuckLakeTransaction::HasRepeatedRowId(ClientContext &context, TableIndex table_id, idx_t snapshot_id) {
+	BoundAtClause at_clause("version", Value::BIGINT(NumericCast<int64_t>(snapshot_id)));
+	auto entry = ducklake_catalog.GetEntryById(*this, GetSnapshot(&at_clause), table_id);
+	if (!entry) {
+		return false;
+	}
+	// under other names no column of the table hides the row id
+	auto &table = entry->Cast<TableCatalogEntry>();
+	vector<string> names;
+	for (idx_t i = 0; i < table.GetColumns().LogicalColumnCount(); i++) {
+		names.push_back("c" + to_string(i));
+	}
+	Connection connection(*context.db);
+	DuckLakeUtil::CopyExtensionSettings(context, *connection.context);
+	auto result = connection.Query(
+	    StringUtil::Format("SELECT COUNT(*) <> COUNT(DISTINCT rowid) FROM %s.%s.%s AS fork_rows(%s) AT (VERSION => %d)",
+	                       SQLIdentifier(ducklake_catalog.GetName()), SQLIdentifier(table.schema.name),
+	                       SQLIdentifier(table.name), StringUtil::Join(names, ", "), snapshot_id));
+	result->ThrowIfError("Failed to read the row ids of a table of a merged branch: ");
+	return result->Fetch()->GetValue(0, 0).GetValue<bool>();
 }
 
 optional_idx DuckLakeTransaction::FirstDeletionAfter(ClientContext &client, DuckLakeSnapshot snapshot,
