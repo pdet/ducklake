@@ -424,7 +424,7 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDele
 		auto snapshot_max = delete_scan.previous_delete_snapshot_max;
 		if (delete_scan.file_deleted) {
 			// the end of the data file deletes the rows that the previous file dates past it
-			auto file_end = delete_scan.snapshot_id.GetIndex();
+			auto file_end = delete_scan.end_snapshot.GetIndex();
 			snapshot_max = snapshot_max.IsValid() ? MinValue(snapshot_max.GetIndex(), file_end) : file_end;
 		}
 		auto previous_deletes = ScanDeleteFile(context, delete_scan.previous_delete_file, optional_idx(), snapshot_max);
