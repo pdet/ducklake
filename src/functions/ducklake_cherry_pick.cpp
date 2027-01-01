@@ -612,6 +612,7 @@ public:
 		for (idx_t col_idx = LIST_VERDICT_COLUMNS; col_idx < input.ColumnCount(); col_idx++) {
 			names.push_back(input.data[col_idx].Values<string_t>());
 		}
+		bool takes_answers = commit->unanswered_tables.count(table.GetTableId()) == 0;
 		SelectionVector listed(input.size());
 		idx_t count = 0;
 		for (idx_t row_idx = 0; row_idx < input.size(); row_idx++) {
@@ -660,7 +661,7 @@ public:
 			}
 			auto words = answers.WriteDynamicList();
 			for (auto answer : PICK_ANSWERS) {
-				if (!commit->has_other_row_ids && AnswerSettles(answer, row_held, row_updated, contested)) {
+				if (takes_answers && AnswerSettles(answer, row_held, row_updated, contested)) {
 					words.WriteElement().WriteStringRef(PickAnswerName(answer));
 				}
 			}
@@ -2251,7 +2252,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	// the steps of a table run one after the other, as the members of an ordered union
 	vector<unique_ptr<LogicalOperator>> steps;
 	if (commit->lists_conflicts) {
-		commit->has_other_row_ids = transaction.GetMetadataManager().CanHaveOtherRowIds(*commit);
+		bool has_other_row_ids = transaction.GetMetadataManager().CanHaveOtherRowIds(*commit);
 		for (auto &entry : entries) {
 			auto table_id = entry.table.GetTableId();
 			auto &inserts = copies[table_id];
@@ -2269,6 +2270,9 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 			auto table_id = entry.table.GetTableId();
 			bool removes_rows = removed_tables.count(table_id) > 0;
 			if (removes_rows || !entry.lacking_fields.empty()) {
+				if (has_other_row_ids || SharesRowIds(context, transaction, *commit, table_id)) {
+					commit->unanswered_tables.insert(table_id);
+				}
 				steps.push_back(PlanPickedConflicts(context, binder, transaction, commit, entry,
 				                                    written_tables.count(table_id) > 0, removes_rows));
 			}

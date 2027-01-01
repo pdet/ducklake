@@ -1,0 +1,80 @@
+# name: test/sql/branches/branch_cherry_pick_conflicts_repeated_row_id.test
+# description: the list of conflicts names no answer for a table in which rows shared one row id when the two branches parted
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table orders items
+
+statement ok
+CREATE TABLE lake.{table} (id INTEGER, amount INTEGER)
+
+statement ok
+INSERT INTO lake.{table} VALUES (1, 10), (2, 20), (3, 30)
+
+statement ok
+INSERT INTO lake.{table} VALUES (11, 110), (12, 120), (13, 130)
+
+endloop
+
+# MERGE INTO of DuckDB 1.4 can give rows of two files one row id: here the second file of orders counts from 1, by hand
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 1 WHERE table_id = 1 AND row_id_start = 3
+
+statement ok
+UPDATE meta.ducklake_metadata SET value = 'DuckDB b8a06e4a22' WHERE key = 'created_by'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_create_branch('lake', 'early')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS early (METADATA_CATALOG 'meta', BRANCH 'early', DATA_INLINING_ROW_LIMIT 0)
+
+# one commit changes a row of each table
+statement ok
+BEGIN
+
+foreach table orders items
+
+statement ok
+UPDATE early.{table} SET amount = 21 WHERE id = 2
+
+endloop
+
+statement ok
+COMMIT
+
+# main changes the same rows, order 11 shares the row id of order 2
+statement ok
+DELETE FROM lake.orders WHERE id = 2
+
+statement ok
+UPDATE lake.items SET amount = 22 WHERE id = 2
+
+query ITITTT
+SELECT table_id, table_name, rowid, commit_change, attached_row, answers
+FROM ducklake_cherry_pick_conflicts('lake', 'early', 7) ORDER BY table_id
+----
+1	orders	1	update	differs	[]
+2	items	1	update	differs	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
+
+statement error
+CALL ducklake_cherry_pick('lake', 'early', 7, resolve_tables => MAP {1: 'prefer_commit', 2: 'prefer_commit'})
+----
+Cannot cherry pick snapshot 7 of branch "early": table 1 can take no answer, rows of it share one row id

@@ -1657,6 +1657,7 @@
         "test/sql/branches/branch_cherry_pick_conflicts_columns.test",
         "test/sql/branches/branch_cherry_pick_conflicts_columns_inlined.test",
         "test/sql/branches/branch_cherry_pick_conflicts_inlined.test",
+        "test/sql/branches/branch_cherry_pick_conflicts_repeated_row_id.test",
         "test/sql/branches/branch_cherry_pick_conflicts_refused.test",
         "test/sql/branches/branch_cherry_pick_other_columns_types.test",
         "test/sql/branches/branch_cherry_pick_other_fields.test",
