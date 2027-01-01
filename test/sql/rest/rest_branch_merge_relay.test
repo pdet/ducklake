@@ -158,17 +158,19 @@ FROM ducklake_branches('rest_lake')
 statement ok rest_db:rest_server_con
 DELETE FROM rest_lake.t WHERE i = 1
 
+statement ok
+SET VARIABLE listed = (SELECT response FROM ducklake_rest_request('{relay_server}', 'POST',
+    '/v1/branches/merge-conflicts', '{"branch_name": "dev", "ducklake": {ducklake}}'))
+
 query II
-SELECT response->>'$.conflicts[0].rule', response->>'$.conflicts[0].answers'
-FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/branches/merge-conflicts',
-    '{"branch_name": "dev", "ducklake": {ducklake}}')
+SELECT getvariable('listed')->>'$.conflicts[0].rule', getvariable('listed')->>'$.conflicts[0].answers'
 ----
 attempting to insert into table with index "1" - but another transaction has deleted from it	["main","both"]
 
 statement ok
 SET VARIABLE merge = (SELECT json_object('requests', [json_object('merge_with_answers', json_object('branch_name', 'dev',
-        'branch_id', response->'$.branch.branch_id', 'head_snapshot_id', response->'$.head_snapshot_id',
-        'head_snapshot_time', response->'$.head_snapshot_time', 'ducklake', '{ducklake}'::JSON,
+        'branch_id', response->'$.branch.branch_id', 'head_snapshot_id', getvariable('listed')->'$.head_snapshot_id',
+        'head_snapshot_time', getvariable('listed')->'$.head_snapshot_time', 'ducklake', '{ducklake}'::JSON,
         'resolve_tables', '[{"table_id": 1, "answer": "both"}]'::JSON))])
     FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/branches/merge-plan',
         '{"branch_name": "dev", "resolve_tables": [{"table_id": 1, "answer": "both"}], "ducklake": {ducklake}}'))
