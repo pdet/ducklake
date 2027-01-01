@@ -14,7 +14,7 @@ ATTACH 'ducklake:{TEST_DIR}/float_statistics_v156.db' AS dl (
 	DATA_PATH 'data/old_ducklake/float_statistics_v156/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE
 )
 
-# row 1 holds NaN in the first row group of its file, the statistics came from the last one
+# row 1 holds NaN in the first row group of its file, the flag for NaN came from the last one
 foreach table_name nan_row merged_nan_row
 
 foreach value d f s.b v.d::DOUBLE
@@ -63,11 +63,18 @@ true
 endloop
 
 query I
-SELECT id FROM dl.negative_powers WHERE d > -3e27
+SELECT id FROM dl.negative_powers WHERE d = -pow(2::DOUBLE, 91)
 ----
 1
 
 query I
-SELECT id FROM dl.no_number WHERE d > 1
+SELECT id FROM dl.no_number WHERE d = pow(2::DOUBLE, 807)
 ----
 1
+
+# the array of row 1 holds 2000 and a NULL, the statistics left out 2000
+query I
+SELECT v.items[2].price::INTEGER AS price FROM dl.array_with_null ORDER BY price
+----
+4
+2000

@@ -14,53 +14,74 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/float_statistics_of_older_versions',
 	METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1')
 
-foreach table_name old_file new_file low_text high_text merged_nan merged_low merged_high merged_text
+foreach table_name old_file old_nan new_file new_nan low_text high_text merged_nan merged_low merged_high merged_text merged_high_text merged_unknown deleted_file
 
 statement ok
 CREATE TABLE dl.{table_name} (id INTEGER, d DOUBLE, v VARIANT, g GEOMETRY)
 
 statement ok
 INSERT INTO dl.{table_name} VALUES
-	(1, 1, {'x': 1::DOUBLE}, 'POINT(1 1)'::GEOMETRY), (2, 2, {'x': 2::DOUBLE}, 'POINT(2 2)'::GEOMETRY)
+	(1, 9, {'x': 1::DOUBLE}, 'POINT(1 1)'::GEOMETRY), (2, 10, {'x': 2::DOUBLE}, 'POINT(2 2)'::GEOMETRY)
 
 endloop
+
+# the statistics of a table can leave out the values of a file that is no longer part of it
+statement ok
+INSERT INTO dl.deleted_file VALUES (2, 20, {'x': 2::DOUBLE}, 'POINT(2 2)'::GEOMETRY)
+
+statement ok
+DELETE FROM dl.deleted_file WHERE d = 20
+
+statement ok
+UPDATE meta.ducklake_table_column_stats SET max_value = '10.0' WHERE max_value = '20.0'
 
 # DuckDB 1.x counts no row groups and took the flag for NaN from the last one
 statement ok
 UPDATE meta.ducklake_data_file SET row_group_count = NULL
-WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'old_file')
+WHERE table_id IN (SELECT table_id FROM meta.ducklake_table WHERE table_name IN ('old_file', 'old_nan'))
 
-# DuckDB 2.0.0 counts them and still writes the text of another number for three powers of two
-foreach stats_table ducklake_file_column_stats ducklake_table_column_stats
-
+# a row group of NaN alone leaves the bounds of a file unknown
 statement ok
-UPDATE meta.{stats_table} SET min_value = '4.835703278458517e+24'
-WHERE column_id = 2 AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'low_text')
+UPDATE meta.ducklake_file_column_stats SET min_value = NULL, max_value = NULL
+WHERE column_id = 2 AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'merged_unknown')
 
-statement ok
-UPDATE meta.{stats_table} SET max_value = '-4.951760157141521e+27'
-WHERE column_id = 2 AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'high_text')
-
-endloop
-
-statement ok
-UPDATE meta.ducklake_file_column_stats SET extra_stats = replace(extra_stats, '"1.0"', '"4.835703278458517e+24"')
-WHERE column_id = 3 AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'low_text')
-
-statement ok
-UPDATE meta.ducklake_file_variant_stats SET min_value = '4.835703278458517e+24'
-WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'low_text')
-
-# a compaction by DuckDB 2.0.1 writes a file with right statistics and keeps those of the table
+# a flag for NaN that is set is right, a merge by DuckDB 2.0.1 writes right statistics of the file and keeps those of the table
 statement ok
 UPDATE meta.ducklake_file_column_stats SET contains_nan = TRUE
-WHERE column_id = 2 AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'merged_nan')
+WHERE column_id = 2 AND table_id IN (
+	SELECT table_id FROM meta.ducklake_table WHERE table_name IN ('old_nan', 'merged_nan', 'merged_unknown'))
 
-foreach table_name,bound,value merged_low,min_value,1.5 merged_high,max_value,1.5 merged_text,min_value,A.070116948172427e+242
+statement ok
+UPDATE meta.ducklake_table_column_stats SET contains_nan = TRUE
+WHERE column_id = 2 AND table_id IN (
+	SELECT table_id FROM meta.ducklake_table WHERE table_name IN ('old_nan', 'new_nan', 'merged_unknown'))
+
+foreach table_name,bound,value merged_low,min_value,10.0 merged_high,max_value,9.5 merged_text,min_value,A.070116948172427e+242 merged_high_text,max_value,4.835703278458517e+24 merged_unknown,min_value,10.0
 
 statement ok
 UPDATE meta.ducklake_table_column_stats SET {bound} = '{value}'
 WHERE column_id = 2 AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = '{table_name}')
+
+endloop
+
+# DuckDB 2.0.0 counts the row groups and still writes a wrong text for three powers of two
+foreach table_name,bound,value,text low_text,min_value,1.0,4.835703278458517e+24 high_text,max_value,2.0,-4.951760157141521e+27
+
+foreach stats_table ducklake_file_column_stats ducklake_table_column_stats
+
+statement ok
+UPDATE meta.{stats_table} SET {bound} = '{text}'
+WHERE column_id = 2 AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = '{table_name}')
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_file_column_stats SET extra_stats = replace(extra_stats, '"{value}"', '"{text}"')
+WHERE column_id = 3 AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = '{table_name}')
+
+statement ok
+UPDATE meta.ducklake_file_variant_stats SET {bound} = '{text}'
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = '{table_name}')
 
 endloop
 
@@ -71,6 +92,15 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/float_statistics_of_older_versions',
 	METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
 
+foreach table_name old_file old_nan new_file new_nan low_text high_text merged_nan merged_low merged_high merged_text merged_high_text merged_unknown deleted_file
+
+query II
+SELECT (SELECT id FROM dl.{table_name} WHERE d < 9.5), (SELECT id FROM dl.{table_name} WHERE d > 9.5)
+----
+1	2
+
+endloop
+
 query IIII
 SELECT table_name, contains_nan::BOOLEAN, min_value, max_value
 FROM meta.ducklake_file_column_stats
@@ -78,14 +108,20 @@ JOIN meta.ducklake_table USING (table_id)
 WHERE column_id = 2
 ORDER BY ALL
 ----
+deleted_file	false	20.0	20.0
+deleted_file	false	9.0	10.0
 high_text	NULL	NULL	NULL
 low_text	NULL	NULL	NULL
-merged_high	false	1.0	2.0
-merged_low	false	1.0	2.0
-merged_nan	true	1.0	2.0
-merged_text	false	1.0	2.0
-new_file	false	1.0	2.0
-old_file	NULL	1.0	2.0
+merged_high	false	9.0	10.0
+merged_high_text	false	9.0	10.0
+merged_low	false	9.0	10.0
+merged_nan	true	9.0	10.0
+merged_text	false	9.0	10.0
+merged_unknown	true	NULL	NULL
+new_file	false	9.0	10.0
+new_nan	false	9.0	10.0
+old_file	NULL	9.0	10.0
+old_nan	true	9.0	10.0
 
 query IIII
 SELECT table_name, contains_nan::BOOLEAN, min_value, max_value
@@ -94,19 +130,24 @@ JOIN meta.ducklake_table USING (table_id)
 WHERE column_id = 2
 ORDER BY ALL
 ----
+deleted_file	false	9.0	10.0
 high_text	NULL	NULL	NULL
 low_text	NULL	NULL	NULL
 merged_high	NULL	NULL	NULL
+merged_high_text	NULL	NULL	NULL
 merged_low	NULL	NULL	NULL
 merged_nan	NULL	NULL	NULL
 merged_text	NULL	NULL	NULL
-new_file	false	1.0	2.0
+merged_unknown	NULL	NULL	NULL
+new_file	false	9.0	10.0
+new_nan	true	9.0	10.0
 old_file	NULL	NULL	NULL
+old_nan	true	9.0	10.0
 
-# the VARIANT statistics of a file stay with its other statistics, a GEOMETRY keeps all
+# the VARIANT statistics of files go where they may be wrong, those of a table always, a GEOMETRY keeps all
 query IIIII
 SELECT column_id, file.extra_stats IS NOT NULL, stats.extra_stats IS NOT NULL, variant_path,
-	string_agg(table_name, ' ' ORDER BY table_name)
+	string_agg(DISTINCT table_name, ' ' ORDER BY table_name)
 FROM meta.ducklake_file_column_stats file
 JOIN meta.ducklake_table_column_stats stats USING (table_id, column_id)
 JOIN meta.ducklake_table USING (table_id)
@@ -115,13 +156,13 @@ WHERE column_id > 2
 GROUP BY ALL
 ORDER BY ALL
 ----
-3	false	false	NULL	low_text old_file
-3	true	false	"x"	high_text merged_high merged_low merged_nan merged_text new_file
-4	true	true	NULL	high_text low_text merged_high merged_low merged_nan merged_text new_file old_file
+3	false	false	NULL	high_text low_text old_file old_nan
+3	true	false	"x"	deleted_file merged_high merged_high_text merged_low merged_nan merged_text merged_unknown new_file new_nan
+4	true	true	NULL	deleted_file high_text low_text merged_high merged_high_text merged_low merged_nan merged_text merged_unknown new_file new_nan old_file old_nan
 
 query I
 SELECT count(*) FROM meta.ducklake_file_column_stats
 JOIN meta.ducklake_table_column_stats USING (table_id, column_id, min_value, max_value)
 WHERE column_id = 1 AND min_value = '1' AND max_value = '2'
 ----
-8
+13

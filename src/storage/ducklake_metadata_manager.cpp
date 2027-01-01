@@ -2551,7 +2551,7 @@ WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIM
 
 //! Clears the statistics of FLOAT, DOUBLE and VARIANT columns in which older versions may have left out values
 static string UnreliableFloatStatsSql() {
-	// before DuckDB 2.0.1 a DOUBLE bound of 2^81, 2^91 or 2^807 was stored as the text of another number
+	// before DuckDB 2.0.1 a DOUBLE bound of 2^81, 2^91 or 2^807 was stored as a wrong text
 	const string wrong_text = R"(-?(4\.835703278458517e\+24|4\.951760157141521e\+27|A\.070116948172427e\+242))";
 	auto wrong_bound = StringUtil::Format("(regexp_full_match(min_value, '%s') OR regexp_full_match(max_value, '%s'))",
 	                                      wrong_text, wrong_text);
@@ -2567,14 +2567,16 @@ UPDATE {METADATA_CATALOG}.ducklake_file_column_stats SET min_value = NULL, max_v
 WHERE %s;
 )",
 	                                old_file, wrong_bound);
-	// a compaction writes files with right statistics and keeps those of the table
+	// a merge of files writes right statistics of the file and keeps those of the table
 	query += StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_table_column_stats AS stats
 SET min_value = NULL, max_value = NULL, contains_nan = NULL
 WHERE contains_nan IS NOT NULL AND (%s OR EXISTS (
     SELECT 1 FROM {METADATA_CATALOG}.ducklake_file_column_stats file
-    WHERE file.table_id = stats.table_id AND file.column_id = stats.column_id
+    WHERE file.table_id = stats.table_id AND file.column_id = stats.column_id AND file.data_file_id NOT IN (
+        SELECT data_file_id FROM {METADATA_CATALOG}.ducklake_file_visibility WHERE branch_id = 0 AND is_delete)
     AND (file.contains_nan IS NULL OR file.contains_nan > stats.contains_nan
+        OR (file.min_value IS NULL AND stats.min_value IS NOT NULL AND file.value_count IS DISTINCT FROM 0)
         OR TRY_CAST(file.min_value AS DOUBLE PRECISION) < TRY_CAST(stats.min_value AS DOUBLE PRECISION)
         OR TRY_CAST(file.max_value AS DOUBLE PRECISION) > TRY_CAST(stats.max_value AS DOUBLE PRECISION))));
 )",
