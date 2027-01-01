@@ -30,13 +30,6 @@ INSERT INTO dl.later SELECT range FROM range(10, 13)
 statement ok
 DELETE FROM dl.later WHERE i = 1
 
-foreach table deleted later
-
-statement ok
-CALL ducklake_create_branch('dl', 'dev_{table}')
-
-endloop
-
 # main deletes from one table ahead of its rewrite and from the other behind it
 statement ok
 DELETE FROM dl.deleted WHERE i = 7
@@ -56,17 +49,17 @@ statement ok
 CREATE TABLE dl.newest (i INTEGER)
 
 query IT
-SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 8 ORDER BY snapshot_id
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 6 ORDER BY snapshot_id
 ----
-9	deleted_from_table:1
-10	rewrite_delete:1
-11	rewrite_delete:2
-12	deleted_from_table:2
-13	created_table:"main"."newest"
+7	deleted_from_table:1
+8	rewrite_delete:1
+9	rewrite_delete:2
+10	deleted_from_table:2
+11	created_table:"main"."newest"
 
 # DuckDB 2.0.1 expires both deletions with the delete file the rewrite ended and names no snapshot, here by hand
 statement ok
-DELETE FROM meta.ducklake_snapshot WHERE snapshot_id IN (9, 12)
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id IN (7, 10)
 
 statement ok
 DELETE FROM meta.ducklake_delete_file WHERE table_id = 1
@@ -74,7 +67,11 @@ DELETE FROM meta.ducklake_delete_file WHERE table_id = 1
 statement ok
 DELETE FROM meta.ducklake_delete_file_visibility WHERE table_id = 1
 
+# the branches come behind the migration to 2.0 and continue from a snapshot ahead of it
 foreach table deleted later
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev_{table}', version => 6)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
