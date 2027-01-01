@@ -490,6 +490,9 @@ public:
 	void ResolveNullOnlyBounds(TableIndex table_id, const LocalTableDataChanges &table_changes,
 	                           DuckLakeTableStats &stats, idx_t snapshot_id,
 	                           const DuckLakeCommitContext &context) const;
+	//! The number of rows in the dropped files of the table that earlier commits have deleted
+	idx_t GetDroppedDeleteCount(TableIndex table_id, const DuckLakeCommitContext &context,
+	                            bool count_flushed_deletions) const;
 	//! Subtracts the dropped files from the table stats, returns whether the remaining rows need new column stats
 	bool ApplyDroppedFileStats(TableIndex table_id, DuckLakeNewGlobalStats &new_stats,
 	                           const DuckLakeCommitContext &context,

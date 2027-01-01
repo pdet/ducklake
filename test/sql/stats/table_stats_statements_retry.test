@@ -86,7 +86,7 @@ statement ok
 CALL disable_logging()
 
 # 1.1 sent thirteen statements in two attempts, on 2.0 both also read the id counter row for a forced file id
-# a 1.0 catalog recomputes no stats, its two batches stand around the conflict read
+# a 1.0 catalog recomputes no stats, ahead of each batch it counts the rows of the dropped file that were deleted before
 query IIII
 SELECT version, count(*), count(*) FILTER (WHERE query LIKE 'INSERT INTO%'),
     count(*) FILTER (WHERE contains(query, 'ducklake_id_counter;')) FROM logged GROUP BY version
@@ -94,7 +94,7 @@ ORDER BY version DESC
 ----
 2.0-dev1	15	2	2
 1.1	13	2	0
-1.0	3	2	0
+1.0	6	2	0
 
 # on 2.0 both batches leave the row counter out, between them the stats arm of the conflict read and the read of stats
 query I

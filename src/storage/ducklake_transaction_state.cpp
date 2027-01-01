@@ -4164,6 +4164,32 @@ static string WriteGlobalTableStatsSql(TableIndex table_id, DuckLakeNewGlobalSta
 	return result;
 }
 
+idx_t DuckLakeTransactionState::GetDroppedDeleteCount(TableIndex table_id, const DuckLakeCommitContext &context,
+                                                      bool count_flushed_deletions) const {
+	set<DataFileIndex> dropped_ids;
+	for (auto &entry : dropped_files) {
+		dropped_ids.insert(entry.first);
+	}
+	// (dropped_ids spans every table of the transaction, the query only counts the files of this table)
+	Identifier inlined_deletion_table;
+	bool flushed_inlined_deletions =
+	    flushed_inlined_file_deletions.find(table_id) != flushed_inlined_file_deletions.end();
+	if ((count_flushed_deletions || !flushed_inlined_deletions) &&
+	    context.inlined_file_deletion_table_exists(table_id)) {
+		inlined_deletion_table = DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id);
+	}
+	auto query_result = context.query_metadata_with_snapshot(
+	    context.get_snapshot(), DuckLakeMetadataManager::GetDeleteCountForDataFilesSql(
+	                                table_id, dropped_ids, inlined_deletion_table,
+	                                context.SupportsFileVisibilityEvents(), DuckLakeBranchChain::Main()));
+	query_result->ThrowIfError("Failed to read the delete counts of dropped files from DuckLake: ");
+	idx_t dropped_delete_count = 0;
+	for (auto &row : *query_result) {
+		dropped_delete_count = AsIdx(row, 0);
+	}
+	return dropped_delete_count;
+}
+
 bool DuckLakeTransactionState::ApplyDroppedFileStats(
     TableIndex table_id, DuckLakeNewGlobalStats &new_stats, const DuckLakeCommitContext &context,
     map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats) {
@@ -4176,11 +4202,11 @@ bool DuckLakeTransactionState::ApplyDroppedFileStats(
 	// DuckDB 1.5 reads every snapshot with the stats of the table, so the bounds keep the dropped rows
 	bool keeps_bounds = !context.SupportsV1_1Metadata();
 	if (!stats.record_count_unknown) {
-		stats.record_count = SubtractDroppedFileStat(stats.record_count, dropped_stats.row_count);
 		if (keeps_bounds) {
-			// a count above the live rows marks the bounds as not exact
-			stats.record_count++;
+			// a count above the live rows marks the bounds as not exact, DuckDB 1.5 can have left out deleted rows
+			stats.record_count += GetDroppedDeleteCount(table_id, context, true) + 1;
 		}
+		stats.record_count = SubtractDroppedFileStat(stats.record_count, dropped_stats.row_count);
 	}
 	bool live_rows_remain = stats.record_count_unknown || stats.record_count > 0;
 	if (live_rows_remain) {
@@ -4270,25 +4296,9 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStatsAfterDrop(TableIndex table
 	for (auto &entry : dropped_files) {
 		dropped_ids.insert(entry.first);
 	}
-	auto snapshot = context.get_snapshot();
 	// the rows already deleted from the dropped files are not part of the net row count of the table
-	// (dropped_ids spans every table of the transaction, the query only counts the files of this table)
 	// exclude flushed inlined deletions from both row counts
-	Identifier inlined_deletion_table;
-	bool flushed_inlined_deletions =
-	    flushed_inlined_file_deletions.find(table_id) != flushed_inlined_file_deletions.end();
-	if (!flushed_inlined_deletions && context.inlined_file_deletion_table_exists(table_id)) {
-		inlined_deletion_table = DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id);
-	}
-	auto query_result = context.query_metadata_with_snapshot(
-	    snapshot, DuckLakeMetadataManager::GetDeleteCountForDataFilesSql(table_id, dropped_ids, inlined_deletion_table,
-	                                                                     context.SupportsFileVisibilityEvents(),
-	                                                                     DuckLakeBranchChain::Main()));
-	query_result->ThrowIfError("Failed to read the delete counts of dropped files from DuckLake: ");
-	idx_t dropped_delete_count = 0;
-	for (auto &row : *query_result) {
-		dropped_delete_count = AsIdx(row, 0);
-	}
+	auto dropped_delete_count = GetDroppedDeleteCount(table_id, context, false);
 	if (dropped_delete_count > dropped_row_count) {
 		// LCOV_EXCL_START
 		return false;
@@ -4296,8 +4306,8 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStatsAfterDrop(TableIndex table
 	}
 	CompactionInformation no_rewrite;
 	bool deleted_rows_remain;
-	return TryRecomputeGlobalStats(table_id, snapshot, no_rewrite, dropped_ids, context, deleted_rows_remain,
-	                               dropped_row_count - dropped_delete_count, result);
+	return TryRecomputeGlobalStats(table_id, context.get_snapshot(), no_rewrite, dropped_ids, context,
+	                               deleted_rows_remain, dropped_row_count - dropped_delete_count, result);
 }
 
 //! Whether main holds an inlined data table or a live data file of the table
