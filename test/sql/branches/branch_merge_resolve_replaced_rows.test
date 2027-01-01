@@ -124,6 +124,12 @@ CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'both'})
 ----
 Cannot merge branch "dev" yet, table 3 cannot take both: snapshot 12 of main deleted from it, and the branch gave its name to another table or view
 
+# the answer for one table leaves the conflicts of the others
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 9: 'main'})
+----
+its snapshot 10 meets snapshot 11 of main - attempting to drop table with index "2" - but another transaction has inserted into it
+
 # with main for all of them the plain drop and the new table of the branch land
 query IITTT
 SELECT source_snapshot, snapshot, changes, conflict, resolved
