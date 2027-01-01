@@ -431,8 +431,16 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 			deleted_rows.emplace(row_id_start + deletion.first, deletion.second);
 		}
 		if (source.end_snapshot.IsValid()) {
-			ended_ranges.emplace(
-			    row_id_start, make_pair(row_id_start + source.record_count, source.end_snapshot.GetIndex() + offset));
+			auto row_id_end = row_id_start + source.record_count;
+			auto next_range = ended_ranges.lower_bound(row_id_start);
+			bool overlaps = next_range != ended_ranges.end() && next_range->first < row_id_end;
+			if (overlaps || (next_range != ended_ranges.begin() && row_id_start < (--next_range)->second.first)) {
+				throw InvalidInputException(
+				    "Cannot read the row ids of the data file %s, another data file of table %d "
+				    "holds the row id %d as well",
+				    source.file.path, rewrite.table_id.index, MaxValue(row_id_start, next_range->first));
+			}
+			ended_ranges.emplace(row_id_start, make_pair(row_id_end, source.end_snapshot.GetIndex() + offset));
 			for (const auto &position : source.dead_positions) {
 				dead_rows.insert(row_id_start + position);
 			}
@@ -450,7 +458,12 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		return first_snapshot;
 	};
 	auto &fs = FileSystem::GetFileSystem(context);
-	unordered_set<idx_t> found_rows;
+	// the rows of the branch that the written files hold, a bit for each row id and 64 of them to an entry
+	unordered_map<idx_t, uint64_t> found_rows;
+	auto is_found = [&](idx_t row_id) {
+		auto found = found_rows.find(row_id / 64);
+		return found != found_rows.end() && (found->second >> (row_id % 64) & 1) != 0;
+	};
 	for (const auto &output : rewrite.outputs) {
 		// what the branches above it deleted from the file comes first, a deletion of the branch replaces none of it
 		DuckLakeDeletesWithSnapshots deletions(context);
@@ -461,24 +474,28 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		idx_t row_count = 0;
 		DuckLakeInsert::ScanStoredRowIds(context, RewriteFileData(output), [&](idx_t position, idx_t row_id) {
 			row_count++;
+			optional_idx snapshot_id;
 			auto deleted = deleted_rows.find(row_id);
-			if (deleted != deleted_rows.end()) {
-				if (!found_rows.insert(row_id).second) {
-					throw InvalidInputException("Cannot read the row ids of the data file %s, it stores the row id %d "
-					                            "twice",
-					                            output.path, row_id);
-				}
-				deletions.Add(position, deleted->second);
-				return;
-			}
 			auto ended_row = ended_rows.find(row_id);
 			auto ended_range = ended_ranges.upper_bound(row_id);
-			if (ended_row != ended_rows.end()) {
-				deletions.Add(position, ended_row->second);
+			if (deleted != deleted_rows.end()) {
+				snapshot_id = deleted->second;
+			} else if (ended_row != ended_rows.end()) {
+				snapshot_id = ended_row->second;
 			} else if (ended_range != ended_ranges.begin() && row_id < (--ended_range)->second.first &&
 			           dead_rows.find(row_id) == dead_rows.end()) {
-				deletions.Add(position, ended_range->second.second);
+				snapshot_id = ended_range->second.second;
 			}
+			if (!snapshot_id.IsValid()) {
+				return;
+			}
+			if (is_found(row_id)) {
+				throw InvalidInputException("Cannot read the row ids of the data file %s, it holds a second row with "
+				                            "the row id %d",
+				                            output.path, row_id);
+			}
+			found_rows[row_id / 64] |= uint64_t(1) << (row_id % 64);
+			deletions.Add(position, snapshot_id.GetIndex());
 		});
 		deletions.Finalize();
 		if (deletions.Count() == 0) {
@@ -532,7 +549,7 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		rewrite.delete_files.push_back(std::move(written_file));
 	}
 	for (const auto &deleted : deleted_rows) {
-		if (found_rows.find(deleted.first) == found_rows.end()) {
+		if (!is_found(deleted.first)) {
 			throw InvalidInputException("Cannot %s a deletion from a data file of table %d that main rewrote, none "
 			                            "of the %d files of the rewrite holds a row with the row id %d",
 			                            rewrite.rebase ? "rebase" : "merge", rewrite.table_id.index,
