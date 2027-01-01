@@ -47,9 +47,6 @@ CREATE TABLE dl.flushed (i INTEGER, v INTEGER)
 statement ok
 INSERT INTO dl.flushed SELECT range, 0 FROM range(10)
 
-statement ok
-CALL ducklake_create_branch('dl', 'dev')
-
 # the flush of inlined rows and of the deletion of one lists no deletion
 statement ok
 DELETE FROM dl.flushed WHERE i = 7
@@ -95,23 +92,22 @@ CREATE TABLE dl.newest (i INTEGER)
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 11 ORDER BY snapshot_id
 ----
-12	created_branch:"dev"
-13	inlined_delete:4
-14	inline_flush:4
-15	deleted_from_table:1
-16	inserted_into_table:2,deleted_from_table:2
-17	deleted_from_table:2
-18	rewrite_delete:1
-19	rewrite_delete:2
-20	rewrite_delete:4
-21	rewrite_delete:3
-22	deleted_from_table:1
-23	deleted_from_table:3
-24	created_table:"main"."newest"
+12	inlined_delete:4
+13	inline_flush:4
+14	deleted_from_table:1
+15	inserted_into_table:2,deleted_from_table:2
+16	deleted_from_table:2
+17	rewrite_delete:1
+18	rewrite_delete:2
+19	rewrite_delete:4
+20	rewrite_delete:3
+21	deleted_from_table:1
+22	deleted_from_table:3
+23	created_table:"main"."newest"
 
 # DuckDB 2.0.1 expires what main deleted with the delete files the rewrites ended and names no snapshot, here by hand
 statement ok
-DELETE FROM meta.ducklake_snapshot WHERE snapshot_id IN (13, 14, 15, 16, 17, 22, 23)
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id IN (12, 13, 14, 15, 16, 21, 22)
 
 statement ok
 DELETE FROM meta.ducklake_delete_file WHERE table_id IN (2, 4) OR data_file_id = 0
@@ -119,6 +115,10 @@ DELETE FROM meta.ducklake_delete_file WHERE table_id IN (2, 4) OR data_file_id =
 statement ok
 DELETE FROM meta.ducklake_delete_file_visibility
 WHERE delete_file_id NOT IN (SELECT delete_file_id FROM meta.ducklake_delete_file)
+
+# a branch comes behind the migration to 2.0, this one continues from a snapshot ahead of it
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 11)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
