@@ -61,7 +61,7 @@ SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id 
 ----
 1
 
-# what main did to the old file stands in the catalog while the rewrite is kept: nothing, so the merge goes through
+# this expiry keeps what main did to the old file while the rewrite is kept: nothing, so the merge goes through
 query I
 SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
 ----
