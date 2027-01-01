@@ -1,0 +1,175 @@
+# name: test/sql/stats/incomplete_column_stats.test
+# description: Table statistics that leave out a file which an older release wrote without statistics for a column
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+COPY (SELECT 100 AS id, {'a': 5} AS s) TO '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet' (FORMAT parquet)
+
+statement ok
+CREATE TABLE ducklake.added(id INTEGER, b INTEGER, d INTEGER DEFAULT 70, s STRUCT(a INTEGER, b INTEGER))
+
+statement ok
+INSERT INTO ducklake.added SELECT i, i, i, {'a': i, 'b': i} FROM range(20) t(i)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'added', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet', allow_missing => true)
+
+# the first file lacks the columns that the same transaction adds
+statement ok
+CREATE TABLE ducklake.altered(id INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.altered VALUES (100)
+
+statement ok
+ALTER TABLE ducklake.altered ADD COLUMN b INTEGER
+
+statement ok
+ALTER TABLE ducklake.altered ADD COLUMN d INTEGER DEFAULT 70
+
+statement ok
+ALTER TABLE ducklake.altered ADD COLUMN s STRUCT(a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO ducklake.altered SELECT i, i, i, {'a': i, 'b': i} FROM range(20) t(i)
+
+statement ok
+COMMIT
+
+foreach table added altered
+
+statement ok
+ALTER TABLE ducklake.{table} RENAME COLUMN b TO c
+
+endloop
+
+# a file that holds NULL itself, and a column that is newer than the files
+statement ok
+CREATE TABLE ducklake.whole(id INTEGER, c INTEGER)
+
+statement ok
+INSERT INTO ducklake.whole VALUES (1, 1), (2, NULL)
+
+statement ok
+CREATE TABLE ducklake.later(id INTEGER)
+
+statement ok
+INSERT INTO ducklake.later VALUES (100)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'later', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet', ignore_extra_columns => true)
+
+statement ok
+ALTER TABLE ducklake.later ADD COLUMN c INTEGER DEFAULT 70
+
+statement ok
+INSERT INTO ducklake.later SELECT i, i FROM range(20) t(i)
+
+# DuckDB 1.4 to 1.5.6 stored no statistics for a missing column, those of the table did not count the file
+statement ok
+DELETE FROM ducklake_meta.ducklake_file_column_stats
+WHERE table_id IN (1, 2) AND column_id > 1 AND (null_count IS NULL OR null_count = 1 OR min_value = '70')
+
+query I
+SELECT string_agg(column_id::VARCHAR, ' ' ORDER BY column_id) FROM ducklake_meta.ducklake_file_column_stats WHERE table_id IN (1, 2) GROUP BY data_file_id ORDER BY data_file_id
+----
+1 2 3 5 6
+1 5
+1
+1 2 3 5 6
+
+statement ok
+UPDATE ducklake_meta.ducklake_table_column_stats SET contains_null = false, min_value = '0', max_value = '19' WHERE table_id IN (1, 2) AND column_id > 1
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table added altered
+
+query IIIIII
+SELECT count(c), (SELECT count(*) FROM ducklake.{table} WHERE c IS NULL), (SELECT count(*) FROM ducklake.{table} WHERE c IS NOT NULL), (SELECT count(*) FROM ducklake.{table} WHERE s.b IS NULL), max(d), (SELECT count(*) FROM ducklake.{table} WHERE d = 70) FROM ducklake.{table}
+----
+20	1	20	1	70	1
+
+query I
+SELECT count(*) FROM (SELECT d, count(*) FROM ducklake.{table} GROUP BY d)
+----
+21
+
+query II
+SELECT id, c FROM ducklake.{table} ORDER BY c NULLS FIRST LIMIT 1
+----
+100	NULL
+
+statement error
+ALTER TABLE ducklake.{table} ALTER COLUMN c SET NOT NULL
+----
+NULL
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM ducklake.{table} WHERE c IS NOT NULL
+
+query I
+SELECT id FROM ducklake.{table}
+----
+100
+
+statement ok
+ROLLBACK
+
+endloop
+
+# statistics that count every file still answer, also where a file is older than the column
+query IIII
+SELECT count(c), (SELECT count(*) FROM ducklake.whole WHERE c IS NULL), (SELECT max(c) FROM ducklake.later), (SELECT count(*) FROM ducklake.later WHERE c = 70) FROM ducklake.whole
+----
+1	1	70	2
+
+# an older version adds one more file while the DuckLake is attached
+query I
+SELECT count(*) FROM ducklake.whole WHERE c = 1
+----
+1
+
+statement ok
+CREATE TABLE ducklake.open(id INTEGER, c INTEGER)
+
+statement ok
+INSERT INTO ducklake.open SELECT i, i FROM range(20) t(i)
+
+query I
+SELECT count(*) FROM ducklake.open WHERE c IS NULL
+----
+0
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'open', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet', allow_missing => true, ignore_extra_columns => true)
+
+statement ok
+DELETE FROM ducklake_meta.ducklake_file_column_stats WHERE table_id = 5 AND column_id = 2 AND null_count = 1
+
+statement ok
+UPDATE ducklake_meta.ducklake_table_column_stats SET contains_null = false WHERE table_id = 5
+
+query III
+SELECT count(*), (SELECT count(*) FROM ducklake.added WHERE c IS NULL), (SELECT count(*) FROM ducklake.altered WHERE d = 70) FROM ducklake.open WHERE c IS NULL
+----
+1	1	1

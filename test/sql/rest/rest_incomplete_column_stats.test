@@ -1,0 +1,74 @@
+# name: test/sql/rest/rest_incomplete_column_stats.test
+# description: A REST client of a served 1.0 catalog whose table statistics leave out a file of an older release
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+# the server serves a catalog of an older version under the name of the template
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_old.db' AS rest_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_old_files', DUCKLAKE_VERSION '1.0')
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+COPY (SELECT 100 AS id) TO '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet' (FORMAT parquet)
+
+statement ok
+CREATE TABLE dl.t(id INTEGER, c INTEGER, d INTEGER DEFAULT 70)
+
+statement ok
+INSERT INTO dl.t SELECT i, i, i FROM range(20) t(i)
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet', allow_missing => true)
+
+# DuckDB 1.4 to 1.5.6 stored no statistics for a missing column, those of the table did not count the file
+statement ok rest_db:rest_server_con
+DELETE FROM __ducklake_metadata_rest_lake.ducklake_file_column_stats
+WHERE column_id > 1 AND data_file_id = (SELECT max(data_file_id) FROM __ducklake_metadata_rest_lake.ducklake_data_file)
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_table_column_stats SET contains_null = false, min_value = '0', max_value = '19' WHERE column_id > 1
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_old.db' AS rest_lake
+
+foreach state kept merged
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query IIIIII
+SELECT count(c), count(d), (SELECT count(*) FROM dl.t WHERE c IS NULL), (SELECT count(*) FROM dl.t WHERE c IS NOT NULL), max(d), (SELECT count(*) FROM dl.t WHERE d = 70) FROM dl.t
+----
+20	21	1	20	70	1
+
+onlyif state=kept
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+endloop
+
+query IIII rest_db:rest_server_con
+SELECT column_id, contains_null, min_value, max_value FROM __ducklake_metadata_rest_lake.ducklake_table_column_stats ORDER BY column_id
+----
+1	false	0	100
+2	NULL	NULL	NULL
+3	NULL	NULL	NULL
+
+include test/template/rest_teardown.test_template

@@ -1205,8 +1205,15 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
                                                               optional_ptr<const vector<TableIndex>> load_tables) {
 	auto &cache = GetObjectCacheInstance();
 	auto key = StatsCacheKey(snapshot.next_file_id, table_id);
+	auto is_usable = [&](const shared_ptr<DuckLakeTableStatsCacheEntry> &entry) {
+		if (!entry || entry->schema_version != snapshot.schema_version) {
+			return false;
+		}
+		// a read takes incomplete stats as unknown, a commit needs them as they are stored
+		return load_tables ? entry->as_stored || !HasIncompleteColumnStats(table_id) : !entry->as_stored;
+	};
 	auto cached = cache.Get<DuckLakeTableStatsCacheEntry>(key);
-	if (cached && cached->schema_version == snapshot.schema_version) {
+	if (is_usable(cached)) {
 		if (!cached->has_stats) {
 			// cached negative result
 			return nullptr;
@@ -1228,7 +1235,7 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 		// a caller that misses the stats of the snapshot while they load waits for that load, then looks again
 		SharedLoadGuard shared_load(*this, StatsLoadKey(snapshot));
 		requested_entry = cache.Get<DuckLakeTableStatsCacheEntry>(key);
-		if (!requested_entry || requested_entry->schema_version != snapshot.schema_version) {
+		if (!is_usable(requested_entry)) {
 			requested_entry = LoadTableStats(transaction, snapshot, table_id, schema_entry->catalog_set, nullptr);
 		}
 	}
@@ -1276,6 +1283,7 @@ DuckLakeCatalog::LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapsh
 			entry =
 			    make_shared_ptr<DuckLakeTableStatsCacheEntry>(snapshot.schema_version, std::move(*stats_entry->second));
 		}
+		entry->as_stored = load_tables && !SupportsBranching();
 		if (current_id == table_id) {
 			requested_entry = entry;
 		}
@@ -1313,6 +1321,45 @@ idx_t DuckLakeCatalog::GetTableRecordCount(DuckLakeTransaction &transaction, Tab
 	}
 	auto entry = cached->record_counts.find(table_id);
 	return entry == cached->record_counts.end() ? 0 : entry->second;
+}
+
+shared_ptr<const DuckLakeIncompleteColumnStats>
+DuckLakeCatalog::GetIncompleteColumnStats(DuckLakeTransaction &transaction, const DuckLakeSnapshot &snapshot) {
+	shared_ptr<const DuckLakeIncompleteColumnStats> known;
+	{
+		lock_guard<mutex> guard(incomplete_column_stats_lock);
+		known = incomplete_column_stats;
+	}
+	if (known && transaction.GetTransactionNumber() < known->first_transaction) {
+		// a commit in between can have removed a file that this transaction still reads
+		known = nullptr;
+	}
+	if (known && known->next_file_id >= snapshot.next_file_id) {
+		return known;
+	}
+	auto loaded = make_shared_ptr<DuckLakeIncompleteColumnStats>();
+	loaded->next_file_id = snapshot.next_file_id;
+	loaded->columns = transaction.GetMetadataManager().ReadIncompleteColumnStats(known ? known->next_file_id : 0);
+	if (known) {
+		for (auto &entry : known->columns) {
+			loaded->columns[entry.first].insert(entry.second.begin(), entry.second.end());
+		}
+	}
+	if (transaction.ExpiredSnapshotsInMetadataTransaction()) {
+		// a rollback brings back the files that the expiry removed
+		return loaded;
+	}
+	loaded->first_transaction = DatabaseManager::Get(GetDatabase()).ActiveTransactionNumber();
+	lock_guard<mutex> guard(incomplete_column_stats_lock);
+	if (!incomplete_column_stats || incomplete_column_stats->next_file_id < snapshot.next_file_id) {
+		incomplete_column_stats = loaded;
+	}
+	return loaded;
+}
+
+bool DuckLakeCatalog::HasIncompleteColumnStats(TableIndex table_id) {
+	lock_guard<mutex> guard(incomplete_column_stats_lock);
+	return incomplete_column_stats && incomplete_column_stats->columns.count(table_id) > 0;
 }
 
 optional_ptr<SchemaCatalogEntry> DuckLakeCatalog::LookupSchema(CatalogTransaction transaction,

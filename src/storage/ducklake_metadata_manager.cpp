@@ -2577,6 +2577,9 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	                     V2_0FileEventsSql(layout.ranges) + V2_0RowCompanionsSql(layout.rows) +
 	                     V2_0InlinedCompanionSql(layout.inlined);
 	migrate_query += V2_0SnapshotRemapSql(layout.remap);
+	if (!from_dev1) {
+		migrate_query += ClearIncompleteColumnStatsSql(DataFileSource(true, "{METADATA_CATALOG}"), true);
+	}
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
 	migrate_query += V2_0IdCounterSql(layout.id_counter);
 	migrate_query += V2_0ColumnIdCounterSql(layout.column_id_counter);
@@ -4752,11 +4755,105 @@ GROUP BY table_id;)",
 
 vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetGlobalTableStats(DuckLakeSnapshot snapshot,
                                                                              const vector<TableIndex> &table_ids) {
-	auto result = Query(snapshot, GlobalTableStatsQuery(transaction.GetCatalog().SupportsV1_1Metadata(), table_ids));
+	auto &catalog = transaction.GetCatalog();
+	shared_ptr<const DuckLakeIncompleteColumnStats> incomplete_stats;
+	if (!catalog.SupportsBranching() && table_ids.empty()) {
+		// read first, a commit that removes a file which shows incomplete stats clears them
+		incomplete_stats = catalog.GetIncompleteColumnStats(transaction, snapshot);
+	}
+	auto result = Query(snapshot, GlobalTableStatsQuery(catalog.SupportsV1_1Metadata(), table_ids));
 	auto global_stats = ParseGlobalTableStats(*result);
 	FillMissingTableSizes(
 	    global_stats, [&](string query) { return Query(snapshot, query); }, DataFiles());
+	if (!incomplete_stats) {
+		return global_stats;
+	}
+	for (auto &table_stats : global_stats) {
+		auto entry = incomplete_stats->columns.find(table_stats.table_id);
+		if (entry == incomplete_stats->columns.end()) {
+			continue;
+		}
+		for (auto &column_stats : table_stats.column_stats) {
+			auto column_id = column_stats.column_id;
+			if (entry->second.count(column_id) > 0) {
+				column_stats = DuckLakeGlobalColumnStatsInfo();
+				column_stats.column_id = column_id;
+			}
+		}
+	}
 	return global_stats;
+}
+
+string DuckLakeMetadataManager::IncompleteColumnStatsSql(const string &data_files, idx_t first_file_id,
+                                                         const set<TableIndex> &table_ids) {
+	string table_filter;
+	if (!table_ids.empty()) {
+		table_filter = StringUtil::Format("\n	WHERE stats.table_id IN (%s)", GenerateIDList(table_ids));
+	}
+	// a file lacks a column that its name map leaves out, or that its commit added behind the write of the file
+	return StringUtil::Format(R"(WITH known AS (
+	SELECT stats.table_id, stats.column_id, MIN(col.begin_snapshot) AS first_snapshot
+	FROM {METADATA_CATALOG}.ducklake_table_column_stats stats
+	JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = stats.table_id AND col.column_id = stats.column_id%s
+	GROUP BY stats.table_id, stats.column_id
+), candidates AS (
+	SELECT file.data_file_id, known.table_id, known.column_id
+	FROM {METADATA_CATALOG}.ducklake_column_mapping mapping
+	JOIN known ON known.table_id = mapping.table_id
+	JOIN %s file ON file.mapping_id = mapping.mapping_id AND file.begin_snapshot >= known.first_snapshot
+	WHERE file.data_file_id >= %llu AND NOT EXISTS (
+		SELECT 1 FROM {METADATA_CATALOG}.ducklake_name_mapping mapped
+		WHERE mapped.mapping_id = mapping.mapping_id AND mapped.target_field_id = known.column_id)
+	UNION ALL
+	SELECT file.data_file_id, known.table_id, known.column_id
+	FROM %s file
+	JOIN known ON known.table_id = file.table_id AND known.first_snapshot = file.begin_snapshot
+	WHERE file.data_file_id >= %llu AND file.mapping_id IS NULL
+)
+SELECT DISTINCT table_id, column_id
+FROM candidates
+WHERE NOT EXISTS (
+	SELECT 1 FROM {METADATA_CATALOG}.ducklake_file_column_stats stats
+	WHERE stats.data_file_id = candidates.data_file_id AND stats.column_id = candidates.column_id))",
+	                          table_filter, data_files, first_file_id, data_files, first_file_id);
+}
+
+static string IncompleteColumnStatsFilter(const string &data_files, const set<TableIndex> &table_ids) {
+	return StringUtil::Format(R"(EXISTS (
+	SELECT 1 FROM (%s) incomplete
+	WHERE incomplete.table_id = stored.table_id AND incomplete.column_id = stored.column_id))",
+	                          DuckLakeMetadataManager::IncompleteColumnStatsSql(data_files, 0, table_ids));
+}
+
+string DuckLakeMetadataManager::ClearIncompleteColumnStatsSql(const string &data_files, bool has_exactness,
+                                                              const set<TableIndex> &table_ids) {
+	string exactness = has_exactness ? ", min_is_exact = NULL, max_is_exact = NULL" : "";
+	return StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_table_column_stats AS stored
+SET contains_null = NULL, contains_nan = NULL, min_value = NULL, max_value = NULL, extra_stats = NULL%s
+WHERE %s;
+)",
+	                          exactness, IncompleteColumnStatsFilter(data_files, table_ids));
+}
+
+string DuckLakeMetadataManager::RemoveIncompleteColumnStatsSql(const string &data_files,
+                                                               const set<TableIndex> &table_ids) {
+	return "DELETE FROM {METADATA_CATALOG}.ducklake_table_column_stats AS stored WHERE " +
+	       IncompleteColumnStatsFilter(data_files, table_ids) + ";";
+}
+
+string DuckLakeMetadataManager::GetIncompleteColumnStatsQuery(idx_t first_file_id) const {
+	return IncompleteColumnStatsSql(DataFiles(), first_file_id);
+}
+
+map<TableIndex, set<FieldIndex>> DuckLakeMetadataManager::ReadIncompleteColumnStats(idx_t first_file_id) {
+	auto result = Query(GetIncompleteColumnStatsQuery(first_file_id));
+	result->ThrowIfError("Failed to read which column stats leave out a data file from DuckLake: ");
+	map<TableIndex, set<FieldIndex>> columns;
+	for (auto &row : *result) {
+		columns[TableIndex(row.GetValue<idx_t>(0))].insert(FieldIndex(row.GetValue<idx_t>(1)));
+	}
+	return columns;
 }
 
 map<TableIndex, idx_t> DuckLakeMetadataManager::GetTableRecordCounts(DuckLakeSnapshot snapshot) {
@@ -12214,6 +12311,13 @@ AND NOT EXISTS (
 	auto deleted_file_ids = GenerateIDList(cleanup_files);
 	vector<string> tables_to_delete_from;
 	if (!cleanup_files.empty()) {
+		auto &catalog = transaction.GetCatalog();
+		if (!catalog.SupportsBranching()) {
+			// a rewrite can have copied the rows of an expired file that shows which stats are incomplete
+			set<TableIndex> file_tables(data_file_tables.begin(), data_file_tables.end());
+			result = Execute(RemoveIncompleteColumnStatsSql(DataFiles(), file_tables));
+			result->ThrowIfError("Failed to remove incomplete column stats from DuckLake: ");
+		}
 		// delete the data files
 		tables_to_delete_from = DataFileTables();
 		if (file_events) {

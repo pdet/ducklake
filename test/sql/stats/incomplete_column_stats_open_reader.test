@@ -1,0 +1,137 @@
+# name: test/sql/stats/incomplete_column_stats_open_reader.test
+# description: An open transaction beside changes of a table whose statistics leave out a file of an older release
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.test(id INTEGER, c INTEGER)
+
+statement ok
+INSERT INTO ducklake.test SELECT i, i FROM range(20) t(i)
+
+statement ok
+COPY (SELECT unnest([100, 101]) AS id) TO '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet' (FORMAT parquet)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'test', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet', allow_missing => true)
+
+statement ok
+CREATE TABLE ducklake.expired AS SELECT 30::INTEGER AS id, 30::INTEGER AS c
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'expired', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet', allow_missing => true)
+
+# the older version rewrites the file that it stored no statistics for
+statement ok
+DELETE FROM ducklake.expired WHERE id = 101
+
+query I
+SELECT files_created FROM ducklake_rewrite_data_files('ducklake', 'expired', delete_threshold => 0)
+----
+1
+
+# the older version stores no statistics for a column that a file does not have
+statement ok
+DELETE FROM ducklake_meta.ducklake_file_column_stats
+WHERE column_id = 2 AND data_file_id IN (SELECT data_file_id FROM ducklake_meta.ducklake_file_column_stats WHERE column_id = 1 AND max_value = '101')
+
+statement ok
+UPDATE ducklake_meta.ducklake_table_column_stats SET contains_null = false, min_value = '0', max_value = '19' WHERE column_id = 2
+
+foreach change insert merge
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'ducklake_meta')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) > 0 FROM ducklake.current_snapshot()
+----
+true
+
+# its commit loads the statistics of the snapshot as they are stored
+onlyif change=insert
+statement ok con2
+INSERT INTO ducklake.test VALUES (30, 30)
+
+# clears the statistics and removes the file that shows them to be incomplete
+onlyif change=merge
+query I con2
+SELECT files_created FROM ducklake_merge_adjacent_files('other', 'test')
+----
+1
+
+query I con2
+SELECT count(*) FROM ducklake.test WHERE c IS NULL
+----
+2
+
+query I con1
+SELECT count(*) FROM ducklake.test WHERE c IS NULL
+----
+2
+
+statement ok con1
+COMMIT
+
+statement ok
+DETACH other
+
+endloop
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'ducklake_meta')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) > 0 FROM ducklake.current_snapshot()
+----
+true
+
+# removes the file without a new snapshot
+statement ok con2
+CALL ducklake_expire_snapshots('other', older_than => now())
+
+query I con2
+SELECT count(*) FROM ducklake.expired WHERE c IS NULL
+----
+1
+
+# the expiry of the snapshot also drops the statistics that this attach has loaded for it
+statement ok con2
+INSERT INTO ducklake.test VALUES (40, 40)
+
+statement ok con2
+CALL ducklake_expire_snapshots('ducklake', older_than => now())
+
+query I con1
+SELECT count(*) FROM ducklake.expired WHERE c IS NULL
+----
+1
+
+statement ok con1
+COMMIT

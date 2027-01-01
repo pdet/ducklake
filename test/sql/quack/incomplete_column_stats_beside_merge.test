@@ -1,0 +1,86 @@
+# name: test/sql/quack/incomplete_column_stats_beside_merge.test
+# description: On Quack a read does not trust incomplete statistics when a merge removes the file that shows them
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, c INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT i, i FROM range(20) t(i)
+
+statement ok
+COPY (SELECT 100 AS id) TO '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet' (FORMAT parquet)
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet', allow_missing => true)
+
+# the older version stores no statistics for a column that a file does not have
+statement ok
+DELETE FROM meta.ducklake_file_column_stats WHERE column_id = 2 AND null_count = 1
+
+statement ok
+UPDATE meta.ducklake_table_column_stats SET contains_null = false WHERE column_id = 2
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'other_meta')
+
+# the read of the statistics waits
+set variable read 1
+
+include test/template/quack_read_gate.test_template
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN; ALTER TABLE main.ducklake_table_stats RENAME TO table_stats_rows; CREATE VIEW main.ducklake_table_stats AS SELECT * FROM main.table_stats_rows WHERE ' || gated(reader := '%contains_nan%') || '; COMMIT')
+
+statement ok
+{arm}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query I
+SELECT count(*) FROM dl.t WHERE c IS NULL
+----
+1
+
+onlyif threadid=1
+statement ok
+{began}
+
+onlyif threadid=1
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'BEGIN; DROP VIEW main.ducklake_table_stats; ALTER TABLE main.table_stats_rows RENAME TO ducklake_table_stats; COMMIT')
+
+onlyif threadid=1
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('other', 't')
+----
+2	1
+
+onlyif threadid=1
+statement ok
+{release}
+
+endloop
+
+query I
+SELECT count(*) FROM dl.t WHERE c IS NULL
+----
+1

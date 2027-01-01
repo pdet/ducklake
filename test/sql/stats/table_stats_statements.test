@@ -17,7 +17,7 @@ SELECT regexp_replace(regexp_replace(regexp_replace(statement, 'file_size_bytes=
 FROM (SELECT logged_at, trim(regexp_replace(unnest(string_split(query, ';')), '\s+', ' ', 'g')) AS statement,
         generate_subscripts(string_split(query, ';'), 1) AS position
     FROM logged WHERE version = version_name AND step = step_name)
-WHERE statement LIKE '%ducklake_table_stats%' OR statement LIKE '%ducklake_table_column_stats%'
+WHERE (statement LIKE '%ducklake_table_stats%' OR statement LIKE '%ducklake_table_column_stats%') AND NOT contains(statement, 'candidates')
 ORDER BY logged_at, position
 
 # the statements logged since the last step
@@ -215,6 +215,23 @@ endloop
 
 statement ok
 CALL disable_logging()
+
+# below 2.0 a read behind new files and a commit that takes files away look for a file that the stats leave out
+query III
+SELECT version, step, count(*) FROM logged WHERE contains(query, 'candidates') GROUP BY ALL ORDER BY version DESC, min(logged_at)
+----
+1.1	row delete	1
+1.1	file drop	1
+1.1	fill	1
+1.1	rewrite	1
+1.1	scan	1
+1.1	expiry	1
+1.0	row delete	1
+1.0	file drop	1
+1.0	fill	1
+1.0	rewrite	1
+1.0	scan	1
+1.0	expiry	1
 
 # the stats tables of main
 query I

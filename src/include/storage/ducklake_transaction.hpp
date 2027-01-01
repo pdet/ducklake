@@ -261,6 +261,9 @@ public:
 	DuckLakeCatalog &GetCatalog() {
 		return ducklake_catalog;
 	}
+	transaction_t GetTransactionNumber() const {
+		return transaction_number;
+	}
 	DuckLakeMetadataManager &GetMetadataManager() {
 		return *metadata_manager;
 	}
@@ -700,6 +703,8 @@ private:
 	weak_ptr<ClientContext> starting_context;
 	//! The base client of the starting connection, if it has one
 	weak_ptr<ClientContext> base_context;
+	//! The number of the DuckDB transaction, the ones that begin later have higher numbers
+	transaction_t transaction_number;
 	//! The query the starting connection is running, else the one of its base client, if any
 	transaction_t GetActiveQuery() const;
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;

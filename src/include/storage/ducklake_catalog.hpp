@@ -67,6 +67,8 @@ struct DuckLakeTableStatsCacheEntry : public ObjectCacheEntry {
 	idx_t schema_version;
 	DuckLakeTableStats stats;
 	bool has_stats;
+	//! Loaded for a commit as the catalog stores them, they can leave out a data file of an older version
+	bool as_stored = false;
 
 	static string ObjectType() {
 		return "ducklake_table_stats";
@@ -181,6 +183,14 @@ enum class InlinedDeletionCacheResult { EXISTS, DOES_NOT_EXIST, UNKNOWN };
 //! The CREATE MACRO info of a macro stored in DuckLake
 unique_ptr<CreateMacroInfo> CreateMacroInfoFromDucklake(ClientContext &context, DuckLakeMacroInfo &macro,
                                                         const Identifier &schema_name);
+
+//! The columns whose table stats leave out a data file
+struct DuckLakeIncompleteColumnStats {
+	//! An older transaction can still read a file that shows such a column and is removed by now
+	transaction_t first_transaction = 0;
+	idx_t next_file_id = 0;
+	map<TableIndex, set<FieldIndex>> columns;
+};
 
 //! Where a config option is looked up: the pending options of a table, the table, its schema, then the catalog
 struct DuckLakeOptionScope {
@@ -341,6 +351,11 @@ public:
 	optional_idx GetTableNetRowCount(DuckLakeTransaction &transaction, DuckLakeTableEntry &table);
 	//! Returns zero when the table has no stats
 	idx_t GetTableRecordCount(DuckLakeTransaction &transaction, TableIndex table_id);
+	//! The columns whose table stats leave out a data file, a later read only looks at the files that came since
+	shared_ptr<const DuckLakeIncompleteColumnStats> GetIncompleteColumnStats(DuckLakeTransaction &transaction,
+	                                                                         const DuckLakeSnapshot &snapshot);
+	//! Whether a read has found such a column in the table
+	bool HasIncompleteColumnStats(TableIndex table_id);
 
 	optional_ptr<CatalogEntry> GetEntryById(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                        SchemaIndex schema_id);
@@ -671,6 +686,8 @@ private:
 	shared_ptr<const DuckLakeMetadataProfile> metadata_profile;
 	//! The client of the REST server that serves the metadata, for REST catalogs
 	unique_ptr<DuckLakeRESTClient> rest_client;
+	mutex incomplete_column_stats_lock;
+	shared_ptr<const DuckLakeIncompleteColumnStats> incomplete_column_stats;
 	//! The resolved DuckLake spec version of the attached catalog
 	DuckLakeVersion ducklake_version = DuckLakeVersion::V1_0;
 	//! The chain of the branch the catalog is attached at, main by default
