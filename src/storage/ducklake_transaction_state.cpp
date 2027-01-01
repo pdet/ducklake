@@ -3150,15 +3150,17 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 		changes_made.push_back("expired_snapshot:" + to_string(snapshot_id));
 	}
 	set<TableIndex> written;
-	if (!picked_commits.empty()) {
+	bool whole = false;
+	for (auto &commit : picked_commits) {
 		written = SnapshotChangeInformation::ParseChangesMade(StringUtil::Join(changes_made, ",")).row_changes;
+		whole |= commit.revert && !commit.tables;
 	}
 	for (auto &commit : picked_commits) {
 		for (auto id = commit.snapshot.snapshot_id; commit.revert && id <= commit.Last().snapshot.snapshot_id; id++) {
 			auto changed = SnapshotChangeInformation::ParseChangesMade(commit.At(id).changes_made).row_changes;
 			for (auto &table : commit.tables ? changed : set<TableIndex> {TableIndex()}) {
-				if (table.IsValid() && !commit.range.empty() && written.count(table) == 0) {
-					continue; // the transaction leaves no row change in the table
+				if (table.IsValid() && !commit.range.empty() && !whole && written.count(table) == 0) {
+					continue; // the transaction leaves no row change in the table and no revert of all tables
 				}
 				auto entry = "reverted_snapshot:" + to_string(id);
 				changes_made.push_back(table.IsValid() ? "partly_" + entry + ":" + to_string(table.index) : entry);

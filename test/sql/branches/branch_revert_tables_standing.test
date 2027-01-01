@@ -165,7 +165,76 @@ CALL ducklake_revert('lake', 16)
 ----
 <REGEX>:.*"main": snapshot 18 has reverted snapshot 16 already\n
 
+# 20 reverts 19, 21 reverts 20 and 22 reverts 21 in orders alone
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.orders WHERE id = 3
+
+statement ok
+INSERT INTO lake.items VALUES (40)
+
+statement ok
+COMMIT
+
+foreach id 19 20
+
+statement ok
+CALL ducklake_revert('lake', {id})
+
+endloop
+
+statement ok
+CALL ducklake_revert('lake', 21, tables => [1])
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.orders WHERE id = 3
+
+statement ok
+INSERT INTO lake.items VALUES (41)
+
+statement ok
+COMMIT
+
+# 24 undoes 22 in orders, where its rows cancel out, and then 20 and 21 in every table
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 22, end_snapshot => 23, tables => [1, 2])
+----
+main	orders	0	0	0
+main	items	0	0	1
+
+query TTIII
+CALL ducklake_revert('lake', 20, end_snapshot => 21)
+----
+main	orders	0	0	0
+main	items	1	0	1
+
+statement ok
+COMMIT
+
+# beside a revert of every table its list keeps those of orders and they hold
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 24
+----
+inserted_into_table:2,deleted_from_table:2,partly_reverted_snapshot:22:1,partly_reverted_snapshot:23:1,partly_reverted_snapshot:23:2,reverted_snapshot:20,reverted_snapshot:21
+
+# so a later revert in orders meets no two reverts of 21
+statement ok
+INSERT INTO lake.orders VALUES (50)
+
+query TTIII
+CALL ducklake_revert('lake', 25, tables => [1])
+----
+main	orders	0	0	1
+
 query II
 SELECT (SELECT list(id ORDER BY id) FROM lake.orders), (SELECT list(id ORDER BY id) FROM lake.items)
 ----
-[1, 2, 3]	[1, 10, 11, 12, 14, 20, 21]
+[1, 2]	[1, 10, 11, 12, 14, 20, 21, 40]
