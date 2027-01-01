@@ -1,0 +1,78 @@
+# name: test/sql/metadata/preserve_identifier_case.test
+# description: A global preserve_identifier_case does not change the names in the queries of the metadata catalog
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET GLOBAL preserve_identifier_case = 'uppercase'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}__ducklake.db.files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, s STRUCT("Fa" INTEGER))
+
+foreach mode uppercase lowercase
+
+statement ok
+SET GLOBAL preserve_identifier_case = '{mode}'
+
+statement ok
+INSERT INTO dl.t VALUES (0, {'Fa': 1})
+
+statement ok
+UPDATE dl.t SET id = 1 WHERE id = 0
+
+query II
+FROM dl.t
+----
+1	{'Fa': 1}
+
+# the rows above the limit go to a data file
+statement ok
+INSERT INTO dl.t SELECT range, {'Fa': range} FROM range(2, 21)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query III
+SELECT count(*), sum(id), sum(s."Fa") FROM dl.t
+----
+20	210	210
+
+statement ok
+TRUNCATE dl.t
+
+endloop
+
+# a migration under the setting
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_old.db' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_old', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE old.t AS SELECT 1 AS i
+
+statement ok
+DETACH old
+
+statement ok
+SET GLOBAL preserve_identifier_case = 'uppercase'
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_old.db' AS old (AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+INSERT INTO old.t VALUES (2)
+
+query I
+FROM old.t ORDER BY i
+----
+1
+2

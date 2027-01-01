@@ -1075,6 +1075,8 @@ unique_ptr<Connection> DuckLakeTransaction::NewMetadataConnection() {
 	Settings::Set<ErrorsAsJSONSetting>(*result->context, SetScope::SESSION, Value::BOOLEAN(false));
 	// metadata queries compare text byte for byte, which a global SET default_collation would change
 	Settings::Set<DefaultCollationSetting>(*result->context, SetScope::SESSION, Value(""));
+	// metadata queries name STRUCT fields unquoted, which a global SET preserve_identifier_case would fold
+	Settings::Set<PreserveIdentifierCaseSetting>(*result->context, SetScope::SESSION, Value("preserve_case"));
 	return result;
 }
 
