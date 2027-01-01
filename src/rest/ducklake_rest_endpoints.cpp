@@ -1431,8 +1431,7 @@ void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 	new_data->data = std::move(parameters.rows.owned_rows);
 	new_data->row_ids = std::move(parameters.row_ids);
 	new_data->column_stats = std::move(parameters.column_stats);
-	if (table.GetInlinedDataTables().empty() ||
-	    !table.HasCurrentInlinedDataTable(catalog.GetTableSchemaVersions(transaction, table.GetTableId()))) {
+	if (!table.PrepareInlinedRows(transaction, *new_data)) {
 		// the server-side commit of a metadata server can neither create the inlined data table nor reorder the rows
 		transaction.SetRequiresNewInlinedTable(true);
 	}

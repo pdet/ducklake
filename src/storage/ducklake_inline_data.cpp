@@ -616,9 +616,7 @@ OperatorFinalResultType DuckLakeInlineData::OperatorFinalize(Pipeline &pipeline,
 	}
 	auto &catalog = table.ParentCatalog().Cast<DuckLakeCatalog>();
 	// the server of a REST catalog decides itself whether the rows need a new inlined table
-	if (!catalog.IsREST() &&
-	    (table.GetInlinedDataTables().empty() ||
-	     !table.HasCurrentInlinedDataTable(catalog.GetTableSchemaVersions(transaction, table.GetTableId())))) {
+	if (!catalog.IsREST() && !table.PrepareInlinedRows(transaction, *result)) {
 		transaction.SetRequiresNewInlinedTable(true);
 	}
 	transaction.AppendInlinedData(context, table.GetTableId(), std::move(result));

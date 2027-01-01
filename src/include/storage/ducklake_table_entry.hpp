@@ -24,6 +24,7 @@
 namespace duckdb {
 struct AlterTableInfo;
 struct DuckLakeColumnInfo;
+struct DuckLakeInlinedData;
 struct SetPartitionedByInfo;
 struct SetTableOptionsInfo;
 struct ResetTableOptionsInfo;
@@ -112,10 +113,9 @@ public:
 	}
 	//! Whether an inlined data table of the schema version has the columns of the last schema change
 	static bool IsCurrentInlinedDataTable(idx_t schema_version, optional_idx last_schema_change);
-	//! Whether an inlined data table can have the columns in another order than the table
-	bool HasMovedColumns(const DuckLakeTableSchemaVersions &schema_versions) const;
-	//! Whether an inlined data table takes the rows of the table as they are
-	bool HasCurrentInlinedDataTable(const DuckLakeTableSchemaVersions &schema_versions) const;
+	bool HasCurrentInlinedDataTable(optional_idx last_schema_change) const;
+	//! Whether an inlined data table takes the rows as they are, names their columns if it can have another order
+	bool PrepareInlinedRows(DuckLakeTransaction &transaction, DuckLakeInlinedData &rows) const;
 	//! The inlined data tables at the snapshot, without the flushed ones when local changes are included
 	vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                                      bool include_local_changes = true) const;

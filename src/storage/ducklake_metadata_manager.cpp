@@ -8026,23 +8026,21 @@ static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLa
 
 //! The rows with their columns in the order of an inlined data table, unset if it does not have all of them
 static unique_ptr<DuckLakeInlinedData> ReorderInlinedRows(ClientContext &context, DuckLakeTransaction &transaction,
-                                                          const DuckLakeTableEntry &table,
                                                           const DuckLakeInlinedData &rows,
                                                           const Identifier &inlined_table_name) {
 	auto stored = transaction.GetMetadataManager().Query(
 	    StringUtil::Format("SELECT * FROM {METADATA_CATALOG}.%s LIMIT 0;", inlined_table_name));
 	stored->ThrowIfError("Failed to read the columns of an inlined data table in DuckLake: ");
-	auto columns = table.GetColumns().GetColumnNames();
 	vector<column_t> order;
 	vector<LogicalType> types;
 	for (auto &name : stored->GetNames()) {
-		auto column = std::find(columns.begin(), columns.end(), name);
-		if (column != columns.end()) {
-			order.push_back(NumericCast<column_t>(column - columns.begin()));
+		auto column = std::find(rows.columns.begin(), rows.columns.end(), name);
+		if (column != rows.columns.end()) {
+			order.push_back(NumericCast<column_t>(column - rows.columns.begin()));
 			types.push_back(rows.data->Types()[order.back()]);
 		}
 	}
-	if (order.size() != columns.size()) {
+	if (order.size() != rows.columns.size()) {
 		// another writer can rename a column without a new inlined data table, the rows then go in as they are
 		return nullptr;
 	}
@@ -8189,14 +8187,9 @@ string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, Duck
 		                           schema_changes, true, new_schema_version, batch_query);
 
 		unique_ptr<DuckLakeInlinedData> reordered;
-		// an inlined data table that this batch creates has the order of the rows
-		if (!new_inlined_table && batch_query.size() == batch_length) {
-			auto &table = transaction.GetCatalog()
-			                  .GetEntryById(transaction, transaction.GetSnapshot(), entry.table_id)
-			                  ->Cast<DuckLakeTableEntry>();
-			if (table.HasMovedColumns(schema_versions)) {
-				reordered = ReorderInlinedRows(context, transaction, table, *entry.data, inlined_table_name);
-			}
+		if (!entry.data->columns.empty() && !new_inlined_table && batch_query.size() == batch_length) {
+			// the inlined data table is not created in this batch
+			reordered = ReorderInlinedRows(context, transaction, *entry.data, inlined_table_name);
 		}
 		if (reordered) {
 			entry.data = *reordered;

@@ -149,27 +149,31 @@ bool DuckLakeTableEntry::IsCurrentInlinedDataTable(idx_t schema_version, optiona
 	return !last_schema_change.IsValid() || schema_version >= last_schema_change.GetIndex();
 }
 
-bool DuckLakeTableEntry::HasMovedColumns(const DuckLakeTableSchemaVersions &schema_versions) const {
-	for (auto &field : field_data->GetFieldIds()) {
-		// the schema can be loaded again behind the cached schema versions
-		auto &column_order = field->GetColumnData().column_order;
-		if (column_order && *column_order != NumericCast<int64_t>(field->GetFieldIndex().index)) {
-			return true;
-		}
-	}
-	return schema_versions.moved_columns;
-}
-
-bool DuckLakeTableEntry::HasCurrentInlinedDataTable(const DuckLakeTableSchemaVersions &schema_versions) const {
-	if (HasMovedColumns(schema_versions)) {
-		return false;
-	}
+bool DuckLakeTableEntry::HasCurrentInlinedDataTable(optional_idx last_schema_change) const {
 	for (auto &inlined_table : inlined_data_tables) {
-		if (IsCurrentInlinedDataTable(inlined_table.schema_version, schema_versions.last_change)) {
+		if (IsCurrentInlinedDataTable(inlined_table.schema_version, last_schema_change)) {
 			return true;
 		}
 	}
 	return false;
+}
+
+bool DuckLakeTableEntry::PrepareInlinedRows(DuckLakeTransaction &transaction, DuckLakeInlinedData &rows) const {
+	DuckLakeTableSchemaVersions schema_versions;
+	if (!inlined_data_tables.empty()) {
+		schema_versions = transaction.GetCatalog().GetTableSchemaVersions(transaction, GetTableId());
+	}
+	auto moved_columns = schema_versions.moved_columns;
+	for (auto &field : field_data->GetFieldIds()) {
+		// the schema can be loaded again behind the cached schema versions
+		auto &column_order = field->GetColumnData().column_order;
+		moved_columns |= column_order && *column_order != NumericCast<int64_t>(field->GetFieldIndex().index);
+	}
+	if (moved_columns) {
+		rows.columns = GetColumns().GetColumnNames();
+		return false;
+	}
+	return HasCurrentInlinedDataTable(schema_versions.last_change);
 }
 
 // ALTER TABLE: a copy of the parent, the alter then sets what it changes
