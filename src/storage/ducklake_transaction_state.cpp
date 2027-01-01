@@ -4216,8 +4216,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				auto doubt = SharedDeletionDoubt(others, other_commit.first, table_id, "main", other_commit.second);
 				other_doubt = other_doubt || !doubt.empty();
 			}
-			// the rows main deleted from the written file by row id, each with its position
-			map<idx_t, idx_t> other_rows;
+			// the rows main deleted from the written file by row id, which two rows of an old lake can share
+			multimap<idx_t, idx_t> other_rows;
 			for (const auto &file : written.second) {
 				if (is_refused(file)) {
 					continue;
@@ -4275,21 +4275,20 @@ void DuckLakeTransactionState::PlanBranchMerge(
 						return false;
 					}
 					auto row_id = stored ? old_row_ids[position] : source.row_id_start.GetIndex() + position;
-					auto other_row = other_rows.find(row_id);
-					if (other_row == other_rows.end()) {
-						return false;
-					}
-					for (const auto &other_commit : other_positions.at(other_row->second)) {
-						bool first = obstacle.kind == MergeBothObstacle::Kind::NONE;
-						if (!in_doubt(file, position, own_commit.first, own_commit.second, other_commit.first,
-						              other_commit.second)) {
-							continue;
+					auto matches = other_rows.equal_range(row_id);
+					for (auto other_row = matches.first; other_row != matches.second; other_row++) {
+						for (const auto &other_commit : other_positions.at(other_row->second)) {
+							bool first = obstacle.kind == MergeBothObstacle::Kind::NONE;
+							if (!in_doubt(file, position, own_commit.first, own_commit.second, other_commit.first,
+							              other_commit.second)) {
+								continue;
+							}
+							if (first) {
+								obstacle.written_file_id = written.first;
+								obstacle.written_position = other_row->second;
+							}
+							return true;
 						}
-						if (first) {
-							obstacle.written_file_id = written.first;
-							obstacle.written_position = other_row->second;
-						}
-						return true;
 					}
 					return false;
 				};

@@ -1959,6 +1959,7 @@
         "test/sql/branches/branch_merge_resolve_both_inlined_deletions_replayed.test",
         "test/sql/branches/branch_merge_resolve_both_inlined_deletions_table.test",
         "test/sql/branches/branch_merge_resolve_both_refused.test",
+        "test/sql/branches/branch_merge_resolve_local_row_id.test",
         "test/sql/branches/branch_merge_resolve_repeated_row_id.test",
         "test/sql/branches/branch_merge_resolve_repeated_row_id_commit.test",
         "test/sql/branches/branch_merge_resolve_files_old_release_commit.test",
