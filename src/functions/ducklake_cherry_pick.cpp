@@ -660,7 +660,7 @@ public:
 			}
 			auto words = answers.WriteDynamicList();
 			for (auto answer : PICK_ANSWERS) {
-				if (AnswerSettles(answer, row_held, row_updated, contested)) {
+				if (!commit->has_other_row_ids && AnswerSettles(answer, row_held, row_updated, contested)) {
 					words.WriteElement().WriteStringRef(PickAnswerName(answer));
 				}
 			}
@@ -2233,6 +2233,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	// the steps of a table run one after the other, as the members of an ordered union
 	vector<unique_ptr<LogicalOperator>> steps;
 	if (commit->lists_conflicts) {
+		commit->has_other_row_ids = transaction.GetMetadataManager().CanHaveOtherRowIds(*commit);
 		for (auto &entry : entries) {
 			auto table_id = entry.table.GetTableId();
 			auto &inserts = copies[table_id];

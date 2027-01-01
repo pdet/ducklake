@@ -1037,6 +1037,8 @@ struct DuckLakePickedCommit {
 	bool runs_alters = false;
 	//! Whether the call lists the rows that a pick lands with an answer alone, it writes nothing
 	bool lists_conflicts = false;
+	//! Whether its rows can have other row ids on the attached branch, the list names no answer then
+	bool has_other_row_ids = false;
 	//! The branch and the id of each snapshot before a delete that the call was compared with on Quack
 	set<pair<idx_t, idx_t>> compared_snapshots;
 	//! The change list, author, message and extra info of the commit
