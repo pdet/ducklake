@@ -2676,7 +2676,8 @@ WHERE files.table_id = stats.table_id AND files.column_id = stats.column_id;
 	result += R"(
 UPDATE {METADATA_CATALOG}.ducklake_file_partition_value AS folder SET partition_value = stats.min_value
 FROM {METADATA_CATALOG}.ducklake_data_file added
-JOIN {METADATA_CATALOG}.ducklake_partition_column part ON part.partition_id = added.partition_id
+JOIN {METADATA_CATALOG}.ducklake_partition_column part
+	ON part.partition_id = added.partition_id AND part.table_id = added.table_id
 JOIN {METADATA_CATALOG}.ducklake_name_mapping mapped
 	ON mapped.mapping_id = added.mapping_id AND mapped.target_field_id = part.column_id AND mapped.is_partition
 JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats

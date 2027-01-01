@@ -128,6 +128,43 @@ INSERT INTO ducklake_meta.ducklake_data_file SELECT * REPLACE (100 * table_id AS
 statement ok
 INSERT INTO ducklake_meta.ducklake_file_column_stats SELECT * REPLACE (1200 AS data_file_id, 12 AS table_id, 0 AS value_count, NULL AS min_value, NULL AS max_value) FROM file_column_stats WHERE table_id = 1 AND column_id = 2
 
+# two tables of a DuckLake that iceberg_to_ducklake made can have a partition spec with the same id
+statement ok
+COPY (SELECT 1 AS id, 'New York' AS k, 'a b' AS city) TO '{TEST_DIR}/{BASE_TEST_NAME}_pairs' (FORMAT parquet, PARTITION_BY (k, city))
+
+foreach table pairs swapped
+
+statement ok
+CREATE TABLE ducklake.{table}(id INTEGER, k VARCHAR, city VARCHAR)
+
+endloop
+
+statement ok
+ALTER TABLE ducklake.pairs SET PARTITIONED BY (k, city)
+
+statement ok
+ALTER TABLE ducklake.swapped SET PARTITIONED BY (city, k)
+
+foreach table pairs swapped
+
+statement ok
+CALL ducklake_add_data_files('ducklake', '{table}', '{TEST_DIR}/{BASE_TEST_NAME}_pairs/*/*/*.parquet', hive_partitioning => true)
+
+endloop
+
+foreach spec partition_info partition_column data_file
+
+statement ok
+UPDATE ducklake_meta.ducklake_{spec} SET partition_id = 1000 WHERE table_id > 12
+
+endloop
+
+statement ok
+UPDATE ducklake_meta.ducklake_file_column_stats SET min_value = replace(min_value, ' ', '%20'), max_value = replace(max_value, ' ', '%20') WHERE table_id > 12 AND column_id > 1
+
+statement ok
+UPDATE ducklake_meta.ducklake_file_partition_value SET partition_value = replace(partition_value, ' ', '%20') WHERE table_id > 12
+
 statement ok
 DETACH ducklake
 
@@ -149,12 +186,20 @@ SELECT list(null_count ORDER BY data_file_id) FROM ducklake_meta.ducklake_file_c
 [0, 0, 0, 1, 0, 1, 1, NULL, NULL, 0, 0, 0, 0, 0]
 
 query I
-SELECT list(partition_value ORDER BY data_file_id) FROM ducklake_meta.ducklake_file_partition_value GROUP BY table_id ORDER BY table_id
+SELECT list(partition_value ORDER BY data_file_id) FROM ducklake_meta.ducklake_file_partition_value WHERE table_id <= 12 GROUP BY table_id ORDER BY table_id
 ----
 [1, New York, Zürich, NULL, __hive_default_partition__, 'NULL', '', a%00b, %FF, Oslo, a%20b, New York, x y, a%20b.parquet]
 [1, New York, Zürich, NULL, __hive_default_partition__, 'NULL', '', a%00b, %FF, Oslo, a%20b, New York, x y, a%20b.parquet]
 [1, New%20York, Z%C3%BCrich, NULL, __hive_default_partition__, NULL, NULL, a%00b, %FF, Oslo, a%20b, New%20York, x%20y, a%20b.parquet]
 [2024]
+
+query III
+SELECT table_id, partition_key_index, partition_value FROM ducklake_meta.ducklake_file_partition_value WHERE table_id > 12 ORDER BY table_id, partition_key_index
+----
+13	0	New York
+13	1	a b
+14	0	a b
+14	1	New York
 
 query I
 SELECT list(min_value ORDER BY data_file_id) FROM ducklake_meta.ducklake_file_column_stats WHERE table_id IN (7, 11, 12) AND column_id = 2 GROUP BY table_id ORDER BY table_id
@@ -165,7 +210,7 @@ SELECT list(min_value ORDER BY data_file_id) FROM ducklake_meta.ducklake_file_co
 
 # the corrected bounds of a table can be wider than its rows
 query IIIII
-SELECT contains_null::BOOLEAN, min_value, max_value, min_is_exact::BOOLEAN, max_is_exact::BOOLEAN FROM ducklake_meta.ducklake_table_column_stats WHERE column_id = 2 ORDER BY table_id
+SELECT contains_null::BOOLEAN, min_value, max_value, min_is_exact::BOOLEAN, max_is_exact::BOOLEAN FROM ducklake_meta.ducklake_table_column_stats WHERE column_id = 2 AND table_id <= 12 ORDER BY table_id
 ----
 true	NULL	NULL	false	false
 true	NULL	NULL	false	false
