@@ -722,6 +722,24 @@ void LocalTableChanges::GetLocalInlinedFileDeletesForFile(TableIndex table_id, i
 	result.insert(file_entry->second.begin(), file_entry->second.end());
 }
 
+void LocalTableChanges::VerifyLocalCopies(TableIndex table_id, const string &data_file_path, bool drops_copy) const {
+	lock_guard<mutex> guard(lock);
+	optional_ptr<const DuckLakeDataFile> copy;
+	for (auto &file : Find(table_id)->new_data_files) {
+		if (file.file_name != data_file_path) {
+			continue;
+		}
+		// copies with one mapping and no deletes have the same rows
+		if (copy && !(drops_copy && file.mapping_id == copy->mapping_id && file.delete_files.empty() &&
+		              copy->delete_files.empty())) {
+			throw NotImplementedException("Deleting or updating rows of file \"%s\" is not supported when the "
+			                              "transaction added it more than once, commit the files first",
+			                              data_file_path);
+		}
+		copy = file;
+	}
+}
+
 void LocalTableChanges::TransactionLocalDelete(ClientContext &context, TableIndex table_id,
                                                const string &data_file_path, DuckLakeDeleteFile delete_file) {
 	lock_guard<mutex> guard(lock);
@@ -4152,8 +4170,13 @@ void DuckLakeTransaction::GetLocalInlinedFileDeletesForFile(TableIndex table_id,
 	state->local_changes.GetLocalInlinedFileDeletesForFile(table_id, file_id, result);
 }
 
+void DuckLakeTransaction::VerifyLocalCopies(TableIndex table_id, const string &data_file_path, bool drops_copy) const {
+	state->local_changes.VerifyLocalCopies(table_id, data_file_path, drops_copy);
+}
+
 void DuckLakeTransaction::TransactionLocalDelete(ClientContext &context, TableIndex table_id,
                                                  const string &data_file_path, DuckLakeDeleteFile delete_file) {
+	VerifyLocalCopies(table_id, data_file_path, false);
 	state->local_changes.TransactionLocalDelete(context, table_id, data_file_path, std::move(delete_file));
 }
 

@@ -1,0 +1,127 @@
+# name: test/sql/delete/delete_file_added_twice_in_transaction.test
+# description: The copies of a file that one transaction added have no ids, a delete that has to tell them apart fails
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+COPY (SELECT range::INTEGER AS i, range::INTEGER AS j FROM range(1, 4)) TO '{DATA_PATH}/{BASE_TEST_NAME}.parquet'
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}.parquet')
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}.parquet')
+
+statement error
+DELETE FROM dl.t WHERE i = 1
+----
+is not supported when the transaction added it more than once, commit the files first
+
+statement ok
+ROLLBACK
+
+# a delete of all rows drops a copy
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}.parquet')
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}.parquet')
+
+query I
+DELETE FROM dl.t WHERE rowid >= 1000000000000000003
+----
+3
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3]
+
+statement ok
+ROLLBACK
+
+# the other copy has a deleted row
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}.parquet')
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}.parquet')
+
+statement error
+DELETE FROM dl.t WHERE rowid >= 1000000000000000003
+----
+commit the files first
+
+statement ok
+ROLLBACK
+
+# the other copy was added ahead of a column
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'u', '{DATA_PATH}/{BASE_TEST_NAME}.parquet', ignore_extra_columns => true)
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN j INTEGER
+
+statement ok
+CALL ducklake_add_data_files('dl', 'u', '{DATA_PATH}/{BASE_TEST_NAME}.parquet')
+
+statement error
+DELETE FROM dl.u WHERE j IS NOT NULL
+----
+commit the files first
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}.parquet')
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}.parquet')
+
+statement ok
+COMMIT
+
+query I
+DELETE FROM dl.t WHERE i = 1
+----
+2
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 2, 3, 3]

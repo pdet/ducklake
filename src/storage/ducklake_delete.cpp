@@ -490,6 +490,7 @@ bool DuckLakeDelete::TryDropFullyDeletedFile(ClientContext &context, DuckLakeTra
 		return false;
 	}
 	if (!delete_file.data_file_id.IsValid()) {
+		transaction.VerifyLocalCopies(table.GetTableId(), data_file_info.file.path, true);
 		auto drop_result =
 		    transaction.TryDropTransactionLocalFile(context, table.GetTableId(), data_file_info.file.path);
 		if (drop_result == LocalFileDropResult::NOT_FOUND) {

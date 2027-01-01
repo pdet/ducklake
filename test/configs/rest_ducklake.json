@@ -424,6 +424,7 @@
         "test/sql/default/all_types_column_default_stats.test",
         "test/sql/default/default_expressions.test",
         "test/sql/delete/delete_add_files_creates_delete_dir.test",
+        "test/sql/delete/delete_file_added_twice_in_transaction.test",
         "test/sql/delete/delete_file_listed_twice.test",
         "test/sql/delete/delete_file_stats.test",
         "test/sql/delete/delete_inlined_distant_row_ids.test",

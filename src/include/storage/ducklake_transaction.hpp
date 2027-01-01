@@ -199,6 +199,8 @@ public:
 
 	void GetLocalInlinedFileDeletesForFile(TableIndex table_id, idx_t file_id, set<idx_t> &result) const;
 
+	//! Refuses a delete from a file that the transaction added more than once, unless it drops one of equal copies
+	void VerifyLocalCopies(TableIndex table_id, const string &data_file_path, bool drops_copy) const;
 	void TransactionLocalDelete(ClientContext &context, TableIndex table_id, const string &data_file_path,
 	                            DuckLakeDeleteFile delete_file);
 	void AddDeletes(ClientContext &context, TableIndex table_id, vector<DuckLakeDeleteFile> files);
@@ -522,6 +524,7 @@ public:
 	                        DuckLakeDeleteFile &result) const;
 	bool GetLocalDeleteForFile(TableIndex table_id, const DuckLakeDataFileKey &data_file, DuckLakeFileData &delete_file,
 	                           optional_idx &begin_snapshot) const;
+	void VerifyLocalCopies(TableIndex table_id, const string &data_file_path, bool drops_copy) const;
 	void TransactionLocalDelete(ClientContext &context, TableIndex table_id, const string &data_path,
 	                            DuckLakeDeleteFile delete_file);
 
