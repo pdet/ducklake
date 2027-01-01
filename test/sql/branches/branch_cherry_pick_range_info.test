@@ -68,7 +68,7 @@ INSERT INTO dev.t VALUES (6, 'f')
 statement ok
 COMMIT
 
-# 7 holds a message alone, 8 and 9 hold no info
+# 7 holds a message alone, 8 and 9 hold no info, 10 is a tag by cron and 11 an insert by eve
 statement ok
 BEGIN
 
@@ -87,6 +87,30 @@ INSERT INTO dev.t VALUES (8, 'h')
 statement ok
 INSERT INTO dev.t VALUES (9, 'i')
 
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'cron', 'nightly', extra_info => 'job')
+
+statement ok
+CALL ducklake_create_tag('dev', 'night')
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'eve', 'a load')
+
+statement ok
+INSERT INTO dev.t VALUES (11, 'k')
+
+statement ok
+COMMIT
+
 query ITTT
 SELECT snapshot_id, author, commit_message, commit_extra_info FROM meta.ducklake_snapshot_changes
 WHERE branch_id = 1 ORDER BY snapshot_id
@@ -98,6 +122,8 @@ WHERE branch_id = 1 ORDER BY snapshot_id
 7	NULL	no author	NULL
 8	NULL	NULL	NULL
 9	NULL	NULL	NULL
+10	cron	nightly	job
+11	eve	a load	NULL
 
 # snapshot 4 of main is the range to bob, it takes the three of ann, the first commit with an author or a message
 query TTIII
@@ -275,7 +301,7 @@ SELECT snapshot_id, list(i ORDER BY i) FROM lake.table_changes('t', 11, 15) GROU
 14	[3, 4, 6]
 15	[3, 4, 4, 5]
 
-# where a commit message is required, a range counts when one of its commits holds an author or a message
+# where a commit message is required, a range counts when a commit of rows in it holds an author or a message
 statement ok
 CALL lake.set_option('require_commit_message', true)
 
@@ -285,7 +311,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 4)
 Commit Information for the snapshot is required but has not been provided
 
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 9)
+CALL ducklake_cherry_pick('lake', 'dev', 8, end_snapshot => 10)
 ----
 Commit Information for the snapshot is required but has not been provided
 
@@ -298,6 +324,12 @@ query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 7, end_snapshot => 9)
 ----
 main	t	3	0	0
+
+# the range from the tag takes the three of eve
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 10, end_snapshot => 11)
+----
+main	t	1	0	0
 
 statement ok
 BEGIN
@@ -317,6 +349,7 @@ WHERE snapshot_id >= 16 ORDER BY snapshot_id
 ----
 16	{tables_inserted_into=[1]}	ann	first	NULL
 17	{tables_inserted_into=[1]}	NULL	no author	NULL
+18	{tables_inserted_into=[1]}	eve	a load	NULL
 
 # a refused range ends the transaction with the insert it held, its commit lands nothing
 statement ok
@@ -341,7 +374,7 @@ COMMIT
 query II
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t WHERE i = 100)
 ----
-17	0
+18	0
 
 # so does a refused range behind a range of the same transaction
 statement ok
@@ -377,11 +410,11 @@ Cannot merge branch "dev", a branch is merged in a transaction of its own
 statement ok
 ROLLBACK
 
-# main holds the rows of its seventeen snapshots and nothing of the three transactions
+# main holds the rows of its eighteen snapshots and nothing of the three transactions
 query II
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t)
 ----
-17	41
+18	42
 
 include test/template/branch_named_files.test_template
 

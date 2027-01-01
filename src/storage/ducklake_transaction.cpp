@@ -3335,8 +3335,15 @@ void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {
 		if (state->commit_info.is_commit_info_set) {
 			return;
 		}
+		auto &picked = commit.At(snapshot_id);
+		auto changes = SnapshotChangeInformation::ParseChangesMade(picked.changes_made);
+		if (changes.inserted_tables.empty() && changes.tables_inserted_inlined.empty() &&
+		    changes.tables_deleted_from.empty() && changes.tables_deleted_inlined.empty()) {
+			// a commit that the range passes over names no author of its rows
+			continue;
+		}
 		// the info counts as set by the user when the picked commit holds an author or a message
-		auto commit_info = commit.At(snapshot_id).commit_info;
+		auto commit_info = picked.commit_info;
 		commit_info.is_commit_info_set = !commit_info.author.IsNull() || !commit_info.commit_message.IsNull();
 		if (!commit_info.is_commit_info_set && !state->commit_info.commit_extra_info.IsNull()) {
 			// the extra info of an earlier pick stays until a picked commit holds an author or a message
