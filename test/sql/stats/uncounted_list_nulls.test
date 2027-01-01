@@ -76,22 +76,33 @@ SELECT (SELECT count(*) FROM (SELECT unnest(items) AS item FROM legacy.t) WHERE 
 ----
 3	2	2	4
 
-# a list that is written now has bounds next to its counts, so it is known to hold no NULL
+# DuckDB 1.5.4 and 1.5.5 stored the bounds of such a later INSERT next to the uncounted NULLs
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/counted_list_nulls.db' AS lake (DATA_PATH '{TEST_DIR}/counted_list_nulls')
+UPDATE __ducklake_metadata_legacy.ducklake_table_column_stats
+SET min_value = CASE column_id WHEN 5 THEN 'gift' WHEN 7 THEN '7.0' WHEN 10 THEN 'x' ELSE 'y' END,
+    max_value = CASE column_id WHEN 5 THEN 'gift' WHEN 7 THEN '7.0' WHEN 10 THEN 'x' ELSE 'y' END
+WHERE column_id IN (5, 7, 10, 13)
 
 statement ok
-CREATE TABLE lake.counted AS SELECT [1, 2] AS readings, ['a', 'b'] AS notes
+DETACH legacy
 
-query II
-EXPLAIN SELECT count(*) FROM (SELECT unnest(readings) AS reading FROM lake.counted) WHERE reading IS NULL
-----
-physical_plan	<REGEX>:.*Empty Result.*
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/uncounted_list_nulls.db' AS legacy
+(DATA_PATH 'data/old_ducklake/v03_uncounted_list_nulls/', OVERRIDE_DATA_PATH TRUE, DATA_INLINING_ROW_LIMIT 10)
 
-query II
-EXPLAIN SELECT count(*) FROM (SELECT unnest(notes) AS note FROM lake.counted) WHERE note IS NULL
+query IIII
+SELECT (SELECT count(*) FROM (SELECT unnest(items) AS item FROM legacy.t) WHERE item.note IS NULL),
+       (SELECT count(*) FROM (SELECT unnest(readings) AS reading FROM legacy.t) WHERE reading IS NULL),
+       (SELECT count(*) FROM (SELECT unnest(map_values(names)) AS name FROM legacy.t) WHERE name IS NULL),
+       (SELECT count(*) FROM (SELECT unnest(grid, recursive := true) AS cell FROM legacy.t) WHERE cell IS NULL)
 ----
-physical_plan	<REGEX>:.*Empty Result.*
+3	2	2	4
+
+query I
+DELETE FROM legacy.t WHERE id < 3 AND id NOT IN
+    (SELECT id FROM (SELECT id, unnest(items) AS item FROM legacy.t) WHERE item.note IS NULL)
+----
+0
 
 # rolled back, the fixture keeps its files
 statement ok

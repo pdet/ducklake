@@ -229,7 +229,7 @@ static unique_ptr<BaseStatistics> GetColumnStats(const DuckLakeFieldId &field_id
 			return nullptr;
 		}
 		auto stats = entry->second.ToStats();
-		if (stats && is_repeated && entry->second.bounds_unknown) {
+		if (stats && is_repeated) {
 			// DuckDB 1.3 and 1.4 stored that such values hold no NULL without counting them
 			stats->Set(StatsInfo::CAN_HAVE_NULL_VALUES);
 		}
