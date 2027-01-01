@@ -72,7 +72,7 @@ Cannot revert snapshot 3 of branch "main": snapshot 5 has reverted snapshot 3 al
 query TTIII
 CALL ducklake_revert('lake', 4, end_snapshot => 5)
 ----
-main	t	1	0	3
+main	t	0	1	2
 
 query T
 SELECT list(i ORDER BY i) FROM lake.t
@@ -115,7 +115,7 @@ ROLLBACK
 query TTIII
 CALL ducklake_revert('lake', 6, end_snapshot => 8)
 ----
-main	t	3	0	3
+main	t	1	2	1
 
 query T
 SELECT list(i ORDER BY i) FROM lake.t

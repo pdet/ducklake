@@ -130,9 +130,9 @@ main	u	1	1	6
 
 foreach t t u
 
-query TT
-SELECT list((i, v) ORDER BY i), list(i ORDER BY i) FILTER (rowid < 4) FROM lake.{t}
+query T
+SELECT list((rowid, i, v) ORDER BY i) FROM lake.{t}
 ----
-[(1, a), (2, b), (3, c), (4, d), (5, e)]	[1, 2, 3]
+[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (12, 5, e)]
 
 endloop

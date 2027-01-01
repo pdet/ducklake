@@ -78,7 +78,7 @@ SELECT rowid, id, a, s FROM lake.k1 ORDER BY rowid
 5	6	60	r6
 8	21	210	later
 
-# a commit that only deleted is undone by two inlined rows under new row ids, the commit takes a file id
+# a commit that only deleted is undone by two inlined rows under the row ids they had, the commit takes a file id
 query III
 SELECT next_row_id, record_count, (SELECT next_file_id FROM meta.ducklake_id_counter)
 FROM meta.ducklake_table_stats WHERE table_id = 2
@@ -99,17 +99,17 @@ query III
 SELECT next_row_id, record_count, (SELECT next_file_id FROM meta.ducklake_id_counter)
 FROM meta.ducklake_table_stats WHERE table_id = 2
 ----
-8	9	11
+6	9	11
 
 query IIIT
 SELECT rowid, id, a, s FROM lake.k2 ORDER BY rowid
 ----
 0	1	10	r1
+1	2	20	r2
+2	3	30	r3
 3	4	40	r4
 4	5	50	r5
 5	6	60	later
-6	2	20	r2
-7	3	30	r3
 
 # a commit that only updated is undone by the ends of its versions and the old versions under their row ids
 query TTIII
@@ -168,16 +168,16 @@ SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 13
 ----
 inlined_insert:4,inlined_delete:4,reverted_snapshot:8
 
-# the updated row reads its old values under row id 5, the deleted row stands again under the new row id 8
+# the updated row reads its old values under row id 5, the deleted row stands again under row id 4
 query IIIT
 SELECT rowid, id, a, s FROM lake.k4 ORDER BY rowid
 ----
 1	2	20	r2
 2	3	30	r3
 3	4	40	r4
+4	5	50	r5
 5	6	60	r6
 7	21	210	later
-8	5	50	r5
 
 # the feed of every revert is the inverse of the feed of its commit
 query IIII
@@ -196,7 +196,7 @@ SELECT rowid, id, a, s FROM lake.k4 AT (VERSION => 9) ORDER BY rowid
 6	13	130	x4a
 7	21	210	later
 
-# a revert that inlined is undone by a revert, the table reads the values of snapshot 9 again
+# a revert that inlined is undone by a revert, the table reads the rows of snapshot 9 again
 query TTIII
 CALL ducklake_revert('lake', 13)
 ----
@@ -209,8 +209,8 @@ SELECT rowid, id, a, s FROM lake.k4 ORDER BY rowid
 2	3	30	r3
 3	4	40	r4
 5	6	6000	r6
+6	13	130	x4a
 7	21	210	later
-9	13	130	x4a
 
 query III
 SELECT not_inverse('k4', 13, 14),

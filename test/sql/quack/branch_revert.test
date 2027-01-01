@@ -257,7 +257,7 @@ SELECT rowid, i, v FROM lake.f ORDER BY rowid
 ----
 0	1	a
 1	2	b
-6	3	c
+2	3	c
 
 include test/template/branch_lake_state.test_template
 

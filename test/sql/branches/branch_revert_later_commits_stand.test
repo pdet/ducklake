@@ -144,23 +144,23 @@ SELECT rowid, i, a, v FROM lake.updated ORDER BY rowid
 2	3	30	c
 3	4	40	d
 
-# the deleted rows stand again under new row ids, one of them beside the row of its values a later commit inserted
+# the deleted rows stand again under their row ids, one of them beside the row of its values a later commit inserted
 query IIIT
 SELECT rowid, i, a, v FROM lake.deleted ORDER BY rowid
 ----
 0	1	11	a
 1	2	20	b
+2	3	30	c
+3	4	40	d
 5	4	40	d
-6	3	30	c
-7	4	40	d
 
 query IIIT
 SELECT rowid, i, a, v FROM lake.mixed ORDER BY rowid
 ----
 0	1	11	a
 2	3	30	c
+3	4	40	d
 6	7	70	g
-9	4	40	d
 
 query IIRT
 SELECT rowid, i, f, d FROM lake.equal ORDER BY rowid
@@ -175,14 +175,14 @@ UNION ALL SELECT 'deleted', snapshot_id, rowid, change_type, i, a, v FROM lake.t
 UNION ALL SELECT 'mixed', snapshot_id, rowid, change_type, i, a, v FROM lake.table_changes('mixed', 5, 5)
 ORDER BY ALL
 ----
-deleted	5	6	insert	3	30	c
-deleted	5	7	insert	4	40	d
+deleted	5	2	insert	3	30	c
+deleted	5	3	insert	4	40	d
 inserted	5	4	delete	5	50	e
 inserted	5	5	delete	6	NULL	NULL
 mixed	5	2	update_postimage	3	30	c
 mixed	5	2	update_preimage	3	300	c
+mixed	5	3	insert	4	40	d
 mixed	5	4	delete	5	50	e
-mixed	5	9	insert	4	40	d
 updated	5	1	update_postimage	2	20	b
 updated	5	1	update_preimage	2	200	b
 updated	5	2	update_postimage	3	30	c

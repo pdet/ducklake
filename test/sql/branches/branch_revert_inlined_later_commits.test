@@ -133,17 +133,17 @@ CALL ducklake_revert('lake', 3)
 ----
 main	ins	1	0	0
 
-# the row snapshot 2 inserted stands again under another row id, so its revert stays refused
-statement error
-CALL ducklake_revert('lake', 2)
-----
-Cannot revert snapshot 2 of branch "main": it inserted row 1 of table "ins", which the attached branch does not hold
-
 query IT
 SELECT rowid, v FROM lake.ins ORDER BY rowid
 ----
 0	a
-2	b
+1	b
+
+# the row snapshot 2 inserted stands again under its row id, so its revert lands as well
+query TTIII
+CALL ducklake_revert('lake', 2)
+----
+main	ins	0	0	2
 
 statement ok
 DETACH lake

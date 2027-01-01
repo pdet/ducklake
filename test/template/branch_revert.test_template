@@ -45,15 +45,15 @@ CALL ducklake_revert('lake', 3)
 ----
 main	t	1	1	2
 
-# the inserted rows are gone, the updated row reads its old value under its row id, the deleted row has a new row id
+# the inserted rows are gone, the updated row reads its old value and the deleted row is back, each under its row id
 query IIT
 SELECT rowid, i, v FROM lake.t ORDER BY rowid
 ----
 0	1	a
 1	2	b
 2	3	c
+3	4	d
 {later_row_id}	5	e
-{restored_row_id}	4	d
 
 # the snapshots below the revert read what they read
 query IIT
@@ -107,15 +107,15 @@ FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 5
 ----
 5	{insert_kind}:1,{delete_kind}:1,reverted_snapshot:3	NULL	NULL	NULL	0
 
-# its feed is the feed of snapshot 3 with the images exchanged, the row that stands again under its new row id
+# its feed is the feed of snapshot 3 with every change turned around, under the same row ids
 query IITIT
 SELECT snapshot_id, rowid, change_type, i, v FROM lake.table_changes('t', 5, 5) ORDER BY rowid, change_type
 ----
 5	2	update_postimage	3	c
 5	2	update_preimage	3	C
+5	3	insert	4	d
 5	4	delete	10	x
 5	5	delete	11	y
-5	{restored_row_id}	insert	4	d
 
 query I
 SELECT not_inverse('t', 3, 5)
@@ -173,8 +173,8 @@ SELECT rowid, i, v FROM lake.t ORDER BY rowid
 0	1	a
 1	2	b
 2	3	c
+3	4	d
 {later_row_id}	5	e
-{restored_row_id}	4	d
 
 query I
 SELECT id FROM lake.current_snapshot()
@@ -203,16 +203,16 @@ ORDER BY snapshot_id
 5	{{listed_insert}=[1], {listed_delete}=[1], snapshots_reverted=[3]}	NULL	NULL	NULL
 6	{{listed_insert}=[1], {listed_delete}=[1], snapshots_reverted=[5]}	pdet	Revert snapshot 5	{"reverts": 5}
 
-# main reads the values of snapshot 4 again, the rows snapshot 3 had inserted under new row ids
+# main reads the rows of snapshot 4 again, also the rows snapshot 3 had inserted under their row ids
 query IIT
 SELECT rowid, i, v FROM lake.t ORDER BY rowid
 ----
 0	1	a
 1	2	b
 2	3	C
+4	10	x
+5	11	y
 {later_row_id}	5	e
-{redone_row_id_1}	10	x
-{redone_row_id_2}	11	y
 
 query II
 SELECT (SELECT count(*) FROM (SELECT * FROM lake.t EXCEPT ALL SELECT * FROM lake.t AT (VERSION => 4))),
@@ -226,14 +226,14 @@ SELECT snapshot_id, rowid, change_type, i, v FROM lake.table_changes('t', 5, 6) 
 ----
 5	2	update_postimage	3	c
 5	2	update_preimage	3	C
+5	3	insert	4	d
 5	4	delete	10	x
 5	5	delete	11	y
-5	{restored_row_id}	insert	4	d
 6	2	update_postimage	3	C
 6	2	update_preimage	3	c
-6	{restored_row_id}	delete	4	d
-6	{redone_row_id_1}	insert	10	x
-6	{redone_row_id_2}	insert	11	y
+6	3	delete	4	d
+6	4	insert	10	x
+6	5	insert	11	y
 
 query I
 SELECT not_inverse('t', 5, 6)

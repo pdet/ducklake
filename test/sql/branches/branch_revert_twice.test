@@ -130,28 +130,28 @@ CALL ducklake_revert('lake', 16)
 ----
 Cannot revert snapshot 16 of branch "main": snapshot 15 and snapshot 13 would both revert snapshot 4
 
-# the rows stand once, each time under row ids of their own
+# the rows stand once, each time under the row ids they had
 query IIIT
 SELECT rowid, i, a, v FROM lake.td ORDER BY rowid
 ----
 0	1	10	a
+1	2	20	b
+2	3	30	c
 3	4	40	d
-8	2	20	b
-9	3	30	c
 
 query IITIIT
 SELECT snapshot_id, rowid, change_type, i, a, v FROM lake.table_changes('td', 13, 17) ORDER BY ALL
 ----
-13	4	insert	2	20	b
-13	5	insert	3	30	c
-14	4	delete	2	20	b
-14	5	delete	3	30	c
-15	6	insert	2	20	b
-15	7	insert	3	30	c
-16	6	delete	2	20	b
-16	7	delete	3	30	c
-17	8	insert	2	20	b
-17	9	insert	3	30	c
+13	1	insert	2	20	b
+13	2	insert	3	30	c
+14	1	delete	2	20	b
+14	2	delete	3	30	c
+15	1	insert	2	20	b
+15	2	insert	3	30	c
+16	1	delete	2	20	b
+16	2	delete	3	30	c
+17	1	insert	2	20	b
+17	2	insert	3	30	c
 
 # the feed of a revert is the inverse of the feed of its commit, also where the commit is a revert
 query IIII
@@ -215,16 +215,16 @@ WHERE snapshot_id > 17 ORDER BY snapshot_id
 query IITIIT
 SELECT snapshot_id, rowid, change_type, i, a, v FROM lake.table_changes('tt', 18, 18) ORDER BY ALL
 ----
+18	1	insert	2	20	b
 18	4	delete	11	110	x
-18	5	insert	2	20	b
 
 query IIIT
 SELECT rowid, i, a, v FROM lake.tt ORDER BY rowid
 ----
 0	1	10	a
+1	2	20	b
 2	3	30	c
 3	4	40	d
-5	2	20	b
 
 # a second call of a transaction reads what the first wrote, two reverts chain over a row that both commits updated
 statement ok
@@ -262,7 +262,7 @@ SELECT snapshot_id, rowid, change_type, i, a, v FROM lake.table_changes('th', 19
 19	1	update_postimage	2	20	b
 19	1	update_preimage	2	300	b
 
-# they do not chain over a row that stands again, inside the transaction it has a row id of that transaction
+# they chain over a row that stands again too, inside the transaction it has the row id it had
 statement ok
 BEGIN
 
@@ -274,17 +274,17 @@ main	tc	1	0	0
 query IIIT
 SELECT rowid, i, a, v FROM lake.tc WHERE i = 11
 ----
-1000000000000000000	11	110	x
+4	11	110	x
 
-statement error
+query TTIII
 CALL ducklake_revert('lake', 7)
 ----
-Cannot revert snapshot 7 of branch "main": it inserted row 4 of table "tc", which the attached branch does not hold
+main	tc	0	0	2
 
 statement ok
 ROLLBACK
 
-# nor in the other order, the row that the first commit inserted is gone
+# but not in the other order, the row that the first commit inserted is gone
 statement ok
 BEGIN
 

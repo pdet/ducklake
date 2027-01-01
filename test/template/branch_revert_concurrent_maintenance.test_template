@@ -249,4 +249,4 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')
 query TT
 SELECT (SELECT list((rowid, id) ORDER BY rowid) FROM lake.t), (SELECT list((rowid, id) ORDER BY rowid) FROM lake.c)
 ----
-[(1, 2), (2, 3), (3, 4), (4, 5), (5, 1)]	[(0, 0), (2, 2), (3, 3)]
+[(0, 1), (1, 2), (2, 3), (3, 4), (4, 5)]	[(0, 0), (2, 2), (3, 3)]

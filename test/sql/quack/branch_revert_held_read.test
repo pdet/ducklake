@@ -1068,7 +1068,7 @@ SELECT not_inverse('t15', 30, 36), not_inverse('t10', 25, 40), not_inverse('t4',
 ----
 0	0	0	0	0
 
-# t15 reads its old version under row id 1 and its deleted row under a new one, t6 and t7 hold the row of main too
+# every row that came back stands under its row id, t6 and t7 hold the row of main too
 query TT
 SELECT 't15' AS tbl, list((rowid, i, v) ORDER BY rowid) FROM lake.t15
 UNION ALL SELECT 't10', list((rowid, i, v) ORDER BY rowid) FROM lake.t10
@@ -1077,11 +1077,11 @@ UNION ALL SELECT 't6', list((rowid, i, v) ORDER BY rowid) FROM lake.t6
 UNION ALL SELECT 't7', list((rowid, i, v) ORDER BY rowid) FROM lake.t7
 ORDER BY length(tbl), tbl
 ----
-t4	[(0, 1, a), (1, 2, b), (4, 3, c), (5, 4, d)]
-t6	[(0, 1, a), (1, 2, b), (4, 9, i), (5, 3, c), (6, 4, d)]
-t7	[(0, 1, a), (1, 2, b), (4, 9, i), (5, 3, c), (6, 4, d)]
+t4	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d)]
+t6	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (4, 9, i)]
+t7	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (4, 9, i)]
 t10	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d)]
-t15	[(0, 1, a), (1, 2, b), (2, 3, c), (6, 7, g), (8, 4, d)]
+t15	[(0, 1, a), (1, 2, b), (2, 3, c), (3, 4, d), (6, 7, g)]
 
 # no other call wrote a row, t5 and t14 read what a flush moved, t9 and t12 a merged file, t8, t11, t13 a commit of main
 query TT

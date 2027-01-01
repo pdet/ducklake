@@ -88,13 +88,13 @@ SELECT rowid, id, a, s FROM lake.w1 ORDER BY rowid
 query IIIT
 SELECT rowid, id, a, s FROM lake.w2 ORDER BY rowid
 ----
+0	1	10	r1
 1	2	20	r2
 2	3	30	r3
 3	4	40	r4
 4	5	50	r5
 5	6	60	r6
 7	21	210	later
-9	1	10	r1
 
 query II
 SELECT not_inverse('w1', 3, 5), not_inverse('w2', 3, 5)
@@ -130,7 +130,7 @@ SELECT list(id ORDER BY id) FROM lake.w1
 ----
 [1, 2, 3, 4, 5, 6]
 
-# the revert of that revert writes the row again under a new row id
+# the revert of that revert writes the row again under the row id it had
 query TTIII
 CALL ducklake_revert('lake', 7)
 ----
@@ -139,7 +139,7 @@ main	w1	1	0	0
 query IIIT
 SELECT rowid, id, a, s FROM lake.w1 WHERE id > 6 ORDER BY rowid
 ----
-10	11	110	y
+9	11	110	y
 
 query I
 SELECT rowid FROM lake.w1 AT (VERSION => 6) WHERE id = 11

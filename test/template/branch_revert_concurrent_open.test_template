@@ -186,7 +186,7 @@ SELECT 't', list((rowid, id, a) ORDER BY rowid) FROM lake.t UNION ALL
 SELECT 'd', list((rowid, id, id * 10) ORDER BY rowid) FROM lake.d UNION ALL
 SELECT 'u', list((rowid, id, a) ORDER BY rowid) FROM lake.u ORDER BY 1
 ----
-d	[(3, 4, 40), (4, 5, 50), (5, 1, 10), (6, 2, 20), (7, 3, 30)]
+d	[(0, 1, 10), (1, 2, 20), (2, 3, 30), (3, 4, 40), (4, 5, 50)]
 t	[(0, 1, 10), (1, 2, 20), (2, 3, 30), (3, 4, 40), (8, 31, 311), (9, 32, 320)]
 u	[(0, 1, 10), (1, 2, 20)]
 

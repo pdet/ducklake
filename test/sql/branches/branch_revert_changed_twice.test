@@ -171,15 +171,15 @@ CALL ducklake_revert('dl', 4)
 main	f	0	1	0
 main	i	0	1	0
 
-# the updated row stands under its row id, the two that came back have new ones
+# the updated row and the two that came back stand under the row ids they had
 foreach t f i
 
 query III
-SELECT id, a, CASE WHEN rowid < 5 THEN rowid END FROM dl.{t} ORDER BY id
+SELECT id, a, rowid FROM dl.{t} ORDER BY id
 ----
 1	1	0
-2	2	NULL
-3	3	NULL
+2	2	1
+3	3	2
 4	4	3
 5	5	4
 

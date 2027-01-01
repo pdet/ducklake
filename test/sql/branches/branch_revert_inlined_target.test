@@ -73,15 +73,15 @@ CALL ducklake_revert('inlining', 5)
 ----
 main	t	1	1	1
 
-# the old version keeps its row id and the row that stands again has a new one, both are inlined rows
+# the old version and the row that stands again have the row ids they had, both are inlined rows
 query IIT
 SELECT rowid, i, v FROM lake.t ORDER BY rowid
 ----
+0	1	a
 1	2	b
 2	3	C
 4	10	x
 5	11	y
-9	1	a
 
 # so are the reverts of the update, of the delete and of the insert
 query TTIII
@@ -102,10 +102,10 @@ main	t	0	0	2
 query IIT
 SELECT rowid, i, v FROM lake.t ORDER BY rowid
 ----
+0	1	a
 1	2	b
 2	3	c
-9	1	a
-10	4	d
+3	4	d
 
 # the commits end whole files by events and list the rows they wrote as inlined
 query IT
@@ -125,13 +125,13 @@ SELECT not_inverse('t', 5, 6), not_inverse('t', 4, 7), not_inverse('t', 3, 8), n
 query IITIT
 SELECT snapshot_id, rowid, change_type, i, v FROM lake.table_changes('t', 6, 9) ORDER BY snapshot_id, rowid, change_type
 ----
+6	0	insert	1	a
 6	1	update_postimage	2	b
 6	1	update_preimage	2	B
 6	7	delete	20	m
-6	9	insert	1	a
 7	2	update_postimage	3	c
 7	2	update_preimage	3	C
-8	10	insert	4	d
+8	3	insert	4	d
 9	4	delete	10	x
 9	5	delete	11	y
 
@@ -144,12 +144,12 @@ main	t	2	0	0
 query IIT
 SELECT rowid, i, v FROM lake.t ORDER BY rowid
 ----
+0	1	a
 1	2	b
 2	3	c
-9	1	a
-10	4	d
-11	10	x
-12	11	y
+3	4	d
+4	10	x
+5	11	y
 
 query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 9 ORDER BY snapshot_id

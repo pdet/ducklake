@@ -85,28 +85,6 @@ COMMIT
 
 endloop
 
-# the two lakes stand at the same row counters, a row below the counter of its table keeps its row id
-statement ok
-CREATE TEMP TABLE counters AS SELECT t.table_name, s.next_row_id FROM meta.ducklake_table_stats s
-    JOIN meta.ducklake_table t USING (table_id)
-
-statement ok
-CREATE TEMP TABLE twin_counters AS SELECT t.table_name, s.next_row_id FROM twin_meta.ducklake_table_stats s
-    JOIN twin_meta.ducklake_table t USING (table_id)
-
-query TI
-FROM counters ORDER BY ALL
-----
-td	5
-ti	7
-tm	9
-tu	6
-
-query I
-SELECT count(*) FROM (FROM counters EXCEPT FROM twin_counters)
-----
-0
-
 # the helper branch of twin continues from its head, the inverse of the commit is typed through its attach
 statement ok
 CALL ducklake_create_branch('twin', 'undo')
@@ -189,34 +167,12 @@ FROM twin.table_changes('{t}', 5, 5)
 
 endloop
 
-# the tables are equal by value
-query II
-SELECT (SELECT count(*) FROM (SELECT * EXCLUDE (rowid) FROM lake_rows
-                              EXCEPT ALL SELECT * EXCLUDE (rowid) FROM twin_rows)),
-       (SELECT count(*) FROM (SELECT * EXCLUDE (rowid) FROM twin_rows
-                              EXCEPT ALL SELECT * EXCLUDE (rowid) FROM lake_rows))
-----
-0	0
-
-# the rows that keep their row id, those below the row counter of their table, are equal by row id
-statement ok
-CREATE TEMP VIEW lake_kept AS SELECT r.* FROM lake_rows r JOIN counters c ON c.table_name = r.t
-    WHERE r.rowid < c.next_row_id
-
-statement ok
-CREATE TEMP VIEW twin_kept AS SELECT r.* FROM twin_rows r JOIN counters c ON c.table_name = r.t
-    WHERE r.rowid < c.next_row_id
-
-query II
-SELECT (SELECT count(*) FROM (FROM lake_kept EXCEPT ALL FROM twin_kept)),
-       (SELECT count(*) FROM (FROM twin_kept EXCEPT ALL FROM lake_kept))
-----
-0	0
-
 query TIIIT
-FROM lake_kept ORDER BY ALL
+FROM lake_rows ORDER BY ALL
 ----
 td	0	1	10	later
+td	1	2	20	b
+td	2	3	30	c
 td	3	4	40	d
 ti	0	1	10	a
 ti	1	2	20	b
@@ -226,21 +182,22 @@ ti	6	9	90	later
 tm	0	1	11	a
 tm	1	2	20	b
 tm	2	3	30	c
+tm	3	4	40	d
 tm	7	9	90	later
 tu	0	1	10	a
 tu	1	2	20	b
 tu	2	3	30	c
 
-# the rows that stand again have new row ids, on twin behind the row ids its helper took
+# the tables of twin hold the same rows, but those that stand again have new row ids there, as a pick inserts them
 query TIIIT
-SELECT r.* FROM lake_rows r JOIN counters c ON c.table_name = r.t WHERE r.rowid >= c.next_row_id ORDER BY ALL
+(FROM lake_rows EXCEPT ALL FROM twin_rows) ORDER BY ALL
 ----
-td	5	2	20	b
-td	6	3	30	c
-tm	10	4	40	d
+td	1	2	20	b
+td	2	3	30	c
+tm	3	4	40	d
 
 query TIIIT
-SELECT r.* FROM twin_rows r JOIN counters c ON c.table_name = r.t WHERE r.rowid >= c.next_row_id ORDER BY ALL
+(FROM twin_rows EXCEPT ALL FROM lake_rows) ORDER BY ALL
 ----
 td	7	2	20	b
 td	8	3	30	c

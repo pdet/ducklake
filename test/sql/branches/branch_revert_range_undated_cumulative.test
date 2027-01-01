@@ -77,12 +77,12 @@ endloop
 query TTIII
 CALL ducklake_cherry_pick('one', 'main', 2, end_snapshot => 5)
 ----
-main	t	1	0	3
+main	t	0	1	2
 
 query TTIII
 CALL ducklake_cherry_pick('two', 'main', 3, end_snapshot => 5)
 ----
-main	t	1	0	2
+main	t	0	1	1
 
 query II
 SELECT (SELECT list(k ORDER BY k) FROM one.t), (SELECT list(k ORDER BY k) FROM two.t)

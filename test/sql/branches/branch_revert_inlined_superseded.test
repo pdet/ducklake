@@ -72,9 +72,9 @@ SELECT rowid, id, a, s FROM lake.behind ORDER BY rowid
 ----
 0	1	10	r1
 1	2	20	r2
+2	3	30	r3
 3	4	40	r4
 5	801	8010	r801
-6	3	30	r3
 
 # it ends two rows of the superseded table and writes the old version and the row that stands again into the new one
 query II
@@ -88,8 +88,8 @@ query IIIIT
 SELECT _ducklake_row_id, _ducklake_begin_snapshot, id, a, s FROM meta.ducklake_inlined_data_1_2 ORDER BY ALL
 ----
 1	6	2	20	r2
+2	6	3	30	r3
 5	5	801	8010	r801
-6	6	3	30	r3
 
 # snapshot 7 creates ahead, 8 inlines four rows, 9 sets a column NOT NULL, 10 inlines a row into the new table
 statement ok
@@ -131,9 +131,9 @@ SELECT rowid, id, a, s FROM lake.ahead ORDER BY rowid
 ----
 0	1	10	r1
 1	2	20	r2
+2	3	30	r3
 3	4	40	r4
 4	5	50	r5
-6	3	30	r3
 
 # the feed of every revert is the inverse of the feed of its commit
 query II

@@ -194,7 +194,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 query TTI
 FROM lake_state()
 ----
-[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]	bcefghid	0
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]	bcdefghi	0
 
 query I
 SELECT not_inverse('t', 4, 10)
@@ -281,7 +281,7 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 query TTI
 FROM lake_state()
 ----
-[0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]	bcfd	0
+[0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]	bcdf	0
 
 # a dry run of the expiry behind a call answers what that expiry would remove, the two snapshots of the call are kept
 statement ok

@@ -223,8 +223,8 @@ SELECT rowid, i, v FROM lake.t ORDER BY rowid
 0	1	a
 1	2	b
 2	3	c
+3	4	d
 6	5	e
-8	4	d
 
 query IT
 SELECT snapshot_id, changes FROM ducklake_snapshots('lake') WHERE snapshot_id > 3 ORDER BY snapshot_id
@@ -284,14 +284,14 @@ CALL ducklake_revert('late', 8)
 ----
 main	t	1	0	0
 
-# the inlined row is gone and the row of the file stands again under a new row id
+# the inlined row is gone and the row of the file stands again under its row id
 query IIT
 SELECT rowid, i, v FROM own.t ORDER BY rowid
 ----
+0	1	a
 1	2	b
 2	3	c
-8	4	d
-10	1	a
+3	4	d
 
 # late writes files, its reverts end the inlined row and write the row that stands again to a file
 query IT

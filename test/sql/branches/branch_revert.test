@@ -14,14 +14,8 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
-# the row ids of the row snapshot 4 inserts, of the row that stands again and of the rows the second revert writes
+# the row id of the row snapshot 4 inserts
 set variable later_row_id 6
-
-set variable restored_row_id 7
-
-set variable redone_row_id_1 8
-
-set variable redone_row_id_2 9
 
 # the kinds of a commit of inlined rows, its changes row and the listing name them alike
 set variable insert_kind inlined_insert
@@ -32,10 +26,10 @@ set variable listed_insert inlined_insert
 
 set variable listed_delete inlined_delete
 
-# behind the revert the table counts ten versions, the counters stand at row id 8 and file id 4, two column statistics
+# behind the revert the table counts ten versions, the counters stand at row id 7 and file id 4, two column statistics
 set variable reverted_record_count 10
 
-set variable reverted_next_row_id 8
+set variable reverted_next_row_id 7
 
 set variable reverted_next_file_id 4
 
@@ -45,13 +39,13 @@ include test/template/branch_revert_checks.test_template
 
 include test/template/branch_revert.test_template
 
-# the revert inlined the old version of the updated row under row id 2 and the row that stands again under row id 7
+# the revert inlined the old version of the updated row under row id 2 and the row that stands again under row id 3
 query IIIIT
 SELECT _ducklake_row_id, _ducklake_begin_snapshot, _ducklake_branch_id, i, v FROM meta.ducklake_inlined_data_1_1
 WHERE _ducklake_begin_snapshot = 5 ORDER BY _ducklake_row_id
 ----
 2	5	0	3	c
-7	5	0	4	d
+3	5	0	4	d
 
 # it ended the version and the two rows snapshot 3 had inlined
 query III

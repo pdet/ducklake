@@ -53,11 +53,11 @@ main	p	1	1	2
 query IIT
 SELECT rowid, k, v FROM lake.p ORDER BY rowid
 ----
+0	1	a
 1	1	b
 2	2	c
 3	2	d
 7	2	later
-9	1	a
 
 # the files of the revert lie in the partitions of their rows
 query IIT
@@ -110,8 +110,8 @@ SELECT rowid, id, s, l, f FROM lake.n ORDER BY rowid
 ----
 0	1	{'a': 1, 'b': one}	[1, 2]	1.5
 1	2	NULL	[]	nan
+2	3	{'a': NULL, 'b': NULL}	NULL	NULL
 6	20	NULL	NULL	2.5
-8	3	{'a': NULL, 'b': NULL}	NULL	NULL
 
 # the revert of the revert writes the values of snapshot 8 again
 query TTIII
@@ -124,9 +124,9 @@ SELECT rowid, id, s, l, f FROM lake.n ORDER BY rowid
 ----
 0	1	{'a': 1, 'b': one}	[1, 2]	1.5
 1	2	{'a': 2, 'b': two}	[]	nan
+3	10	NULL	NULL	nan
+4	11	{'a': 11, 'b': NULL}	[NULL]	NULL
 6	20	NULL	NULL	2.5
-10	10	NULL	NULL	nan
-11	11	{'a': 11, 'b': NULL}	[NULL]	NULL
 
 query II
 SELECT not_inverse('n', 8, 10), not_inverse('n', 10, 11)
@@ -140,7 +140,7 @@ UPDATE lake.n SET s = {'a': 11, 'b': 'changed'} WHERE id = 11
 statement error
 CALL ducklake_revert('lake', 11)
 ----
-Cannot revert snapshot 11 of branch "main": it inserted row 11 of table "n", which the attached branch holds with
+Cannot revert snapshot 11 of branch "main": it inserted row 4 of table "n", which the attached branch holds with
 
 # snapshot 13 creates a table with a NULL, snapshot 14 deletes that row, snapshot 15 sets the column NOT NULL
 statement ok
@@ -175,8 +175,8 @@ main	nn	1	0	0
 query III
 SELECT rowid, id, a FROM lake.nn ORDER BY rowid
 ----
+0	1	NULL
 1	2	20
-2	1	NULL
 
 # snapshot 18 creates a table, snapshot 19 adds a column whose initial default the three rows read
 statement ok
@@ -212,7 +212,7 @@ SELECT rowid, i, c FROM lake.d ORDER BY rowid
 ----
 0	1	7
 1	2	7
-6	3	7
+2	3	7
 
 query I
 SELECT not_inverse('d', 20, 21)

@@ -14,14 +14,8 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-# the row ids of the row snapshot 4 inserts, of the row that stands again and of the rows the second revert writes
+# the row id of the row snapshot 4 inserts
 set variable later_row_id 7
-
-set variable restored_row_id 9
-
-set variable redone_row_id_1 11
-
-set variable redone_row_id_2 12
 
 # the kinds of a commit in files as its changes row and the listing name them
 set variable insert_kind inserted_into_table
@@ -55,7 +49,7 @@ ORDER BY data_file_id
 5	5	false
 6	5	false
 
-# the first holds the old version of the updated row, the second the row that stands again under row id 9
+# the first holds the old version of the updated row, the second the row that stands again, each with its row id inside
 query IIII
 SELECT data_file_id, record_count, row_id_start, (SELECT count(*) FROM meta.ducklake_file_column_stats s
                                                   WHERE s.data_file_id = f.data_file_id)

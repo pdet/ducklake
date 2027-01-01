@@ -58,8 +58,8 @@ SELECT rowid, id, a, s FROM lake.e ORDER BY rowid
 0	1	1	a
 1	2	2	b
 2	3	3	c
+3	4	4	d
 6	13	13	y
-8	4	4	d
 
 # the two data files and the delete file of the revert carry keys of their own
 query II
@@ -85,7 +85,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TE
 query I
 SELECT list((rowid, id, a, s) ORDER BY rowid) FROM lake.e
 ----
-[(0, 1, 1, a), (1, 2, 2, b), (2, 3, 3, c), (6, 13, 13, y), (8, 4, 4, d)]
+[(0, 1, 1, a), (1, 2, 2, b), (2, 3, 3, c), (3, 4, 4, d), (6, 13, 13, y)]
 
 statement ok
 DETACH lake

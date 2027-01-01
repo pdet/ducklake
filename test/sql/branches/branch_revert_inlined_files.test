@@ -92,11 +92,11 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 8	inserted_into_table:1,deleted_from_table:1,inlined_insert:2,inlined_delete:2,reverted_snapshot:6
 9	inserted_into_table:3,deleted_from_table:3,inlined_delete:3,reverted_snapshot:7
 
-# the row of b that was updated keeps row id 6, the two rows that stand again have the new row ids 26 and 27
+# the row of b that was updated keeps row id 6, the two rows that stand again have the row ids 5 and 22 as before
 query IIII
 SELECT (SELECT rowid FROM lake.b WHERE id = 7), count(*), min(rowid), max(rowid) FROM lake.b WHERE id IN (6, 23)
 ----
-6	2	26	27
+6	2	5	22
 
 # every table reads the values of the snapshot before its commit again
 query III

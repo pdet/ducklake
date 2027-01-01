@@ -69,11 +69,11 @@ SELECT rowid, id, a, s FROM lake.k1 ORDER BY rowid
 5	6	60	r6
 8	21	210	later
 
-# a commit that only deleted is undone by an insert, without a check and without a delete
+# a commit that only deleted is undone by one write of its rows, without a check and without a delete
 query II
 EXPLAIN (FORMAT JSON) CALL ducklake_revert('lake', 6)
 ----
-logical_opt	<!REGEX>:.*("DUCKLAKE_REVERT_CHECK"|"DUCKLAKE_REVERT_UPDATE"|"DELETE"|"UNION").*
+logical_opt	<!REGEX>:.*("DUCKLAKE_REVERT_CHECK"|"DELETE"|"INSERT"|"UNION").*
 
 query IIII
 SELECT next_row_id, record_count, (SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 2),
@@ -87,7 +87,7 @@ CALL ducklake_revert('lake', 6)
 ----
 main	k2	2	0	0
 
-# the revert writes one file, the rows stand again under the two row ids its commit takes
+# the revert writes one file, the rows stand again under the row ids they had
 query TII
 SELECT CASE WHEN is_delete THEN 'end' ELSE 'add' END, data_file_id, table_id FROM meta.ducklake_file_visibility
 WHERE snapshot_id = 11 ORDER BY data_file_id
@@ -110,11 +110,11 @@ query IIIT
 SELECT rowid, id, a, s FROM lake.k2 ORDER BY rowid
 ----
 0	1	10	r1
+1	2	20	r2
+2	3	30	r3
 3	4	40	r4
 4	5	50	r5
 5	6	60	later
-7	2	20	r2
-8	3	30	r3
 
 query IIII
 SELECT next_row_id, record_count, (SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 3),
@@ -163,7 +163,7 @@ SELECT rowid, id, a, s FROM lake.k3 ORDER BY rowid
 query II
 EXPLAIN (FORMAT JSON) CALL ducklake_revert('lake', 8)
 ----
-logical_opt	<REGEX>:.*"UNION".*"DUCKLAKE_REVERT_CHECK".*"DELETE".*"DUCKLAKE_REVERT_UPDATE".*"INSERT".*
+logical_opt	<REGEX>:.*"UNION".*"DUCKLAKE_REVERT_CHECK".*"DELETE".*("DUCKLAKE_REVERT_UPDATE".*){2}
 
 statement ok
 SET explain_output = 'physical_only'
@@ -208,16 +208,16 @@ SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 13
 ----
 inserted_into_table:4,deleted_from_table:4,reverted_snapshot:8
 
-# the updated row reads its old values under row id 5, the deleted row stands again under the new row id 10
+# the updated row reads its old values under row id 5, the deleted row stands again under row id 4
 query IIIT
 SELECT rowid, id, a, s FROM lake.k4 ORDER BY rowid
 ----
 1	2	20	r2
 2	3	30	r3
 3	4	40	r4
+4	5	50	r5
 5	6	60	r6
 8	21	210	later
-10	5	50	r5
 
 # no revert wrote or ended a delete file, each of them ended whole files
 query I

@@ -83,17 +83,17 @@ SELECT data_file_id FROM meta.ducklake_file_visibility WHERE snapshot_id = 6 AND
 ----
 7
 
-# the updated row reads its old value under its row id, the deleted row stands again, the later row stays
+# the updated row reads its old value and the deleted row stands again, each under its row id, the later row stays
 query IIT
 SELECT rowid, i, v FROM lake.t ORDER BY rowid
 ----
 0	1	r1
 1	2	r2
 2	3	r3
+3	4	r4
 4	5	r5
 5	6	r6
 10	21	later
-12	4	r4
 
 query I
 SELECT not_inverse('t', 2, 7)

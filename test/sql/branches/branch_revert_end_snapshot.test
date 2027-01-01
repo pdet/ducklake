@@ -50,21 +50,25 @@ UPDATE lake.t SET v = 'BB' WHERE i = 2
 statement ok
 INSERT INTO lake.t VALUES (5, 'e')
 
-# one by one the revert of 3 is refused, a row that it inserted and 5 deleted came back under another row id
+# one by one the five reverts land as well, the newest first, and leave the rows that the range leaves
 statement ok
 BEGIN
 
-loop back 0 4
+loop back 0 5
 
 statement ok
 CALL ducklake_revert('lake', 7 - {back})
 
 endloop
 
-statement error
-CALL ducklake_revert('lake', 3)
+query IIT
+SELECT rowid, i, v FROM lake.t ORDER BY i
 ----
-Cannot revert snapshot 3 of branch "main": it inserted row 6 of table "t", which the attached branch does not hold
+0	1	a
+1	2	b
+2	3	c
+3	4	d
+10	5	e
 
 statement ok
 ROLLBACK
@@ -81,7 +85,7 @@ SELECT rowid, i, v FROM lake.t ORDER BY i
 0	1	a
 1	2	b
 2	3	c
-12	4	d
+3	4	d
 10	5	e
 
 # it is one snapshot without the author and the message of 3
@@ -90,9 +94,9 @@ SELECT change_type, i, v, snapshot_id, rowid FROM lake.table_changes('t', 9, 9) 
 ----
 update_preimage	2	BB	9	1
 update_postimage	2	b	9	1
+insert	4	d	9	3
 delete	10	x	9	4
 delete	11	Y	9	5
-insert	4	d	9	12
 
 query ITTT
 SELECT snapshot_id, changes, author, commit_message FROM lake.snapshots() WHERE snapshot_id > 8
@@ -105,7 +109,7 @@ CALL ducklake_revert('lake', 3, end_snapshot => 7)
 ----
 Cannot revert snapshot 3 of branch "main": snapshot 9 has reverted snapshot 3 already
 
-# the revert of 9 brings the rows of the range back, the range of 9 and its revert leaves the values as they are
+# the revert of 9 brings the rows of the range back, the range of 9 and its revert leaves the rows as they are
 query TTIII
 CALL ducklake_revert('lake', 9)
 ----
@@ -119,7 +123,7 @@ SELECT list(i || v ORDER BY i) FROM lake.t
 query TTIII
 CALL ducklake_revert('lake', 9, end_snapshot => 10)
 ----
-main	t	2	1	2
+main	t	0	3	0
 
 query T
 SELECT list(i || v ORDER BY i) FROM lake.t

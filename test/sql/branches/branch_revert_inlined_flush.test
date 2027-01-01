@@ -89,12 +89,12 @@ SELECT not_inverse('t', 3, 6)
 ----
 0
 
-# the updated rows read their old values under their row ids, the deleted rows stand again under the new ids 26 and 27
+# the updated rows read their old values under their row ids, the deleted rows stand again under the ids 5 and 22
 query IIII
 SELECT (SELECT list((rowid, a) ORDER BY id) FROM lake.t WHERE id IN (5, 22)), count(*), min(rowid), max(rowid)
 FROM lake.t WHERE id IN (6, 23)
 ----
-[(4, 50), (21, 220)]	2	26	27
+[(4, 50), (21, 220)]	2	5	22
 
 # by value the table reads snapshot 2 and the row of snapshot 4
 query II
@@ -152,9 +152,9 @@ SELECT rowid, id, a, s FROM lake.flushed ORDER BY rowid
 ----
 0	1	10	r1
 1	2	20	r2
+2	3	30	r3
 3	4	40	r4
 5	801	8010	r801
-6	3	30	r3
 
 query I
 SELECT not_inverse('flushed', 9, 13)

@@ -90,16 +90,16 @@ CALL ducklake_cherry_pick('tgt', 'main', 5, end_snapshot => 7)
 ----
 snapshot 5 of branch "main": it updates row 1 of table "t", which the attached branch holds with other values
 
-# a range of both leaves the rows of main, the updated row under its row id and the deleted one under a new one
+# a range of both leaves the rows of main, the updated row and the deleted one under the row ids they had
 query TTIII
 CALL ducklake_cherry_pick('tgt', 'main', 4, end_snapshot => 7)
 ----
-main	t	1	1	1
+main	t	0	2	0
 
-query TT
-SELECT list(i || v ORDER BY i), list(i ORDER BY i) FILTER (rowid > 3) FROM tgt.t
+query TI
+SELECT list(i || v ORDER BY i), max(rowid) FROM tgt.t
 ----
-[1a, 2b, 3c, 4d]	[4]
+[1a, 2b, 3c, 4d]	3
 
 # 9 of main updates the row that dev updates, a range of dev lands behind the revert of 9 in one transaction
 statement ok

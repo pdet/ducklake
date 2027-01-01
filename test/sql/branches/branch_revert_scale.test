@@ -87,19 +87,12 @@ SELECT (SELECT count(*) FROM (SELECT id, a, s FROM lake.big EXCEPT ALL FROM expe
 ----
 0	0
 
-# each updated row stands with its old values under the row id it had ahead of snapshot 5
+# each updated or deleted row stands with its old values under the row id it had ahead of snapshot 5
 query I
-SELECT count(*) FROM (SELECT rowid, id, a, s FROM lake.big AT (VERSION => 4) WHERE id % 13 = 5 AND id % 17 <> 2
+SELECT count(*) FROM (SELECT rowid, id, a, s FROM lake.big AT (VERSION => 4) WHERE id % 13 = 5 OR id % 17 = 2
                       INTERSECT SELECT rowid, id, a, s FROM lake.big)
 ----
-16480
-
-# each row that snapshot 5 deleted stands under a new row id
-query I
-SELECT count(*) FROM (SELECT rowid FROM lake.big AT (VERSION => 4) WHERE id % 17 = 2
-                      INTERSECT SELECT rowid FROM lake.big)
-----
-0
+29870
 
 # no row id stands twice and the counter stands above each
 query I

@@ -107,11 +107,11 @@ WHERE snapshot_id = 8 ORDER BY data_file_id
 ----
 add	8	2
 
-# the rows stand again under new row ids
+# the rows stand again under the row ids they had
 query IIIII
 SELECT count(*), min(id), max(id), count(DISTINCT rowid), min(rowid) FILTER (WHERE id < 40) FROM lake.g
 ----
-79	1	79	79	79
+79	1	79	79	0
 
 query I
 SELECT not_inverse('g', 7, 8)
@@ -132,20 +132,18 @@ SELECT count(*) FROM lake.f
 ----
 0
 
-# the revert of the truncate brings every row back under a new row id
+# the revert of the truncate brings every row back under its row id
 query TTIII
 CALL ducklake_revert('lake', 9)
 ----
 main	f	3	0	0
 
-query ITIII
-SELECT id, s, (SELECT min(rowid) FROM lake.f), (SELECT max(rowid) FROM lake.f),
-       (SELECT count(DISTINCT rowid) FROM lake.f)
-FROM lake.f ORDER BY id
+query IIT
+SELECT rowid, id, s FROM lake.f ORDER BY id
 ----
-1	a	7	9	3
-2	b	7	9	3
-3	c	7	9	3
+0	1	a
+1	2	b
+6	3	c
 
 query I
 SELECT not_inverse('f', 9, 10)
