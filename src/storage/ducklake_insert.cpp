@@ -448,18 +448,15 @@ const DuckLakeFieldId &DuckLakeInsert::GetTopLevelColumn(DuckLakeCopyInput &copy
 	if (!copy_input.field_data) {
 		throw InvalidInputException("Partitioning requires field ids");
 	}
-	auto entry = copy_input.field_data->GetByFieldIndex(field_id);
-	if (!entry) {
-		throw InvalidInputException("Partitioned column not found");
-	}
+	auto &entry = DuckLakePartitionUtils::GetPartitionColumn(*copy_input.field_data, field_id);
 	auto &top_level_field_ids = copy_input.field_data->GetFieldIds();
 	for (idx_t col_idx = 0; col_idx < top_level_field_ids.size(); col_idx++) {
-		if (top_level_field_ids[col_idx].get() == entry.get()) {
+		if (RefersToSameObject(*top_level_field_ids[col_idx], entry)) {
 			index = col_idx;
-			return *entry;
+			return entry;
 		}
 	}
-	throw InvalidInputException("Partitioning is only supported on top-level columns");
+	throw InvalidInputException("Partitioning is only supported on columns and the fields of structs");
 }
 
 static unique_ptr<Expression> CreateColumnReference(DuckLakeCopyInput &copy_input, const LogicalType &type,
@@ -473,15 +470,23 @@ static unique_ptr<Expression> CreateColumnReference(DuckLakeCopyInput &copy_inpu
 	return make_uniq<BoundReferenceExpression>(type, column_index);
 }
 
-static unique_ptr<Expression> GetColumnReference(DuckLakeCopyInput &copy_input, FieldIndex field_id) {
+//! The value of a column or of a field of a struct
+static unique_ptr<Expression> GetColumnReference(ClientContext &context, DuckLakeCopyInput &copy_input,
+                                                 FieldIndex field_id) {
+	auto path = copy_input.field_data->GetFieldPath(field_id);
 	optional_idx index;
-	auto &column_field_id = DuckLakeInsert::GetTopLevelColumn(copy_input, field_id, index);
-	return CreateColumnReference(copy_input, column_field_id.Type(), index.GetIndex());
+	auto &column_field_id =
+	    DuckLakeInsert::GetTopLevelColumn(copy_input, path.empty() ? field_id : path[0].get().GetFieldIndex(), index);
+	auto result = CreateColumnReference(copy_input, column_field_id.Type(), index.GetIndex());
+	for (idx_t depth = 1; depth < path.size(); depth++) {
+		result = DuckLakePartitionUtils::ExtractField(context, std::move(result), path[depth].get().Name());
+	}
+	return result;
 }
 
 static unique_ptr<Expression> GetPartitionExpression(ClientContext &context, DuckLakeCopyInput &copy_input,
                                                      const DuckLakePartitionField &field) {
-	auto column_expr = GetColumnReference(copy_input, field.field_id);
+	auto column_expr = GetColumnReference(context, copy_input, field.field_id);
 	return DuckLakePartitionUtils::ApplyPartitionTransform(context, std::move(column_expr), field);
 }
 
@@ -489,7 +494,9 @@ static void GeneratePartitionExpressions(ClientContext &context, DuckLakeCopyInp
                                          DuckLakeCopyOptions &copy_options) {
 	bool all_identity = true;
 	for (auto &field : copy_input.partition_data->fields) {
-		if (field.transform.type != DuckLakeTransformType::IDENTITY) {
+		// the value of a field of a struct is computed as a transform is
+		bool is_nested = copy_input.field_data->GetFieldPath(field.field_id).size() > 1;
+		if (field.transform.type != DuckLakeTransformType::IDENTITY || is_nested) {
 			all_identity = false;
 			break;
 		}

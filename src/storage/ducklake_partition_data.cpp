@@ -94,14 +94,21 @@ vector<string> DuckLakePartitionUtils::GetPartitionKeyNames(const DuckLakePartit
 	vector<string> result;
 	case_insensitive_set_t used_names;
 	for (auto &field : partition.fields) {
-		auto field_id = field_data.GetByFieldIndex(field.field_id);
-		if (!field_id) {
-			throw InternalException("DuckLake partition field id not found");
-		}
-		result.push_back(GetPartitionKeyName(field.transform.type, field_id->Name().GetIdentifierName(), used_names));
+		auto &field_id = GetPartitionColumn(field_data, field.field_id);
+		result.push_back(GetPartitionKeyName(field.transform.type, field_id.Name().GetIdentifierName(), used_names));
 		used_names.insert(result.back());
 	}
 	return result;
+}
+
+const DuckLakeFieldId &DuckLakePartitionUtils::GetPartitionColumn(const DuckLakeFieldData &field_data,
+                                                                  FieldIndex field_id) {
+	auto entry = field_data.GetByFieldIndex(field_id);
+	if (!entry) {
+		throw InvalidInputException("Partitioned column not found. Reset or change the partitioning on this table in "
+		                            "order to write to it");
+	}
+	return *entry;
 }
 
 bool DuckLakePartitionUtils::IsEpochTransform(DuckLakeTransformType transform_type) {
@@ -233,6 +240,12 @@ unique_ptr<Expression> DuckLakePartitionUtils::CreatePartitionPathExpression(Cli
 unique_ptr<Expression> DuckLakePartitionUtils::ApplyScalarFunction(ClientContext &context, const string &function_name,
                                                                    unique_ptr<Expression> column_expr) {
 	return BindFunction(context, function_name, std::move(column_expr));
+}
+
+unique_ptr<Expression> DuckLakePartitionUtils::ExtractField(ClientContext &context, unique_ptr<Expression> struct_expr,
+                                                            const Identifier &field_name) {
+	return BindFunction(context, "struct_extract", std::move(struct_expr),
+	                    make_uniq<BoundConstantExpression>(Value(field_name)));
 }
 
 unique_ptr<Expression> DuckLakePartitionUtils::ApplyBucketTransform(ClientContext &context,

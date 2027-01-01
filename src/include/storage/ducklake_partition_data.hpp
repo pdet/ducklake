@@ -15,6 +15,7 @@
 namespace duckdb {
 class BaseStatistics;
 class DuckLakeFieldData;
+class DuckLakeFieldId;
 class DuckLakeTableEntry;
 class LogicalCopyToFile;
 
@@ -71,6 +72,8 @@ struct DuckLakePartitionUtils {
 	static string GetPartitionKeyName(DuckLakeTransformType transform_type, const string &field_name,
 	                                  case_insensitive_set_t &used_names);
 	static vector<string> GetPartitionKeyNames(const DuckLakePartition &partition, const DuckLakeFieldData &field_data);
+	//! The field of a partition key, throws when the table does not have it anymore
+	static const DuckLakeFieldId &GetPartitionColumn(const DuckLakeFieldData &field_data, FieldIndex field_id);
 
 	//! Whether the transform is an Iceberg-style epoch transform (units since 1970-01-01)
 	static bool IsEpochTransform(DuckLakeTransformType transform_type);
@@ -90,6 +93,10 @@ struct DuckLakePartitionUtils {
 	//! Wrap a column expression in a named scalar function (e.g. "year", "hash")
 	static unique_ptr<Expression> ApplyScalarFunction(ClientContext &context, const string &function_name,
 	                                                  unique_ptr<Expression> column_expr);
+
+	//! The value of a field of a struct
+	static unique_ptr<Expression> ExtractField(ClientContext &context, unique_ptr<Expression> struct_expr,
+	                                           const Identifier &field_name);
 
 	//! Compute murmur3_32(column_expr) % bucket_count (Iceberg-compatible bucket transform)
 	static unique_ptr<Expression> ApplyBucketTransform(ClientContext &context, unique_ptr<Expression> column_expr,
