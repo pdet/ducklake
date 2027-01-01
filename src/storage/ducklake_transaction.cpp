@@ -2977,6 +2977,9 @@ vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayCommittedBranch(
 		}
 		plan_head = *parent_head;
 	}
+	if (collect_conflicts || !answers.empty()) {
+		merges[0].first_later_snapshot = GetMetadataManager().FirstLaterReleaseSnapshot();
+	}
 	merges[0].answers = answers;
 	auto stored_path = [&](TableIndex table_id, const DuckLakePath &path) {
 		return DuckLakeTransactionState::StoredFilePath(
@@ -3040,6 +3043,7 @@ vector<DuckLakeBranchMerge> DuckLakeTransaction::ReplayCommittedBranch(
 		call.answers = answers;
 		// a commit of the branch behind the call holds changes that no answer of the call saw
 		call.head = merges[0].head;
+		call.first_later_snapshot = merges[0].first_later_snapshot;
 	}
 	replayed_branches.push_back(merge.branch);
 	return merges;

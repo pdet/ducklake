@@ -2365,7 +2365,12 @@
         "test/sql/branches/branch_merge_resolve_altered.test",
         "test/sql/branches/branch_merge_resolve_altered_bounds.test",
         "test/sql/branches/branch_merge_resolve_altered_not_null.test",
-        "test/sql/branches/branch_merge_resolve_into_branch.test"
+        "test/sql/branches/branch_merge_resolve_into_branch.test",
+        "test/sql/branches/branch_merge_across_rewrite_repeated_row_id.test",
+        "test/sql/branches/branch_merge_across_rewrite_expired_by_release.test",
+        "test/sql/branches/branch_merge_resolve_files_old_release_commit.test",
+        "test/sql/branches/branch_merge_resolve_files_reverted_deletion.test",
+        "test/sql/branches/branch_merge_resolve_files_old_release.test"
       ]
     },
     {

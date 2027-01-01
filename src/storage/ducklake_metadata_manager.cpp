@@ -10828,6 +10828,14 @@ static bool CreatedByOldRelease(const DuckLakeCatalog &catalog, bool only_1_3 = 
 	return SOURCES_1_3.count(created_by) > 0 || (!only_1_3 && SOURCES_1_4.count(created_by) > 0);
 }
 
+//! Whether DuckDB 1.5.0 to 1.5.6 created the lake
+static bool CreatedByRelease15(const DuckLakeCatalog &catalog) {
+	static const unordered_set<string> SOURCES {"DuckDB 3a3967aa81", "DuckDB 7dbb2e646f", "DuckDB 8a5851971f",
+	                                            "DuckDB 14eca11bd9", "DuckDB 08e34c447b", "DuckDB d8cdaa33fd",
+	                                            "DuckDB 069cc9f9b5"};
+	return SOURCES.count(catalog.GetConfigOption<string>("created_by", {}, "")) > 0;
+}
+
 map<idx_t, SnapshotChangeInformation>
 DuckLakeMetadataManager::ReadRevertsAndCompactions(const DuckLakePickedCommit &commit, idx_t last_snapshot_id) {
 	auto snapshot_id = commit.snapshot.snapshot_id;
@@ -10890,6 +10898,32 @@ UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file
 	auto result = Query(commit.snapshot, "SELECT EXISTS (" + marks + ");");
 	result->ThrowIfError("Failed to look for the marks of later releases in DuckLake: ");
 	return !result->Fetch()->GetValue(0, 0).GetValue<bool>();
+}
+
+idx_t DuckLakeMetadataManager::FirstLaterReleaseSnapshot() {
+	auto &catalog = transaction.GetCatalog();
+	if (!CreatedByOldRelease(catalog) && !CreatedByRelease15(catalog)) {
+		return 0;
+	}
+	// DuckDB 1.5 and older list no such change and count no row groups, the migration keeps no inlined data table
+	auto result = Query(R"(
+SELECT MIN(snapshot_id) FROM (
+	SELECT snapshot_id FROM {METADATA_CATALOG}.ducklake_snapshot_changes
+	WHERE branch_id = 0 AND regexp_matches(regexp_replace(changes_made, '"[^"]*"', '', 'g'),
+		'created_branch|expired_snapshot|reverted_snapshot')
+	UNION ALL
+	SELECT begin_snapshot FROM {METADATA_CATALOG}.ducklake_inlined_data_tables WHERE branch_id = 0
+	UNION ALL
+	SELECT snapshot_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = 0 AND next_file_id > (
+		SELECT MIN(file_id) FROM (
+			SELECT data_file_id AS file_id FROM {METADATA_CATALOG}.ducklake_data_file WHERE row_group_count IS NOT NULL
+			UNION ALL
+			SELECT delete_file_id FROM {METADATA_CATALOG}.ducklake_delete_file WHERE row_group_count IS NOT NULL
+		) counted_files)
+) later_snapshots;)");
+	result->ThrowIfError("Failed to look for the first snapshot of a later release in DuckLake: ");
+	auto first_snapshot = result->Fetch()->GetValue(0, 0);
+	return first_snapshot.IsNull() ? DConstants::INVALID_INDEX : first_snapshot.GetValue<idx_t>();
 }
 
 map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableIndex table_id,
