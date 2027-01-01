@@ -505,6 +505,7 @@
         "test/sql/metadata/appender_variant_stats.test",
         "test/sql/metadata/hide_metadata_catalog.test",
         "test/sql/metadata/row_group_count.test",
+        "test/sql/migration/float_statistics_of_older_versions.test",
         "test/sql/migration/inlined_column_rename.test",
         "test/sql/migration/inlined_column_rename_conflict.test",
         "test/sql/migration/inlined_column_rename_partial.test",

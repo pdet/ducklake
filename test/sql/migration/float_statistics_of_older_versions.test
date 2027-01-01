@@ -1,0 +1,127 @@
+# name: test/sql/migration/float_statistics_of_older_versions.test
+# description: the migration to 2.0 clears the FLOAT, DOUBLE and VARIANT statistics that may leave out values, no others
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/float_statistics_of_older_versions.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/float_statistics_of_older_versions',
+	METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1')
+
+foreach table_name old_file new_file low_text high_text merged_nan merged_low merged_high merged_text
+
+statement ok
+CREATE TABLE dl.{table_name} (id INTEGER, d DOUBLE, v VARIANT, g GEOMETRY)
+
+statement ok
+INSERT INTO dl.{table_name} VALUES
+	(1, 1, {'x': 1::DOUBLE}, 'POINT(1 1)'::GEOMETRY), (2, 2, {'x': 2::DOUBLE}, 'POINT(2 2)'::GEOMETRY)
+
+endloop
+
+# DuckDB 1.x counts no row groups and took the flag for NaN from the last one
+statement ok
+UPDATE meta.ducklake_data_file SET row_group_count = NULL
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'old_file')
+
+# DuckDB 2.0.0 counts them and still writes the text of another number for three powers of two
+foreach stats_table ducklake_file_column_stats ducklake_table_column_stats
+
+statement ok
+UPDATE meta.{stats_table} SET min_value = '4.835703278458517e+24'
+WHERE column_id = 2 AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'low_text')
+
+statement ok
+UPDATE meta.{stats_table} SET max_value = '-4.951760157141521e+27'
+WHERE column_id = 2 AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'high_text')
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_file_column_stats SET extra_stats = replace(extra_stats, '"1.0"', '"4.835703278458517e+24"')
+WHERE column_id = 3 AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'low_text')
+
+statement ok
+UPDATE meta.ducklake_file_variant_stats SET min_value = '4.835703278458517e+24'
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'low_text')
+
+# a compaction by DuckDB 2.0.1 writes a file with right statistics and keeps those of the table
+statement ok
+UPDATE meta.ducklake_file_column_stats SET contains_nan = TRUE
+WHERE column_id = 2 AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'merged_nan')
+
+foreach table_name,bound,value merged_low,min_value,1.5 merged_high,max_value,1.5 merged_text,min_value,A.070116948172427e+242
+
+statement ok
+UPDATE meta.ducklake_table_column_stats SET {bound} = '{value}'
+WHERE column_id = 2 AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = '{table_name}')
+
+endloop
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/float_statistics_of_older_versions',
+	METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+query IIII
+SELECT table_name, contains_nan::BOOLEAN, min_value, max_value
+FROM meta.ducklake_file_column_stats
+JOIN meta.ducklake_table USING (table_id)
+WHERE column_id = 2
+ORDER BY ALL
+----
+high_text	NULL	NULL	NULL
+low_text	NULL	NULL	NULL
+merged_high	false	1.0	2.0
+merged_low	false	1.0	2.0
+merged_nan	true	1.0	2.0
+merged_text	false	1.0	2.0
+new_file	false	1.0	2.0
+old_file	NULL	1.0	2.0
+
+query IIII
+SELECT table_name, contains_nan::BOOLEAN, min_value, max_value
+FROM meta.ducklake_table_column_stats
+JOIN meta.ducklake_table USING (table_id)
+WHERE column_id = 2
+ORDER BY ALL
+----
+high_text	NULL	NULL	NULL
+low_text	NULL	NULL	NULL
+merged_high	NULL	NULL	NULL
+merged_low	NULL	NULL	NULL
+merged_nan	NULL	NULL	NULL
+merged_text	NULL	NULL	NULL
+new_file	false	1.0	2.0
+old_file	NULL	NULL	NULL
+
+# the VARIANT statistics of a file stay with its other statistics, a GEOMETRY keeps all
+query IIIII
+SELECT column_id, file.extra_stats IS NOT NULL, stats.extra_stats IS NOT NULL, variant_path,
+	string_agg(table_name, ' ' ORDER BY table_name)
+FROM meta.ducklake_file_column_stats file
+JOIN meta.ducklake_table_column_stats stats USING (table_id, column_id)
+JOIN meta.ducklake_table USING (table_id)
+LEFT JOIN meta.ducklake_file_variant_stats USING (table_id, column_id)
+WHERE column_id > 2
+GROUP BY ALL
+ORDER BY ALL
+----
+3	false	false	NULL	low_text old_file
+3	true	false	"x"	high_text merged_high merged_low merged_nan merged_text new_file
+4	true	true	NULL	high_text low_text merged_high merged_low merged_nan merged_text new_file old_file
+
+query I
+SELECT count(*) FROM meta.ducklake_file_column_stats
+JOIN meta.ducklake_table_column_stats USING (table_id, column_id, min_value, max_value)
+WHERE column_id = 1 AND min_value = '1' AND max_value = '2'
+----
+8
