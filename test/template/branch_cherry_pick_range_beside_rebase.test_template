@@ -401,14 +401,14 @@ SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((id, a) ORDER BY id
 ----
 6	[(1, 1), (2, 2), (3, 30), (10, 10), (12, 12)]
 
-# the first numbers of late now name two creations of branches, a kind of change that no range takes
+# the first numbers of late now name two creations of branches, a range of them changes no row
 statement ok
 CALL ducklake_rebase_branch('lake', 'late')
 
 statement error
 CALL ducklake_cherry_pick('tgt', 'late', 6, end_snapshot => 7)
 ----
-<REGEX>:.*snapshot 6 of branch "late".*created_branch:"dev", only inserts, updates and deletes of rows are picked\n
+<REGEX>:.*snapshot 6 of branch "late": its range to snapshot 7 changed no rows\n
 
 # the two refusals changed neither main nor tgt
 query ITT

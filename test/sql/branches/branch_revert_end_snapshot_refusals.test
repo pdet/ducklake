@@ -65,7 +65,7 @@ CALL ducklake_revert('lake', 9, end_snapshot => 12)
 ----
 Invalid Input Error: No snapshot found at version 12 of branch "main"
 
-# a commit that holds more than changes of rows, as the first, the last and one between
+# a commit that changes a schema, as the first, the last and one between
 statement error
 CALL ducklake_revert('lake', 0, end_snapshot => 2)
 ----

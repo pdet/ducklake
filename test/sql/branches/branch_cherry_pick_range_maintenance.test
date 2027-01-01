@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_range_maintenance.test
-# description: a range lands below and above the maintenance of its source as from a twin and is refused across it
+# description: a range lands below, above and across the maintenance of its source as from a twin without maintenance
 # group: [branches]
 
 require ducklake
@@ -92,17 +92,28 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_
 
 endloop
 
-# a range of main with its merge of files and its rewrite inside is refused by the merge, its first such commit
-statement error
+# a range of main with its merge of files and its rewrite inside gives tgt the rows of main, here it is rolled back
+statement ok
+BEGIN
+
+query TTIII
 CALL ducklake_cherry_pick('tgt', 'main', 5, end_snapshot => 11)
 ----
-<REGEX>:.*snapshot 7 of branch "main".*merge_adjacent:1, only inserts, updates and deletes of rows are picked\n
+main	t	2	1	0
 
-# a range that starts above the merge is refused by the rewrite
+query T
+SELECT list((i, v) ORDER BY i) FROM tgt.t
+----
+[(1, a), (2, B), (3, c), (4, d), (6, f), (7, g)]
+
+statement ok
+ROLLBACK
+
+# a range that starts above the merge deletes the row that 5 inserted, which tgt does not hold
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 8, end_snapshot => 11)
 ----
-<REGEX>:.*snapshot 10 of branch "main".*rewrite_delete:1, only inserts, updates and deletes of rows are picked\n
+<REGEX>:.*snapshot 9 of branch "main": it deletes row 4 of table "t", which the attached branch does not hold\n
 
 query IT
 SELECT (SELECT id FROM tgt.current_snapshot()), (SELECT list((rowid, i, v) ORDER BY rowid) FROM tgt.t)
@@ -223,6 +234,27 @@ SELECT (SELECT count(*) FROM twin_feed), (SELECT count(*) FROM twin_feed WHERE p
 ----
 15	5	0	0
 
+# the range across the maintenance lands as it lands from twin, here both are rolled back
+foreach source,last dev,10 twin,8
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('onto_{source}', '{source}', 3, end_snapshot => {last})
+----
+main	t	2	2	1
+
+query T
+SELECT list((IF(rowid < 4, rowid, NULL), i, v) ORDER BY i) FROM onto_{source}.t
+----
+[(1, 2, BB), (2, 3, YY), (3, 4, d), (NULL, 10, x), (NULL, 11, YY)]
+
+statement ok
+ROLLBACK
+
+endloop
+
 # the range below the maintenance lands behind it as it lands from twin
 query TTIII
 CALL ducklake_cherry_pick('onto_dev', 'dev', 3, end_snapshot => 6)
@@ -244,16 +276,17 @@ SELECT list((IF(rowid < 4, rowid, NULL), i, v) ORDER BY i) FROM {target}.t
 
 endloop
 
-# a range of dev across its maintenance is refused by the merge, one that starts at the rewrite by the rewrite
-statement error
-CALL ducklake_cherry_pick('onto_dev', 'dev', 3, end_snapshot => 10)
-----
-<REGEX>:.*snapshot 7 of branch "dev".*merge_adjacent:1, only inserts, updates and deletes of rows are picked\n
+# a range that starts at the rewrite passes over it
+statement ok
+BEGIN
 
-statement error
+query TTIII
 CALL ducklake_cherry_pick('onto_dev', 'dev', 8, end_snapshot => 10)
 ----
-<REGEX>:.*snapshot 8 of branch "dev".*rewrite_delete:1, only inserts, updates and deletes of rows are picked\n
+main	t	1	1	0
+
+statement ok
+ROLLBACK
 
 # the range above the maintenance lands as it lands from twin
 query TTIII
@@ -306,7 +339,7 @@ SELECT list((IF(rowid < 4, rowid, NULL), i, v) ORDER BY i) FROM {source}.t
 
 endloop
 
-# onto_dev and onto_twin are the branches 4 and 5, their changes rows are the same and the refused calls wrote none
+# onto_dev and onto_twin are the branches 4 and 5, their changes rows are the same and the rolled back calls wrote none
 query IIT
 SELECT branch_id, snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id > 3 ORDER BY ALL
 ----

@@ -113,11 +113,17 @@ UPDATE kid.t SET v = 'MM' WHERE i = 30
 statement ok
 DELETE FROM kid.t WHERE i = 3
 
-# the lineage of kid holds the snapshot of main that created old, a range that starts there is refused by its kind
-statement error
+# the lineage of kid holds the snapshot of main that created old, a range that starts there passes over it
+statement ok
+BEGIN
+
+query TTIII
 CALL ducklake_cherry_pick('old', 'kid', 7, end_snapshot => 11)
 ----
-<REGEX>:.*snapshot 7 of branch "kid".*created_branch:"old", only inserts, updates and deletes of rows are picked\n
+main	t	1	0	1
+
+statement ok
+ROLLBACK
 
 # the range above it crosses the fork of kid, two commits of main and two of kid are one snapshot of old
 query TTIII

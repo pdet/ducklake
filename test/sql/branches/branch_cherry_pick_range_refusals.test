@@ -66,11 +66,14 @@ INSERT INTO dev.gone VALUES ({k})
 
 endloop
 
-# 12 merges the two files that 5 and 6 wrote
+# 12 merges the two files that 5 and 6 wrote and lists an altered table by hand
 query TII
 SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dev', 't')
 ----
 t	2	1
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:1' WHERE branch_id = 1 AND snapshot_id = 12
 
 # 13 to 21 insert a row each into t
 loop k 13 22
@@ -153,7 +156,7 @@ DELETE FROM meta.ducklake_snapshot WHERE branch_id = 1 AND snapshot_id = 14
 statement ok
 DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snapshot_id = 14
 
-# main inserts into u at 7 and 9, creates a tag at 8 and a branch at 10, alters u at 11 and drops gone at 12
+# main inserts into u at 7, 9 and 11, creates a tag at 8 and a branch at 10, alters u at 11 as well and drops gone at 12
 statement ok
 INSERT INTO lake.u VALUES (7)
 
@@ -167,7 +170,16 @@ statement ok
 CALL ducklake_create_branch('lake', 'side')
 
 statement ok
+BEGIN
+
+statement ok
 ALTER TABLE lake.u ADD COLUMN w INTEGER
+
+statement ok
+INSERT INTO lake.u VALUES (11, NULL)
+
+statement ok
+COMMIT
 
 statement ok
 DROP TABLE lake.gone
@@ -217,7 +229,7 @@ WHERE branch_id = 1 AND (changes_made IS NULL OR changes_made NOT IN ('inserted_
 ORDER BY snapshot_id
 ----
 7	deleted_from_table:1
-12	merge_adjacent:1
+12	altered_table:1
 22	expired_snapshot:17
 23	inserted_into_table:1,expired_snapshot:20
 25	deleted_from_table:1
@@ -239,7 +251,7 @@ ORDER BY snapshot_id
 8	created_tag:"v1"
 9	inserted_into_table:2
 10	created_branch:"side"
-11	altered_table:2
+11	inserted_into_table:2,altered_table:2
 12	dropped_table:3
 13	expired_snapshot:2
 14	inlined_insert:2
@@ -504,68 +516,82 @@ CALL ducklake_cherry_pick('lake', 'dev', 13, end_snapshot => 14)
 ----
 No snapshot found at version 14 of branch "dev"
 
-# the snapshot rows of the range are told ahead of its kinds, 12 holds a merge of files
+# the snapshot rows of the range are told ahead of its kinds, 12 lists an altered table
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 12, end_snapshot => 16)
 ----
 No snapshot found at version 14 of branch "dev"
 
-# a commit of maintenance refuses the range as its first commit and inside it, the entry of its list is named
+# a change of a schema refuses the range as its first commit and inside it, the entry of its list is named
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 12, end_snapshot => 13)
 ----
-Invalid Input Error: Cannot cherry pick snapshot 12 of branch "dev": it holds the change merge_adjacent:1, only inserts
+Invalid Input Error: Cannot cherry pick snapshot 12 of branch "dev": it holds the change altered_table:1, only inserts
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 13)
 ----
-<REGEX>:.*snapshot 12 of branch "dev".*merge_adjacent:1, only inserts, updates and deletes of rows are picked\n
+<REGEX>:.*snapshot 12 of branch "dev".*altered_table:1, only inserts, updates and deletes of rows are picked\n
 
-# so does the commit of an expiry, of two such commits the first of the range is named
-statement error
-CALL ducklake_cherry_pick('lake', 'dev', 22, end_snapshot => 24)
+# an expiry and a rewrite are passed over, of the commit that holds a row and an expiry the row is taken
+foreach first,last,rows 22,24,23-24 26,27,27
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', {first}, end_snapshot => {last})
+
+query I
+SELECT string_agg(i, '-' ORDER BY i) = '{rows}' FROM lake.t WHERE i > 4
 ----
-Cannot cherry pick snapshot 22 of branch "dev": it holds the change expired_snapshot:17, only inserts
+true
 
-# of a commit that holds rows and another kind the entry of the other kind is named
-statement error
-CALL ducklake_cherry_pick('lake', 'dev', 23, end_snapshot => 24)
-----
-Cannot cherry pick snapshot 23 of branch "dev": it holds the change expired_snapshot:20, only inserts
+statement ok
+ROLLBACK
 
-# a rewrite refuses the range as its last commit and as its first, behind an insert into t and a delete from it
+endloop
+
+# so is a rewrite at the end of a range, which is refused for the row that 5 inserted and 25 deletes
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 24, end_snapshot => 26)
 ----
-Cannot cherry pick snapshot 26 of branch "dev": it holds the change rewrite_delete:1, only inserts
+<REGEX>:.*snapshot 25 of branch "dev": it deletes row 4 of table "t", which the attached branch does not hold\n
 
-statement error
-CALL ducklake_cherry_pick('lake', 'dev', 26, end_snapshot => 27)
+# a tag and the creation of a branch are passed over in a range of main onto tgt
+foreach first,last 6,9 7,10
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('tgt', 'main', {first}, end_snapshot => {last})
 ----
-Cannot cherry pick snapshot 26 of branch "dev": it holds the change rewrite_delete:1, only inserts
+main	u	2	0	0
 
-# a tag and a branch of main refuse a range of main onto tgt, the range names its first commit of another kind
-statement error
-CALL ducklake_cherry_pick('tgt', 'main', 7, end_snapshot => 10)
+query T
+SELECT list(k ORDER BY k) FROM tgt.u
 ----
-Invalid Input Error: Cannot cherry pick snapshot 8 of branch "main": it holds the change created_tag:"v1", only inserts
+[7, 9]
 
-statement error
-CALL ducklake_cherry_pick('tgt', 'main', 6, end_snapshot => 9)
-----
-Cannot cherry pick snapshot 6 of branch "main": it holds the change created_branch:"tgt", only inserts
+statement ok
+ROLLBACK
 
+endloop
+
+# of two commits of another kind the first of the range is named
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 9, end_snapshot => 12)
 ----
-Cannot cherry pick snapshot 10 of branch "main": it holds the change created_branch:"side", only inserts
+Cannot cherry pick snapshot 11 of branch "main": it holds the change altered_table:2, only inserts
 
-# so do an ALTER, an inlined insert and a flush of main, each the first commit of its range
+# of a commit that holds rows and another kind the entry of the other kind is named
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 11, end_snapshot => 12)
 ----
 Cannot cherry pick snapshot 11 of branch "main": it holds the change altered_table:2, only inserts
 
+# an inlined insert of main refuses the range, behind its flush the columns of the table it wrote are told
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 14, end_snapshot => 16)
 ----
@@ -574,7 +600,7 @@ Cannot cherry pick snapshot 14 of branch "main": it holds the change inlined_ins
 statement error
 CALL ducklake_cherry_pick('tgt', 'main', 15, end_snapshot => 16)
 ----
-Cannot cherry pick snapshot 15 of branch "main": it holds the change inline_flush:2, only inserts
+<REGEX>:.*snapshot 15 of branch "main": the columns of table "u".*are not the columns it had at that snapshot\n
 
 # a commit whose list is empty or NULL refuses the range as its first commit, as its last and between two that hold rows
 statement error
@@ -630,7 +656,7 @@ CALL ducklake_cherry_pick('lake', 'dev', 31, end_snapshot => 32)
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 10, end_snapshot => 13)
 ----
-Cannot cherry pick snapshot 12 of branch "dev": it holds the change merge_adjacent:1, only inserts
+Cannot cherry pick snapshot 12 of branch "dev": it holds the change altered_table:1, only inserts
 
 # a table that main dropped and a table that main altered refuse the range, the text names its first commit
 statement error
@@ -719,7 +745,7 @@ Cannot cherry pick snapshot 17 of branch "dev": the snapshot was expired
 statement error
 EXPLAIN CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 13)
 ----
-Cannot cherry pick snapshot 12 of branch "dev": it holds the change merge_adjacent:1, only inserts
+Cannot cherry pick snapshot 12 of branch "dev": it holds the change altered_table:1, only inserts
 
 statement error
 DESCRIBE SELECT * FROM ducklake_cherry_pick('lake', 'dev', 10, end_snapshot => 11)
@@ -792,7 +818,7 @@ true
 query II
 SELECT (SELECT list(i ORDER BY i) FROM lake.t), (SELECT list(k ORDER BY k) FROM lake.u)
 ----
-[1, 2, 3, 4]	[7, 9, 14, 16]
+[1, 2, 3, 4]	[7, 9, 11, 14, 16]
 
 query I
 SELECT list(i ORDER BY i) FROM tgt.t

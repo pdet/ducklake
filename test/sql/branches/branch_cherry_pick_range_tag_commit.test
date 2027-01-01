@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_cherry_pick_range_tag_commit.test
-# description: a range across a tag commit of a branch or a commit of rows and a tag is refused whole, nothing lands
+# description: a range passes over a tag commit of a branch and takes the rows of a commit that also made a tag
 # group: [branches]
 
 require ducklake
@@ -78,17 +78,14 @@ SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0
 ----
 4
 
-# a range from the tag commit to the commit of rows behind it is refused whole, the tag commit is named
-statement error
+# a range from the tag commit to the commit of rows behind it takes the row of that one, here it is rolled back
+statement ok
+BEGIN
+
+query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 4, end_snapshot => 5)
 ----
-<REGEX>:.*snapshot 4 of branch "dev".*created_tag:"r1", only inserts, updates and deletes of rows are picked\n
-
-# nothing landed, main holds its head, its rows and its four snapshots
-query I
-SELECT id FROM lake.current_snapshot()
-----
-3
+main	t	1	0	0
 
 query IT
 SELECT i, v FROM lake.t ORDER BY i
@@ -96,23 +93,22 @@ SELECT i, v FROM lake.t ORDER BY i
 1	a
 2	b
 3	c
+11	y
 
-query I
-SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0
+statement ok
+ROLLBACK
+
+# a range that ends at the commit of rows and a tag takes its row without its tag
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 3, end_snapshot => 6)
 ----
-4
+main	t	3	0	0
 
-# a range that ends at the commit of rows and a tag is refused whole, no row lands without its tag
-statement error
-CALL ducklake_cherry_pick('lake', 'dev', 5, end_snapshot => 6)
-----
-<REGEX>:.*snapshot 6 of branch "dev".*created_tag:"mixed", only inserts, updates and deletes of rows are picked\n
-
-# main is as ahead of the first call, its head, its rows and its four snapshots
+# it is the next snapshot of main, which holds the rows of dev
 query I
 SELECT id FROM lake.current_snapshot()
 ----
-3
+4
 
 query IT
 SELECT i, v FROM lake.t ORDER BY i
@@ -120,11 +116,21 @@ SELECT i, v FROM lake.t ORDER BY i
 1	a
 2	b
 3	c
+10	x
+11	y
+12	z
 
 query I
 SELECT count(*) FROM meta.ducklake_snapshot WHERE branch_id = 0
 ----
-4
+5
+
+# the two tags name snapshots of dev alone
+query TI
+SELECT (SELECT list((tag_name, snapshot_id) ORDER BY tag_name) FROM ducklake_tags('dev')),
+    (SELECT count(*) FROM ducklake_tags('lake'))
+----
+[(mixed, 5), (r1, 3)]	0
 
 include test/template/branch_named_files.test_template
 

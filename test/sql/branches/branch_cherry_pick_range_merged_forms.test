@@ -177,7 +177,10 @@ TransactionContext Error: Current transaction is aborted (please ROLLBACK)
 statement ok
 COMMIT
 
-# so does a range refused for the kind of a commit
+# so does a range refused for the kind of a commit, 11 lists an altered table by hand
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:1' WHERE branch_id = 1 AND snapshot_id = 11
+
 statement ok
 BEGIN
 
@@ -192,7 +195,7 @@ main	t	1	0	0
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 9, end_snapshot => 11)
 ----
-<REGEX>:Invalid Input Error: .*snapshot 11 .*merge_adjacent:1, only inserts, updates and deletes of rows are picked\n
+<REGEX>:Invalid Input Error: .*snapshot 11 .*altered_table:1, only inserts, updates and deletes of rows are picked\n
 
 statement error
 SELECT 42

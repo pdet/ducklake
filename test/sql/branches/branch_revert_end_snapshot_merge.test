@@ -71,15 +71,9 @@ CALL ducklake_merge_adjacent_files('lake')
 statement ok
 CALL ducklake_rewrite_data_files('lake', delete_threshold => 0)
 
-# the snapshot of the merge is no change of rows
-statement error
-CALL ducklake_revert('lake', 6, end_snapshot => 10)
-----
-Cannot revert snapshot 10 of branch "main": it holds the change merged_branch:"dev", only inserts, updates and
-
-# the range of the copies takes every change of dev back, the rows of main stay
+# the range of the copies and of the snapshot of the merge takes every change of dev back, the rows of main stay
 query TTIII rowsort
-CALL ducklake_revert('lake', 6, end_snapshot => 9)
+CALL ducklake_revert('lake', 6, end_snapshot => 10)
 ----
 main	t	1	1	1
 main	u	0	0	1
