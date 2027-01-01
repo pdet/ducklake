@@ -1,0 +1,188 @@
+# name: test/sql/branches/branch_cherry_pick_answers_copied_scope.test
+# description: which picks and reverts leave it open whether the attached branch holds a deleted row under another row id
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the row ids are the values of id
+foreach table elsewhere later ends beside expired moved nameless parent behind
+
+statement ok
+CREATE TABLE lake.{table} AS SELECT i AS id FROM range(4) r(i)
+
+endloop
+
+foreach branch dev other joined
+
+statement ok
+CALL ducklake_create_branch('lake', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# snapshots 10 to 18 of dev insert row 4 into each table, 11 to 13 of other write to three of them
+foreach table elsewhere later ends beside expired moved nameless parent behind
+
+statement ok
+INSERT INTO dev.{table} VALUES (10)
+
+endloop
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM other.later WHERE id = 3
+
+statement ok
+INSERT INTO other.later VALUES (30)
+
+statement ok
+COMMIT
+
+foreach table parent behind
+
+statement ok
+INSERT INTO other.{table} VALUES (30)
+
+endloop
+
+# dev picks a row into parent ahead of the fork of kid and one into behind after it
+statement ok
+CALL ducklake_cherry_pick('dev', 'other', 12)
+
+statement ok
+CALL ducklake_create_branch('lake', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_cherry_pick('dev', 'other', 13)
+
+# snapshots 22 to 28 of dev and 20 and 21 of kid delete row 4, which main never held
+foreach table elsewhere later ends beside expired moved nameless
+
+statement ok
+DELETE FROM dev.{table} WHERE id IN (0, 1, 10)
+
+endloop
+
+foreach table parent behind
+
+statement ok
+DELETE FROM kid.{table} WHERE id IN (0, 1, 10)
+
+endloop
+
+# a pick of another branch, one of dev behind the commit, and a pick and a revert of main that write no row
+statement ok
+CALL ducklake_cherry_pick('other', 'dev', 10)
+
+statement ok
+CALL ducklake_cherry_pick('dev', 'other', 11)
+
+statement ok
+DELETE FROM dev.ends WHERE id = 2
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 30)
+
+statement ok
+INSERT INTO lake.ends VALUES (20)
+
+statement ok
+CALL ducklake_revert('lake', 15)
+
+# the transaction of a pick inserts a row into another table, and the snapshot of the pick expires
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'dev', 14)
+
+statement ok
+INSERT INTO lake.beside VALUES (20)
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE lake.last (id BIGINT)
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [16])
+
+# a merge brings a pick of its branch to main
+statement ok
+CALL ducklake_cherry_pick('joined', 'dev', 15)
+
+statement ok
+DETACH joined
+
+statement ok
+CALL ducklake_merge_branch('lake', 'joined')
+
+# by hand, a revert ahead of the names of picks names no commit
+statement ok
+DELETE FROM lake.nameless WHERE id = 3
+
+statement ok
+CALL ducklake_revert('lake', 22)
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = replace(changes_made, ',inserted_into_table:7:-0.22', '')
+WHERE branch_id = 0 AND snapshot_id = 23
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id IN (14, 16, 17, 19, 20, 23) ORDER BY snapshot_id
+----
+14	deleted_from_table:3,deleted_from_table:3:1.30
+16	deleted_from_table:3,reverted_snapshot:15
+17	inserted_into_table:4,inserted_into_table:5,inserted_into_table:5:1.14
+19	expired_snapshot:16
+20	inserted_into_table:6,inserted_into_table:6:1.15
+23	inserted_into_table:7,reverted_snapshot:22
+
+foreach branch,snapshot,id,table dev,22,1,elsewhere dev,23,2,later dev,24,3,ends dev,25,4,beside kid,21,9,behind
+
+query II
+SELECT table_name = '{table}', rows_deleted
+FROM ducklake_cherry_pick('lake', '{branch}', {snapshot}, resolve_tables => MAP([{id}], ['prefer_commit']))
+----
+1	2
+
+endloop
+
+foreach branch,snapshot,id dev,26,5 dev,27,6 dev,28,7 kid,20,8
+
+statement error
+CALL ducklake_cherry_pick('lake', '{branch}', {snapshot}, resolve_tables => MAP([{id}], ['prefer_commit']))
+----
+which the attached branch does not hold, a revert or a cherry pick can have given it another row id
+
+endloop
+
+# the picked commit is a pick itself, main deleted the row that it deletes
+statement ok
+DELETE FROM lake.later WHERE id = 3
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 29, resolve_tables => MAP {2: 'prefer_commit'})
+----
+main	later	1	0	0

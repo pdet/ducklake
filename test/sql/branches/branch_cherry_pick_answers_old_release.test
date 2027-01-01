@@ -193,6 +193,25 @@ DETACH lake
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
+# DuckDB 1.5 writes to version 1.0 of a later lake as well, where files count no row groups and bounds can be inexact
+foreach groups,exact NULL,true 1,NULL
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_group_count = {groups}
+
+statement ok
+UPDATE meta.ducklake_table_column_stats SET min_is_exact = {exact}
+
+statement error
+CALL ducklake_cherry_pick('lake', 'early', 4, resolve_tables => MAP {1: 'prefer_commit'})
+----
+no table can take an answer, DuckDB 1.5 or older can have given its rows other row ids
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_table_column_stats SET min_is_exact = true
+
 statement ok
 CALL ducklake_cherry_pick('lake', 'early', 4, resolve_tables => MAP {1: 'prefer_commit'})
 

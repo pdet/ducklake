@@ -15,7 +15,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TE
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
 # the row ids are the values of id
-foreach table files inlined removed before picked
+foreach table files inlined removed before picked same
 
 statement ok
 CREATE TABLE lake.{table} AS SELECT i AS id FROM range(4) r(i)
@@ -27,7 +27,7 @@ statement ok
 DELETE FROM lake.before WHERE id = 0
 
 statement ok
-CALL ducklake_revert('lake', 6)
+CALL ducklake_revert('lake', 7)
 
 statement ok
 CALL ducklake_create_branch('lake', 'dev')
@@ -36,22 +36,14 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# snapshots 8 to 11 of dev delete two rows of a table each, 9 to 12 of main one of them
-foreach table files inlined removed before
+# snapshots 9 to 13 of dev delete two rows of a table each, 10 to 14 of main one of them
+foreach table files inlined removed before same
 
 statement ok
 DELETE FROM dev.{table} WHERE id < 2
 
 statement ok
 DELETE FROM lake.{table} WHERE id = 0
-
-endloop
-
-# the numbers of dev pass those of the reverts of main below
-loop i 0 4
-
-statement ok
-INSERT INTO dev.removed VALUES ({i})
 
 endloop
 
@@ -75,7 +67,7 @@ COMMIT
 statement ok
 CALL lake.set_option('data_inlining_row_limit', 10, table_name => 'inlined')
 
-foreach snapshot 9 10 13
+foreach snapshot 10 11 15
 
 statement ok
 CALL ducklake_revert('lake', {snapshot})
@@ -95,22 +87,17 @@ inlined	3	3
 inlined	4	0
 
 # main holds no row 0 any more, the row that the commit deletes still stands there as row 4
-foreach answer prefer_commit both
+foreach answer,snapshot,id prefer_commit,9,1 both,9,1 prefer_commit,10,2 both,10,2
 
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', 8, resolve_tables => MAP {1: '{answer}'})
+CALL ducklake_cherry_pick('lake', 'dev', {snapshot}, resolve_tables => MAP([{id}], ['{answer}']))
 ----
-Cannot cherry pick snapshot 8 of branch "dev": it deletes row 0 of table "files", which the attached branch does not hold, a revert can have brought it back under another row id
+which the attached branch does not hold, a revert or a cherry pick can have given it another row id
 
 endloop
 
-statement error
-CALL ducklake_cherry_pick('lake', 'dev', 9, resolve_tables => MAP {2: 'prefer_commit'})
-----
-Cannot cherry pick snapshot 9 of branch "dev": it deletes row 0 of table "inlined", which the attached branch does not hold, a revert can have brought it back under another row id
-
 query TTIII
-CALL ducklake_cherry_pick('lake', 'dev', 8, resolve_tables => MAP {1: 'prefer_attached'})
+CALL ducklake_cherry_pick('lake', 'dev', 9, resolve_tables => MAP {1: 'prefer_attached'})
 ----
 main	files	0	0	1
 
@@ -121,60 +108,55 @@ SELECT rowid, id FROM lake.files ORDER BY ALL
 3	3
 4	0
 
-# no row of this table came back, a pick of the same transaction brings none back either
-statement ok
-BEGIN
-
+# no row of this table came back
 query TTIII
-CALL ducklake_cherry_pick('lake', 'dev', 12)
-----
-main	removed	1	0	0
-
-query TTIII
-CALL ducklake_cherry_pick('lake', 'dev', 10, resolve_tables => MAP {3: 'prefer_commit'})
+CALL ducklake_cherry_pick('lake', 'dev', 11, resolve_tables => MAP {3: 'prefer_commit'})
 ----
 main	removed	0	0	1
 
-statement ok
-COMMIT
+# both branches began with the row that the first revert brought back
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 12, resolve_tables => MAP {4: 'prefer_commit'})
+----
+Cannot cherry pick snapshot 12 of branch "dev": it deletes row 4 of table "before", which the attached branch does not hold, a revert or a cherry pick can have given it another row id
 
 # a revert of the same transaction counts
 statement ok
 BEGIN
 
 statement ok
-CALL ducklake_revert('lake', 12)
+CALL ducklake_revert('lake', 14)
 
 statement error
-CALL ducklake_cherry_pick('lake', 'dev', 11, resolve_tables => MAP {4: 'prefer_commit'})
+CALL ducklake_cherry_pick('lake', 'dev', 13, resolve_tables => MAP {6: 'prefer_commit'})
 ----
-Cannot cherry pick snapshot 11 of branch "dev": it deletes row 4 of table "before", which the attached branch does not hold, a revert can have brought it back under another row id
+Cannot cherry pick snapshot 13 of branch "dev": it deletes row 0 of table "same", which the attached branch does not hold, a revert or a cherry pick can have given it another row id
 
 statement ok
 ROLLBACK
 
 query TTIII
-FROM ducklake_cherry_pick('lake', 'dev', 11, resolve_tables => MAP {4: 'prefer_commit'})
+FROM ducklake_cherry_pick('lake', 'dev', 13, resolve_tables => MAP {6: 'prefer_commit'})
 ----
-main	before	0	0	1
+main	same	0	0	1
 
 # main brings row 0 of picked back as row 4 and deletes it again, the branch holds it as row 0
 statement ok
 DELETE FROM lake.picked WHERE id = 0
 
 statement ok
-CALL ducklake_revert('lake', 21)
+CALL ducklake_revert('lake', 23)
 
 statement ok
 DELETE FROM lake.picked WHERE id < 2
 
 statement error
-CALL ducklake_cherry_pick('dev', 'main', 23, resolve_tables => MAP {5: 'prefer_commit'})
+CALL ducklake_cherry_pick('dev', 'main', 25, resolve_tables => MAP {5: 'prefer_commit'})
 ----
-Cannot cherry pick snapshot 23 of branch "main": it deletes row 4 of table "picked", which the attached branch does not hold, a revert can have brought it back under another row id
+Cannot cherry pick snapshot 25 of branch "main": it deletes row 4 of table "picked", which the attached branch does not hold, a revert or a cherry pick can have given it another row id
 
 query TTIII
-CALL ducklake_cherry_pick('dev', 'main', 23, resolve_tables => MAP {5: 'prefer_attached'})
+CALL ducklake_cherry_pick('dev', 'main', 25, resolve_tables => MAP {5: 'prefer_attached'})
 ----
 main	picked	0	0	1
 
@@ -185,8 +167,8 @@ SELECT rowid, id FROM dev.picked ORDER BY ALL
 2	2
 3	3
 
-# a revert behind the commit, or on another branch, brought nothing back that the commit deletes
+# a revert behind the commit brought nothing back that the commit deletes
 statement error
-CALL ducklake_cherry_pick('dev', 'main', 9, resolve_tables => MAP {1: 'prefer_commit'})
+CALL ducklake_cherry_pick('dev', 'main', 10, resolve_tables => MAP {1: 'prefer_commit'})
 ----
-Cannot cherry pick snapshot 9 of branch "main": the answers in resolve_tables leave none of its changes
+Cannot cherry pick snapshot 10 of branch "main": the answers in resolve_tables leave none of its changes
