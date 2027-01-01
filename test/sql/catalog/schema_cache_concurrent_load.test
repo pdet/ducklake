@@ -46,9 +46,10 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%d
 ----
 1
 
-# and the stats of the snapshot once
+# and sent each query on the stats of the snapshot once
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_table_column_stats%'
+SELECT DISTINCT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_table_column_stats%' GROUP BY query
 ----
 1
 

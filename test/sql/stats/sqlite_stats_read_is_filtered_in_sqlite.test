@@ -8,8 +8,9 @@ require parquet
 
 require sqlite_scanner
 
+# below 2.0 an attach compares the stats of all files with those of their tables
 statement ok
-ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_stats_read_is_filtered_in_sqlite.db' AS ducklake (DATA_PATH '{TEST_DIR}/sqlite_stats_read_is_filtered_in_sqlite')
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_stats_read_is_filtered_in_sqlite.db' AS ducklake (DATA_PATH '{TEST_DIR}/sqlite_stats_read_is_filtered_in_sqlite', DUCKLAKE_VERSION '2.0-dev1')
 
 statement ok
 CREATE TABLE ducklake.t(i INTEGER, s VARCHAR, d DOUBLE)
