@@ -108,7 +108,7 @@ enum class LocalFileDropResult {
 struct LocalTableDataChanges {
 	vector<DuckLakeDataFile> new_data_files;
 	unique_ptr<DuckLakeInlinedData> new_inlined_data;
-	unordered_map<string, vector<DuckLakeDeleteFile>> new_delete_files;
+	data_file_map_t<vector<DuckLakeDeleteFile>> new_delete_files;
 	identifier_map_t<unique_ptr<DuckLakeInlinedDataDeletes>> new_inlined_data_deletes;
 	unique_ptr<DuckLakeInlinedFileDeletes> new_inlined_file_deletes;
 	vector<DuckLakeCompactionEntry> compactions;
@@ -167,7 +167,7 @@ public:
 	shared_ptr<DuckLakeInlinedData> GetTransactionLocalInlinedData(ClientContext &context, TableIndex table_id) const;
 	LocalFileDropResult TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id, const string &path);
 	void AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files);
-	void AppendDeleteFiles(TableIndex table_id, const string &data_file_path, vector<DuckLakeDeleteFile> files);
+	void AppendDeleteFiles(TableIndex table_id, const DuckLakeDataFileKey &data_file, vector<DuckLakeDeleteFile> files);
 	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> new_data);
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
 	void DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table, set<idx_t> new_deletes);
@@ -187,12 +187,13 @@ public:
 	set<DataFileIndex> GetCompactedFiles(TableIndex table_id) const;
 	set<TableIndex> GetCompactedTables() const;
 	bool HasLocalDeletes(TableIndex table_id) const;
-	bool HasLocalDeleteForFile(TableIndex table_id, const string &path) const;
+	bool HasLocalDeleteForFile(TableIndex table_id, const DuckLakeDataFileKey &data_file) const;
 	bool HasAnyLocalChanges(TableIndex table_id) const;
 
 	//! The latest delete file the transaction wrote for a committed data file
-	bool GetLocalDeleteFile(TableIndex table_id, const string &path, DuckLakeDeleteFile &result) const;
-	bool GetLocalDeleteForFile(TableIndex table_id, const string &path, DuckLakeFileData &result,
+	bool GetLocalDeleteFile(TableIndex table_id, const DuckLakeDataFileKey &data_file,
+	                        DuckLakeDeleteFile &result) const;
+	bool GetLocalDeleteForFile(TableIndex table_id, const DuckLakeDataFileKey &data_file, DuckLakeFileData &result,
 	                           optional_idx &begin_snapshot) const;
 	bool HasLocalInlinedFileDeletes(TableIndex table_id) const;
 
@@ -208,7 +209,7 @@ public:
 	bool HasRegularDeleteFiles() const;
 	void SetDeleteCommitSnapshot(ClientContext &context, DuckLakeTransaction &transaction, idx_t commit_snapshot);
 	static void AddDeletesToMap(ClientContext &context, vector<DuckLakeDeleteFile> new_deletes,
-	                            unordered_map<string, vector<DuckLakeDeleteFile>> &delete_file_map);
+	                            data_file_map_t<vector<DuckLakeDeleteFile>> &delete_file_map);
 
 private:
 	//! Whether the predicate holds for a delete file of the changes
@@ -516,9 +517,10 @@ public:
 	Identifier GetDefaultSchemaName();
 
 	bool HasLocalDeletes(TableIndex table_id) const;
-	bool HasLocalDeleteForFile(TableIndex table_id, const string &path) const;
-	bool GetLocalDeleteFile(TableIndex table_id, const string &path, DuckLakeDeleteFile &result) const;
-	bool GetLocalDeleteForFile(TableIndex table_id, const string &path, DuckLakeFileData &delete_file,
+	bool HasLocalDeleteForFile(TableIndex table_id, const DuckLakeDataFileKey &data_file) const;
+	bool GetLocalDeleteFile(TableIndex table_id, const DuckLakeDataFileKey &data_file,
+	                        DuckLakeDeleteFile &result) const;
+	bool GetLocalDeleteForFile(TableIndex table_id, const DuckLakeDataFileKey &data_file, DuckLakeFileData &delete_file,
 	                           optional_idx &begin_snapshot) const;
 	void TransactionLocalDelete(ClientContext &context, TableIndex table_id, const string &data_path,
 	                            DuckLakeDeleteFile delete_file);

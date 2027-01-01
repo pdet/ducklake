@@ -642,8 +642,8 @@ static void ApplyLocalFileChanges(DuckLakeTransaction &transaction, TableIndex t
 	if (transaction.HasLocalDeletes(table_id)) {
 		for (auto &file_entry : entries) {
 			optional_idx begin_snapshot;
-			if (transaction.GetLocalDeleteForFile(table_id, file_entry.file.path, file_entry.delete_file,
-			                                      begin_snapshot)) {
+			if (transaction.GetLocalDeleteForFile(table_id, {file_entry.file.path, file_entry.file_id},
+			                                      file_entry.delete_file, begin_snapshot)) {
 				SetDeleteBeginSnapshot(file_entry, begin_snapshot);
 			}
 		}

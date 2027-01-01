@@ -597,6 +597,7 @@
         "test/sql/branches/branch_create_from_branch_statement_texts.test",
         "test/sql/branches/branch_create_from_branch_tags.test",
         "test/sql/branches/branch_create_from_branch_transaction.test",
+        "test/sql/branches/branch_delete_file_listed_twice.test",
         "test/sql/branches/branch_drop_all_tables.test",
         "test/sql/branches/branch_drop_catalog_rows.test",
         "test/sql/branches/branch_drop_children.test",

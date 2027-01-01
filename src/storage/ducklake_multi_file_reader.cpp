@@ -389,6 +389,10 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 	auto file_idx = reader.file_list_idx.GetIndex();
 
 	auto &file_entry = file_list.GetFileEntry(file_idx);
+	DuckLakeDataFileKey data_file {reader.GetFileName(), file_entry.file_id};
+	if (delete_map) {
+		delete_map->AddScannedFile(data_file, file_idx);
+	}
 	if (file_entry.data_type == DuckLakeDataType::INLINED_DATA) {
 		// the reader of a committed inlined table is created without its columns
 		reader.columns = global_state.inlined_table_columns[file_idx - file_list.GetInlinedDataFileStart()];
@@ -422,8 +426,8 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 				delete_filter->Initialize(context, file_entry.delete_file);
 			}
 			auto txn = read_info.GetTransaction();
-			bool has_local_delete = read_info.include_local_changes && txn &&
-			                        txn->HasLocalDeleteForFile(read_info.table_id, reader.GetFileName());
+			bool has_local_delete =
+			    read_info.include_local_changes && txn && txn->HasLocalDeleteForFile(read_info.table_id, data_file);
 			shared_ptr<DuckLakeDeleteData> delete_data_copy;
 			if (delete_map && !file_entry.delete_file.path.empty()) {
 				delete_data_copy = make_shared_ptr<DuckLakeDeleteData>(*delete_filter->delete_data);
@@ -440,10 +444,9 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 				if (!has_local_delete && file_entry.delete_file_id.IsValid()) {
 					scanned_deletes.delete_file = CommittedDeleteFile(file_entry);
 				}
-				delete_map->AddScannedDeletes(reader.GetFileName(), std::move(scanned_deletes),
-				                              std::move(delete_data_copy));
+				delete_map->AddScannedDeletes(data_file, std::move(scanned_deletes), std::move(delete_data_copy));
 			} else if (delete_data_copy) {
-				delete_map->AddDeleteData(reader.GetFileName(), std::move(delete_data_copy));
+				delete_map->AddDeleteData(data_file, std::move(delete_data_copy));
 			}
 			// Apply inlined file deletions (stored in metadata database instead of delete file)
 			if (!file_entry.inlined_file_deletions.empty()) {

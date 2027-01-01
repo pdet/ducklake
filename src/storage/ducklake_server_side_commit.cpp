@@ -383,7 +383,7 @@ void DuckLakeServerSideCommit::ReadStagedInlinedFileDeletes() {
 void DuckLakeServerSideCommit::ReadStagedDeleteFiles() {
 	auto result = ScanStagedTable(DuckLakeStagedTableType::DELETE_FILE);
 
-	map<pair<TableIndex, string>, vector<DuckLakeDeleteFile>> grouped;
+	map<pair<TableIndex, DuckLakeDataFileKey>, vector<DuckLakeDeleteFile>> grouped;
 	for (auto &row : *result) {
 		DuckLakeDeleteFile f;
 		FillDeleteFileCommon(f, row, /*base=*/3);
@@ -392,9 +392,9 @@ void DuckLakeServerSideCommit::ReadStagedDeleteFiles() {
 			attached_deletes[AsIdx(row, 15)].push_back(std::move(f));
 			continue;
 		}
-		pair<TableIndex, string> key(TableIndex(AsIdx(row, 0)), row.GetValue<string>(1));
+		f.data_file_path = row.GetValue<string>(1);
 		f.data_file_id = DataFileIndex(AsIdx(row, 2));
-		f.data_file_path = key.second;
+		pair<TableIndex, DuckLakeDataFileKey> key(TableIndex(AsIdx(row, 0)), {f.data_file_path, f.data_file_id});
 		f.overwrites_existing_delete = OptBoolFalse(row, 12);
 		if (!row.IsNull(13)) {
 			f.overwritten_delete_file.delete_file_id = DataFileIndex(AsIdx(row, 13));

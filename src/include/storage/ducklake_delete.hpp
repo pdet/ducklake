@@ -96,48 +96,54 @@ struct DuckLakeScannedDeletes {
 
 struct DuckLakeDeleteMap {
 	void AddExtendedFileInfo(DuckLakeFileListExtendedEntry file_entry) {
-		auto filename = file_entry.file.path;
-		file_map.emplace(std::move(filename), std::move(file_entry));
+		DuckLakeDataFileKey data_file {file_entry.file.path, file_entry.file_id};
+		file_map.emplace(std::move(data_file), std::move(file_entry));
 	}
 
-	DuckLakeFileListExtendedEntry GetExtendedFileInfo(const string &filename);
-
-	optional_ptr<DuckLakeDeleteData> GetDeleteData(const string &filename) {
+	//! Tells which file the rows with the file index are read from
+	void AddScannedFile(const DuckLakeDataFileKey &data_file, idx_t file_index) {
 		lock_guard<mutex> guard(lock);
-		auto entry = delete_data_map.find(filename);
+		scanned_files[make_pair(file_index, data_file.path)].insert(data_file.id);
+	}
+
+	DuckLakeFileListExtendedEntry GetExtendedFileInfo(const string &filename, idx_t file_index);
+
+	optional_ptr<DuckLakeDeleteData> GetDeleteData(const DuckLakeDataFileKey &data_file) {
+		lock_guard<mutex> guard(lock);
+		auto entry = delete_data_map.find(data_file);
 		if (entry == delete_data_map.end()) {
 			return nullptr;
 		}
 		return entry->second.get();
 	}
 
-	void ClearDeletes(const string &filename) {
+	void ClearDeletes(const DuckLakeDataFileKey &data_file) {
 		lock_guard<mutex> guard(lock);
-		delete_data_map.erase(filename);
-		scanned_deletes_map.erase(filename);
+		delete_data_map.erase(data_file);
+		scanned_deletes_map.erase(data_file);
 	}
 
-	void AddDeleteData(const string &filename, shared_ptr<DuckLakeDeleteData> delete_data) {
+	void AddDeleteData(const DuckLakeDataFileKey &data_file, shared_ptr<DuckLakeDeleteData> delete_data) {
 		lock_guard<mutex> guard(lock);
-		delete_data_map.emplace(filename, std::move(delete_data));
+		delete_data_map.emplace(data_file, std::move(delete_data));
 	}
 
 	//! The copy of a delete file is kept with the record of the same scan, the first scan of a data file wins both
-	void AddScannedDeletes(const string &filename, DuckLakeScannedDeletes scanned_deletes,
+	void AddScannedDeletes(const DuckLakeDataFileKey &data_file, DuckLakeScannedDeletes scanned_deletes,
 	                       shared_ptr<DuckLakeDeleteData> delete_data) {
 		lock_guard<mutex> guard(lock);
-		if (!scanned_deletes_map.emplace(filename, std::move(scanned_deletes)).second) {
+		if (!scanned_deletes_map.emplace(data_file, std::move(scanned_deletes)).second) {
 			return;
 		}
 		if (delete_data) {
-			delete_data_map.emplace(filename, std::move(delete_data));
+			delete_data_map.emplace(data_file, std::move(delete_data));
 		}
 	}
 
 	//! Empty for a data file the scan of a branch read no deletes of
-	DuckLakeScannedDeletes GetScannedDeletes(const string &filename) {
+	DuckLakeScannedDeletes GetScannedDeletes(const DuckLakeDataFileKey &data_file) {
 		lock_guard<mutex> guard(lock);
-		auto entry = scanned_deletes_map.find(filename);
+		auto entry = scanned_deletes_map.find(data_file);
 		if (entry == scanned_deletes_map.end()) {
 			return DuckLakeScannedDeletes();
 		}
@@ -149,9 +155,11 @@ struct DuckLakeDeleteMap {
 
 private:
 	mutex lock;
-	unordered_map<string, DuckLakeFileListExtendedEntry> file_map;
-	unordered_map<string, shared_ptr<DuckLakeDeleteData>> delete_data_map;
-	unordered_map<string, DuckLakeScannedDeletes> scanned_deletes_map;
+	data_file_map_t<DuckLakeFileListExtendedEntry> file_map;
+	data_file_map_t<shared_ptr<DuckLakeDeleteData>> delete_data_map;
+	data_file_map_t<DuckLakeScannedDeletes> scanned_deletes_map;
+	//! The ids that the scans read under a file index and a path, two scans can count their files in another order
+	map<pair<idx_t, string>, set<DataFileIndex>> scanned_files;
 };
 
 class DuckLakeDelete : public PhysicalOperator {
@@ -162,7 +170,7 @@ public:
 
 	//! The table to delete from
 	DuckLakeTableEntry &table;
-	//! A map of filename -> data file index and filename -> delete data
+	//! The data files that the scans read and the deletes that they already have
 	shared_ptr<DuckLakeDeleteMap> delete_map;
 	//! The column indexes for the relevant row-id columns
 	vector<idx_t> row_id_indexes;
@@ -207,11 +215,13 @@ public:
 
 private:
 	void FlushDelete(DuckLakeTransaction &transaction, ClientContext &context, DuckLakeDeleteGlobalState &global_state,
-	                 DeleteFileTasks &tasks, const string &filename, ColumnDataCollection &deleted_rows) const;
+	                 DeleteFileTasks &tasks, const string &filename, idx_t file_index,
+	                 ColumnDataCollection &deleted_rows) const;
 	//! The scanned deletes are those of a branch, on main the entry of the data file names its delete file
 	void FlushDeleteWithSnapshots(DuckLakeTransaction &transaction, ClientContext &context,
 	                              DuckLakeDeleteGlobalState &global_state, DeleteFileTasks &tasks,
-	                              const string &filename, const DuckLakeFileListExtendedEntry &data_file_info,
+	                              const DuckLakeDataFileKey &data_file,
+	                              const DuckLakeFileListExtendedEntry &data_file_info,
 	                              optional_ptr<DuckLakeDeleteData> existing_delete_data,
 	                              const DuckLakeScannedDeletes &scanned_deletes, const DuckLakeDeletedRows &new_deletes,
 	                              DuckLakeDeleteFile &delete_file) const;

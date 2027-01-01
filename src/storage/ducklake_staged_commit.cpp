@@ -288,7 +288,7 @@ static void StageDeleteFiles(StagedRows &staged, const LocalTableChanges &local_
 	for (auto &entry : local_changes.Changes()) {
 		for (auto &delete_entry : entry.second.new_delete_files) {
 			for (auto &file : delete_entry.second) {
-				StageDeleteFile(staged, file, entry.first, delete_entry.first, optional_idx());
+				StageDeleteFile(staged, file, entry.first, delete_entry.first.path, optional_idx());
 			}
 		}
 	}

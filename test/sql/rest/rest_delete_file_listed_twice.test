@@ -1,0 +1,46 @@
+# name: test/sql/rest/rest_delete_file_listed_twice.test
+# description: A REST client deletes from each copy of a file that a table lists twice
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 't')
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1, 7)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1, 7)
+
+# both rows name one file
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_data_file
+SET path = (SELECT max(path) FROM __ducklake_metadata_rest_lake.ducklake_data_file)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+DELETE FROM dl.t WHERE rowid = 1
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[2, 3, 3, 4, 4, 5, 5, 6, 6]
+
+query I rest_db:rest_server_con
+SELECT list(delete_count ORDER BY data_file_id) FROM __ducklake_metadata_rest_lake.ducklake_delete_file
+----
+[2, 1]
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

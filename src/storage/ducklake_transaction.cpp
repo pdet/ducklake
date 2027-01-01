@@ -250,7 +250,7 @@ void LocalTableChanges::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile
 	}
 }
 
-void LocalTableChanges::AppendDeleteFiles(TableIndex table_id, const string &data_file_path,
+void LocalTableChanges::AppendDeleteFiles(TableIndex table_id, const DuckLakeDataFileKey &data_file,
                                           vector<DuckLakeDeleteFile> files) {
 	if (files.empty()) {
 		// LCOV_EXCL_START
@@ -259,7 +259,7 @@ void LocalTableChanges::AppendDeleteFiles(TableIndex table_id, const string &dat
 	}
 	lock_guard<mutex> guard(lock);
 	auto &table_changes = changes[table_id];
-	auto &entry = table_changes.new_delete_files[data_file_path];
+	auto &entry = table_changes.new_delete_files[data_file];
 	entry.insert(entry.end(), std::make_move_iterator(files.begin()), std::make_move_iterator(files.end()));
 }
 
@@ -651,26 +651,27 @@ bool LocalTableChanges::HasAnyLocalChanges(TableIndex table_id) const {
 	return table_changes && !table_changes->IsEmpty();
 }
 
-bool LocalTableChanges::HasLocalDeleteForFile(TableIndex table_id, const string &path) const {
+bool LocalTableChanges::HasLocalDeleteForFile(TableIndex table_id, const DuckLakeDataFileKey &data_file) const {
 	lock_guard<mutex> guard(lock);
 	auto table_changes = Find(table_id);
 	if (!table_changes) {
 		return false;
 	}
-	auto file_entry = table_changes->new_delete_files.find(path);
+	auto file_entry = table_changes->new_delete_files.find(data_file);
 	if (file_entry != table_changes->new_delete_files.end() && !file_entry->second.empty()) {
 		return true;
 	}
 	// local file deletes are stored with the file
 	for (auto &file : table_changes->new_data_files) {
-		if (file.file_name == path) {
+		if (!data_file.id.IsValid() && file.file_name == data_file.path) {
 			return !file.delete_files.empty();
 		}
 	}
 	return false;
 }
 
-bool LocalTableChanges::GetLocalDeleteFile(TableIndex table_id, const string &path, DuckLakeDeleteFile &result) const {
+bool LocalTableChanges::GetLocalDeleteFile(TableIndex table_id, const DuckLakeDataFileKey &data_file,
+                                           DuckLakeDeleteFile &result) const {
 	lock_guard<mutex> guard(lock);
 	auto table_changes = Find(table_id);
 	if (!table_changes) {
@@ -678,7 +679,7 @@ bool LocalTableChanges::GetLocalDeleteFile(TableIndex table_id, const string &pa
 		return false;
 		// LCOV_EXCL_STOP
 	}
-	auto file_entry = table_changes->new_delete_files.find(path);
+	auto file_entry = table_changes->new_delete_files.find(data_file);
 	if (file_entry == table_changes->new_delete_files.end() || file_entry->second.empty()) {
 		return false;
 	}
@@ -686,10 +687,10 @@ bool LocalTableChanges::GetLocalDeleteFile(TableIndex table_id, const string &pa
 	return true;
 }
 
-bool LocalTableChanges::GetLocalDeleteForFile(TableIndex table_id, const string &path, DuckLakeFileData &result,
-                                              optional_idx &begin_snapshot) const {
+bool LocalTableChanges::GetLocalDeleteForFile(TableIndex table_id, const DuckLakeDataFileKey &data_file,
+                                              DuckLakeFileData &result, optional_idx &begin_snapshot) const {
 	DuckLakeDeleteFile delete_file;
-	if (!GetLocalDeleteFile(table_id, path, delete_file)) {
+	if (!GetLocalDeleteFile(table_id, data_file, delete_file)) {
 		return false;
 	}
 	result = DuckLakeMultiFileList::GetDeleteData(delete_file);
@@ -770,19 +771,19 @@ void LocalTableChanges::Forget(TableIndex table_id) {
 }
 
 void LocalTableChanges::AddDeletesToMap(ClientContext &context, vector<DuckLakeDeleteFile> new_deletes,
-                                        unordered_map<string, vector<DuckLakeDeleteFile>> &table_delete_map) {
+                                        data_file_map_t<vector<DuckLakeDeleteFile>> &table_delete_map) {
 	vector<string> replaced_files;
 	for (auto &file : new_deletes) {
-		auto &data_file_path = file.data_file_path;
-		if (data_file_path.empty()) {
+		DuckLakeDataFileKey data_file {file.data_file_path, file.data_file_id};
+		if (data_file.path.empty()) {
 			throw InternalException("Data file path needs to be set in delete");
 		}
 		if (file.source == DeleteFileSource::FLUSH) {
 			// If we have a snapshot, this is a flushed delete file, we add it to the rooster
-			table_delete_map[data_file_path].push_back(std::move(file));
+			table_delete_map[data_file].push_back(std::move(file));
 		} else {
 			// If not is a regular deletion
-			auto existing_entry = table_delete_map.find(data_file_path);
+			auto existing_entry = table_delete_map.find(data_file);
 			if (existing_entry != table_delete_map.end() && !existing_entry->second.empty()) {
 				// If a file already exists we remove it
 				for (auto &old_file : existing_entry->second) {
@@ -795,7 +796,7 @@ void LocalTableChanges::AddDeletesToMap(ClientContext &context, vector<DuckLakeD
 				existing_entry->second.clear();
 			}
 			// We add the new file in
-			table_delete_map[data_file_path].push_back(std::move(file));
+			table_delete_map[data_file].push_back(std::move(file));
 		}
 	}
 	DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), replaced_files);
@@ -4116,8 +4117,8 @@ bool DuckLakeTransaction::HasLocalDeletes(TableIndex table_id) const {
 	return state->local_changes.HasLocalDeletes(table_id);
 }
 
-bool DuckLakeTransaction::HasLocalDeleteForFile(TableIndex table_id, const string &path) const {
-	return state->local_changes.HasLocalDeleteForFile(table_id, path);
+bool DuckLakeTransaction::HasLocalDeleteForFile(TableIndex table_id, const DuckLakeDataFileKey &data_file) const {
+	return state->local_changes.HasLocalDeleteForFile(table_id, data_file);
 }
 
 bool DuckLakeTransaction::HasAnyLocalChanges(TableIndex table_id) const {
@@ -4132,14 +4133,14 @@ bool DuckLakeTransaction::FilesMayHaveChanged(TableIndex table_id) const {
 	       metadata_manager->CommitsEachStatement() || metadata_manager->MetadataCatalogIsReadCommitted();
 }
 
-bool DuckLakeTransaction::GetLocalDeleteFile(TableIndex table_id, const string &path,
+bool DuckLakeTransaction::GetLocalDeleteFile(TableIndex table_id, const DuckLakeDataFileKey &data_file,
                                              DuckLakeDeleteFile &result) const {
-	return state->local_changes.GetLocalDeleteFile(table_id, path, result);
+	return state->local_changes.GetLocalDeleteFile(table_id, data_file, result);
 }
 
-bool DuckLakeTransaction::GetLocalDeleteForFile(TableIndex table_id, const string &path, DuckLakeFileData &result,
-                                                optional_idx &begin_snapshot) const {
-	return state->local_changes.GetLocalDeleteForFile(table_id, path, result, begin_snapshot);
+bool DuckLakeTransaction::GetLocalDeleteForFile(TableIndex table_id, const DuckLakeDataFileKey &data_file,
+                                                DuckLakeFileData &result, optional_idx &begin_snapshot) const {
+	return state->local_changes.GetLocalDeleteForFile(table_id, data_file, result, begin_snapshot);
 }
 
 bool DuckLakeTransaction::HasLocalInlinedFileDeletes(TableIndex table_id) const {

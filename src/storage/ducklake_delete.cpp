@@ -353,7 +353,7 @@ public:
 class DuckLakeDeleteGlobalState : public GlobalSinkState {
 public:
 	mutex lock;
-	unordered_map<string, DuckLakeDeleteFile> written_files;
+	data_file_map_t<DuckLakeDeleteFile> written_files;
 	idx_t total_deleted_count = 0;
 	unordered_map<uint64_t, unique_ptr<ColumnDataCollection>> deleted_rows;
 	unordered_map<idx_t, string> filenames;
@@ -439,7 +439,7 @@ SinkResultType DuckLakeDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 				auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
 				// an inlined row the branch inherits fails the statement before it writes a delete file
 				if (catalog.OnBranch()) {
-					auto file_info = delete_map->GetExtendedFileInfo(file_path);
+					auto file_info = delete_map->GetExtendedFileInfo(file_path, file_index);
 					if (file_info.data_type == DuckLakeDataType::INLINED_DATA &&
 					    file_info.registrar_branch_id != catalog.AttachedBranchId()) {
 						string main_hint =
@@ -523,7 +523,7 @@ static DuckLakeDeleteFile WriteTableDeleteFile(const DuckLakeDelete &op, ClientC
 
 void DuckLakeDelete::FlushDeleteWithSnapshots(
     DuckLakeTransaction &transaction, ClientContext &context, DuckLakeDeleteGlobalState &global_state,
-    DeleteFileTasks &tasks, const string &filename, const DuckLakeFileListExtendedEntry &data_file_info,
+    DeleteFileTasks &tasks, const DuckLakeDataFileKey &data_file, const DuckLakeFileListExtendedEntry &data_file_info,
     optional_ptr<DuckLakeDeleteData> existing_delete_data, const DuckLakeScannedDeletes &scanned_deletes,
     const DuckLakeDeletedRows &new_deletes, DuckLakeDeleteFile &delete_file) const {
 	// new deletes are dated to the expected commit snapshot, the commit rewrites the file if it differs
@@ -558,7 +558,7 @@ void DuckLakeDelete::FlushDeleteWithSnapshots(
 	deletes.Finalize();
 
 	// clear the deletes from the map
-	delete_map->ClearDeletes(filename);
+	delete_map->ClearDeletes(data_file);
 
 	// set the delete file as overwriting existing deletes
 	delete_file.overwrites_existing_delete = true;
@@ -567,7 +567,7 @@ void DuckLakeDelete::FlushDeleteWithSnapshots(
 		return;
 	}
 
-	auto written_file = WriteTableDeleteFile(*this, context, transaction, tasks, filename, deletes, delete_file);
+	auto written_file = WriteTableDeleteFile(*this, context, transaction, tasks, data_file.path, deletes, delete_file);
 	// track the old delete file for deletion from metadata
 	if (!catalog.OnBranch()) {
 		written_file.overwritten_delete_file.delete_file_id = data_file_info.delete_file_id;
@@ -579,14 +579,15 @@ void DuckLakeDelete::FlushDeleteWithSnapshots(
 
 	written_file.max_snapshot = deletes.MaxSnapshot();
 
-	global_state.written_files.emplace(filename, std::move(written_file));
+	global_state.written_files.emplace(data_file, std::move(written_file));
 }
 
 void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext &context,
                                  DuckLakeDeleteGlobalState &global_state, DeleteFileTasks &tasks,
-                                 const string &filename, ColumnDataCollection &deleted_rows) const {
+                                 const string &filename, idx_t file_index, ColumnDataCollection &deleted_rows) const {
 	// find the matching data file for the deletion
-	auto data_file_info = delete_map->GetExtendedFileInfo(filename);
+	auto data_file_info = delete_map->GetExtendedFileInfo(filename, file_index);
+	DuckLakeDataFileKey data_file {filename, data_file_info.file_id};
 
 	auto throw_on_duplicates = [&](idx_t unique_count) {
 		if (unique_count != deleted_rows.Count() && !allow_duplicates) {
@@ -635,12 +636,12 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 	delete_file.data_file_path = filename;
 	delete_file.data_file_id = data_file_info.file_id;
 	// check if the file already has deletes
-	auto existing_delete_data = delete_map->GetDeleteData(filename);
+	auto existing_delete_data = delete_map->GetDeleteData(data_file);
 	auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
 	// a branch takes the committed delete file and the inlined deletions of its ancestors from what the scan read
 	DuckLakeScannedDeletes scanned_deletes;
 	if (catalog.OnBranch()) {
-		scanned_deletes = delete_map->GetScannedDeletes(filename);
+		scanned_deletes = delete_map->GetScannedDeletes(data_file);
 	}
 	bool copies_committed_deletes =
 	    scanned_deletes.delete_file.delete_file_id.IsValid() || !scanned_deletes.inherited_inlined_deletions.empty();
@@ -674,7 +675,7 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 		                       data_file_info.delete_file_begin_snapshot.IsValid();
 	}
 	if (write_with_snapshots) {
-		FlushDeleteWithSnapshots(transaction, context, global_state, tasks, filename, data_file_info,
+		FlushDeleteWithSnapshots(transaction, context, global_state, tasks, data_file, data_file_info,
 		                         existing_delete_data, scanned_deletes, new_deletes, delete_file);
 		return;
 	}
@@ -686,7 +687,7 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 		new_deletes.Finalize();
 
 		// clear the deletes
-		delete_map->ClearDeletes(filename);
+		delete_map->ClearDeletes(data_file);
 
 		// set the delete file as overwriting existing deletes
 		delete_file.overwrites_existing_delete = true;
@@ -696,7 +697,7 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 	}
 
 	auto written_file = WriteTableDeleteFile(*this, context, transaction, tasks, filename, new_deletes, delete_file);
-	global_state.written_files.emplace(filename, std::move(written_file));
+	global_state.written_files.emplace(data_file, std::move(written_file));
 }
 
 SinkFinalizeType DuckLakeDelete::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
@@ -715,12 +716,12 @@ SinkFinalizeType DuckLakeDelete::Finalize(Pipeline &pipeline, Event &event, Clie
 		if (filename_entry == global_state.filenames.end()) {
 			throw InternalException("Filename not found for file index");
 		}
-		FlushDelete(transaction, context, global_state, tasks, filename_entry->second, *entry.second);
+		FlushDelete(transaction, context, global_state, tasks, filename_entry->second, entry.first, *entry.second);
 	}
 	tasks.Finish();
 	vector<DuckLakeDeleteFile> delete_files;
 	for (auto &entry : global_state.written_files) {
-		auto &data_file_path = entry.first;
+		auto &data_file_path = entry.first.path;
 		auto delete_file = std::move(entry.second);
 		if (delete_file.data_file_id.IsValid()) {
 			// deleting from a committed file - add to delete files directly
@@ -760,17 +761,24 @@ InsertionOrderPreservingMap<string> DuckLakeDelete::ParamsToString() const {
 	return result;
 }
 
-DuckLakeFileListExtendedEntry DuckLakeDeleteMap::GetExtendedFileInfo(const string &filename) {
+DuckLakeFileListExtendedEntry DuckLakeDeleteMap::GetExtendedFileInfo(const string &filename, idx_t file_index) {
 	lock_guard<mutex> guard(lock);
-	auto delete_entry = file_map.find(filename);
+	auto &file_ids = scanned_files[make_pair(file_index, filename)];
+	if (file_ids.size() > 1) {
+		throw NotImplementedException("Deleting or updating rows of file \"%s\" is not supported when the table lists "
+		                              "it more than once and another scan of the statement reads file_index of the "
+		                              "table, read rowid there instead",
+		                              filename);
+	}
+	DuckLakeDataFileKey data_file {filename, file_ids.empty() ? DataFileIndex() : *file_ids.begin()};
+	auto delete_entry = file_map.find(data_file);
 	if (delete_entry == file_map.end() && !file_lists.empty()) {
 		for (auto &file_list : file_lists) {
 			for (auto &file_entry : file_list->Cast<DuckLakeMultiFileList>().GetFilesExtended()) {
-				auto path = file_entry.file.path;
-				file_map.emplace(std::move(path), std::move(file_entry));
+				AddExtendedFileInfo(std::move(file_entry));
 			}
 		}
-		delete_entry = file_map.find(filename);
+		delete_entry = file_map.find(data_file);
 		if (delete_entry == file_map.end()) {
 			throw TransactionException("Transaction conflict - attempting to delete from file \"%s\" - but another "
 			                           "transaction has rewritten it",
@@ -793,6 +801,11 @@ static bool ScansCurrentRows(PhysicalTableScan &scan, DuckLakeTableEntry &table)
 	       read_info.scan_type == DuckLakeScanType::SCAN_TABLE && read_info.include_local_changes;
 }
 
+static bool EmitsColumn(const PhysicalTableScan &scan, column_t column_id) {
+	return std::any_of(scan.column_ids.begin(), scan.column_ids.end(),
+	                   [&](const ColumnIndex &col) { return col.GetPrimaryIndex() == column_id; });
+}
+
 //! The scans of the current rows of the table that emit the row numbers of its files
 static void FindDeleteSources(PhysicalOperator &plan, DuckLakeTableEntry &table,
                               vector<reference<PhysicalTableScan>> &result) {
@@ -811,10 +824,7 @@ static void FindDeleteSources(PhysicalOperator &plan, DuckLakeTableEntry &table,
 			return;
 		}
 		// does this emit the virtual columns?
-		bool found = std::any_of(scan.column_ids.begin(), scan.column_ids.end(), [](const ColumnIndex &col) {
-			return col.GetPrimaryIndex() == MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER;
-		});
-		if (found) {
+		if (EmitsColumn(scan, MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER)) {
 			result.push_back(scan);
 		}
 		return;
@@ -840,7 +850,10 @@ PhysicalOperator &DuckLakeDelete::PlanDelete(ClientContext &context, PhysicalPla
 			delete_map->AddExtendedFileInfo(std::move(file_entry));
 		}
 		delete_map->file_lists.push_back(bind_data.file_list);
-		reader.delete_map = delete_map;
+		if (EmitsColumn(delete_source, MultiFileReader::COLUMN_IDENTIFIER_FILE_INDEX)) {
+			// the rows to delete name their file by this index
+			reader.delete_map = delete_map;
+		}
 	}
 	return planner.Make<DuckLakeDelete>(table, child_plan, std::move(delete_map), std::move(row_id_indexes),
 	                                    std::move(encryption_key), allow_duplicates);

@@ -465,7 +465,8 @@ static unique_ptr<TableDeleteInfo> GetTableDeletes(ClientContext &context, DuckL
 			file_info.existing_delete_begin_snapshot = deletion.delete_file_begin_snapshot;
 			file_info.deletions = make_uniq<DuckLakeDeletesWithSnapshots>(context);
 			DuckLakeDeleteFile local_delete;
-			if (transaction.GetLocalDeleteFile(table.GetTableId(), file_info.file_path, local_delete) &&
+			if (transaction.GetLocalDeleteFile(table.GetTableId(), {file_info.file_path, deletion.file_id},
+			                                   local_delete) &&
 			    local_delete.source == DeleteFileSource::REGULAR) {
 				file_info.local_delete_file = std::move(local_delete);
 			}
