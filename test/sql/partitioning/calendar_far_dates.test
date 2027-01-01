@@ -1,0 +1,41 @@
+# name: test/sql/partitioning/calendar_far_dates.test
+# description: The calendar partitions of TIMESTAMP_S and TIMESTAMP_MS take dates that TIMESTAMP_NS cannot hold
+# group: [partitioning]
+
+require ducklake
+
+require parquet
+
+require icu
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# 02:30 does not exist on this day in Los Angeles, a cast to TIMESTAMPTZ would move it
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/calendar_far_dates')
+
+foreach type timestamp_s timestamp_ms
+
+statement ok
+CREATE TABLE lake.t_{type} (ts {type}) PARTITIONED BY (year(ts), month(ts), day(ts), hour(ts))
+
+statement ok
+INSERT INTO lake.t_{type} VALUES ('9999-12-31 23:00:00'), ('1600-02-29 00:00:00'), ('2024-03-10 02:30:00'), ('infinity')
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query II
+SELECT ts, regexp_extract(replace(filename, '\', '/'), '/(year=.*)/[^/]*$', 1) FROM lake.t_{type} ORDER BY ts
+----
+1600-02-29 00:00:00	year=1600/month=2/day=29/hour=0
+2024-03-10 02:30:00	year=2024/month=3/day=10/hour=2
+9999-12-31 23:00:00	year=9999/month=12/day=31/hour=23
+infinity	year=__HIVE_DEFAULT_PARTITION__/month=__HIVE_DEFAULT_PARTITION__/day=__HIVE_DEFAULT_PARTITION__/hour=__HIVE_DEFAULT_PARTITION__
+
+endloop

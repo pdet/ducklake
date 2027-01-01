@@ -11,6 +11,7 @@
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -363,9 +364,15 @@ unique_ptr<Expression> DuckLakePartitionUtils::ApplyPartitionTransform(ClientCon
 	case DuckLakeTransformType::YEAR:
 	case DuckLakeTransformType::MONTH:
 	case DuckLakeTransformType::DAY:
-	case DuckLakeTransformType::HOUR:
+	case DuckLakeTransformType::HOUR: {
+		auto source_id = column_expr->GetReturnType().id();
+		if (source_id == LogicalTypeId::TIMESTAMP_SEC || source_id == LogicalTypeId::TIMESTAMP_MS) {
+			// DuckDB would cast these to TIMESTAMP_NS, which only holds the years 1677 to 2262
+			column_expr = BoundCastExpression::AddCastToType(context, std::move(column_expr), LogicalType::TIMESTAMP);
+		}
 		return ApplyScalarFunction(context, GetTransformName(field.transform.type),
 		                           TimestampTZToUTC(context, std::move(column_expr)));
+	}
 	case DuckLakeTransformType::EPOCH_YEAR:
 	case DuckLakeTransformType::EPOCH_MONTH:
 	case DuckLakeTransformType::EPOCH_DAY:
