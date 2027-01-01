@@ -1,0 +1,53 @@
+# name: test/sql/migration/sqlite_uppercase_metadata_table.test
+# description: A migration on SQLite finds a metadata table whose name is in capital letters
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+foreach mode preserve_case uppercase
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_{mode}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{mode}',
+    DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS i
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_{mode}.db' AS meta (TYPE sqlite)
+
+statement ok
+ALTER TABLE meta.ducklake_data_file RENAME TO renamed
+
+statement ok
+ALTER TABLE meta.renamed RENAME TO "DUCKLAKE_DATA_FILE"
+
+statement ok
+DETACH meta
+
+statement ok
+SET GLOBAL preserve_identifier_case = '{mode}'
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_{mode}.db' AS dl (AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+query I
+FROM dl.t ORDER BY i
+----
+1
+2
+
+statement ok
+DETACH dl
+
+endloop
