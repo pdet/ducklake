@@ -1,0 +1,93 @@
+# name: test/sql/branches/branch_merge_resolve_rows_repeated_row_id.test
+# description: no side is preferred for an inlined row both sides changed where two rows of an old lake share a row id
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+foreach name t u
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.{name} VALUES (1, 'fork'), (2, 'fork')
+
+statement ok
+INSERT INTO dl.{name} SELECT range, 'fork' FROM range(3, 14)
+
+endloop
+
+# the row 3 of t, in a data file, has the row id of the inlined row 2 too, by hand
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 1 WHERE table_id = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach name t u
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE i = 2
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE i = 2
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE i = 3
+
+endloop
+
+statement ok
+DETACH dev
+
+# DuckDB 1.4.4 created the lake
+statement ok
+UPDATE meta.ducklake_metadata SET value = 'DuckDB 6ddac802ff' WHERE key = 'created_by'
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+query IITI
+SELECT DISTINCT table_id, data_file_id, unit, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	NULL	table	[main]
+2	NULL	table	[main, prefer_main, prefer_branch]
+
+foreach answer prefer_main prefer_branch
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: '{answer}', 2: '{answer}'})
+----
+both deleted the inlined row with the id 1, and rows of the table can share one row id
+
+endloop
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'prefer_branch'})
+
+query TIT
+SELECT 't', i, v FROM dl.t WHERE i < 4 UNION ALL SELECT 'u', i, v FROM dl.u WHERE i < 4 ORDER BY ALL
+----
+t	1	fork
+t	2	main
+t	3	main
+u	1	fork
+u	2	branch
+u	3	main

@@ -459,6 +459,14 @@ FollowedRows::FollowedRows(ClientContext &context, const DuckLakeMergedRewrite &
 		// a file a rewrite or a flush wrote stores the row ids of its rows, as a reader takes them
 		auto read_row = [&](idx_t position, idx_t row_id) {
 			auto contested = source.contested_positions.find(position);
+			bool ended =
+			    source.end_snapshot.IsValid() && source.dead_positions.find(position) == source.dead_positions.end();
+			bool is_contested = contested != source.contested_positions.end() || (ended && source.contested_end);
+			if (is_contested && DuckLakeConstants::IsTransactionLocalRowId(NumericCast<int64_t>(row_id))) {
+				throw InvalidInputException("Cannot find the newer versions of row %d of table %d, an update gives a "
+				                            "row with a transaction local row id another one",
+				                            row_id, rewrite.table_id.index);
+			}
 			if (contested != source.contested_positions.end()) {
 				contested_rows.emplace(row_id, contested->second + offset);
 			}
@@ -468,10 +476,13 @@ FollowedRows::FollowedRows(ClientContext &context, const DuckLakeMergedRewrite &
 				deleted_rows.emplace(row_id, deletion->second);
 				return;
 			}
-			if (inlined != source.inlined_deletions.end()) {
-				inlined_rows.emplace(row_id, inlined->second);
+			if (inlined != source.inlined_deletions.end() && !inlined_rows.emplace(row_id, inlined->second).second) {
+				// each inlined deletion moves to a row of its own
+				throw InvalidInputException("Cannot read the row ids of the data files of table %d that main rewrote, "
+				                            "these files hold two rows with the row id %d",
+				                            rewrite.table_id.index, row_id);
 			}
-			if (source.end_snapshot.IsValid() && source.dead_positions.find(position) == source.dead_positions.end()) {
+			if (ended) {
 				ended_rows.emplace(row_id, source.end_snapshot.GetIndex() + offset);
 			}
 		};
@@ -494,8 +505,16 @@ FollowedRows::FollowedRows(ClientContext &context, const DuckLakeMergedRewrite &
 			inlined_rows.emplace(row_id_start + deletion.first, deletion.second);
 		}
 		if (source.end_snapshot.IsValid()) {
-			ended_ranges.emplace(
-			    row_id_start, make_pair(row_id_start + source.record_count, source.end_snapshot.GetIndex() + offset));
+			auto row_id_end = row_id_start + source.record_count;
+			auto next_range = ended_ranges.lower_bound(row_id_start);
+			bool overlaps = next_range != ended_ranges.end() && next_range->first < row_id_end;
+			if (overlaps || (next_range != ended_ranges.begin() && row_id_start < (--next_range)->second.first)) {
+				throw InvalidInputException(
+				    "Cannot read the row ids of the data file %s, another data file of table %d "
+				    "holds the row id %d as well",
+				    source.file.path, rewrite.table_id.index, MaxValue(row_id_start, next_range->first));
+			}
+			ended_ranges.emplace(row_id_start, make_pair(row_id_end, source.end_snapshot.GetIndex() + offset));
 			for (const auto &position : source.dead_positions) {
 				dead_rows.insert(row_id_start + position);
 			}
@@ -601,9 +620,32 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 	auto &deleted_rows = rows.deleted_rows;
 	auto &inlined_rows = rows.inlined_rows;
 	auto &fs = FileSystem::GetFileSystem(context);
-	unordered_set<idx_t> found_rows;
+	// the rows of the branch that the written files hold, a bit for each row id and 64 of them to an entry
+	unordered_map<idx_t, uint64_t> found_rows;
+	auto is_found = [&](idx_t row_id) {
+		auto found = found_rows.find(row_id / 64);
+		return found != found_rows.end() && (found->second >> (row_id % 64) & 1) != 0;
+	};
 	// the rows the target deleted from a written file as well, a newer file can hold a later version of one
 	unordered_set<idx_t> gone_rows;
+	// the row ids of the rows the target deleted from the files it rewrote again, read only where a row can be one
+	unordered_set<idx_t> left_rows;
+	bool left_rows_read = false;
+	auto left_by_target = [&](idx_t row_id) {
+		if (!left_rows_read) {
+			for (const auto &entry : rewrite.rewritten_again) {
+				const auto &positions = entry.second.deleted_positions;
+				DuckLakeInsert::ScanStoredRowIds(context, RewriteFileData(entry.second.file),
+				                                 [&](idx_t position, idx_t stored_row_id) {
+					                                 if (positions.find(position) != positions.end()) {
+						                                 left_rows.insert(stored_row_id);
+					                                 }
+				                                 });
+			}
+			left_rows_read = true;
+		}
+		return left_rows.find(row_id) != left_rows.end();
+	};
 	for (const auto &output : rewrite.outputs) {
 		DuckLakeDeletesWithSnapshots deletions(context);
 		idx_t row_count = 0;
@@ -627,25 +669,36 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 			auto deleted = deleted_rows.find(row_id);
 			auto inlined = inlined_rows.find(row_id);
 			auto contested = rows.contested_rows.find(row_id);
+			auto ended = rows.EndOf(row_id);
 			bool deleted_by_branch = deleted != deleted_rows.end() || inlined != inlined_rows.end();
-			if (deleted_by_target(position)) {
-				// a row the target deleted as well stays deleted by the target alone, with its date
-				if (deleted_by_branch) {
-					gone_rows.insert(row_id);
-				}
+			if (!deleted_by_branch && contested == rows.contested_rows.end() && !ended.IsValid()) {
 				return;
 			}
-			bool changed_by_branch = deleted_by_branch || contested != rows.contested_rows.end();
-			if (changed_by_branch && !found_rows.insert(row_id).second) {
+			bool gone = deleted_by_target(position);
+			// old releases gave several rows one transaction local row id, and no newer file holds a version of one
+			bool local = DuckLakeConstants::IsTransactionLocalRowId(NumericCast<int64_t>(row_id));
+			if (is_found(row_id) && (local || !gone)) {
 				throw InvalidInputException("Cannot read the row ids of the data file %s, it stores the row id %d "
 				                            "twice",
 				                            output.path, row_id);
 			}
+			if (local && (gone_rows.find(row_id) != gone_rows.end() || left_by_target(row_id))) {
+				throw InvalidInputException("Cannot read the row ids of the data file %s, a second row of table %d had "
+				                            "the row id %d",
+				                            output.path, rewrite.table_id.index, row_id);
+			}
+			if (gone) {
+				// a row the target deleted as well stays deleted by the target alone, with its date
+				if (deleted_by_branch || local) {
+					gone_rows.insert(row_id);
+				}
+				return;
+			}
+			found_rows[row_id / 64] |= uint64_t(1) << (row_id % 64);
 			if (deleted != deleted_rows.end()) {
 				deletions.Add(position, deleted->second);
 				return;
 			}
-			auto ended = rows.EndOf(row_id);
 			if (inlined != inlined_rows.end()) {
 				// the deletion stays inlined, on the written file, and enters no delete file
 				DuckLakeMovedInlinedDeletion moved;
@@ -659,12 +712,8 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 				}
 				return;
 			}
-			if (contested != rows.contested_rows.end()) {
-				// the version of the target goes at the first change of the branch to the row
-				deletions.Add(position, contested->second);
-			} else if (ended.IsValid()) {
-				deletions.Add(position, ended.GetIndex());
-			}
+			// the version of the target goes at the first change of the branch to the row
+			deletions.Add(position, contested != rows.contested_rows.end() ? contested->second : ended.GetIndex());
 		};
 		if (output.row_ids_optional) {
 			DuckLakeInsert::TryScanStoredRowIds(context, RewriteFileData(output), read_row);
@@ -748,27 +797,9 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		written_file.begin_snapshot = begin_snapshot;
 		rewrite.delete_files.push_back(std::move(written_file));
 	}
-	// the row ids of the rows the target deleted from the files it rewrote again, read for a row no file holds
-	unordered_set<idx_t> left_rows;
-	bool left_rows_read = false;
-	auto left_by_target = [&](idx_t row_id) {
-		if (!left_rows_read) {
-			for (const auto &entry : rewrite.rewritten_again) {
-				const auto &positions = entry.second.deleted_positions;
-				DuckLakeInsert::ScanStoredRowIds(context, RewriteFileData(entry.second.file),
-				                                 [&](idx_t position, idx_t stored_row_id) {
-					                                 if (positions.find(position) != positions.end()) {
-						                                 left_rows.insert(stored_row_id);
-					                                 }
-				                                 });
-			}
-			left_rows_read = true;
-		}
-		return left_rows.find(row_id) != left_rows.end();
-	};
 	auto verify_found = [&](const unordered_map<idx_t, idx_t> &rows, bool inlined) {
 		for (const auto &deleted : rows) {
-			if (found_rows.find(deleted.first) != found_rows.end()) {
+			if (is_found(deleted.first)) {
 				continue;
 			}
 			if (gone_rows.find(deleted.first) == gone_rows.end() && !left_by_target(deleted.first)) {
