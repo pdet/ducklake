@@ -1,5 +1,5 @@
 # name: test/sql/reserved_names/parquet_field_id_name.test
-# description: a table of an older version with a field named __duckdb_field_id takes no rows until the field is renamed
+# description: a table of an older version with fields named __duckdb_field_id is read and takes rows once they are renamed
 # group: [reserved_names]
 
 require ducklake
@@ -11,10 +11,24 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/parquet_field_id_name.db
 test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/parquet_field_id_name', METADATA_CATALOG 'meta')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/parquet_field_id_name', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-CREATE TABLE dl.t (id INTEGER, s STRUCT(f INTEGER))
+CREATE TABLE dl.t (id INTEGER, s STRUCT(f INTEGER), l STRUCT(f INTEGER)[])
+
+statement ok
+INSERT INTO dl.t VALUES (1, {'f': 7}, [{'f': 8}])
+
+# an older version wrote a struct with one field of this name under the id of the field
+statement ok
+COPY (SELECT id, {'__duckdb_field_id': s.f} AS s, [{'__duckdb_field_id': l[1].f}] AS l FROM dl.t)
+TO '{DATA_PATH}/parquet_field_id_name_old.parquet' (FIELD_IDS {id: 1, s: 3, l: {__duckdb_field_id: 4, element: 6}})
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = '{DATA_PATH}/parquet_field_id_name_old.parquet', path_is_relative = false,
+    footer_size = NULL,
+    file_size_bytes = (SELECT size FROM read_blob('{DATA_PATH}/parquet_field_id_name_old.parquet'))
 
 statement ok
 UPDATE meta.ducklake_column SET column_name = '__duckdb_field_id' WHERE column_name = 'f'
@@ -23,11 +37,22 @@ statement ok
 DETACH dl
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/parquet_field_id_name', METADATA_CATALOG 'meta')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/parquet_field_id_name', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
 
-# a reader would find NULL in place of the struct
+query III
+FROM dl.t
+----
+1	{'__duckdb_field_id': 7}	[{'__duckdb_field_id': 8}]
+
+query I
+SELECT id FROM dl.t WHERE s.__duckdb_field_id = 7
+----
+1
+
+# the writer takes no field of this name
 statement error
-INSERT INTO dl.t VALUES (1, {'__duckdb_field_id': 7})
+INSERT INTO dl.t VALUES (2, {'__duckdb_field_id': 9}, NULL)
 ----
 Column name "__duckdb_field_id" is reserved by DuckLake for internal use
 
@@ -35,12 +60,13 @@ statement ok
 ALTER TABLE dl.t RENAME COLUMN s.__duckdb_field_id TO f
 
 statement ok
-INSERT INTO dl.t VALUES (1, {'f': 7})
+ALTER TABLE dl.t RENAME COLUMN l.element.__duckdb_field_id TO f
 
 statement ok
-CHECKPOINT dl
+INSERT INTO dl.t VALUES (2, {'f': 9}, NULL)
 
-query II
-FROM dl.t
+query III
+FROM dl.t ORDER BY id
 ----
-1	{'f': 7}
+1	{'f': 7}	[{'f': 8}]
+2	{'f': 9}	NULL

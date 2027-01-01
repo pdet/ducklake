@@ -89,6 +89,39 @@ static void NormalizeListChildNames(vector<MultiFileColumnDefinition> &columns, 
 	}
 }
 
+//! Find the column that has a field with this id
+static optional_ptr<const MultiFileColumnDefinition> FindParent(const vector<MultiFileColumnDefinition> &columns,
+                                                                int32_t field_id) {
+	for (auto &column : columns) {
+		if (FindColumnByFieldId(column.children, field_id).IsValid()) {
+			return column;
+		}
+		auto parent = FindParent(column.children, field_id);
+		if (parent) {
+			return parent;
+		}
+	}
+	return nullptr;
+}
+
+//! Older versions wrote a struct under the id of its only field if the field had the name of the id in the writer
+static void RestoreStructFieldIds(vector<MultiFileColumnDefinition> &file_columns,
+                                  const vector<MultiFileColumnDefinition> &columns) {
+	for (auto &file_column : file_columns) {
+		auto &fields = file_column.children;
+		RestoreStructFieldIds(fields, columns);
+		if (fields.size() != 1 || fields[0].name != DuckLakeFieldId::PARQUET_FIELD_ID ||
+		    !fields[0].identifier.IsNull() || file_column.identifier.IsNull()) {
+			continue;
+		}
+		auto parent = FindParent(columns, IntegerValue::Get(file_column.identifier));
+		if (parent) {
+			fields[0].identifier = file_column.identifier;
+			file_column.identifier = parent->identifier;
+		}
+	}
+}
+
 //! Reads the boundary of a Top-N dynamic filter, which is not set before the first rows arrive
 static bool TryGetTopNBoundary(DynamicFilterData &filter_data, ExpressionType &comparison_type, Value &constant) {
 	annotated_shared_lock<annotated_shared_mutex> l(filter_data.lock);
@@ -691,6 +724,7 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
     const MultiFileReaderBindData &bind_data, const virtual_column_map_t &virtual_columns,
     const DuckLakeMultiFileReaderGlobalState &global_state) {
 	NormalizeListChildNames(reader_data.reader->columns);
+	RestoreStructFieldIds(reader_data.reader->columns, global_columns);
 
 	// a deletion scan reads the file positions to look up the snapshot of each deleted row
 	vector<ColumnIndex> extended_column_ids;
