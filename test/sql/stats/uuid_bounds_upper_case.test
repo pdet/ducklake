@@ -17,12 +17,12 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/uuid_bou
 statement ok
 CREATE TABLE lake.t (id INTEGER, u UUID, s STRUCT(u UUID))
 
-# the first two digits of the UUID are the id
+# the UUID begins with the id in hexadecimal digits
 statement ok
 CREATE MACRO uuid_of(id) AS format('{:02x}000000-0000-0000-0000-000000000000', id)::UUID
 
 statement ok
-INSERT INTO lake.t SELECT id, uuid_of(id), {'u': uuid_of(id)} FROM range(0, 16) t(id)
+INSERT INTO lake.t SELECT id, uuid_of(id), {'u': uuid_of(id)} FROM range(11, 16) t(id)
 
 statement ok
 INSERT INTO lake.t SELECT id, uuid_of(id), {'u': uuid_of(id)} FROM range(170, 256) t(id)
@@ -51,16 +51,16 @@ SELECT count(*) FROM lake.t WHERE s.u > uuid_of(250)
 ----
 5
 
-# a list that is looked up once for each file
+# a list that is looked up once for each file, its first value is in none of them
 statement ok
 SET VARIABLE list_query = (
 	SELECT 'SELECT count(*) FROM lake.t WHERE u IN (''' || string_agg(uuid_of(id), ''', ''') || ''')'
-	FROM range(200, 256) t(id))
+	FROM range(160, 256) t(id))
 
 query I
 FROM query(getvariable('list_query'))
 ----
-56
+86
 
 # the second file begins at 170
 query II
@@ -68,10 +68,16 @@ EXPLAIN ANALYZE FROM lake.t WHERE u < uuid_of(169)
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1 .*
 
-# the table keeps its larger bound, so the filter of the DELETE is not always true
+# the table takes the smaller bound of the new file and keeps its larger one
 statement ok
-INSERT INTO lake.t VALUES (171, uuid_of(171), {'u': uuid_of(171)})
+INSERT INTO lake.t SELECT id, uuid_of(id), {'u': uuid_of(id)} FROM (VALUES (10), (171)) t(id)
 
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE column_id = 2
+----
+0a000000-0000-0000-0000-000000000000	FF000000-0000-0000-0000-000000000000
+
+# so the filter of the DELETE is not always true
 statement ok
 DELETE FROM lake.t WHERE u <= uuid_of(192)
 

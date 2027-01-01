@@ -22,7 +22,7 @@ CREATE TABLE lake.t (id INTEGER, u UUID)
 
 statement ok
 INSERT INTO lake.t VALUES
-	(1, '0a000000-0000-0000-0000-000000000000'), (2, 'fa000000-0000-0000-0000-000000000000')
+	(1, '0b000000-0000-0000-0000-000000000000'), (2, 'fa000000-0000-0000-0000-000000000000')
 
 foreach stats_table ducklake_file_column_stats ducklake_table_column_stats
 
@@ -37,10 +37,18 @@ SELECT id FROM lake.t WHERE u = 'fa000000-0000-0000-0000-000000000000'
 ----
 2
 
-# the server keeps the larger bound of the table, so the filter of the DELETE is not always true
+# the server takes the smaller bound of the new file for the table and keeps the larger one
 statement ok
-INSERT INTO lake.t VALUES (3, 'ab000000-0000-0000-0000-000000000000')
+INSERT INTO lake.t VALUES
+	(3, '0a000000-0000-0000-0000-000000000000'), (4, 'ab000000-0000-0000-0000-000000000000')
 
+query II
+FROM quack_query_by_name('__ducklake_metadata_lake',
+	'SELECT min_value, max_value FROM ducklake_table_column_stats WHERE column_id = 2')
+----
+0a000000-0000-0000-0000-000000000000	FA000000-0000-0000-0000-000000000000
+
+# so the filter of the DELETE is not always true
 statement ok
 DELETE FROM lake.t WHERE u < 'f0000000-0000-0000-0000-000000000000'
 
