@@ -1,0 +1,113 @@
+# name: test/sql/branches/branch_rebase_resolve_replaced_rows.test
+# description: a rebase takes main for the tables that the branch replaced and main wrote rows to
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 2)
+
+foreach name replaced viewed gone
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT i::INTEGER AS i FROM range(6) r(i)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 2)
+
+statement ok
+CREATE OR REPLACE TABLE dev.replaced AS SELECT i::BIGINT AS i FROM dev.replaced
+
+statement ok
+DROP TABLE dev.viewed
+
+statement ok
+CREATE VIEW dev.viewed AS SELECT 1 AS i
+
+statement ok
+DROP TABLE dev.gone
+
+statement ok
+CREATE TABLE dev.own AS FROM range(3) r(i)
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.replaced FROM range(10, 13)
+
+statement ok
+DELETE FROM dl.viewed WHERE i < 3
+
+statement ok
+INSERT INTO dl.gone VALUES (10)
+
+query IT
+SELECT source_snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true) WHERE conflict IS NOT NULL
+----
+4	snapshot 5 of main - attempting to drop table with index "1" - but another transaction has inserted into it
+5	snapshot 6 of main - attempting to drop table with index "2" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 5: 'main'})
+----
+Cannot rebase branch "dev", table 1 cannot take main alone: snapshot 4 of the branch gave its name to table 4, which has no answer 'main'
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 4: 'main', 5: 'main'})
+----
+4	8	{}	NULL	{main=[1, 4]}
+5	9	{}	NULL	{main=[2]}
+6	10	{}	NULL	{main=[5]}
+7	11	{tables_dropped=[3]}	NULL	{}
+8	12	{tables_created=[main.own], tables_inserted_into=[6]}	NULL	{}
+
+# the branch shows the tables of main, and its merge needs no answer
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query TTT
+SELECT (SELECT string_agg(i, ' ' ORDER BY i) FROM dev.replaced), (SELECT string_agg(i, ' ' ORDER BY i) FROM dev.viewed),
+    (SELECT string_agg(i, ' ' ORDER BY i) FROM dev.own)
+----
+0 1 2 3 4 5 10 11 12	3 4 5	0 1 2
+
+statement ok
+DETACH dev
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+8	9	{}	NULL
+9	10	{}	NULL
+10	11	{}	NULL
+11	12	{tables_dropped=[3]}	NULL
+12	13	{tables_created=[main.own], tables_inserted_into=[6]}	NULL
+
+query TTT
+SELECT (SELECT string_agg(i, ' ' ORDER BY i) FROM dl.replaced), (SELECT string_agg(i, ' ' ORDER BY i) FROM dl.viewed),
+    (SELECT string_agg(i, ' ' ORDER BY i) FROM dl.own)
+----
+0 1 2 3 4 5 10 11 12	3 4 5	0 1 2
+
+query T
+SELECT string_agg(table_name, ' ' ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'dl'
+----
+own replaced viewed
+
+include test/template/branch_write_invariants.test_template
