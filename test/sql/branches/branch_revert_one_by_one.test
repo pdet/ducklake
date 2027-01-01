@@ -1,0 +1,174 @@
+# name: test/sql/branches/branch_revert_one_by_one.test
+# description: commits are undone one at a time and redone, each row that comes back has the row id it had
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the snapshots 1 and 2 create both tables, the rows of f stand in files and those of i are inlined
+foreach t f i
+
+statement ok
+CREATE TABLE lake.{t} (id INTEGER, v VARCHAR)
+
+endloop
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 'i')
+
+# the snapshots of a table begin with first, d, x and y are the row ids of its rows 4, 10 and 11
+foreach t,first,d,x,y f,3,4,13,14 i,21,3,4,5
+
+statement ok
+INSERT INTO lake.{t} VALUES (1, 'a'), (2, 'b'), (3, 'c')
+
+statement ok
+UPDATE lake.{t} SET v = 'B' WHERE id = 2
+
+statement ok
+INSERT INTO lake.{t} VALUES (4, 'd')
+
+statement ok
+DELETE FROM lake.{t} WHERE id IN (2, 4)
+
+# the four commits are undone one at a time, the newest first
+query TTIII
+CALL ducklake_revert('lake', {first} + 3)
+----
+main	{t}	2	0	0
+
+query T
+SELECT list((rowid, id, v) ORDER BY rowid) FROM lake.{t}
+----
+[(0, 1, a), (1, 2, B), (2, 3, c), ({d}, 4, d)]
+
+query TTIII
+CALL ducklake_revert('lake', {first} + 2)
+----
+main	{t}	0	0	1
+
+query T
+SELECT list((rowid, id, v) ORDER BY rowid) FROM lake.{t}
+----
+[(0, 1, a), (1, 2, B), (2, 3, c)]
+
+query TTIII
+CALL ducklake_revert('lake', {first} + 1)
+----
+main	{t}	0	1	0
+
+query T
+SELECT list((rowid, id, v) ORDER BY rowid) FROM lake.{t}
+----
+[(0, 1, a), (1, 2, b), (2, 3, c)]
+
+query TTIII
+CALL ducklake_revert('lake', {first})
+----
+main	{t}	0	0	3
+
+# the reverts of these reverts redo them, each leaves the rows of the snapshot it redoes under their row ids
+loop k 0 4
+
+statement ok
+CALL ducklake_revert('lake', {first} + 7 - {k})
+
+query I
+SELECT (SELECT list((rowid, id, v) ORDER BY rowid) FROM lake.{t}) =
+       (SELECT list((rowid, id, v) ORDER BY rowid) FROM lake.{t} AT (VERSION => {first} + {k}))
+----
+1
+
+endloop
+
+# the feed of the row with the row id 1, which went and came twice
+query ITIT
+SELECT snapshot_id - {first}, change_type, id, v FROM lake.table_changes('{t}', {first}, {first} + 11)
+WHERE rowid = 1 ORDER BY ALL
+----
+0	insert	2	b
+1	update_postimage	2	B
+1	update_preimage	2	b
+3	delete	2	B
+4	insert	2	B
+6	update_postimage	2	b
+6	update_preimage	2	B
+7	delete	2	b
+8	insert	2	b
+9	update_postimage	2	B
+9	update_preimage	2	b
+11	delete	2	B
+
+# a branch inserts two rows, updates the first and deletes the second, the merge gives main its three commits
+statement ok
+CALL ducklake_create_branch('lake', 'dev_{t}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev_{t}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.{t} VALUES (10, 'x'), (11, 'y')
+
+statement ok
+UPDATE dev.{t} SET v = 'X' WHERE id = 10
+
+statement ok
+DELETE FROM dev.{t} WHERE id = 11
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('lake', 'dev_{t}')
+
+# one transaction undoes them one at a time, the newest first
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', {first} + 15)
+----
+main	{t}	1	0	0
+
+query T
+SELECT list((rowid, id, v) ORDER BY rowid) FROM lake.{t}
+----
+[(0, 1, a), (2, 3, c), ({x}, 10, X), ({y}, 11, y)]
+
+query TTIII
+CALL ducklake_revert('lake', {first} + 14)
+----
+main	{t}	0	1	0
+
+query T
+SELECT list((rowid, id, v) ORDER BY rowid) FROM lake.{t}
+----
+[(0, 1, a), (2, 3, c), ({x}, 10, x), ({y}, 11, y)]
+
+query TTIII
+CALL ducklake_revert('lake', {first} + 13)
+----
+main	{t}	0	0	2
+
+statement ok
+COMMIT
+
+query T
+SELECT list((rowid, id, v) ORDER BY rowid) FROM lake.{t}
+----
+[(0, 1, a), (2, 3, c)]
+
+endloop
+
+statement ok
+DETACH lake
