@@ -858,6 +858,7 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 			}
 			DuckLakeFileListEntry file_entry;
 			file_entry.file = file.file;
+			file_entry.file_id = file.file_id;
 			file_entry.row_id_start = file.row_id_start;
 			file_entry.snapshot_id = file.snapshot_id;
 			file_entry.mapping_id = file.mapping_id;

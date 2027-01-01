@@ -142,3 +142,21 @@ query I
 SELECT count(*) FROM dl.t
 ----
 0
+
+# a feed that lists one file for its deletes and for its end reads no row ids, which the file can lack
+statement ok
+CREATE TABLE dl.n AS SELECT range AS i, range AS j FROM range(9)
+
+statement ok
+DELETE FROM dl.n WHERE i = 1
+
+statement ok
+TRUNCATE dl.n
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = NULL
+
+query II
+SELECT * FROM ducklake_table_deletions('dl', 'main', 'n', 13, 14) ORDER BY i DESC LIMIT 1
+----
+8	8

@@ -145,10 +145,11 @@ vector<column_t> DuckLakeGetRowIdColumn(ClientContext &context, optional_ptr<con
 	vector<column_t> result;
 	result.emplace_back(MultiFileReader::COLUMN_IDENTIFIER_FILENAME);
 	result.emplace_back(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER);
-	// the copies of a file that is listed twice differ in their row ids alone
-	unordered_set<string> paths;
+	// two files with one path differ in their row ids alone, a deletion feed can list one file more than once
+	unordered_map<string, DataFileIndex> file_ids;
 	for (auto &file : bind_data->Cast<MultiFileBindData>().file_list->Cast<DuckLakeMultiFileList>().GetFiles()) {
-		if (!paths.insert(file.file.path).second) {
+		auto entry = file_ids.emplace(file.file.path, file.file_id);
+		if (!entry.second && (!file.file_id.IsValid() || entry.first->second != file.file_id)) {
 			result.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
 			break;
 		}
