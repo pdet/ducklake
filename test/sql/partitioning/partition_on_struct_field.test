@@ -1,0 +1,137 @@
+# name: test/sql/partitioning/partition_on_struct_field.test
+# description: A table that iceberg_to_ducklake made can be partitioned by fields of a struct
+# group: [partitioning]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/partition_on_struct_field', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.events (id INTEGER, x INTEGER, s STRUCT(x INTEGER, seen STRUCT(ts TIMESTAMP)))
+
+statement ok
+ALTER TABLE lake.events SET PARTITIONED BY (x, bucket(8, x), id)
+
+statement ok
+CREATE TABLE lake.lists (id INTEGER, l STRUCT(v INTEGER)[])
+
+statement ok
+ALTER TABLE lake.lists SET PARTITIONED BY (id)
+
+include test/template/hand_batch.test_template
+
+# by hand the keys of events are x, s.x and day(s.seen.ts), the key of lists is a field of its list
+statement ok
+{batch_begin}
+UPDATE {batch_tables}ducklake_partition_column SET transform = 'identity', column_id = (
+    SELECT column_id FROM {batch_tables}ducklake_column WHERE column_name = 'x' AND parent_column IS NOT NULL
+) WHERE table_id = 1 AND partition_key_index = 1;
+UPDATE {batch_tables}ducklake_partition_column SET transform = 'day', column_id = (
+    SELECT column_id FROM {batch_tables}ducklake_column WHERE column_name = 'ts'
+) WHERE table_id = 1 AND partition_key_index = 2;
+UPDATE {batch_tables}ducklake_partition_column SET column_id = (
+    SELECT column_id FROM {batch_tables}ducklake_column WHERE column_name = 'v'
+) WHERE table_id <> 1;
+{batch_end}
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/partition_on_struct_field', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a field of a NULL struct is NULL
+statement ok
+INSERT INTO lake.events VALUES (1, 7, {'x': 1, 'seen': {'ts': '2026-12-30 10:00:00'}}),
+    (2, 7, {'x': 1, 'seen': {'ts': '2026-12-31 10:00:00'}}), (3, 7, {'x': 2, 'seen': NULL}), (4, 7, NULL)
+
+query I
+SELECT regexp_replace(regexp_extract(data_file, 'x=.*[/\\]'), '[/\\]', ' ', 'g') AS folder
+FROM ducklake_list_files('lake', 'events') ORDER BY folder
+----
+x=7 x_x=1 day=30 
+x=7 x_x=1 day=31 
+x=7 x_x=2 day=__HIVE_DEFAULT_PARTITION__ 
+x=7 x_x=__HIVE_DEFAULT_PARTITION__ day=__HIVE_DEFAULT_PARTITION__ 
+
+statement ok
+UPDATE lake.events SET s = {'x': 2, 'seen': {'ts': TIMESTAMP '2026-12-30 11:00:00'}} WHERE s.x = 1 AND s.seen.ts >= '2026-12-31'
+
+statement ok
+MERGE INTO lake.events USING (VALUES (4), (5)) AS new_rows (id) USING (id)
+WHEN MATCHED THEN UPDATE SET s = {'x': 1, 'seen': NULL}
+WHEN NOT MATCHED THEN INSERT VALUES (new_rows.id, 7, {'x': 3, 'seen': NULL})
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+INSERT INTO lake.events VALUES (6, 7, {'x': 3, 'seen': {'ts': '2026-12-31 12:00:00'}})
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query II
+SELECT s.x AS kind, list(id ORDER BY id) FROM lake.events GROUP BY kind ORDER BY kind
+----
+1	[1, 4]
+2	[2, 3]
+3	[5, 6]
+
+query II
+EXPLAIN ANALYZE SELECT id FROM lake.events WHERE s.x = 3 AND s.seen.ts IS NULL
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+# neither a key nor a struct that holds it can be dropped
+foreach column s s.x s.seen
+
+statement error
+ALTER TABLE lake.events DROP COLUMN {column}
+----
+the table is partitioned by this column
+
+endloop
+
+statement error
+ALTER TABLE lake.events ALTER s TYPE STRUCT(x INTEGER)
+----
+Cannot drop column "s.seen.ts" - the table is partitioned by this column
+
+statement ok
+ALTER TABLE lake.events RENAME COLUMN s.x TO kind
+
+statement ok
+ALTER TABLE lake.events ALTER s TYPE STRUCT(kind BIGINT, seen STRUCT(ts TIMESTAMP), note VARCHAR)
+
+statement ok
+INSERT INTO lake.events VALUES (7, 7, {'kind': 5000000000, 'seen': NULL, 'note': NULL})
+
+query I
+SELECT id FROM lake.events WHERE s.kind = 5000000000
+----
+7
+
+statement ok
+ALTER TABLE lake.events RESET PARTITIONED BY
+
+statement ok
+ALTER TABLE lake.events DROP COLUMN s
+
+# an element of a list cannot be a key
+statement error
+INSERT INTO lake.lists SELECT range, [{'v': range}] FROM range(20)
+----
+Partitioning is only supported on columns and the fields of structs
+
+statement error
+ALTER TABLE lake.lists DROP COLUMN l
+----
+Cannot drop column "v" - the table is partitioned by this column

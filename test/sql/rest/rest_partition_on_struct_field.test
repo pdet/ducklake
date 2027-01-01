@@ -1,0 +1,54 @@
+# name: test/sql/rest/rest_partition_on_struct_field.test
+# description: A REST client and its server write to a table that is partitioned by a field of a struct
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, s STRUCT(x INTEGER, "y z" VARCHAR))
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (id)
+
+# by hand the key is s.x, a client sees it with the next change of the table
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_partition_column SET column_id = (
+    SELECT column_id FROM __ducklake_metadata_rest_lake.ducklake_column WHERE column_name = 'x')
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN note VARCHAR
+
+# the client writes files, the server flushes the inlined row
+statement ok
+INSERT INTO dl.t SELECT range, {'x': range % 2, 'y z': 'file'}, NULL FROM range(20)
+
+statement ok
+INSERT INTO dl.t VALUES (20, {'x': 1, 'y z': 'inlined'}, NULL)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query II rest_db:rest_server_con
+SELECT partition_value, list(record_count ORDER BY data_file_id) FROM __ducklake_metadata_rest_lake.ducklake_data_file
+JOIN __ducklake_metadata_rest_lake.ducklake_file_partition_value USING (data_file_id) GROUP BY ALL ORDER BY ALL
+----
+0	[10]
+1	[10, 1]
+
+query I
+SELECT id FROM dl.t WHERE s.x = 1 AND s."y z" = 'inlined'
+----
+20
+
+statement error
+ALTER TABLE dl.t DROP COLUMN s
+----
+Cannot drop column "s.x" - the table is partitioned by this column
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

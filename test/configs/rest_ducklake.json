@@ -524,6 +524,8 @@
         "test/sql/partitioning/partition_nop.test",
         "test/sql/partitioning/partition_nop_schema_version.test",
         "test/sql/partitioning/partition_null.test",
+        "test/sql/partitioning/partition_on_dropped_field.test",
+        "test/sql/partitioning/partition_on_struct_field.test",
         "test/sql/partitioning/partition_rename_in_transaction.test",
         "test/sql/partitioning/spec_set_reset_set.test",
         "test/sql/quack/noop_partition_alter_data_files.test",

@@ -1,0 +1,79 @@
+# name: test/sql/partitioning/partition_on_dropped_field.test
+# description: A table whose partition key is gone takes other changes, a write names the way out
+# group: [partitioning]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/partition_on_dropped_field', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, s STRUCT(x INTEGER), other STRUCT(m INTEGER, n INTEGER))
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (id)
+
+statement ok
+INSERT INTO lake.t VALUES (1, {'x': 1}, {'m': 1, 'n': 1})
+
+statement ok
+ALTER TABLE lake.t DROP COLUMN s
+
+include test/template/hand_batch.test_template
+
+# by hand the key is the dropped s.x, DuckLake accepted such a drop before
+statement ok
+{batch_begin}
+UPDATE {batch_tables}ducklake_partition_column SET column_id = (
+    SELECT column_id FROM {batch_tables}ducklake_column WHERE column_name = 'x'
+);
+{batch_end}
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/partition_on_dropped_field', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE lake.t ALTER id TYPE BIGINT
+
+statement ok
+ALTER TABLE lake.t DROP COLUMN other.n
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN other.k INTEGER
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN other.m TO w
+
+statement error
+INSERT INTO lake.t VALUES (2, {'w': 2, 'k': 2})
+----
+Partitioned column not found. Reset or change the partitioning on this table in order to write to it
+
+statement ok
+COPY (SELECT 3::BIGINT AS id, {'w': 3, 'k': 3} AS other) TO '{DATA_PATH}/partition_on_dropped_field.parquet'
+
+statement error
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/partition_on_dropped_field.parquet')
+----
+Partitioned column not found. Reset or change the partitioning on this table in order to write to it
+
+statement ok
+ALTER TABLE lake.t RESET PARTITIONED BY
+
+statement ok
+INSERT INTO lake.t VALUES (2, {'w': 2, 'k': 2})
+
+query III
+SELECT id, other.w, other.k FROM lake.t ORDER BY id
+----
+1	1	NULL
+2	2	2
