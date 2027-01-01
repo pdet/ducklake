@@ -1,0 +1,171 @@
+# name: test/sql/branches/branch_revert_tables_standing.test
+# description: a revert leaves no second revert of a snapshot in force, also in a table that it changes no rows of
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.orders (id INTEGER)
+
+statement ok
+CREATE TABLE lake.items (id INTEGER)
+
+# 3 fills both tables, 4 to 7 write an item each and 5 deletes an order as well
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.orders VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO lake.items VALUES (1)
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.items VALUES (10)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.orders WHERE id = 1
+
+statement ok
+INSERT INTO lake.items VALUES (11)
+
+statement ok
+COMMIT
+
+foreach item 12 13
+
+statement ok
+INSERT INTO lake.items VALUES ({item})
+
+endloop
+
+# 8 takes 4 to 6 back and deletes the order again, so it changes items alone
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_revert('lake', 4, end_snapshot => 6)
+
+statement ok
+DELETE FROM lake.orders WHERE id = 1
+
+statement ok
+COMMIT
+
+# it stands in orders all the same, a range that names orders does not undo it there
+statement error
+CALL ducklake_revert('lake', 5, end_snapshot => 8, tables => [1])
+----
+<REGEX>:.*"main": for the named tables, snapshot 8 has reverted snapshot 5 already\n
+
+# 10 takes 7 to 9 back, so 5 stands in orders again and 12 reverts it there
+statement ok
+DELETE FROM lake.items WHERE id = 1
+
+query TTIII
+CALL ducklake_revert('lake', 7, end_snapshot => 9)
+----
+main	items	4	0	1
+
+statement ok
+INSERT INTO lake.items VALUES (14)
+
+query TTIII
+CALL ducklake_revert('lake', 5, tables => [1])
+----
+main	orders	1	0	0
+
+# with 10 undone 8 would stand beside 12 in orders, whichever commit of a range 10 is
+statement error
+CALL ducklake_revert('lake', 9, end_snapshot => 10)
+----
+<REGEX>:.*"main": snapshot 12 and snapshot 8 would both revert snapshot 5 for table 1\n
+
+statement error
+CALL ducklake_revert('lake', 10, end_snapshot => 11)
+----
+<REGEX>:.*"main": snapshot 12 and snapshot 8 would both revert snapshot 5 for table 1\n
+
+statement error
+CALL ducklake_revert('lake', 10)
+----
+<REGEX>:.*"main": snapshot 12 and snapshot 8 would both revert snapshot 5 for table 1, the option tables can leave it out\n
+
+# 14 reverts 13 in orders alone, 16 takes that back together with 15 and 17 reverts 13 there once more
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.orders WHERE id = 2
+
+statement ok
+INSERT INTO lake.items VALUES (20)
+
+statement ok
+COMMIT
+
+query TTIII
+CALL ducklake_revert('lake', 13, tables => [1])
+----
+main	orders	1	0	0
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.orders WHERE id = 2
+
+statement ok
+INSERT INTO lake.items VALUES (21)
+
+statement ok
+COMMIT
+
+query TTIII
+CALL ducklake_revert('lake', 14, end_snapshot => 15)
+----
+main	orders	0	0	0
+main	items	0	0	1
+
+query TTIII
+CALL ducklake_revert('lake', 13, tables => [1])
+----
+main	orders	1	0	0
+
+# with 16 undone 14 would stand beside 17
+statement error
+CALL ducklake_revert('lake', 16)
+----
+<REGEX>:.*"main": snapshot 17 and snapshot 14 would both revert snapshot 13 for table 1, the option tables can leave it out\n
+
+# once 16 is undone in items no table is left for a call without the option
+query TTIII
+CALL ducklake_revert('lake', 16, tables => [2])
+----
+main	items	1	0	0
+
+statement error
+CALL ducklake_revert('lake', 16)
+----
+<REGEX>:.*"main": snapshot 18 has reverted snapshot 16 already\n
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM lake.orders), (SELECT list(id ORDER BY id) FROM lake.items)
+----
+[1, 2, 3]	[1, 10, 11, 12, 14, 20, 21]

@@ -3187,7 +3187,9 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 		named |= !other.second.reverted_snapshots.empty() && other.second.reverted_snapshots.begin()->first.IsValid();
 	}
 	set<TableIndex> tables;
+	bool holds_revert = false;
 	for (auto id = commit.snapshot.snapshot_id; id <= commit.Last().snapshot.snapshot_id; id++) {
+		holds_revert |= !commit.range.empty() && !commits[id].reverted_snapshots.empty();
 		auto &listed = commit.At(id).changes_made;
 		auto changes_made = commit.tables ? SnapshotChangeInformation::OfTables(listed, *commit.tables) : listed;
 		if (string entry; named && SnapshotChangeInformation::FindChangeNotPicked(
@@ -3239,7 +3241,8 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 		}
 	}
 	if (!held.empty()) {
-		held += answers.count("") > 0 ? ", the option tables can leave it out" : "";
+		// with tables a revert in the range stays in force in those that it left alone
+		held += answers.count("") > 0 && !holds_revert ? ", the option tables can leave it out" : "";
 		ThrowCannotCherryPick(commit, answers.size() == 1 ? *answers.begin() : held);
 	}
 }
