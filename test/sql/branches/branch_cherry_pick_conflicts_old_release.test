@@ -32,7 +32,7 @@ foreach call ducklake_cherry_pick ducklake_cherry_pick_conflicts
 statement error
 FROM {call}('dev', 'main', {snapshot})
 ----
-a flush by DuckDB 1.4 or older can have dropped inlined rows of table "f" that it changed
+a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed
 
 endloop
 
