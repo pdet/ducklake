@@ -3167,6 +3167,15 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 			}
 		}
 	}
+	auto row_changes = [&](idx_t id, idx_t last_id) {
+		if (commits[id].row_changes.empty()) {
+			// the list of a commit that reverted nothing is read once it is asked for, with those up to the last one
+			for (auto &read : GetMetadataManager().ReadPickedCommits(commit, id, last_id)) {
+				commits[read.first] = SnapshotChangeInformation::ParseChangesMade(read.second.changes_made);
+			}
+		}
+		return commits[id].row_changes;
+	};
 	// while neither the call nor a revert names a table one walk without a table answers for all of them
 	bool named = commit.tables.has_value();
 	for (auto &other : commits) {
@@ -3190,18 +3199,26 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 	}
 	string held;
 	set<string> answers;
-	auto ask = [&](TableIndex table) {
-		auto &answer = *answers.insert(HeldBy(commit, commits, table)).first;
-		held = answer.empty() || !held.empty() ? held : answer + " for table " + to_string(table.index);
+	set<TableIndex> asked;
+	auto ask = [&](const set<TableIndex> &tables_to_ask) {
+		for (auto &table : tables_to_ask) {
+			if (asked.insert(table).second) {
+				auto &answer = *answers.insert(HeldBy(commit, commits, table, row_changes)).first;
+				held = answer.empty() || !held.empty() ? held : answer + " for table " + to_string(table.index);
+			}
+		}
 	};
-	for (auto &table : tables) {
-		ask(table);
-	}
-	for (auto &other : commits) {
-		for (auto &table : other.second.row_changes) {
-			if (named && !commit.tables && held.empty() && tables.insert(table).second) {
-				// a revert that stands again can meet another one in a table that the call leaves as it is
-				ask(table);
+	ask(tables);
+	for (auto id = commit.snapshot.snapshot_id; named && !commit.tables && id <= commit.Last().snapshot.snapshot_id;
+	     id++) {
+		for (auto &undone : commits[id].reverted_snapshots) {
+			auto &again = commits[undone.second].reverted_snapshots;
+			for (auto &reverted : again) {
+				if (held.empty() && !undone.first.IsValid()) {
+					// a revert that stands again can meet another one in a table that the call leaves as it is
+					ask(reverted.first.IsValid() ? set<TableIndex> {reverted.first}
+					                             : row_changes(reverted.second, again.rbegin()->second));
+				}
 			}
 		}
 	}
@@ -3211,8 +3228,8 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 	}
 }
 
-string DuckLakeTransaction::HeldBy(DuckLakePickedCommit &commit, map<idx_t, SnapshotChangeInformation> &commits,
-                                   TableIndex table) {
+string DuckLakeTransaction::HeldBy(DuckLakePickedCommit &commit, const map<idx_t, SnapshotChangeInformation> &commits,
+                                   TableIndex table, const std::function<set<TableIndex>(idx_t, idx_t)> &row_changes) {
 	auto snapshot_id = commit.snapshot.snapshot_id;
 	map<idx_t, idx_t> reverted_by;
 	for (auto entry = commits.rbegin(); entry != commits.rend(); ++entry) {
@@ -3235,16 +3252,9 @@ string DuckLakeTransaction::HeldBy(DuckLakePickedCommit &commit, map<idx_t, Snap
 			}
 			auto reverted_id = reverted.second;
 			auto standing_id = reverted_by.emplace(reverted_id, other_id).first->second;
-			if (standing_id != other_id && table.IsValid()) {
-				// two reverts of one snapshot meet in the tables whose rows it changed, its list is read once a call
-				if (commits.count(reverted_id) == 0) {
-					auto undone =
-					    GetMetadataManager().ReadPickedCommits(commit, reverted_id, reverted_id).at(reverted_id);
-					commits.emplace(reverted_id, SnapshotChangeInformation::ParseChangesMade(undone.changes_made));
-				}
-				if (commits.at(reverted_id).row_changes.count(table) == 0) {
-					continue;
-				}
+			if (standing_id != other_id && table.IsValid() && row_changes(reverted_id, reverted_id).count(table) == 0) {
+				// two reverts of one snapshot meet in the tables whose rows it changed
+				continue;
 			}
 			if (!commit.standing_reverts.insert({table, reverted_id}).second) {
 				auto reason = standing_id == DConstants::INVALID_INDEX ? "this transaction"

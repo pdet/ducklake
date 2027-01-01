@@ -237,6 +237,58 @@ CALL ducklake_revert('lake', 21, end_snapshot => 26)
 main	orders	0	0	1
 main	items	0	0	0
 
+# 32 undoes 28 to 30 and 33 takes that back, in orders the rows of both cancel out
+statement ok
+INSERT INTO lake.items VALUES (28)
+
+statement ok
+INSERT INTO lake.orders VALUES (29)
+
+statement ok
+DELETE FROM lake.orders WHERE id = 29
+
+statement ok
+INSERT INTO lake.items VALUES (31)
+
+query TTIII
+CALL ducklake_revert('lake', 28, end_snapshot => 30)
+----
+main	orders	0	0	0
+main	items	0	0	1
+
+query TTIII
+CALL ducklake_revert('lake', 32)
+----
+main	items	1	0	0
+
+# with 33 undone 32 would stand again in orders, beside a revert of this transaction or 34, which is idle there too
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 30)
+----
+main	orders	1	0	0
+
+statement error
+CALL ducklake_revert('lake', 33)
+----
+<REGEX>:.*snapshot 33 of branch "main": this transaction and snapshot 32 would both revert snapshot 30 for table 1, the option tables can leave it out\n
+
+statement ok
+ROLLBACK
+
+query TTIII
+CALL ducklake_revert('lake', 29, end_snapshot => 31)
+----
+main	orders	0	0	0
+main	items	0	0	1
+
+statement error
+CALL ducklake_revert('lake', 33)
+----
+<REGEX>:.*snapshot 33 of branch "main": snapshot 34 and snapshot 32 would both revert snapshot 29 for table 1, the option tables can leave it out\n
+
 # a table that a commit of the range created is refused, the text names that commit
 statement error
 CALL ducklake_revert('lake', 0, end_snapshot => 2, tables => [1])
@@ -246,7 +298,7 @@ Cannot revert snapshot 1 of branch "main": for the named tables, it created or r
 query II
 SELECT (SELECT list(id ORDER BY id) FROM lake.orders), (SELECT list(id ORDER BY id) FROM lake.items)
 ----
-[1, 5]	[1, 2, 3, 4, 5, 6, 10, 11]
+[1, 5]	[1, 2, 3, 4, 5, 6, 10, 11, 28]
 
 # with tables a snapshot is listed for those of them whose rows it and the revert changed
 query IT
@@ -274,6 +326,13 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 25	inserted_into_table:1
 26	deleted_from_table:1,partly_reverted_snapshot:25:1
 27	deleted_from_table:1,reverted_snapshot:21,reverted_snapshot:22,reverted_snapshot:23,reverted_snapshot:24,reverted_snapshot:25,reverted_snapshot:26
+28	inserted_into_table:2
+29	inserted_into_table:1
+30	deleted_from_table:1
+31	inserted_into_table:2
+32	deleted_from_table:2,reverted_snapshot:28,reverted_snapshot:29,reverted_snapshot:30
+33	inserted_into_table:2,reverted_snapshot:32
+34	deleted_from_table:2,reverted_snapshot:29,reverted_snapshot:30,reverted_snapshot:31
 
 include test/template/branch_stored_files.test_template
 
