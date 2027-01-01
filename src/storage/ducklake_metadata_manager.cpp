@@ -141,13 +141,9 @@ vector<string> DuckLakeMetadataManager::SystemColumnNames() const {
 }
 
 string DuckLakeMetadataManager::TimestampTzColumnType() const {
-	auto &profile = GetMetadataProfile();
-	auto entry = profile.column_type_overrides.find(LogicalTypeId::TIMESTAMP_TZ);
-	if (entry != profile.column_type_overrides.end()) {
-		return entry->second;
-	}
 	// a catalog without the type stores it as text, like the tag table it creates
-	return profile.natively_unsupported_types.count(LogicalTypeId::TIMESTAMP_TZ) ? "VARCHAR" : "TIMESTAMPTZ";
+	auto &unsupported_types = GetMetadataProfile().natively_unsupported_types;
+	return unsupported_types.count(LogicalTypeId::TIMESTAMP_TZ) ? "VARCHAR" : "TIMESTAMPTZ";
 }
 
 bool DuckLakeMetadataManager::IsRetryableCommitError(const string &message) const {
