@@ -1,0 +1,174 @@
+# name: test/sql/branches/branch_merge_across_rewrite_expired_by_release.test
+# description: a merge follows no rewrite of main behind a deletion that an older release expired
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table deleted updated later
+
+statement ok
+CREATE TABLE dl.{table} (i INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.{table} SELECT range, 0 FROM range(10)
+
+endloop
+
+foreach table deleted later
+
+statement ok
+INSERT INTO dl.{table} SELECT range, 0 FROM range(10, 13)
+
+endloop
+
+statement ok
+DELETE FROM dl.later WHERE i = 1
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.flushed (i INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.flushed SELECT range, 0 FROM range(10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the flush of inlined rows and of the deletion of one lists no deletion
+statement ok
+DELETE FROM dl.flushed WHERE i = 7
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main rewrites each table, behind its deletions from three of them and ahead of one from the second file of two
+statement ok
+DELETE FROM dl.deleted WHERE i = 7
+
+statement ok
+UPDATE dl.updated SET v = 1 WHERE i IN (5, 6)
+
+statement ok
+DELETE FROM dl.updated WHERE i = 6
+
+foreach table deleted updated flushed later
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', '{table}', delete_threshold => 0)
+
+endloop
+
+foreach table deleted later
+
+statement ok
+DELETE FROM dl.{table} WHERE i = 12
+
+endloop
+
+# an expiry keeps the newest snapshot
+statement ok
+CREATE TABLE dl.newest (i INTEGER)
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 11 ORDER BY snapshot_id
+----
+12	created_branch:"dev"
+13	inlined_delete:4
+14	inline_flush:4
+15	deleted_from_table:1
+16	inserted_into_table:2,deleted_from_table:2
+17	deleted_from_table:2
+18	rewrite_delete:1
+19	rewrite_delete:2
+20	rewrite_delete:4
+21	rewrite_delete:3
+22	deleted_from_table:1
+23	deleted_from_table:3
+24	created_table:"main"."newest"
+
+# DuckDB 2.0.1 expires what main deleted with the delete files the rewrites ended and names no snapshot, here by hand
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id IN (13, 14, 15, 16, 17, 22, 23)
+
+statement ok
+DELETE FROM meta.ducklake_delete_file WHERE table_id IN (2, 4) OR data_file_id = 0
+
+statement ok
+DELETE FROM meta.ducklake_delete_file_visibility
+WHERE delete_file_id NOT IN (SELECT delete_file_id FROM meta.ducklake_delete_file)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table,row deleted,7 updated,5 flushed,7 later,3
+
+statement ok
+DELETE FROM dev.{table} WHERE i = {row}
+
+endloop
+
+statement ok
+DETACH dev
+
+# no catalog row tells what main deleted from the old files, so only main is an answer
+query TITT
+SELECT table_name, data_file_id, rule, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+deleted	0	attempting to delete from file with index "0" - but another transaction has deleted from it	[main]
+flushed	7	attempting to delete from file with index "7" - but another transaction has deleted from it	[main]
+updated	1	attempting to delete from file with index "1" - but another transaction has deleted from it	[main]
+updated	NULL	attempting to delete from table with index "2" - but another transaction has inserted into it	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both', 4: 'main'})
+----
+table 2 cannot take both
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 4: 'main'})
+ORDER BY source_snapshot
+----
+12	25	NULL	{main=[1]}
+13	26	NULL	{main=[2]}
+14	27	NULL	{main=[4]}
+15	28	NULL	{}
+
+query TITI
+SELECT 'deleted', count(*), list(i ORDER BY i)::VARCHAR, sum(v) FROM dl.deleted
+UNION ALL
+SELECT 'updated', count(*), list(i ORDER BY i)::VARCHAR, sum(v) FROM dl.updated
+UNION ALL
+SELECT 'flushed', count(*), list(i ORDER BY i)::VARCHAR, sum(v) FROM dl.flushed
+UNION ALL
+SELECT 'later', count(*), list(i ORDER BY i)::VARCHAR, sum(v) FROM dl.later
+ORDER BY ALL
+----
+deleted	11	[0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11]	0
+flushed	9	[0, 1, 2, 3, 4, 5, 6, 8, 9]	0
+later	10	[0, 2, 4, 5, 6, 7, 8, 9, 10, 11]	0
+updated	9	[0, 1, 2, 3, 4, 5, 7, 8, 9]	1
