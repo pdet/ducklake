@@ -85,6 +85,7 @@ struct DuckLakePartitionUtils {
 	static string GetPartitionDirectoryName(const string &hive_component);
 	//! The hive partition path of a partitioned COPY, with the directory names of GetPartitionDirectoryName.
 	//! Returns nullptr when distinct partitions can share a directory, which a partition path does not allow.
+	//! Also returns nullptr when one partition with a BLOB key can have two directories.
 	static unique_ptr<Expression> CreatePartitionPathExpression(ClientContext &context, const LogicalCopyToFile &copy);
 
 	//! Wrap a column expression in a named scalar function (e.g. "year", "hash")

@@ -181,6 +181,7 @@ static bool HasDistinctHiveNames(const LogicalType &type) {
 	switch (type.id()) {
 	case LogicalTypeId::BOOLEAN:
 	case LogicalTypeId::VARCHAR:
+	case LogicalTypeId::BLOB:
 	case LogicalTypeId::INTERVAL:
 	case LogicalTypeId::UUID:
 	case LogicalTypeId::ENUM:
@@ -210,8 +211,14 @@ static unique_ptr<Expression> BindFunction(ClientContext &context, const string 
 
 unique_ptr<Expression> DuckLakePartitionUtils::CreatePartitionPathExpression(ClientContext &context,
                                                                              const LogicalCopyToFile &copy) {
+	bool has_blob = false;
+	bool has_second_names = false;
 	for (auto col_idx : copy.partition_columns) {
-		if (!HasDistinctHiveNames(copy.expected_types[col_idx])) {
+		auto &type = copy.expected_types[col_idx];
+		has_blob |= type.id() == LogicalTypeId::BLOB;
+		// equal values can have two names, as 0.0 and -0.0 or 1 month and 30 days
+		has_second_names |= type.IsFloating() || type.id() == LogicalTypeId::INTERVAL;
+		if (!HasDistinctHiveNames(type) || (has_blob && has_second_names)) {
 			return nullptr;
 		}
 	}

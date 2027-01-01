@@ -149,6 +149,38 @@ WHERE t.table_name = 'inlined' AND f.end_snapshot IS NULL
 ----
 3
 
+# distinct blobs have distinct text
+statement ok
+CREATE TABLE dl.blobs (k BLOB)
+
+statement ok
+ALTER TABLE dl.blobs SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.blobs VALUES (repeat('\xFF', 64)::BLOB), (repeat('\xFE', 64)::BLOB)
+
+statement ok
+INSERT INTO dl.blobs VALUES (repeat('\xFF', 64)::BLOB)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+query II
+SELECT count(*), count(*) FILTER (contains(data_file, md5(hive_partition_component('k', repeat('\xFF', 64)::BLOB))))
+FROM ducklake_list_files('dl', 'blobs')
+----
+2	1
+
+# a long value beside a DOUBLE
+statement ok
+CREATE TABLE dl.doubles (f DOUBLE, name VARCHAR)
+
+statement ok
+ALTER TABLE dl.doubles SET PARTITIONED BY (f, name)
+
+statement ok
+INSERT INTO dl.doubles VALUES (1.5, repeat('x', 300))
+
 # distinct values with the same text still share a directory
 statement ok
 CREATE TABLE dl.variants (id INTEGER, v VARIANT)
@@ -214,3 +246,34 @@ SELECT id, ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 ----
 1	v
 2	NULL
+
+# equal values can have two names, the partition of 1 month returns to its first directory
+statement ok
+CREATE TABLE dl.equal_keys (k BLOB, v INTERVAL, f DOUBLE, i BIGINT)
+
+statement ok
+ALTER TABLE dl.equal_keys SET PARTITIONED BY (k, v)
+
+statement ok
+CALL dl.set_option('target_file_size', '4KB', table_name => 'equal_keys')
+
+statement ok
+SET threads = 1
+
+statement ok
+SET partitioned_write_flush_threshold = 2048
+
+statement ok
+INSERT INTO dl.equal_keys SELECT 'a', if(i // 4096 = 1, INTERVAL 30 DAYS, INTERVAL 1 MONTH), if(i // 4096 = 1, -0.0::DOUBLE, 0.0), i FROM range(12288) r(i)
+
+# so does the partition of 0.0
+statement ok
+ALTER TABLE dl.equal_keys SET PARTITIONED BY (k, f)
+
+statement ok
+INSERT INTO dl.equal_keys FROM dl.equal_keys ORDER BY i
+
+query III
+SELECT count(*), count(DISTINCT filename) > 4, count(DISTINCT regexp_extract(replace(filename, '\', '/'), '/(k=.*)/[^/]*$', 1)) FROM dl.equal_keys
+----
+24576	true	4
