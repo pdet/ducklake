@@ -146,6 +146,12 @@ CALL ducklake_revert('lake', 12, end_snapshot => 13, tables => [1])
 ----
 main	orders	1	0	1
 
+# 13 names orders alone, so a call for items lands
+statement error
+CALL ducklake_revert('lake', 12, end_snapshot => 13)
+----
+<REGEX>:.*"main": snapshot 14 has reverted snapshot 12 already for table 1, the option tables can leave it out\n
+
 query TTIII
 CALL ducklake_revert('lake', 12, end_snapshot => 13, tables => [2])
 ----
@@ -260,6 +266,23 @@ query TTIII
 CALL ducklake_revert('lake', 32)
 ----
 main	items	1	0	0
+
+# 33 took 32 back for both tables, a call for orders alone lands
+statement error
+CALL ducklake_revert('lake', 30, end_snapshot => 32, tables => [1, 2])
+----
+<REGEX>:.*for the named tables, snapshot 33 has reverted snapshot 32 already for table 2, the option tables can leave it out\n
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_revert('lake', 30, end_snapshot => 32, tables => [1])
+----
+main	orders	1	0	0
+
+statement ok
+ROLLBACK
 
 # with 33 undone 32 would stand again in orders, beside a revert of this transaction or 34, which is idle there too
 statement ok

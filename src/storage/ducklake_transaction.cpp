@@ -3189,7 +3189,9 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 	set<TableIndex> tables;
 	bool holds_revert = false;
 	for (auto id = commit.snapshot.snapshot_id; id <= commit.Last().snapshot.snapshot_id; id++) {
-		holds_revert |= !commit.range.empty() && !commits[id].reverted_snapshots.empty();
+		auto &reverts = commits[id].reverted_snapshots;
+		holds_revert |=
+		    !commit.tables && !commit.range.empty() && !reverts.empty() && !reverts.rbegin()->first.IsValid();
 		auto &listed = commit.At(id).changes_made;
 		auto changes_made = commit.tables ? SnapshotChangeInformation::OfTables(listed, *commit.tables) : listed;
 		if (string entry; named && SnapshotChangeInformation::FindChangeNotPicked(
