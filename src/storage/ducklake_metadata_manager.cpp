@@ -10281,7 +10281,7 @@ DuckLakeMetadataManager::ReadRevertsAndCompactions(const DuckLakePickedCommit &c
 	auto snapshot_id = commit.snapshot.snapshot_id;
 	auto result = Query(StringUtil::Format(R"(
 SELECT snapshot_id, COALESCE(changes_made, ''), previous_id
-FROM (SELECT snapshot_id, changes_made, LAG(snapshot_id) OVER (ORDER BY snapshot_id) AS previous_id
+FROM (SELECT snapshot_id, changes_made, LAG(snapshot_id) OVER (ORDER BY snapshot_id ASC) AS previous_id
 	FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id <= %llu%s) lineage_changes
 WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIKE '%%reverted_snapshot:%%'
 	OR changes_made LIKE '%%compacted_table:%%';)",
@@ -11242,7 +11242,7 @@ snapshots AS (
 			UNION ALL SELECT delete_file_id FROM {METADATA_CATALOG}.ducklake_delete_file) files
 		WHERE file_id >= first_file_id AND file_id < next_file_id) AS lost_files
 	FROM (
-		SELECT snapshot_id, next_file_id, LAG(next_file_id, 1, 0) OVER (ORDER BY snapshot_id) AS first_file_id
+		SELECT snapshot_id, next_file_id, LAG(next_file_id, 1, 0) OVER (ORDER BY snapshot_id ASC) AS first_file_id
 		FROM {METADATA_CATALOG}.ducklake_snapshot
 		WHERE branch_id = 0) file_ids),
 data AS (
@@ -11280,7 +11280,7 @@ AND (
 		OR BOOL_OR(later.changes_made LIKE '%%compacted_table:%llu,%%')
 	FROM changes later
 	WHERE later.snapshot_id > own.snapshot_id)
-ORDER BY own.snapshot_id;)",
+ORDER BY own.snapshot_id ASC;)",
 	    DataFiles(table_id, commit.chain), table_id.index, commit.snapshot.next_file_id,
 	    commit.Last().snapshot.snapshot_id, commit.Last().snapshot.snapshot_id, commit.snapshot.snapshot_id,
 	    commit.Last().snapshot.snapshot_id, BranchLineageFilter(commit.chain, "changes"), table_id.index,

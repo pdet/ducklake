@@ -1,0 +1,77 @@
+# name: test/sql/quack/branch_old_release_default_order.test
+# description: a revert and a pick see what DuckDB 1.4 rewrote and expired where the server sets default_order to DESC
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/branch_old_release_default_order',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT unnest([1, 2, 3]) AS i
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+foreach row 4 5
+
+statement ok
+INSERT INTO lake.t VALUES ({row})
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('lake', 'early', version => 1)
+
+# the file 2 stands for a rewrite by DuckDB 1.4.4, which dated it at the delete and expired its snapshot 3 later
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_lake', 'BEGIN TRANSACTION;
+    UPDATE ducklake_metadata SET value = ''DuckDB 6ddac802ff'' WHERE key = ''created_by'';
+    INSERT INTO ducklake_file_visibility VALUES (0, 1, 0, 2, true);
+    UPDATE ducklake_file_visibility SET snapshot_id = 2 WHERE data_file_id = 2;
+    UPDATE ducklake_data_file SET row_id_start = 0 WHERE data_file_id = 2;
+    DELETE FROM ducklake_delete_file;
+    DELETE FROM ducklake_delete_file_visibility;
+    DELETE FROM ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 3;
+    COMMIT;
+    SET GLOBAL default_order = ''DESC''')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/branch_old_release_default_order',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+CALL ducklake_revert('lake', 2)
+----
+its expiry, it can have compacted a table
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS early (DATA_PATH '{DATA_PATH}/branch_old_release_default_order',
+    DATA_INLINING_ROW_LIMIT 0, BRANCH 'early')
+
+statement error
+CALL ducklake_cherry_pick('early', 'main', 2)
+----
+Cannot cherry pick snapshot 2 of branch "main": the rows it deleted from table "t" are no longer known for certain
+
+query I
+SELECT i FROM early.t ORDER BY i ASC
+----
+1
+2
+3
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_lake', 'RESET GLOBAL default_order')

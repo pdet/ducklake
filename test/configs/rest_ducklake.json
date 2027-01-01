@@ -884,6 +884,7 @@
         "test/sql/quack/attach_replace_expiry_waits.test",
         "test/sql/quack/attach_unreachable_server.test",
         "test/sql/quack/branch_events_server_side_conflict_read.test",
+        "test/sql/quack/branch_old_release_default_order.test",
         "test/sql/quack/branch_shared_ids_recompute_row_counter.test",
         "test/sql/quack/expire_deferred_recompute.test",
         "test/sql/quack/flush_between_scan_reads.test",
