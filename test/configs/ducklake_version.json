@@ -31,6 +31,19 @@
       ]
     },
     {
+      "reason": "The table statistics of a DuckLake 1.0 catalog keep the rows of dropped data files, later versions compute them again",
+      "paths": [
+        "test/sql/delete/full_file_delete_stats.test",
+        "test/sql/delete/full_file_delete_stats_default_inlining.test",
+        "test/sql/delete/full_file_delete_stats_reinsert.test",
+        "test/sql/geo/ducklake_geometry_stats_emptied_table.test",
+        "test/sql/metadata/duckdb_tables_record_counts.test",
+        "test/sql/metadata/duckdb_tables_record_counts_concurrent.test",
+        "test/sql/stats/null_first_bounds_other_catalog.test",
+        "test/sql/stats/null_first_bounds_removed_values.test"
+      ]
+    },
+    {
       "reason": "This test exercises the ducklake_version feature directly and assumes no global default is set",
       "paths": [
         "test/sql/add_files/add_files_stats_exactness.test",

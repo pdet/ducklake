@@ -483,15 +483,16 @@ public:
 	NewDataInfo GetNewDataFiles(string &batch_query, DuckLakeCommitState &commit_state,
 	                            optional_ptr<DuckLakeStats> dl_stats, const DuckLakeCommitContext &context,
 	                            map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats);
-	//! Removes the columns that the live data of the table may hold values of
+	//! Removes the columns that the data of the table may hold values of
 	void RemoveColumnsWithValues(TableIndex table_id, set<FieldIndex> &columns,
 	                             const DuckLakeCommitContext &context) const;
-	//! Lets new values set the unknown bounds of the columns whose live values are all NULL
+	//! Lets new values set the unknown bounds of the columns whose values are all NULL
 	void ResolveNullOnlyBounds(TableIndex table_id, const LocalTableDataChanges &table_changes,
 	                           DuckLakeTableStats &stats, idx_t snapshot_id,
 	                           const DuckLakeCommitContext &context) const;
-	//! Decrement table-level stats for files dropped this commit; returns true if live rows remain.
+	//! Subtracts the dropped files from the table stats, returns whether the remaining rows need new column stats
 	bool ApplyDroppedFileStats(TableIndex table_id, DuckLakeNewGlobalStats &new_stats,
+	                           const DuckLakeCommitContext &context,
 	                           map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats);
 	//! Sets `recomputed_stats` when the column stats of a table were recomputed instead of cleared
 	string UpdateStatsForDroppedFiles(const DuckLakeCommitState &commit_state, optional_ptr<DuckLakeStats> dl_stats,

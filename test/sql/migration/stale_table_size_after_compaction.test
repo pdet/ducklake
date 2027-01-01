@@ -19,7 +19,7 @@ SELECT record_count, file_size_bytes, (SELECT file_size_bytes FROM __ducklake_me
 ----
 201	1546	1888
 
-# drops the merged file and keeps the inlined row
+# drops the merged file and keeps the inlined row, the count of a 1.0 catalog stays above the rows that are left
 query I
 DELETE FROM stale.t WHERE id > 0
 ----
@@ -33,7 +33,7 @@ SELECT COUNT(*) FROM stale.t
 query II
 SELECT record_count, file_size_bytes FROM __ducklake_metadata_stale.ducklake_table_stats
 ----
-1	0
+2	0
 
 # the same drop in a commit that also inlines a row
 statement ok
@@ -61,4 +61,4 @@ SELECT COUNT(*), SUM(id) FROM stale2.t
 query II
 SELECT record_count, file_size_bytes FROM __ducklake_metadata_stale2.ducklake_table_stats
 ----
-2	0
+3	0

@@ -866,15 +866,16 @@ public:
 	//! Selects the given columns that a live data file of the table records values of, or holds the default of
 	static string GetColumnsWithRecordedValuesSql(TableIndex table_id, const set<FieldIndex> &column_ids,
 	                                              bool file_events);
-	//! Selects the given columns that may hold values other than NULL in a live data file of the table
+	//! Selects the given columns that may hold values other than NULL in a data file of the table
 	static string GetColumnsWithFileValuesSql(TableIndex table_id, const set<FieldIndex> &column_ids,
-	                                          const map<FieldIndex, idx_t> &null_default_columns, bool file_events);
+	                                          const map<FieldIndex, idx_t> &null_default_columns, bool file_events,
+	                                          bool ended_rows);
 	//! Selects the versions of the given columns with their begin snapshot, whether their initial default is NULL and
 	//! whether they are top level columns
 	static string GetColumnDefaultsSql(TableIndex table_id, const set<FieldIndex> &column_ids);
-	//! Selects the number of live inlined values of each check, the checks of a table are consecutive
+	//! Selects the number of inlined values of each check, the checks of a table are consecutive
 	static string GetInlinedValuesSql(const vector<DuckLakeInlinedValueCheck> &checks,
-	                                  const DuckLakeInlinedColNames &col_names, bool row_visibility);
+	                                  const DuckLakeInlinedColNames &col_names, bool row_visibility, bool ended_rows);
 	//! Selects the given tables or views a commit of the branch renamed after the snapshot
 	static string GetRenamedAfterSnapshotSql(const string &metadata_table_name, const string &id_name,
 	                                         const set<TableIndex> &ids, bool row_visibility, idx_t branch_id);

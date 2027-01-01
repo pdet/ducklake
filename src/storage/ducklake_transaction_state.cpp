@@ -4165,7 +4165,7 @@ static string WriteGlobalTableStatsSql(TableIndex table_id, DuckLakeNewGlobalSta
 }
 
 bool DuckLakeTransactionState::ApplyDroppedFileStats(
-    TableIndex table_id, DuckLakeNewGlobalStats &new_stats,
+    TableIndex table_id, DuckLakeNewGlobalStats &new_stats, const DuckLakeCommitContext &context,
     map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats) {
 	auto entry = attempt_dropped_file_stats.find(table_id);
 	if (entry == attempt_dropped_file_stats.end()) {
@@ -4173,8 +4173,14 @@ bool DuckLakeTransactionState::ApplyDroppedFileStats(
 	}
 	auto &stats = new_stats.stats;
 	auto dropped_stats = entry->second;
+	// DuckDB 1.5 reads every snapshot with the stats of the table, so the bounds keep the dropped rows
+	bool keeps_bounds = !context.SupportsV1_1Metadata();
 	if (!stats.record_count_unknown) {
 		stats.record_count = SubtractDroppedFileStat(stats.record_count, dropped_stats.row_count);
+		if (keeps_bounds) {
+			// a count above the live rows marks the bounds as not exact
+			stats.record_count++;
+		}
 	}
 	bool live_rows_remain = stats.record_count_unknown || stats.record_count > 0;
 	if (live_rows_remain) {
@@ -4194,7 +4200,7 @@ bool DuckLakeTransactionState::ApplyDroppedFileStats(
 		}
 	}
 	attempt_dropped_file_stats.erase(entry);
-	return live_rows_remain;
+	return live_rows_remain && !keeps_bounds;
 }
 
 void DuckLakeTransactionState::InitializeGlobalStats(TableIndex table_id, const DuckLakeTableStats &current_stats,
@@ -4232,7 +4238,11 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 		DuckLakeNewGlobalStats new_globals;
 		InitializeGlobalStats(table_id, *current_stats, new_globals);
 		auto dropped_row_count = GetDroppedRowCount(table_id, attempt_dropped_file_stats);
-		bool delete_column_stats = ApplyDroppedFileStats(table_id, new_globals, attempt_dropped_file_stats);
+		bool delete_column_stats = ApplyDroppedFileStats(table_id, new_globals, context, attempt_dropped_file_stats);
+		if (!context.SupportsV1_1Metadata()) {
+			// the column stats stay as they are stored
+			new_globals.stats.column_stats.clear();
+		}
 		bool deletes_remaining_files = false;
 		for (auto &entry : local_changes.Changes()) {
 			if (entry.first == table_id) {
@@ -4677,17 +4687,18 @@ static void RemoveReturnedColumns(const string &sql, set<FieldIndex> &columns, c
 	}
 }
 
-//! Removes the columns that a live inlined row may hold a value of
+//! Removes the columns that an inlined row may hold a value of
 static void RemoveColumnsWithInlinedValues(TableIndex table_id, const vector<FlushedInlinedTableInfo> &flushed_tables,
                                            const map<FieldIndex, idx_t> &null_default_columns,
-                                           const set<FieldIndex> &top_level_columns, set<FieldIndex> &columns,
-                                           const DuckLakeCommitContext &context) {
+                                           const set<FieldIndex> &top_level_columns, bool ended_rows,
+                                           set<FieldIndex> &columns, const DuckLakeCommitContext &context) {
 	vector<vector<DuckLakeInlinedValueCheck>> table_checks;
 	for (auto &table : ReadInlinedTableColumns(table_id, context)) {
 		// this commit flushes the rows up to the flush snapshot into its new files
 		idx_t flushed_up_to = 0;
 		for (auto &flushed : flushed_tables) {
-			if (flushed.inlined_table.table_name == table.first) {
+			// the flush leaves out the rows that this commit deletes, older snapshots still read them
+			if (!ended_rows && flushed.inlined_table.table_name == table.first) {
 				flushed_up_to = flushed.flush_snapshot_id;
 			}
 		}
@@ -4728,7 +4739,7 @@ static void RemoveColumnsWithInlinedValues(TableIndex table_id, const vector<Flu
 			continue;
 		}
 		auto values = context.conflict_query_executor(DuckLakeMetadataManager::GetInlinedValuesSql(
-		    checks, context.InlinedColNames(), context.SupportsRowVisibility()));
+		    checks, context.InlinedColNames(), context.SupportsRowVisibility(), ended_rows));
 		values->ThrowIfError("Failed to commit DuckLake transaction - failed to check the inlined data of a table:");
 		for (auto &row : *values) {
 			for (idx_t check_idx = 0; check_idx < checks.size(); check_idx++) {
@@ -4770,19 +4781,22 @@ void DuckLakeTransactionState::RemoveColumnsWithValues(TableIndex table_id, set<
 	for (auto &column_id : value_defaults) {
 		null_default_columns.erase(column_id);
 	}
+	// the bounds of an older catalog hold for every snapshot, so there the ended rows count too
+	bool ended_rows = !context.SupportsV1_1Metadata();
 	RemoveReturnedColumns(DuckLakeMetadataManager::GetColumnsWithFileValuesSql(table_id, columns, null_default_columns,
-	                                                                           context.SupportsFileVisibilityEvents()),
+	                                                                           context.SupportsFileVisibilityEvents(),
+	                                                                           ended_rows),
 	                      columns, context);
 	if (!columns.empty()) {
 		RemoveColumnsWithInlinedValues(table_id, flushed_inlined_tables, null_default_columns, top_level_columns,
-		                               columns, context);
+		                               ended_rows, columns, context);
 	}
 }
 
 void DuckLakeTransactionState::ResolveNullOnlyBounds(TableIndex table_id, const LocalTableDataChanges &table_changes,
                                                      DuckLakeTableStats &stats, idx_t snapshot_id,
                                                      const DuckLakeCommitContext &context) const {
-	// committed stats do not tell all NULL values apart from invalidated bounds, the live data does
+	// committed stats do not tell all NULL values apart from invalidated bounds, the data does
 	set<FieldIndex> null_only_columns;
 	for (auto &entry : stats.column_stats) {
 		auto &column_stats = entry.second;
@@ -4883,7 +4897,7 @@ DuckLakeTransactionState::GetNewDataFiles(string &batch_query, DuckLakeCommitSta
 		}
 		auto dropped_row_count = GetDroppedRowCount(table_id, attempt_dropped_file_stats);
 		bool clear_column_stats =
-		    keeps_stats && ApplyDroppedFileStats(table_id, new_globals, attempt_dropped_file_stats);
+		    keeps_stats && ApplyDroppedFileStats(table_id, new_globals, context, attempt_dropped_file_stats);
 		bool adds_fields = added_field_stats.find(table_id) != added_field_stats.end();
 		if (clear_column_stats && current_stats && !current_stats->record_count_unknown && !adds_fields &&
 		    !DeletesRemainingFiles(table_changes, dropped_files)) {
@@ -5844,7 +5858,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			batch_queries += UpdateStatsForDroppedFiles(commit_state, get_stats_map(), context,
 			                                            attempt_dropped_file_stats, recomputed_stats);
 		}
-		if (recomputed_stats && !commit_state.took_file_id) {
+		if ((recomputed_stats || !context.SupportsV1_1Metadata()) && !commit_state.took_file_id) {
 			// cached stats are keyed by the next file id, which a commit without new files keeps
 			commit_state.TakeFileId();
 		}

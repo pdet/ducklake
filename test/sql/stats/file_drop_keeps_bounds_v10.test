@@ -1,0 +1,284 @@
+# name: test/sql/stats/file_drop_keeps_bounds_v10.test
+# description: The table statistics of a catalog below 1.1 keep the rows of dropped data files, which older snapshots still hold
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0,
+	DUCKLAKE_VERSION '1.0', METADATA_CATALOG 'meta')
+
+# DuckDB 1.5 reads every version and the change feed of a table with these statistics
+statement ok
+CREATE MACRO table_bounds() AS TABLE
+SELECT column_id, contains_null::BOOLEAN, contains_nan::BOOLEAN, min_value, max_value
+FROM meta.ducklake_table_column_stats WHERE table_id = getvariable('table_id') ORDER BY column_id
+
+statement ok
+CREATE MACRO table_count() AS
+(SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = getvariable('table_id'))
+
+foreach way delete truncate update merge
+
+statement ok
+CREATE TABLE dl.orders_{way} (id INTEGER, status VARCHAR, amount DOUBLE)
+
+statement ok
+INSERT INTO dl.orders_{way} VALUES (1000, 'b', 2.5), (1001, NULL, 'nan')
+
+onlyif way=delete
+statement ok
+DELETE FROM dl.orders_{way}
+
+onlyif way=truncate
+statement ok
+TRUNCATE dl.orders_{way}
+
+onlyif way=update
+statement ok
+UPDATE dl.orders_{way} SET id = id - 995, status = 'x', amount = 1.5
+
+onlyif way=merge
+statement ok
+MERGE INTO dl.orders_{way} USING (VALUES (5), (6)) new_orders(id) USING (id)
+WHEN NOT MATCHED THEN INSERT VALUES (new_orders.id, 'x', 1.5)
+WHEN NOT MATCHED BY SOURCE THEN DELETE
+
+skipif way=update
+skipif way=merge
+statement ok
+INSERT INTO dl.orders_{way} VALUES (5, 'x', 1.5), (6, 'x', 1.5)
+
+statement ok
+SET VARIABLE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'orders_{way}')
+
+query IIIII
+FROM table_bounds()
+----
+1	false	NULL	5	1001
+2	true	NULL	b	x
+3	false	true	1.5	2.5
+
+# one row more than the table holds, so no reader takes MIN and MAX from the bounds
+query I
+SELECT table_count()
+----
+3
+
+query IIIIIII
+SELECT count(*), min(id), max(id), min(status), max(status), min(amount), max(amount) FROM dl.orders_{way}
+----
+2	5	6	x	x	1.5	1.5
+
+endloop
+
+# a drop of one of two files
+statement ok
+CREATE TABLE dl.events (day INTEGER, kind VARCHAR)
+
+statement ok
+INSERT INTO dl.events VALUES (1, 'z'), (2, NULL)
+
+statement ok
+INSERT INTO dl.events VALUES (11, 'a'), (12, 'b')
+
+statement ok
+DELETE FROM dl.events WHERE day < 10
+
+statement ok
+SET VARIABLE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'events')
+
+query IIIII
+FROM table_bounds()
+----
+1	false	NULL	1	12
+2	true	NULL	a	z
+
+query I
+SELECT table_count()
+----
+3
+
+query IIIII
+SELECT count(*), min(day), max(day), min(kind), max(kind) FROM dl.events
+----
+2	11	12	a	b
+
+# the bounds still answer a filter that no row of any snapshot passes
+query II
+EXPLAIN SELECT * FROM dl.events WHERE day > 12
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+query I
+SELECT count(*) FROM dl.events WHERE kind IS NULL
+----
+0
+
+# a type change in the transaction of the drop sets new bounds
+statement ok
+CREATE TABLE dl.rates (rate FLOAT)
+
+statement ok
+INSERT INTO dl.rates VALUES (0.1)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.rates ALTER rate TYPE DOUBLE
+
+statement ok
+DELETE FROM dl.rates
+
+statement ok
+COMMIT
+
+statement ok
+SET VARIABLE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'rates')
+
+query II
+SELECT min_value::DOUBLE = 0.1::FLOAT, max_value::DOUBLE = 0.1::FLOAT FROM table_bounds()
+----
+true	true
+
+# the bounding box of a GEOMETRY keeps them too
+statement ok
+CREATE TABLE dl.places (place GEOMETRY)
+
+statement ok
+INSERT INTO dl.places VALUES ('POINT (1 1)'::GEOMETRY)
+
+statement ok
+DELETE FROM dl.places
+
+statement ok
+INSERT INTO dl.places VALUES ('POINT (5 5)'::GEOMETRY)
+
+statement ok
+SET VARIABLE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'places')
+
+query I
+SELECT extra_stats LIKE '%"xmin":1.0,"xmax":5.0%' FROM meta.ducklake_table_column_stats
+WHERE table_id = getvariable('table_id')
+----
+true
+
+# a type change beside an INSERT leaves a column without bounds, they stay unknown while a snapshot holds its values
+foreach source file file_without_stats inlined
+
+statement ok
+CREATE TABLE dl.{source} (id INTEGER, amount INTEGER)
+
+onlyif source=inlined
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{source}')
+
+statement ok
+INSERT INTO dl.{source} VALUES (1, 125), (2, NULL)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.{source} ALTER amount TYPE DOUBLE
+
+statement ok
+INSERT INTO dl.{source} VALUES (3, 9)
+
+statement ok
+COMMIT
+
+statement ok
+SET VARIABLE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = '{source}')
+
+onlyif source=file_without_stats
+statement ok
+DELETE FROM meta.ducklake_file_column_stats WHERE table_id = getvariable('table_id')
+
+statement ok
+DELETE FROM dl.{source}
+
+onlyif source=inlined
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => '{source}')
+
+statement ok
+INSERT INTO dl.{source} VALUES (7, 7.5)
+
+query IIIII
+FROM table_bounds()
+----
+1	false	NULL	1	7
+2	true	NULL	NULL	NULL
+
+endloop
+
+# an expiry of the older snapshots ends that
+foreach source file file_without_stats inlined
+
+statement ok
+DELETE FROM dl.{source}
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+INSERT INTO dl.{source} VALUES (8, 8.5)
+
+statement ok
+SET VARIABLE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = '{source}')
+
+query IIIII
+FROM table_bounds()
+----
+1	false	NULL	1	8
+2	true	NULL	8.5	8.5
+
+endloop
+
+# a flush leaves out the rows that its transaction has deleted, an older snapshot still reads them
+statement ok
+CREATE TABLE dl.flushed (id INTEGER, amount INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'flushed')
+
+statement ok
+CALL dl.set_option('skip_stats_columns', ['amount'], table_name => 'flushed')
+
+statement ok
+INSERT INTO dl.flushed VALUES (1, 125), (2, NULL)
+
+statement ok
+CALL dl.set_option('skip_stats_columns', [], table_name => 'flushed')
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.flushed WHERE id = 1
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'flushed')
+
+statement ok
+INSERT INTO dl.flushed VALUES (7, 7)
+
+statement ok
+COMMIT
+
+statement ok
+SET VARIABLE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'flushed')
+
+query IIIII
+FROM table_bounds()
+----
+1	false	NULL	1	7
+2	true	NULL	NULL	NULL

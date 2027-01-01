@@ -9600,7 +9600,7 @@ WHERE c.table_id = %d AND c.column_id IN (%s) AND c.initial_default IS NOT NULL)
 
 string DuckLakeMetadataManager::GetColumnsWithFileValuesSql(TableIndex table_id, const set<FieldIndex> &column_ids,
                                                             const map<FieldIndex, idx_t> &null_default_columns,
-                                                            bool file_events) {
+                                                            bool file_events, bool ended_rows) {
 	// a file without statistics of a column holds values of it unless it was written before a NULL default column
 	vector<string> column_values;
 	for (auto &column_id : column_ids) {
@@ -9614,13 +9614,13 @@ FROM (VALUES %s) c(column_id, values_from)
 CROSS JOIN %s f
 LEFT JOIN {METADATA_CATALOG}.ducklake_file_column_stats s
     ON s.data_file_id = f.data_file_id AND s.table_id = %d AND s.column_id = c.column_id
-WHERE f.table_id = %d AND f.end_snapshot IS NULL AND CASE
+WHERE f.table_id = %d%s AND CASE
     WHEN s.data_file_id IS NULL THEN COALESCE(f.partial_max, f.begin_snapshot) >= c.values_from
     ELSE s.value_count IS NULL OR s.value_count > 0
 END)",
 	                          StringUtil::Join(column_values, ", "),
 	                          DataFileSource(file_events, "{METADATA_CATALOG}", table_id.index), table_id.index,
-	                          table_id.index);
+	                          table_id.index, ended_rows ? "" : " AND f.end_snapshot IS NULL");
 }
 
 string DuckLakeMetadataManager::GetColumnDefaultsSql(TableIndex table_id, const set<FieldIndex> &column_ids) {
@@ -9632,8 +9632,9 @@ WHERE table_id = %d AND column_id IN (%s))",
 }
 
 string DuckLakeMetadataManager::GetInlinedValuesSql(const vector<DuckLakeInlinedValueCheck> &checks,
-                                                    const DuckLakeInlinedColNames &col_names, bool row_visibility) {
-	// one row with the live values of every check, the checks of a table are counted in one scan
+                                                    const DuckLakeInlinedColNames &col_names, bool row_visibility,
+                                                    bool ended_rows) {
+	// one row with the values of every check, the checks of a table are counted in one scan
 	vector<string> tables;
 	vector<string> counts;
 	for (idx_t check_idx = 0; check_idx < checks.size(); check_idx++) {
@@ -9643,9 +9644,10 @@ string DuckLakeMetadataManager::GetInlinedValuesSql(const vector<DuckLakeInlined
 		if (check_idx + 1 < checks.size() && checks[check_idx + 1].table_name == check.table_name) {
 			continue;
 		}
-		auto rows = StringUtil::Format("SELECT * FROM %s inlined_data WHERE %s IS NULL AND %s > %d",
-		                               InlinedRowSource(check.table_name, col_names, row_visibility),
-		                               col_names.end_snapshot, col_names.begin_snapshot, check.flushed_up_to);
+		auto live_row = ended_rows ? string() : StringUtil::Format("%s IS NULL AND ", col_names.end_snapshot);
+		auto rows = StringUtil::Format("SELECT * FROM %s inlined_data WHERE %s%s > %d",
+		                               InlinedRowSource(check.table_name, col_names, row_visibility), live_row,
+		                               col_names.begin_snapshot, check.flushed_up_to);
 		if (counts.size() == 1) {
 			if (!check.column_name.empty()) {
 				rows += StringUtil::Format(" AND %s IS NOT NULL", counted);

@@ -1,0 +1,51 @@
+# name: test/sql/transaction/file_drop_stats_cache_v10.test
+# description: An open transaction and a commit that drops a data file of a catalog below 1.1 keep their table statistics apart
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+	DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.0', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.orders AS SELECT range AS id FROM range(5)
+
+statement ok
+INSERT INTO dl.orders SELECT 100 + range FROM range(20)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.orders
+----
+25
+
+statement ok con2
+DELETE FROM dl.orders WHERE id >= 100
+
+# con1 loads the statistics of its older snapshot behind the drop
+query II con1
+SELECT count(*), max(id) FROM dl.orders WHERE id < 100
+----
+5	4
+
+statement ok con1
+COMMIT
+
+statement ok con2
+INSERT INTO dl.orders VALUES (5), (6), (7)
+
+# the insert starts from the count that the drop left
+query II
+SELECT record_count, (SELECT count(*) FROM dl.orders) FROM meta.ducklake_table_stats
+----
+9	8
+
+query II
+SELECT min(id), max(id) FROM dl.orders
+----
+0	7

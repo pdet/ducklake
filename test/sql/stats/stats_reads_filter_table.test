@@ -37,7 +37,7 @@ statement ok
 CALL disable_logging()
 
 query II
-SELECT count(*) FILTER (WHERE regexp_matches(query, ' f ON f\.data_file_id = s\.data_file_id AND f\.table_id = \d+ AND')),
+SELECT count(*) FILTER (WHERE regexp_matches(query, ' f ON f\.data_file_id = s\.data_file_id AND f\.table_id = \d+\s')),
        count(*) FILTER (WHERE regexp_matches(query, 'ducklake_file_column_stats s\s+ON s\.data_file_id = f\.data_file_id AND s\.table_id = \d+ AND'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----

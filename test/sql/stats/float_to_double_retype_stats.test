@@ -426,8 +426,12 @@ DELETE FROM dl.dropped_file WHERE k = 1
 statement ok
 COMMIT
 
+# the bounds of a 1.0 catalog keep the dropped row
+statement ok
+SET VARIABLE min_of_v = (SELECT CASE WHEN value = '1.0' THEN 0.01 ELSE 0.05 END FROM __ducklake_metadata_dl.ducklake_metadata WHERE key = 'version')
+
 query II
-SELECT s.min_value::DOUBLE = 0.05::FLOAT, s.max_value::DOUBLE = 0.1::FLOAT
+SELECT s.min_value::DOUBLE = getvariable('min_of_v')::FLOAT, s.max_value::DOUBLE = 0.1::FLOAT
 FROM __ducklake_metadata_dl.ducklake_table_column_stats s
 JOIN __ducklake_metadata_dl.ducklake_table t USING (table_id)
 WHERE t.table_name = 'dropped_file' AND s.column_id = 2
