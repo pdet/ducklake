@@ -3209,15 +3209,26 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 		}
 	};
 	ask(tables);
+	set<idx_t> undone;
 	for (auto id = commit.snapshot.snapshot_id; named && !commit.tables && id <= commit.Last().snapshot.snapshot_id;
 	     id++) {
-		for (auto &undone : commits[id].reverted_snapshots) {
-			auto &again = commits[undone.second].reverted_snapshots;
+		undone.insert(id);
+	}
+	while (held.empty() && !undone.empty()) {
+		// what an undone revert had undone stands again, and a revert among that undoes its own snapshots once more
+		auto id = *undone.rbegin();
+		undone.erase(id);
+		for (auto &stands : commits[id].reverted_snapshots) {
+			auto &again = commits[stands.second].reverted_snapshots;
 			for (auto &reverted : again) {
-				if (held.empty() && !undone.first.IsValid()) {
-					// a revert that stands again can meet another one in a table that the call leaves as it is
-					ask(reverted.first.IsValid() ? set<TableIndex> {reverted.first}
-					                             : row_changes(reverted.second, again.rbegin()->second));
+				if (!held.empty() || stands.first.IsValid()) {
+					continue;
+				}
+				// a revert that stands again can meet another one in a table that the call leaves as it is
+				ask(reverted.first.IsValid() ? set<TableIndex> {reverted.first}
+				                             : row_changes(reverted.second, again.rbegin()->second));
+				if (!reverted.first.IsValid()) {
+					undone.insert(reverted.second);
 				}
 			}
 		}
