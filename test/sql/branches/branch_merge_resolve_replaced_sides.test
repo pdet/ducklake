@@ -1,0 +1,187 @@
+# name: test/sql/branches/branch_merge_resolve_replaced_sides.test
+# description: a table the branch replaced and main wrote rows to stays with prefer_main and goes with prefer_branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 2)
+
+# the tables take the ids 1 to 6, each has a file of six rows
+foreach name rows_kept rows_gone deletes_kept deletes_gone viewed renamed
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT i::INTEGER AS i FROM range(6) r(i)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 2)
+
+# the insert ahead of the replacement goes with it
+statement ok
+INSERT INTO dev.rows_kept FROM range(20, 24)
+
+# the new tables take the ids 7 to 10
+foreach name rows_kept rows_gone deletes_kept deletes_gone
+
+statement ok
+CREATE OR REPLACE TABLE dev.{name} AS SELECT i::BIGINT AS i FROM dev.{name}
+
+endloop
+
+statement ok
+DROP TABLE dev.viewed
+
+statement ok
+CREATE VIEW dev.viewed AS SELECT 1 AS i
+
+statement ok
+ALTER TABLE dev.renamed RENAME TO previous
+
+statement ok
+CREATE TABLE dev.renamed AS SELECT i::BIGINT AS i FROM dev.previous
+
+statement ok
+DROP TABLE dev.previous
+
+statement ok
+DETACH dev
+
+statement ok
+INSERT INTO dl.rows_kept FROM range(10, 13)
+
+statement ok
+INSERT INTO dl.rows_gone FROM range(10, 13)
+
+statement ok
+DELETE FROM dl.deletes_kept WHERE i < 3
+
+statement ok
+DELETE FROM dl.deletes_gone WHERE i = 0
+
+foreach name viewed renamed
+
+statement ok
+INSERT INTO dl.{name} VALUES (10)
+
+endloop
+
+query ITTTTT
+SELECT table_id, table_name, branch_change, main_change, answers, tables_in_same_snapshots
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+1	rows_kept	dropped_table	inserted_into_table	[main, prefer_main, prefer_branch]	[7]
+2	rows_gone	dropped_table	inserted_into_table	[main, prefer_main, prefer_branch]	[8]
+3	deletes_kept	dropped_table	deleted_from_table	[main, prefer_main, prefer_branch]	[9]
+4	deletes_gone	dropped_table	inlined_delete	[main, prefer_main, prefer_branch]	[10]
+5	viewed	dropped_table	inlined_insert	[main, prefer_main, prefer_branch]	[11]
+6	renamed	dropped_table	inlined_insert	[main, prefer_main, prefer_branch]	[12]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main'})
+----
+Cannot merge branch "dev", table 1 cannot take prefer_main: snapshot 8 of the branch gave its name to table 7, which has no answer 'prefer_main'
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 7: 'prefer_branch'})
+----
+Cannot merge branch "dev", table 1 cannot take prefer_main: snapshot 8 of the branch gave its name to table 7, which has the answer 'prefer_branch'
+
+# a table in the place of one that stays takes prefer_main as well, a view goes without an answer
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 7: 'prefer_main', 2: 'prefer_branch',
+    3: 'prefer_main', 9: 'prefer_main', 4: 'prefer_branch', 5: 'prefer_main', 6: 'prefer_branch'})
+----
+7	14	{}	NULL	{prefer_main=[1]}
+8	15	{}	NULL	{prefer_main=[1, 7]}
+9	16	{tables_created=[main.rows_gone], tables_dropped=[2], tables_inserted_into=[8]}	NULL	{prefer_branch=[2]}
+10	17	{}	NULL	{prefer_main=[3, 9]}
+11	18	{tables_created=[main.deletes_gone], tables_dropped=[4], tables_inserted_into=[10]}	NULL	{prefer_branch=[4]}
+12	19	{}	NULL	{prefer_main=[5]}
+13	20	{}	NULL	{prefer_main=[11]}
+14	21	{tables_created=[main.previous]}	NULL	{prefer_branch=[6]}
+15	22	{tables_created=[main.renamed], tables_inserted_into=[12]}	NULL	{}
+16	23	{tables_dropped=[6]}	NULL	{prefer_branch=[6]}
+
+query TTT
+SELECT table_name, rows, type FROM (
+    SELECT 'rows_kept' AS table_name, string_agg(i, ' ' ORDER BY i) AS rows, max(typeof(i)) AS type FROM dl.rows_kept
+    UNION ALL SELECT 'rows_gone', string_agg(i, ' ' ORDER BY i), max(typeof(i)) FROM dl.rows_gone
+    UNION ALL SELECT 'deletes_kept', string_agg(i, ' ' ORDER BY i), max(typeof(i)) FROM dl.deletes_kept
+    UNION ALL SELECT 'deletes_gone', string_agg(i, ' ' ORDER BY i), max(typeof(i)) FROM dl.deletes_gone
+    UNION ALL SELECT 'viewed', string_agg(i, ' ' ORDER BY i), max(typeof(i)) FROM dl.viewed
+    UNION ALL SELECT 'renamed', string_agg(i, ' ' ORDER BY i), max(typeof(i)) FROM dl.renamed) ORDER BY table_name
+----
+deletes_gone	0 1 2 3 4 5	BIGINT
+deletes_kept	3 4 5	INTEGER
+renamed	0 1 2 3 4 5	BIGINT
+rows_gone	0 1 2 3 4 5	BIGINT
+rows_kept	0 1 2 3 4 5 10 11 12	INTEGER
+viewed	0 1 2 3 4 5 10	INTEGER
+
+# the snapshot ahead of the drop still shows the rows of main
+query T
+SELECT string_agg(i, ' ' ORDER BY i) FROM dl.rows_gone AT (VERSION => 15)
+----
+0 1 2 3 4 5 10 11 12
+
+include test/template/branch_write_invariants.test_template
+
+# a rebase takes the same answers, and the merge behind it needs none
+statement ok
+CALL ducklake_create_branch('dl', 'next')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS next (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'next', DATA_INLINING_ROW_LIMIT 2)
+
+foreach name rows_kept deletes_kept
+
+statement ok
+CREATE OR REPLACE TABLE next.{name} AS SELECT i::DOUBLE AS i FROM next.{name}
+
+endloop
+
+statement ok
+DETACH next
+
+statement ok
+INSERT INTO dl.rows_kept VALUES (30)
+
+statement ok
+DELETE FROM dl.deletes_kept WHERE i = 3
+
+query IITTT
+SELECT source_snapshot, snapshot, changes, conflict, resolved
+FROM ducklake_rebase_branch('dl', 'next',
+    resolve_tables => MAP {1: 'prefer_main', 13: 'prefer_main', 3: 'prefer_branch'})
+----
+25	28	{}	NULL	{prefer_main=[1, 13]}
+26	29	{tables_created=[main.deletes_kept], tables_dropped=[3], tables_inserted_into=[14]}	NULL	{prefer_branch=[3]}
+
+query IITT
+SELECT source_snapshot, snapshot, changes, conflict FROM ducklake_merge_branch('dl', 'next')
+----
+28	29	{}	NULL
+29	30	{tables_created=[main.deletes_kept], tables_dropped=[3], tables_inserted_into=[14]}	NULL
+
+query TTT
+SELECT (SELECT string_agg(i, ' ' ORDER BY i) FROM dl.rows_kept), (SELECT string_agg(i, ' ' ORDER BY i) FROM dl.deletes_kept),
+    (SELECT max(typeof(i)) FROM dl.deletes_kept)
+----
+0 1 2 3 4 5 10 11 12 30	3.0 4.0 5.0	DOUBLE
+
+include test/template/branch_write_invariants.test_template
