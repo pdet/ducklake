@@ -121,6 +121,8 @@ public:
 	const vector<unique_ptr<DuckLakeFieldId>> &GetFieldIds() const {
 		return field_ids;
 	}
+	//! Throws if a field has an id that the file reader keeps for itself or that a data file cannot hold
+	void VerifyFileFieldIds() const;
 
 	static shared_ptr<DuckLakeFieldData> FromColumns(const ColumnList &columns, ClientContext &context);
 	static shared_ptr<DuckLakeFieldData> FromColumns(const ColumnList &columns, idx_t &column_id,

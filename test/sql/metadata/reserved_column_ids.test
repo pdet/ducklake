@@ -1,0 +1,70 @@
+# name: test/sql/metadata/reserved_column_ids.test
+# description: a table of another writer with a column id that data files cannot hold is refused, other tables stay usable
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/reserved_column_ids.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/reserved_column_ids', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (a INTEGER, s STRUCT(b INTEGER))
+
+statement ok
+INSERT INTO dl.t VALUES (1, {'b': 1})
+
+statement ok
+CREATE TABLE dl.other AS SELECT 1 AS i
+
+# one that Parquet has no room for, and the ids of the snapshot id, the file row number and the row id
+foreach column_id 4294967296 2147483539 2147483645 2147483540
+
+statement ok
+UPDATE meta.ducklake_column SET column_id = {column_id} WHERE column_name = 'b'
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/reserved_column_ids', METADATA_CATALOG 'meta')
+
+statement error
+INSERT INTO dl.t VALUES (2, {'b': 2})
+----
+ids from 2147483539 on are reserved in data files
+
+statement error
+FROM dl.t
+----
+ids from 2147483539 on are reserved in data files
+
+query I
+FROM dl.other
+----
+1
+
+endloop
+
+statement error
+FROM dl.t
+----
+Column "b" has the column id 2147483540, but ids from 2147483539 on are reserved in data files
+
+# the first row is inlined with the dropped column
+statement ok
+ALTER TABLE dl.t DROP COLUMN s
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+query I
+FROM dl.t ORDER BY a
+----
+1
+2

@@ -613,6 +613,7 @@
         "test/sql/list_files/list_files_without_footer_size.test",
         "test/sql/metadata/data_file_without_row_id_start.test",
         "test/sql/metadata/default_order.test",
+        "test/sql/metadata/reserved_column_ids.test",
         "test/sql/migration/inlined_column_rename_remigrate.test",
         "test/sql/migration/v10_renamed_field_defaults.test",
         "test/sql/migration/v10_retyped_bounds.test",

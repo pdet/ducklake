@@ -3,6 +3,7 @@
 
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception/catalog_exception.hpp"
+#include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/parser/column_list.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -332,6 +333,17 @@ shared_ptr<DuckLakeFieldData> DuckLakeFieldData::SetDefault(const DuckLakeFieldD
 
 const DuckLakeFieldId &DuckLakeFieldData::GetByRootIndex(PhysicalIndex id) const {
 	return *field_ids[id.index];
+}
+
+void DuckLakeFieldData::VerifyFileFieldIds() const {
+	// the ids of the row lineage, of delete files and of virtual columns begin here
+	static constexpr idx_t FIRST_RESERVED_ID = MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID;
+	for (auto &entry : field_references) {
+		if (entry.first.index >= FIRST_RESERVED_ID) {
+			throw InvalidInputException("Column %s has the column id %d, but ids from %d on are reserved in data files",
+			                            entry.second.get().Name(), entry.first.index, FIRST_RESERVED_ID);
+		}
+	}
 }
 
 optional_ptr<const DuckLakeFieldId> DuckLakeFieldData::GetByFieldIndex(FieldIndex id) const {
