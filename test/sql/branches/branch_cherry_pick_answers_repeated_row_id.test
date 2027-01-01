@@ -14,7 +14,13 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-foreach table orders items
+statement ok
+CREATE SCHEMA lake.shop
+
+statement ok
+CREATE SCHEMA lake.shop.east
+
+foreach table shop.east.orders items
 
 statement ok
 CREATE TABLE lake.{table} (id INTEGER, amount INTEGER)
@@ -27,12 +33,12 @@ INSERT INTO lake.{table} VALUES (11, 110), (12, 120), (13, 130)
 
 endloop
 
-# MERGE INTO of DuckDB 1.4 can give rows of two files one row id: here the second file of orders counts from 1, by hand
+# a merge of files of DuckDB 1.5 can give two rows one row id: here the second file of orders counts from 1, by hand
 statement ok
-UPDATE meta.ducklake_data_file SET row_id_start = 1 WHERE table_id = 1 AND row_id_start = 3
+UPDATE meta.ducklake_data_file SET row_id_start = 1 WHERE table_id = 3 AND row_id_start = 3
 
 statement ok
-UPDATE meta.ducklake_metadata SET value = 'DuckDB b8a06e4a22' WHERE key = 'created_by'
+UPDATE meta.ducklake_metadata SET value = 'DuckDB 069cc9f9b5' WHERE key = 'created_by'
 
 statement ok
 DETACH lake
@@ -48,7 +54,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS early (METADATA_CATALOG 'meta', BRANC
 
 # orders 2 and 11 share the row id 1
 query II
-SELECT rowid, id FROM early.orders ORDER BY ALL
+SELECT rowid, id FROM early.shop.east.orders ORDER BY ALL
 ----
 0	1
 1	2
@@ -57,7 +63,7 @@ SELECT rowid, id FROM early.orders ORDER BY ALL
 2	12
 3	13
 
-foreach table orders items
+foreach table shop.east.orders items
 
 statement ok
 UPDATE early.{table} SET amount = 21 WHERE id = 2
@@ -65,7 +71,7 @@ UPDATE early.{table} SET amount = 21 WHERE id = 2
 endloop
 
 statement ok
-DELETE FROM lake.orders WHERE id = 2
+DELETE FROM lake.shop.east.orders WHERE id = 2
 
 statement ok
 UPDATE lake.items SET amount = 22 WHERE id = 2
@@ -74,23 +80,23 @@ UPDATE lake.items SET amount = 22 WHERE id = 2
 foreach answer prefer_commit prefer_attached
 
 statement error
-CALL ducklake_cherry_pick('lake', 'early', 7, resolve_tables => MAP {1: '{answer}'})
+CALL ducklake_cherry_pick('lake', 'early', 9, resolve_tables => MAP {3: '{answer}'})
 ----
-Cannot cherry pick snapshot 7 of branch "early": table 1 can take no answer, rows of it share one row id
+Cannot cherry pick snapshot 9 of branch "early": table 3 can take no answer, rows of it share one row id
 
 endloop
 
 statement error
-CALL ducklake_cherry_pick('early', 'main', 8, resolve_tables => MAP {1: 'prefer_commit'})
+CALL ducklake_cherry_pick('early', 'main', 10, resolve_tables => MAP {3: 'prefer_commit'})
 ----
-Cannot cherry pick snapshot 8 of branch "main": table 1 can take no answer, rows of it share one row id
+Cannot cherry pick snapshot 10 of branch "main": table 3 can take no answer, rows of it share one row id
 
 # no rows of items share a row id
 statement ok
-CALL ducklake_cherry_pick('lake', 'early', 8, resolve_tables => MAP {2: 'prefer_commit'})
+CALL ducklake_cherry_pick('lake', 'early', 10, resolve_tables => MAP {4: 'prefer_commit'})
 
 query II
-SELECT id, amount FROM lake.orders ORDER BY id
+SELECT id, amount FROM lake.shop.east.orders ORDER BY id
 ----
 1	10
 3	30
