@@ -83,8 +83,8 @@ SELECT id, s.i FROM dl.t ORDER BY id
 4	5
 5	6
 
-query II
-SELECT id, s FROM dl.nested ORDER BY id
+query IIII
+FROM dl.nested ORDER BY id
 ----
-1	{'S': {'I': 1}}
-2	{'S': {'I': 2}}
+1	[{'I': 1}]	{k={'I': 1}}	{'S': {'I': 1}}
+2	[{'I': 2}]	{k={'I': 2}}	{'S': {'I': 2}}
