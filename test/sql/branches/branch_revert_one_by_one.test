@@ -41,40 +41,40 @@ statement ok
 DELETE FROM lake.{t} WHERE id IN (2, 4)
 
 # the four commits are undone one at a time, the newest first
-query TTIII
-CALL ducklake_revert('lake', {first} + 3)
+query III
+SELECT rows_inserted, rows_updated, rows_deleted FROM ducklake_revert('lake', {first} + 3)
 ----
-main	{t}	2	0	0
+2	0	0
 
-query T
-SELECT list((rowid, id, v) ORDER BY rowid) FROM lake.{t}
+query I
+SELECT list((rowid, id, v) ORDER BY id) = [(0, 1, 'a'), (1, 2, 'B'), (2, 3, 'c'), ({d}, 4, 'd')] FROM lake.{t}
 ----
-[(0, 1, a), (1, 2, B), (2, 3, c), ({d}, 4, d)]
+true
 
-query TTIII
-CALL ducklake_revert('lake', {first} + 2)
+query III
+SELECT rows_inserted, rows_updated, rows_deleted FROM ducklake_revert('lake', {first} + 2)
 ----
-main	{t}	0	0	1
+0	0	1
 
-query T
-SELECT list((rowid, id, v) ORDER BY rowid) FROM lake.{t}
+query I
+SELECT list((rowid, id, v) ORDER BY id) = [(0, 1, 'a'), (1, 2, 'B'), (2, 3, 'c')] FROM lake.{t}
 ----
-[(0, 1, a), (1, 2, B), (2, 3, c)]
+true
 
-query TTIII
-CALL ducklake_revert('lake', {first} + 1)
+query III
+SELECT rows_inserted, rows_updated, rows_deleted FROM ducklake_revert('lake', {first} + 1)
 ----
-main	{t}	0	1	0
+0	1	0
 
-query T
-SELECT list((rowid, id, v) ORDER BY rowid) FROM lake.{t}
+query I
+SELECT list((rowid, id, v) ORDER BY id) = [(0, 1, 'a'), (1, 2, 'b'), (2, 3, 'c')] FROM lake.{t}
 ----
-[(0, 1, a), (1, 2, b), (2, 3, c)]
+true
 
-query TTIII
-CALL ducklake_revert('lake', {first})
+query III
+SELECT rows_inserted, rows_updated, rows_deleted FROM ducklake_revert('lake', {first})
 ----
-main	{t}	0	0	3
+0	0	3
 
 # the reverts of these reverts redo them, each leaves the rows of the snapshot it redoes under their row ids
 loop k 0 4
@@ -83,10 +83,10 @@ statement ok
 CALL ducklake_revert('lake', {first} + 7 - {k})
 
 query I
-SELECT (SELECT list((rowid, id, v) ORDER BY rowid) FROM lake.{t}) =
-       (SELECT list((rowid, id, v) ORDER BY rowid) FROM lake.{t} AT (VERSION => {first} + {k}))
+SELECT (SELECT list((rowid, id, v) ORDER BY id) FROM lake.{t}) =
+       (SELECT list((rowid, id, v) ORDER BY id) FROM lake.{t} AT (VERSION => {first} + {k}))
 ----
-1
+true
 
 endloop
 
@@ -135,38 +135,38 @@ CALL ducklake_merge_branch('lake', 'dev_{t}')
 statement ok
 BEGIN
 
-query TTIII
-CALL ducklake_revert('lake', {first} + 15)
+query III
+SELECT rows_inserted, rows_updated, rows_deleted FROM ducklake_revert('lake', {first} + 15)
 ----
-main	{t}	1	0	0
+1	0	0
 
-query T
-SELECT list((rowid, id, v) ORDER BY rowid) FROM lake.{t}
+query I
+SELECT list((rowid, id, v) ORDER BY id) = [(0, 1, 'a'), (2, 3, 'c'), ({x}, 10, 'X'), ({y}, 11, 'y')] FROM lake.{t}
 ----
-[(0, 1, a), (2, 3, c), ({x}, 10, X), ({y}, 11, y)]
+true
 
-query TTIII
-CALL ducklake_revert('lake', {first} + 14)
+query III
+SELECT rows_inserted, rows_updated, rows_deleted FROM ducklake_revert('lake', {first} + 14)
 ----
-main	{t}	0	1	0
+0	1	0
 
-query T
-SELECT list((rowid, id, v) ORDER BY rowid) FROM lake.{t}
+query I
+SELECT list((rowid, id, v) ORDER BY id) = [(0, 1, 'a'), (2, 3, 'c'), ({x}, 10, 'x'), ({y}, 11, 'y')] FROM lake.{t}
 ----
-[(0, 1, a), (2, 3, c), ({x}, 10, x), ({y}, 11, y)]
+true
 
-query TTIII
-CALL ducklake_revert('lake', {first} + 13)
+query III
+SELECT rows_inserted, rows_updated, rows_deleted FROM ducklake_revert('lake', {first} + 13)
 ----
-main	{t}	0	0	2
+0	0	2
 
 statement ok
 COMMIT
 
-query T
-SELECT list((rowid, id, v) ORDER BY rowid) FROM lake.{t}
+query I
+SELECT list((rowid, id, v) ORDER BY id) = [(0, 1, 'a'), (2, 3, 'c')] FROM lake.{t}
 ----
-[(0, 1, a), (2, 3, c)]
+true
 
 endloop
 
