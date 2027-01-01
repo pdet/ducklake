@@ -1889,6 +1889,7 @@
         "test/sql/branches/branch_rebase_resolve_rows_left_out.test",
         "test/sql/branches/branch_rebase_resolve_rows_maintained.test",
         "test/sql/branches/branch_rebase_resolve_both_altered.test",
+        "test/sql/branches/branch_rebase_resolve_replaced_rows.test",
         "test/sql/branches/branch_rebase_resolve_schemas.test",
         "test/sql/branches/branch_rebase_resolve_schemas_commit.test",
         "test/sql/branches/branch_rebase_resolve_files_formats.test",
