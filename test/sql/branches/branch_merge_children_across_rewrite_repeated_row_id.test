@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_children_across_rewrite_repeated_row_id.test
-# description: a branch below keeps a merge and a rebase from landing where two rewritten rows share the row id it deleted
+# description: the answer main settles a branch below where two rewritten rows share the row id it deleted
 # group: [branches]
 
 require ducklake
@@ -55,13 +55,13 @@ SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't'
 ----
 2	1
 
-# the call takes no answers for kid, so its error names none
+# the error names the answer that leaves out what kid did
 foreach call merge rebase
 
 statement error
 CALL ducklake_{call}_branch('dl', 'dev')
 ----
-<REGEX>:.*it holds a second row with the row id 2\n
+it holds a second row with the row id 2. The answer 'main' of resolve_branches leaves out what branch "kid" did to table 1
 
 endloop
 
@@ -77,23 +77,34 @@ DETACH dev
 statement ok
 DETACH kid
 
-# behind a merge of kid into dev the answers of dev hold for its deletion
 query I
-SELECT conflict FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+SELECT count(conflict) FROM ducklake_rebase_branch('dl', 'dev', resolve_branches => MAP {'kid': MAP {1: 'main'}})
 ----
-NULL
+0
 
-statement error
-CALL ducklake_merge_branch('dl', 'dev')
+foreach branch dev kid
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT list(i ORDER BY i) FROM {branch}.t
 ----
-it holds a second row with the row id 2. The answer 'main' of resolve_tables leaves out what the branch did to table 1
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 100]
 
+statement ok
+DETACH {branch}
+
+endloop
+
+# the merge behind the rebase needs no answer
 query I
-SELECT count(conflict) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+SELECT count(conflict) FROM ducklake_merge_branch('dl', 'dev')
 ----
 0
 
 query T
 SELECT list(i ORDER BY i) FROM dl.t
 ----
-[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 100]
