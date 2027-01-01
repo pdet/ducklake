@@ -149,24 +149,16 @@ bool DuckLakeTableEntry::IsCurrentInlinedDataTable(idx_t schema_version, optiona
 	return !last_schema_change.IsValid() || schema_version >= last_schema_change.GetIndex();
 }
 
-bool DuckLakeTableEntry::HasCurrentInlinedDataTable(optional_idx last_schema_change) const {
+bool DuckLakeTableEntry::HasCurrentInlinedDataTable(const DuckLakeTableSchemaVersions &schema_versions) const {
+	if (schema_versions.moved_columns) {
+		return false;
+	}
 	for (auto &inlined_table : inlined_data_tables) {
-		if (IsCurrentInlinedDataTable(inlined_table.schema_version, last_schema_change)) {
+		if (IsCurrentInlinedDataTable(inlined_table.schema_version, schema_versions.last_change)) {
 			return true;
 		}
 	}
 	return false;
-}
-
-vector<string> DuckLakeTableEntry::GetReorderedColumns() const {
-	for (auto &field : field_data->GetFieldIds()) {
-		auto &column_order = field->GetColumnData().column_order;
-		if (column_order && *column_order != NumericCast<int64_t>(field->GetFieldIndex().index)) {
-			// older versions moved an altered column of such a table, but not in the inlined data table they created
-			return GetColumns().GetColumnNames();
-		}
-	}
-	return vector<string>();
 }
 
 // ALTER TABLE: a copy of the parent, the alter then sets what it changes

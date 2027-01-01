@@ -407,6 +407,7 @@
         "test/sql/create_table_inline_partition_sort/create_table_inline_transactions.test",
         "test/sql/create_table_inline_partition_sort/create_table_inline_with_inlining.test",
         "test/sql/data_inlining/data_inlining_column_order.test",
+        "test/sql/data_inlining/data_inlining_altered_columns.test",
         "test/sql/data_inlining/data_inlining_alter_geometry.test",
         "test/sql/data_inlining/data_inlining_per_schema_alter.test",
         "test/sql/data_inlining/data_inlining_update_inline_verification.test",

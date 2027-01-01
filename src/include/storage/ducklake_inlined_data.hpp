@@ -17,8 +17,6 @@ class DuckLakeTableEntry;
 
 struct DuckLakeInlinedData {
 	unique_ptr<ColumnDataCollection> data;
-	//! The names of the columns if the inlined data table can hold them in another order
-	vector<string> columns;
 	//! Explicit row count used when `data` is null.
 	idx_t external_row_count = 0;
 	map<FieldIndex, DuckLakeColumnStats> column_stats;

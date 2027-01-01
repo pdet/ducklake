@@ -615,11 +615,10 @@ OperatorFinalResultType DuckLakeInlineData::OperatorFinalize(Pipeline &pipeline,
 		VerifyParquetVariants(*result->data);
 	}
 	auto &catalog = table.ParentCatalog().Cast<DuckLakeCatalog>();
-	result->columns = table.GetReorderedColumns();
 	// the server of a REST catalog decides itself whether the rows need a new inlined table
-	if (!catalog.IsREST() && (!result->columns.empty() || table.GetInlinedDataTables().empty() ||
-	                          !table.HasCurrentInlinedDataTable(
-	                              catalog.GetTableSchemaVersions(transaction, table.GetTableId()).last_change))) {
+	if (!catalog.IsREST() &&
+	    (table.GetInlinedDataTables().empty() ||
+	     !table.HasCurrentInlinedDataTable(catalog.GetTableSchemaVersions(transaction, table.GetTableId())))) {
 		transaction.SetRequiresNewInlinedTable(true);
 	}
 	transaction.AppendInlinedData(context, table.GetTableId(), std::move(result));

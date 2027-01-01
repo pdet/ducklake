@@ -1,0 +1,47 @@
+# name: test/sql/data_inlining/data_inlining_altered_columns.test
+# description: inlined rows take the order of their inlined data table once an older version has altered every column
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/data_inlining_altered_columns.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/data_inlining_altered_columns', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t (b INTEGER, a INTEGER)
+
+# iceberg_to_ducklake counts a and b from 0, a release that alters both gives each its id and can list b first meanwhile
+statement ok
+UPDATE meta.ducklake_column SET column_name = CASE column_name WHEN 'a' THEN 'b' ELSE 'a' END
+
+statement ok
+CREATE TEMPORARY TABLE altered AS FROM meta.ducklake_column
+
+statement ok
+INSERT INTO meta.ducklake_column
+SELECT * REPLACE (column_order - 1 AS column_order, 0 AS begin_snapshot, begin_snapshot AS end_snapshot) FROM altered
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/data_inlining_altered_columns', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 2)
+
+query II
+SELECT a, b FROM dl.t
+----
+1	2
+
+query II
+FROM dl.t
+----
+1	2

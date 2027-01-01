@@ -106,6 +106,8 @@ struct DuckLakeInlinedTableInfo {
 struct DuckLakeTableSchemaVersions {
 	optional_idx creation;
 	optional_idx last_change;
+	//! Whether a column has or had another position than its id, its inlined data table can then have another order
+	bool moved_columns = false;
 
 	bool ChangedSinceCreation() const {
 		return creation.IsValid() && last_change.IsValid() && creation.GetIndex() != last_change.GetIndex();
