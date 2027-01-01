@@ -2993,7 +2993,7 @@ DuckLakeMetadataManager::V2_0InlinedCompanion DuckLakeMetadataManager::ProbeV2_0
 	DuckLakeInlinedColNames col_names(true);
 	// a branch registers its payloads in the shape of 2.0
 	bool has_branch = HasMetadataColumn("ducklake_inlined_data_tables", "branch_id");
-	// DuckDB 1.4.4 registered a table twice that one transaction renamed and altered
+	// a catalog of DuckDB 1.4 can register a table twice
 	auto payloads = Query(StringUtil::Format("SELECT DISTINCT table_id, table_name FROM {METADATA_CATALOG}."
 	                                         "ducklake_inlined_data_tables%s ORDER BY table_name ASC",
 	                                         has_branch ? " WHERE branch_id = 0" : ""));
