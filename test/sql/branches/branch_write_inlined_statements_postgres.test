@@ -115,10 +115,10 @@ FROM attach_statements('dev', 3) WHERE query LIKE '%INSERT INTO %ducklake_snapsh
 
 # the row stands in the batch as a tuple that ends with branch 1, behind the table it creates and before the changes row
 query IIII
-SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 (%) VALUES (3, 4, 40, 1)'),
+SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 VALUES (3, 4, 40, 1)'),
        min(position) FILTER (WHERE statement LIKE 'CREATE TABLE IF NOT EXISTS %ducklake_inlined_data_1_3_1%')
-           < min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 (%) VALUES %'),
-       min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 (%) VALUES %')
+           < min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 VALUES %'),
+       min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 VALUES %')
            < min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_snapshot_changes %'),
        min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_tables VALUES (1, %, 3, 4, 1)%')
            < min(position) FILTER (WHERE statement LIKE 'CREATE TABLE IF NOT EXISTS %ducklake_inlined_data_1_3_1%')
@@ -168,7 +168,7 @@ CALL disable_logging()
 # one statement of the batch holds the hundred tuples, each ends with branch 1
 query III
 SELECT count(*), min(len(regexp_extract_all(statement, ', 1\)'))),
-       min(statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 (%) VALUES (4, 5, 1000, 1), (5, 5, 1001, 1), %')
+       min(statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 VALUES (4, 5, 1000, 1), (5, 5, 1001, 1), %')
 FROM batch_statements('dev', 3) WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 %'
 ----
 1	100	true
@@ -236,8 +236,8 @@ CALL disable_logging()
 
 # the new version stands in the batch in front of the end of the version it replaces
 query II
-SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 (%) VALUES (3, 7, 41, 1)'),
-       min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 (%) VALUES (3, 7, 41, 1)')
+SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 VALUES (3, 7, 41, 1)'),
+       min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_3_1 VALUES (3, 7, 41, 1)')
            < min(position) FILTER (WHERE statement LIKE 'WITH deleted_row_list(deleted_row_id) AS ( VALUES (3) ) %'
                                    AND statement LIKE '%end_snapshot) SELECT 1, 1, t._ducklake_row_id, %')
 FROM batch_statements('dev', 3)

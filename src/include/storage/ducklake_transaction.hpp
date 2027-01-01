@@ -744,7 +744,7 @@ private:
 	//! The snapshot written by the commit of this transaction
 	DuckLakeSnapshot committed_snapshot;
 	idx_t local_catalog_id;
-	//! Set when this transaction inlines into a table that does not yet have an inlined-data table
+	//! Set when this transaction inlines into a table whose inlined-data table it creates or has to reorder rows for
 	atomic<bool> requires_new_inlined_table {false};
 	//! Schema cache entries referenced by this transaction's catalog entries. These pins keep transaction-local
 	//! parent references valid even if another transaction invalidates the global object-cache entry.

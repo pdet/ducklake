@@ -158,6 +158,17 @@ bool DuckLakeTableEntry::HasCurrentInlinedDataTable(optional_idx last_schema_cha
 	return false;
 }
 
+vector<string> DuckLakeTableEntry::GetReorderedColumns() const {
+	for (auto &field : field_data->GetFieldIds()) {
+		auto &column_order = field->GetColumnData().column_order;
+		if (column_order && *column_order != NumericCast<int64_t>(field->GetFieldIndex().index)) {
+			// older versions moved an altered column of such a table, but not in the inlined data table they created
+			return GetColumns().GetColumnNames();
+		}
+	}
+	return vector<string>();
+}
+
 // ALTER TABLE: a copy of the parent, the alter then sets what it changes
 DuckLakeTableEntry::DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, LocalChange local_change)
     : DuckLakeTableEntry(parent.ParentCatalog(), parent.ParentSchema(), info, parent.GetTableId(),

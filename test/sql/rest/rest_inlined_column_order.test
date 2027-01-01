@@ -1,0 +1,43 @@
+# name: test/sql/rest/rest_inlined_column_order.test
+# description: The inlined rows of a REST client take the order of their inlined data table
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/rest_inlined_column_order.db' AS lake (DATA_PATH '{TEST_DIR}/rest_inlined_column_order', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 2)
+
+# an older version moved a column it changed, but not in the inlined data table
+statement ok
+UPDATE meta.ducklake_column SET column_order = 3 WHERE column_name = 'a'
+
+statement ok
+DETACH lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/rest_inlined_column_order.db' AS rest_lake (DATA_PATH '{TEST_DIR}/rest_inlined_column_order')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.t (a, b) VALUES (10, 20)
+
+query II
+SELECT a, b FROM dl.t ORDER BY a
+----
+1	2
+10	20

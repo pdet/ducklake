@@ -7953,37 +7953,9 @@ string DuckLakeMetadataManager::WriteNewViews(const vector<DuckLakeViewInfo> &ne
 	return InsertValuesSql(table_name, view_values);
 }
 
-vector<Identifier> DuckLakeInlinedColNames::InsertColumns(const vector<Identifier> &columns) const {
-	vector<Identifier> result {row_id, begin_snapshot};
-	if (!has_branch_id) {
-		result.push_back(end_snapshot);
-	}
-	result.insert(result.end(), columns.begin(), columns.end());
-	if (has_branch_id) {
-		result.push_back(branch_id);
-	}
-	return result;
-}
-
-//! The columns of the rows a transaction inlines into a table, in the order of the rows
-static vector<Identifier> InlinedRowColumns(DuckLakeTransaction &transaction, DuckLakeSnapshot transaction_snapshot,
-                                            TableIndex table_id, optional_ptr<const DuckLakeTableInfo> new_table) {
-	if (!new_table) {
-		// a retry does not load the catalog of the latest snapshot, a change of the columns is a conflict
-		auto table = transaction.GetCatalog().GetEntryById(transaction, transaction_snapshot, table_id);
-		return StringsToIdentifiers(table->Cast<DuckLakeTableEntry>().GetColumns().GetColumnNames());
-	}
-	vector<Identifier> columns;
-	for (auto &column : new_table->columns) {
-		columns.push_back(column.name);
-	}
-	return columns;
-}
-
 static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLakeTransaction &transaction,
                                                   const DuckLakeSnapshot &snapshot,
-                                                  const DuckLakeInlinedDataInfo &entry, const Identifier &table_name,
-                                                  const vector<Identifier> &insert_columns) {
+                                                  const DuckLakeInlinedDataInfo &entry, const Identifier &table_name) {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto &catalog = transaction.GetCatalog();
 	auto &data = *entry.data->data;
@@ -8031,7 +8003,6 @@ static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLa
 	select->from_table->alias = "inlined_data";
 	auto statement = make_uniq<InsertStatement>();
 	statement->node->SetQualifiedName(catalog.MetadataDatabaseName(), catalog.MetadataSchemaName(), table_name);
-	statement->node->columns = insert_columns;
 	statement->node->select_statement = make_uniq<SelectStatement>();
 	statement->node->select_statement->node = std::move(select);
 	// describe the statement for query logs without its rows
@@ -8041,6 +8012,38 @@ static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLa
 	                       SQLQuotedIdentifier::ToString(catalog.MetadataSchemaName()),
 	                       SQLIdentifier::ToString(table_name), StringUtil::Join(projections, ", "), data.Count());
 	return std::move(statement);
+}
+
+//! The rows with their columns in the order of an inlined data table, unset if it does not have all of them
+static unique_ptr<DuckLakeInlinedData> ReorderInlinedRows(ClientContext &context, DuckLakeTransaction &transaction,
+                                                          const DuckLakeInlinedData &rows,
+                                                          const Identifier &inlined_table_name) {
+	auto stored = transaction.GetMetadataManager().Query(
+	    StringUtil::Format("SELECT * FROM {METADATA_CATALOG}.%s LIMIT 0;", inlined_table_name));
+	stored->ThrowIfError("Failed to read the columns of an inlined data table in DuckLake: ");
+	vector<column_t> order;
+	vector<LogicalType> types;
+	for (auto &name : stored->GetNames()) {
+		auto column = std::find(rows.columns.begin(), rows.columns.end(), name.GetIdentifierName());
+		if (column != rows.columns.end()) {
+			order.push_back(NumericCast<column_t>(column - rows.columns.begin()));
+			types.push_back(rows.data->Types()[order.back()]);
+		}
+	}
+	if (order.size() != rows.columns.size()) {
+		// another writer can rename a column without a new inlined data table, the rows then go in as they are
+		return nullptr;
+	}
+	auto result = make_uniq<DuckLakeInlinedData>();
+	result->row_ids = rows.row_ids;
+	result->data = DuckLakeInlinedData::CreateCollection(context, types);
+	DataChunk reordered;
+	reordered.InitializeEmpty(types);
+	for (auto &chunk : rows.data->Chunks()) {
+		reordered.ReferenceColumns(chunk, order);
+		result->data->Append(reordered);
+	}
+	return result;
 }
 
 Identifier DuckLakeMetadataManager::InlinedTableForNewRows(DuckLakeSnapshot &commit_snapshot, TableIndex table_id,
@@ -8144,7 +8147,6 @@ Identifier DuckLakeMetadataManager::MergedInlinedTarget(DuckLakeSnapshot &commit
 }
 
 string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, DuckLakeSnapshot &commit_snapshot,
-                                                    DuckLakeSnapshot transaction_snapshot,
                                                     const vector<DuckLakeInlinedDataInfo> &new_data,
                                                     const vector<DuckLakeTableInfo> &new_tables,
                                                     const vector<DuckLakeTableInfo> &new_inlined_data_tables_result,
@@ -8157,7 +8159,7 @@ string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, Duck
 	auto schema_changes = transaction.SchemaChangesMade();
 	// a commit with schema changes already has a new schema version
 	bool new_schema_version = schema_changes;
-	for (auto &entry : new_data) {
+	for (auto entry : new_data) {
 		optional_ptr<const DuckLakeTableInfo> new_inlined_table;
 		for (auto &inlined_table : new_inlined_data_tables_result) {
 			if (inlined_table.id == entry.table_id) {
@@ -8169,27 +8171,34 @@ string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, Duck
 		if (!new_inlined_table) {
 			schema_versions = transaction.GetCatalog().GetTableSchemaVersions(transaction, entry.table_id);
 		}
+		const auto batch_length = batch_query.size();
 		auto inlined_table_name =
 		    InlinedTableForNewRows(commit_snapshot, entry.table_id, schema_versions, new_inlined_table, new_tables,
 		                           schema_changes, true, new_schema_version, batch_query);
 
+		unique_ptr<DuckLakeInlinedData> reordered;
+		if (!entry.data->columns.empty() && !new_inlined_table && batch_query.size() == batch_length) {
+			// the inlined data table is not created in this batch
+			reordered = ReorderInlinedRows(context, transaction, *entry.data, inlined_table_name);
+		}
+		if (reordered) {
+			entry.data = *reordered;
+		}
 		bool needs_encoding = false;
 		for (auto &type : entry.data->data->Types()) {
 			needs_encoding |= DuckLakeUtil::GetInlinedStorageType(*this, type) != type;
 		}
-		auto insert_columns = InlinedColNames().InsertColumns(
-		    InlinedRowColumns(transaction, transaction_snapshot, entry.table_id, new_inlined_table));
 		if (needs_encoding || InsertsInlinedRowsAfterBatch(entry.data->data->Count())) {
 			inlined_inserts.push_back(
-			    InlinedDataInsert(context, transaction, commit_snapshot, entry, inlined_table_name, insert_columns));
+			    InlinedDataInsert(context, transaction, commit_snapshot, entry, inlined_table_name));
 			continue;
 		}
 		const bool has_preserved_row_ids = entry.data->HasPreservedRowIds();
 		auto cells_per_row = DuckLakeUtil::InlinedDataToSQL(context, transaction, *entry.data->data);
-		batch_query += FormatInlinedDataInsert(inlined_table_name, entry.row_id_start, has_preserved_row_ids,
-		                                       has_preserved_row_ids ? &entry.data->row_ids : nullptr, cells_per_row,
-		                                       transaction.GetCatalog().SupportsRowVisibility(),
-		                                       commit_snapshot.branch_id, insert_columns);
+		batch_query +=
+		    FormatInlinedDataInsert(inlined_table_name, entry.row_id_start, has_preserved_row_ids,
+		                            has_preserved_row_ids ? &entry.data->row_ids : nullptr, cells_per_row,
+		                            transaction.GetCatalog().SupportsRowVisibility(), commit_snapshot.branch_id);
 	}
 	return batch_query;
 }
@@ -8198,7 +8207,7 @@ string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, Duck
 string DuckLakeMetadataManager::FormatInlinedDataInsert(const Identifier &inlined_table_name, idx_t row_id_start,
                                                         bool has_preserved_row_ids, const vector<int64_t> *row_ids,
                                                         const vector<string> &cells_per_row, bool row_visibility,
-                                                        idx_t branch_id, const vector<Identifier> &insert_columns) {
+                                                        idx_t branch_id) {
 	if (cells_per_row.empty()) {
 		return string();
 	}
@@ -8222,14 +8231,7 @@ string DuckLakeMetadataManager::FormatInlinedDataInsert(const Identifier &inline
 			tuples.push_back(StringUtil::Format("(%lld, {SNAPSHOT_ID}, NULL, %s)", emit_rid, cells_per_row[i]));
 		}
 	}
-	auto target = SQLIdentifier::ToString(inlined_table_name);
-	// the inlined data table can hold the columns in another order than the rows, which an older client does not name
-	if (!insert_columns.empty()) {
-		auto columns = StringUtil::Join(insert_columns, insert_columns.size(), ", ",
-		                                [](const Identifier &name) { return SQLQuotedIdentifier::ToString(name); });
-		target += " (" + columns + ")";
-	}
-	return InsertValuesSql(target, tuples);
+	return InsertValuesSql(SQLIdentifier::ToString(inlined_table_name), tuples);
 }
 
 //! Ends the latest version each deleted row id has on the branch of the commit before it, with no companion probe since
