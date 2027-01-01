@@ -24,13 +24,13 @@ statement ok
 CREATE TABLE dl.t (a INTEGER, b INTEGER)
 
 statement ok
-CREATE TABLE dl.without_rows (a INTEGER, b INTEGER)
+CREATE TABLE dl.without_rows (a INTEGER, s STRUCT(b INTEGER, c INTEGER))
 
 statement ok
 INSERT INTO dl.t VALUES (1, 10)
 
 statement ok
-UPDATE meta.ducklake_column SET column_id = {column_id} WHERE column_name = 'b' AND column_id = 2
+UPDATE meta.ducklake_column SET column_id = {column_id} WHERE column_name = 'b' AND column_id IN (2, 3)
 
 statement ok
 DETACH dl
@@ -49,13 +49,18 @@ FROM dl.t
 ----
 <REGEX>:.*Cannot read or write table "t": data files cannot hold the id \d+ of its column "b".*
 
+statement error
+FROM dl.without_rows
+----
+<REGEX>:.*Cannot read or write table "without_rows": data files cannot hold the id \d+ of its column "b".*
+
 query I
 FROM dl.other
 ----
 1
 
 statement ok
-ALTER TABLE dl.without_rows DROP COLUMN b
+ALTER TABLE dl.without_rows DROP COLUMN s.b
 
 statement ok
 ALTER TABLE dl.t DROP COLUMN b
@@ -82,13 +87,13 @@ statement ok
 DROP TABLE dl.t
 
 statement ok
-INSERT INTO dl.without_rows VALUES (3)
+INSERT INTO dl.without_rows VALUES (3, {'c': 3})
 
 statement ok
 CHECKPOINT dl
 
 query I
-FROM dl.copied UNION ALL FROM dl.without_rows ORDER BY a
+FROM dl.copied UNION ALL SELECT a FROM dl.without_rows ORDER BY a
 ----
 1
 2
@@ -102,8 +107,8 @@ DROP TABLE dl.without_rows
 
 endloop
 
-# the other ids DuckDB keeps are ids like any other
-foreach column_id 2147483541 2147483645 2147483647
+# the ids next to them and the others that DuckDB keeps are ids like any other
+foreach column_id 2147483541 2147483545 2147483546 2147483645 2147483646 2147483647
 
 statement ok
 CREATE TABLE dl.t (a INTEGER, b INTEGER)
