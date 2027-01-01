@@ -773,6 +773,8 @@ DuckLakeRESTEndpoints::ListMergeConflicts(DuckLakeRESTRequest &request,
 	auto into_branch = StringUtil::CIEquals(parameters.into_branch, "main") ? string() : parameters.into_branch;
 	auto merge = request.transaction->MergeConflicts(name, into_branch);
 	RESTListMergeConflictsResponse result;
+	result.head_snapshot_id = merge.head;
+	result.head_snapshot_time = GetHeadTime(request, merge);
 	result.branch = std::move(merge.branch);
 	result.conflicts = std::move(merge.conflicts);
 	result.dropped_tables = std::move(merge.dropped_tables);

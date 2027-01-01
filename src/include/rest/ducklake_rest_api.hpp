@@ -1263,6 +1263,10 @@ struct RESTListMergeConflictsRequest {
 struct RESTListMergeConflictsResponse {
 	//! The branch.
 	DuckLakeBranchInfo branch;
+	//! The newest snapshot of the branch, or the one it continues from if it has none of its own.
+	idx_t head_snapshot_id = 0;
+	//! When that snapshot was committed.
+	timestamp_tz_t head_snapshot_time;
 	//! The conflicts, in the order of the function.
 	vector<DuckLakeMergeConflict> conflicts;
 	//! The tables that `main` dropped since the fork of the branch, each with the snapshot of the drop.

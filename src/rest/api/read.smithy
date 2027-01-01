@@ -369,6 +369,14 @@ operation ListMergeConflicts {
         @required
         branch: BranchInfo
 
+        /// The newest snapshot of the branch, or the one it continues from if it has none of its own.
+        @required
+        head_snapshot_id: UInt64
+
+        /// When that snapshot was committed.
+        @required
+        head_snapshot_time: Timestamp
+
         /// The conflicts, in the order of the function.
         conflicts: MergeConflictList = []
 

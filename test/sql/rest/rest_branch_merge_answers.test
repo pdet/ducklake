@@ -115,11 +115,14 @@ CREATE MACRO request(path, body, prefix := 'lake') AS TABLE
 SELECT status, coalesce(regexp_extract(response->>'$.error.message', '[^\n]*$'), response::VARCHAR) AS answer
 FROM ducklake_rest_request(getvariable('rest_listen_uri'), 'POST', '/v1/' || prefix || path, body)
 
-query II
+query ITI
+SELECT status, json_merge_patch(answer, '{"head_snapshot_time": null}'),
+    (answer->>'$.head_snapshot_time')::TIMESTAMPTZ = (SELECT snapshot_time FROM meta.ducklake_snapshot
+        WHERE branch_id = 2)
 FROM request('/branches/merge-conflicts',
     json_object('branch_name', 'side', 'ducklake', getvariable('ducklake'), 'into_branch', 'MAIN'))
 ----
-200	{"branch":{"branch_id":2,"branch_name":"side","parent_id":0,"parent_branch_snapshot":3},"conflicts":[{"unit":"table","table_id":2,"rule":"attempting to insert into table with index \"2\" - but another transaction has deleted from it","branch_change":"inserted_into_table","main_change":"deleted_from_table","first_source_snapshot":4,"main_snapshot":7,"snapshots":1,"answers":["main","both"],"tables_in_same_snapshots":[],"left_out_snapshots":1,"left_out_data_files":1,"left_out_delete_files":0},{"unit":"other","rule":"attempting to create table \"v\" in schema \"main\" - but this table has been created by another transaction already","first_source_snapshot":4,"main_snapshot":8,"snapshots":1,"answers":[],"tables_in_same_snapshots":[],"left_out_snapshots":0,"left_out_data_files":0,"left_out_delete_files":0}],"dropped_tables":[{"table_id":3,"snapshot_id":9}]}
+200	{"branch":{"branch_id":2,"branch_name":"side","parent_id":0,"parent_branch_snapshot":3},"head_snapshot_id":4,"conflicts":[{"unit":"table","table_id":2,"rule":"attempting to insert into table with index \"2\" - but another transaction has deleted from it","branch_change":"inserted_into_table","main_change":"deleted_from_table","first_source_snapshot":4,"main_snapshot":7,"snapshots":1,"answers":["main","both"],"tables_in_same_snapshots":[],"left_out_snapshots":1,"left_out_data_files":1,"left_out_delete_files":0},{"unit":"other","rule":"attempting to create table \"v\" in schema \"main\" - but this table has been created by another transaction already","first_source_snapshot":4,"main_snapshot":8,"snapshots":1,"answers":[],"tables_in_same_snapshots":[],"left_out_snapshots":0,"left_out_data_files":0,"left_out_delete_files":0}],"dropped_tables":[{"table_id":3,"snapshot_id":9}]}	true
 
 # the server lists no conflicts for a client of another DuckLake
 query II

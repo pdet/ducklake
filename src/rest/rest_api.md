@@ -471,6 +471,8 @@ Response:
 | Field | Type | Description |
 |-------|------|-------------|
 | `branch` | [`BranchInfo`](#branchinfo) | The branch. |
+| `head_snapshot_id` | `uint64` | The newest snapshot of the branch, or the one it continues from if it has none of its own. |
+| `head_snapshot_time` | `timestamp` | When that snapshot was committed. |
 | `conflicts` | list of [`MergeConflict`](#mergeconflict) (default `[]`) | The conflicts, in the order of the function. |
 | `dropped_tables` | list of `uint64` (default `[]`) | Entries of `table_id` and `snapshot_id`. The tables that `main` dropped since the fork of the branch, each with the snapshot of the drop. |
 

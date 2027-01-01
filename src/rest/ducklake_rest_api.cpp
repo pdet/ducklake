@@ -2086,6 +2086,8 @@ RESTListMergeConflictsRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTListMergeConflictsResponse &value) {
 	auto result = writer.CreateObject();
 	result.Add("branch", RESTWriteValue<RESTObjectCodec<DuckLakeBranchInfo>>(writer, value.branch));
+	result.Add("head_snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.head_snapshot_id));
+	result.Add("head_snapshot_time", RESTWriteValue<RESTTimestampCodec>(writer, value.head_snapshot_time));
 	result.Add("conflicts",
 	           RESTWriteValue<RESTListCodec<RESTObjectCodec<DuckLakeMergeConflict>>>(writer, value.conflicts));
 	{
@@ -2106,6 +2108,8 @@ RESTListMergeConflictsResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTExpectObject(in, "ListMergeConflictsResponse");
 	RESTListMergeConflictsResponse result;
 	RESTReadValue<RESTObjectCodec<DuckLakeBranchInfo>>(in.Get("branch"), result.branch);
+	RESTReadValue<RESTUInt64Codec>(in.Get("head_snapshot_id"), result.head_snapshot_id);
+	RESTReadValue<RESTTimestampCodec>(in.Get("head_snapshot_time"), result.head_snapshot_time);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeMergeConflict>>>(in, "conflicts", result.conflicts);
 	for (auto &item : in.TryGet("dropped_tables").Items()) {
 		using map_t = decltype(result.dropped_tables);
