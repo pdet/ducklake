@@ -128,7 +128,7 @@ WHERE data_file_id = 2
 statement error
 CALL ducklake_merge_branch('dl', 'dev')
 ----
-<REGEX>:.*Cannot read the row ids of the data file .*twice.parquet, it stores the row id 500 twice.*
+<REGEX>:.*Cannot read the row ids of the data file .*twice.parquet, it holds a second row with the row id 500.*
 
 statement ok
 UPDATE meta.ducklake_data_file SET path = getvariable('written_path'), file_size_bytes = getvariable('written_size')

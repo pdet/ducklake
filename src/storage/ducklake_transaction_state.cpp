@@ -1353,7 +1353,16 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 					delete_files.push_back(std::move(committed_file));
 				}
 				followed.inherited_files = read_delete_files;
-				context.follow_rewrite(followed, delete_files, merge.source_fork, merge.snapshot_offset);
+				try {
+					context.follow_rewrite(followed, delete_files, merge.source_fork, merge.snapshot_offset);
+				} catch (InvalidInputException &ex) {
+					// the plan reads no data file, so the list of the conflicts does not tell this
+					bool moves_along = !merge.moved_with.empty() && merge.moved_with != merge.branch.name;
+					auto source = moves_along ? "branch \"" + merge.branch.name + "\"" : string("the branch");
+					throw InvalidInputException(
+					    "%s. The answer 'main' of %s leaves out what %s did to table %d", ErrorData(ex).RawMessage(),
+					    moves_along ? "resolve_branches" : "resolve_tables", source, rewrite.table_id.index);
+				}
 				rewrite.delete_files = std::move(followed.delete_files);
 				rewrite.ended_outputs = std::move(followed.ended_outputs);
 				for (const auto &file : rewrite.delete_files) {
@@ -1800,6 +1809,7 @@ map<string, DuckLakeMergedTableChanges> GatherTableChanges(const vector<DuckLake
 			changes.other_changes.insert(row.other_changes.begin(), row.other_changes.end());
 			changes.conflicts.insert(row.conflicts.begin(), row.conflicts.end());
 			changes.not_both.insert(row.not_both.begin(), row.not_both.end());
+			changes.followed.insert(row.followed.begin(), row.followed.end());
 			add_counts(changes.data_files, row.data_files);
 			add_counts(changes.delete_files, row.delete_files);
 		}
@@ -1922,13 +1932,17 @@ void CheckBranchAnswers(const DuckLakeBranchMerge &called, const string &reader,
 			                              other->second.snapshot_id, other->second.action, object);
 		}
 	}
+	// main also takes a table whose files main only rewrote, for a commit that cannot follow the rewrite
+	auto needs_main = [&](TableIndex table_id) {
+		return changes.conflicts.find(table_id) != changes.conflicts.end() ||
+		       changes.followed.find(table_id) != changes.followed.end();
+	};
 	for (auto &answer : answers) {
 		// both names a table by a conflict of its own, main can name one by a conflict of its group
 		bool conflicts = changes.conflicts.find(answer.first) != changes.conflicts.end();
 		if (answer.second == DuckLakeMergeAnswer::MAIN) {
 			for (auto &table_id : TablesInSameSnapshots(answer.first, changes)) {
-				conflicts =
-				    conflicts || (takes_main(table_id) && changes.conflicts.find(table_id) != changes.conflicts.end());
+				conflicts = conflicts || (takes_main(table_id) && needs_main(table_id));
 			}
 		}
 		if (!conflicts) {
@@ -2587,6 +2601,37 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		}
 		return optional_idx();
 	};
+	// the oldest deletion of main from each table that DuckDB 2.0.1 or older expired, with its delete files
+	map<TableIndex, idx_t> expired_deletions;
+	bool expired_deletions_read = false;
+	auto deletion_expired_before = [&](TableIndex table_id, idx_t snapshot_id) {
+		if (!expired_deletions_read) {
+			read_other_file_ids();
+			set<idx_t> known_snapshots;
+			for (const auto &record : other_file_ids) {
+				known_snapshots.insert(record.first);
+			}
+			for (const auto &other : others) {
+				// a later release names each snapshot it expires and keeps the delete files of a rewritten file
+				const auto &expired = other.changes.expired_snapshots;
+				known_snapshots.insert(expired.begin(), expired.end());
+			}
+			for (const auto &other : others) {
+				if (known_snapshots.find(other.snapshot_id) != known_snapshots.end()) {
+					continue;
+				}
+				for (const auto &deleted_table : other.changes.tables_deleted_from) {
+					expired_deletions.emplace(deleted_table, other.snapshot_id);
+				}
+				for (const auto &deleted_table : other.changes.tables_deleted_inlined) {
+					expired_deletions.emplace(deleted_table, other.snapshot_id);
+				}
+			}
+			expired_deletions_read = true;
+		}
+		auto deletion = expired_deletions.find(table_id);
+		return deletion != expired_deletions.end() && deletion->second < snapshot_id;
+	};
 	// the oldest deletion behind the fork of each delete file of main that was read
 	map<idx_t, optional_idx> read_deletions;
 	// the oldest deletion behind the fork that a dated back delete file of main holds, none if it holds none
@@ -2736,7 +2781,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		for (const auto &record : other_file_ids) {
 			kept = kept || record.first == end->second;
 		}
-		if (!kept) {
+		if (!kept || deletion_expired_before(table_id, end->second)) {
 			return followed;
 		}
 		for (const auto &other : others) {
@@ -2969,6 +3014,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			auto &table_id = entry.second;
 			if (followed_rewrite(file, table_id).IsValid()) {
 				// a rewrite changes no row, the deletions of the branch follow their rows into the files it wrote
+				table_changes.followed.insert(table_id);
 				continue;
 			}
 			auto other_file = other_files.find(file.index);

@@ -1,0 +1,96 @@
+# name: test/sql/branches/branch_rebase_across_rewrite_repeated_row_id.test
+# description: a rebase is refused where two rows of the files main rewrote share a row id and the branch emptied a file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# DuckDB 1.4 can give rows of two files one row id: here the files count from other row ids, by hand
+foreach table,first,second healthy,0,10 turned,3,0 repeated,0,2
+
+statement ok
+CREATE TABLE dl.{table} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{table} SELECT range FROM range(10)
+
+statement ok
+INSERT INTO dl.{table} SELECT range FROM range(10, 13)
+
+statement ok
+DELETE FROM dl.{table} WHERE i IN (7, 8, 9, 12)
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = CASE row_id_start WHEN 0 THEN {first} ELSE {second} END
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = '{table}')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev_{table}')
+
+query II
+SELECT files_processed, files_created
+FROM ducklake_rewrite_data_files('dl', '{table}', delete_threshold => 0.1)
+----
+2	1
+
+endloop
+
+# each branch deletes what the second file of its table has left, one of them empties the first file as well
+foreach table,first_row healthy,10 turned,0 repeated,10
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev_{table}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.{table} WHERE i >= {first_row}
+
+statement ok
+DETACH dev
+
+endloop
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev_repeated')
+----
+<REGEX>:.*Cannot read the row ids of the data file .*parquet, it holds a second row with the row id 2.*
+
+foreach table healthy turned
+
+query I
+SELECT conflict FROM ducklake_rebase_branch('dl', 'dev_{table}')
+----
+NULL
+
+endloop
+
+# a branch reads the file main wrote behind its rebase, the refused one still reads its own two files
+foreach table,rows healthy,7 turned,0 repeated,7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev_{table}', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT count(*) = {rows}, count(*) FILTER (i < 7) = {rows} FROM dev.{table}
+----
+true	true
+
+statement ok
+DETACH dev
+
+endloop
+
+query III
+SELECT (SELECT count(*) FROM dl.healthy), (SELECT count(*) FROM dl.turned), (SELECT count(*) FROM dl.repeated)
+----
+9	9	9
