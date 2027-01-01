@@ -22,11 +22,15 @@ inline idx_t AsIdx(const QueryResultRow &row, idx_t col) {
 	return static_cast<idx_t>(row.GetValue<int64_t>(col));
 }
 
-//! Reads an id or a counter of the catalog that must be set, the name is the one an error gives it
-inline idx_t RequiredIdx(const Value &value, const char *name) {
-	if (value.IsNull()) {
+//! Throws an error with the name of a catalog value that must be set and is NULL
+inline void RequireValue(bool is_null, const char *name) {
+	if (is_null) {
 		throw InvalidInputException("Corrupt DuckLake - %s is NULL", name);
 	}
+}
+
+inline idx_t RequiredIdx(const Value &value, const char *name) {
+	RequireValue(value.IsNull(), name);
 	return value.GetValue<idx_t>();
 }
 

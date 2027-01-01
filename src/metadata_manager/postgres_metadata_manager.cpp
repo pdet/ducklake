@@ -1,4 +1,5 @@
 #include "metadata_manager/postgres_metadata_manager.hpp"
+#include "common/ducklake_row_helpers.hpp"
 #include "common/ducklake_util.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension_helper.hpp"
@@ -784,7 +785,7 @@ SELECT data_file_id, FALSE FROM (
 	set<idx_t> file_ids;
 	set<idx_t> unsettled_file_ids;
 	for (auto &row : *result) {
-		auto file_id = row.GetValue<idx_t>(0);
+		auto file_id = RequiredIdx(row, 0, "ducklake_file_partition_value.data_file_id");
 		file_ids.insert(file_id);
 		if (row.GetValue<bool>(1)) {
 			unsettled_file_ids.insert(file_id);

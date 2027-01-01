@@ -2,6 +2,7 @@
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/type_visitor.hpp"
 
+#include "common/ducklake_row_helpers.hpp"
 #include "common/ducklake_types.hpp"
 #include "common/ducklake_util.hpp"
 #include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
@@ -4757,7 +4758,7 @@ void DuckLakeTransactionState::RemoveColumnsWithValues(TableIndex table_id, set<
 	set<FieldIndex> top_level_columns;
 	for (auto &row : *defaults) {
 		FieldIndex column_id(row.GetValue<idx_t>(0));
-		auto begin_snapshot = row.GetValue<idx_t>(1);
+		auto begin_snapshot = RequiredIdx(row, 1, "ducklake_column.begin_snapshot");
 		auto entry = null_default_columns.emplace(column_id, begin_snapshot);
 		entry.first->second = MinValue(entry.first->second, begin_snapshot);
 		if (!row.GetValue<bool>(2)) {
@@ -5527,7 +5528,10 @@ FROM {METADATA_CATALOG}.ducklake_column WHERE (table_id, column_id) IN (%s))",
 		auto field_index = FieldIndex(row.GetValue<idx_t>(1));
 		if (row.GetValue<string>(2) != float_type) {
 			older_type[table_id].insert(field_index);
-		} else if (context.SupportsRowVisibility() ? row.GetValue<bool>(3) : row.IsNull(3)) {
+			continue;
+		}
+		RequireValue(context.SupportsRowVisibility() && row.IsNull(3), "the begin_snapshot or branch_id of a column");
+		if (context.SupportsRowVisibility() ? row.GetValue<bool>(3) : row.IsNull(3)) {
 			live_float[table_id].insert(field_index);
 		}
 	}
@@ -6014,7 +6018,7 @@ DuckLakeTransactionState::GetFilesDeletedOrDroppedAfterSnapshot(const DuckLakeCo
 	// parse changes made by other transactions
 	SnapshotDeletedFromFiles change_info;
 	for (auto &row : *result) {
-		change_info.deleted_from_files.insert(DataFileIndex(row.GetValue<idx_t>(0)));
+		change_info.deleted_from_files.insert(DataFileIndex(RequiredIdx(row, 0, "ducklake_delete_file.data_file_id")));
 	}
 	return change_info;
 }
@@ -6025,18 +6029,20 @@ static set<DataFileIndex> GetFilesWithInlinedDeletesAfterSnapshot(TableIndex tab
 	if (!context.inlined_file_deletion_table_exists(table_id)) {
 		return result;
 	}
+	auto inlined_table_name = DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id);
 	// only later deletions on the committing branch conflict
 	auto query = StringUtil::Format("SELECT DISTINCT file_id FROM {METADATA_CATALOG}.%s WHERE %sbegin_snapshot > "
 	                                "{SNAPSHOT_ID};",
-	                                DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id),
+	                                inlined_table_name,
 	                                context.SupportsRowVisibility()
 	                                    ? StringUtil::Format("branch_id = %llu AND ", context.commit_chain.BranchId())
 	                                    : "");
 	auto query_result = context.conflict_query_executor(query);
 	query_result->ThrowIfError("Failed to commit DuckLake transaction - failed to get files with "
 	                           "inlined deletions for conflict resolution:");
+	auto file_id_name = inlined_table_name + ".file_id";
 	for (auto &row : *query_result) {
-		result.insert(DataFileIndex(row.GetValue<idx_t>(0)));
+		result.insert(DataFileIndex(RequiredIdx(row, 0, file_id_name.c_str())));
 	}
 	return result;
 }
@@ -6190,7 +6196,9 @@ WHERE idt.schema_version < (
 		    context.query_metadata("SELECT DISTINCT schema_version FROM {METADATA_CATALOG}.ducklake_snapshot;");
 		snapshot_versions->ThrowIfError("Failed to list schema versions for cache invalidation: ");
 		for (auto &row : *snapshot_versions) {
-			context.invalidate_schema_cache(row.GetValue<idx_t>(0));
+			if (!row.IsNull(0)) {
+				context.invalidate_schema_cache(row.GetValue<idx_t>(0));
+			}
 		}
 	}
 	if (failed_drop) {

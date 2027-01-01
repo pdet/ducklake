@@ -1,5 +1,5 @@
 # name: test/sql/metadata/null_catalog_ids.test
-# description: an id or a counter that is NULL in the catalog gives an error that names it and leaves the database usable
+# description: an id or a counter that is NULL in the catalog gives an error that names it, the database stays usable
 # group: [metadata]
 
 require ducklake
@@ -16,7 +16,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 CREATE TABLE dl.added AS SELECT 100 AS k
 
-# a file of another writer, its columns are found with a name map
+# a file of another writer is read with a name map
 statement ok
 COPY (SELECT range::INTEGER AS k FROM range(5)) TO '{DATA_PATH}/{BASE_TEST_NAME}_extra.parquet'
 
@@ -52,106 +52,89 @@ CREATE VIEW dl.v AS FROM dl.t
 statement ok
 CREATE MACRO dl.m(x) AS x + 1
 
-statement ok
-DETACH dl
-
-# these are read with the catalog, so every statement needs them
+# nearly every statement reads these
 foreach table,column metadata,scope_id table,schema_id table,table_id view,view_id view,schema_id macro,schema_id macro,macro_id partition_info,table_id partition_column,partition_key_index partition_column,column_id sort_info,table_id sort_expression,sort_key_index inlined_data_tables,schema_version table_stats,table_id table_stats,next_row_id snapshot,schema_version snapshot,next_catalog_id snapshot,next_file_id
 
 statement ok
-ATTACH '{DUCKLAKE_CONNECTION}' AS meta
-
-statement ok
-CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_{table}
-
-statement ok
-UPDATE meta.ducklake_{table} SET {column} = NULL
-
-statement ok
-DETACH meta
+DETACH DATABASE IF EXISTS dl;
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta;
+CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_{table};
+UPDATE meta.ducklake_{table} SET {column} = NULL;
+DETACH meta;
 
 statement error
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl; SELECT max(estimated_size) FROM duckdb_tables() WHERE database_name = 'dl'; SELECT sum(k) FROM dl.added
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl;
+SELECT max(estimated_size) FROM duckdb_tables() WHERE database_name = 'dl';
+SELECT sum(k) FROM dl.added;
+----
+<REGEX>:.*Corrupt DuckLake - ducklake_[a-z_]*.[a-z_]* is NULL.*
+
+statement error
+DETACH DATABASE IF EXISTS dl;
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl;
+CHECKPOINT dl;
 ----
 <REGEX>:.*Corrupt DuckLake - ducklake_[a-z_]*.[a-z_]* is NULL.*
 
 statement ok
-DETACH DATABASE IF EXISTS dl
-
-statement error
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl; CHECKPOINT dl
-----
-<REGEX>:.*Corrupt DuckLake - ducklake_[a-z_]*.[a-z_]* is NULL.*
-
-statement ok
-DETACH DATABASE IF EXISTS dl
-
-statement ok
-ATTACH '{DUCKLAKE_CONNECTION}' AS meta
-
-statement ok
-DELETE FROM meta.ducklake_{table}
-
-statement ok
-INSERT INTO meta.ducklake_{table} FROM kept
-
-statement ok
-DETACH meta
+DETACH DATABASE IF EXISTS dl;
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta;
+DELETE FROM meta.ducklake_{table};
+INSERT INTO meta.ducklake_{table} FROM kept;
+DETACH meta;
 
 endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta')
 
 # these are read with the rows of a table
 foreach table,column column_mapping,table_id name_mapping,column_id name_mapping,target_field_id data_file,path inlined_delete_1,file_id inlined_delete_1,row_id schema_versions,begin_snapshot
 
 statement ok
-ATTACH '{DUCKLAKE_CONNECTION}' AS meta
-
-statement ok
-CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_{table}
-
-statement ok
-UPDATE meta.ducklake_{table} SET {column} = NULL
-
-statement ok
-DETACH meta
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_{table};
+UPDATE meta.ducklake_{table} SET {column} = NULL;
 
 statement error
 SELECT sum(k) FROM dl.added
 ----
-<REGEX>:.*Corrupt DuckLake - ducklake_[a-z_]*.[a-z_]* is NULL.*
+<REGEX>:.*Corrupt DuckLake - ducklake_[a-z_]*[0-9]?.[a-z_]* is NULL.*
 
 statement ok
-DETACH dl
-
-statement ok
-ATTACH '{DUCKLAKE_CONNECTION}' AS meta
-
-statement ok
-DELETE FROM meta.ducklake_{table}
-
-statement ok
-INSERT INTO meta.ducklake_{table} FROM kept
-
-statement ok
-DETACH meta
+DELETE FROM meta.ducklake_{table};
+INSERT INTO meta.ducklake_{table} FROM kept;
 
 endloop
 
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
-
-statement ok
-CHECKPOINT dl
+query II
+SELECT count(*), sum(k) FROM dl.added
+----
+5	106
 
 query II
 SELECT count(*), sum(id) FROM dl.t
 ----
 100	4950
 
-query II
-SELECT count(*), sum(k) FROM dl.added
+# a table without a version row is read as of the snapshot that created it
+statement ok
+DELETE FROM meta.ducklake_schema_versions;
+UPDATE meta.ducklake_snapshot SET schema_version = NULL WHERE snapshot_id = 1;
+DETACH dl;
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta');
+SELECT sum(k) FROM dl.added;
 ----
-5	106
+Corrupt DuckLake - ducklake_snapshot.schema_version is NULL
+
+# an option of a schema
+statement ok
+UPDATE meta.ducklake_metadata SET scope = 'schema', scope_id = NULL WHERE scope = 'table';
+DETACH dl;
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl;
+FROM dl.t;
+----
+Corrupt DuckLake - ducklake_metadata.scope_id is NULL

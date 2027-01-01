@@ -1,5 +1,5 @@
 # name: test/sql/metadata/null_catalog_ids_maintenance.test
-# description: maintenance gives an error for an id that is NULL in the catalog and leaves the database usable
+# description: the maintenance functions, a revert and the change feed name an id or a counter that is NULL
 # group: [metadata]
 
 require ducklake
@@ -11,26 +11,18 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
-CREATE TABLE dl.t (id INTEGER)
+CREATE TABLE dl.t AS SELECT range AS i FROM range(100)
 
 statement ok
-CALL dl.set_option('target_file_size', '10MB', schema => 'main')
+DELETE FROM dl.t WHERE i >= 50
 
+# a file of another writer is read with a name map
 statement ok
-CALL dl.set_option('data_inlining_row_limit', 0, table_name => 't')
-
-statement ok
-INSERT INTO dl.t SELECT range FROM range(100)
-
-statement ok
-DELETE FROM dl.t WHERE id % 2 = 0
-
-# a file of another writer, its columns are found with a name map
-statement ok
-CREATE TABLE dl.added (k INTEGER)
+CREATE TABLE dl.added AS SELECT range::INTEGER AS k FROM range(100, 120)
 
 statement ok
 COPY (SELECT range::INTEGER AS k FROM range(5)) TO '{DATA_PATH}/{BASE_TEST_NAME}_extra.parquet'
@@ -38,144 +30,214 @@ COPY (SELECT range::INTEGER AS k FROM range(5)) TO '{DATA_PATH}/{BASE_TEST_NAME}
 statement ok
 CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/{BASE_TEST_NAME}_extra.parquet')
 
-# the deletion stays in the catalog
+# the data file of this table ends behind a deletion
+statement ok
+CREATE TABLE dl.feed AS SELECT range AS i FROM range(20)
+
+statement ok
+DELETE FROM dl.feed WHERE i = 1
+
+statement ok
+SET VARIABLE feed_file = (SELECT data_file FROM ducklake_list_files('dl', 'feed'))
+
+statement ok
+CALL ducklake_remove_data_files('dl', 'feed', getvariable('feed_file'))
+
+statement ok
+SET VARIABLE ended = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+# the deletions of these stay in the catalog
 statement ok
 DELETE FROM dl.added WHERE k = 4
 
 statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
 CALL ducklake_create_tag('dl', 'first')
 
-statement ok
-DETACH dl
-
-# a compaction needs the table, the snapshot and the schema version of each file
-foreach table,column schema_versions,begin_snapshot schema_versions,schema_version schema_versions,table_id file_visibility,table_id file_visibility,snapshot_id delete_file_visibility,table_id delete_file_visibility,snapshot_id
+foreach option expire_older_than delete_older_than
 
 statement ok
-ATTACH '{DUCKLAKE_CONNECTION}' AS meta
-
-statement ok
-CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_{table}
-
-statement ok
-UPDATE meta.ducklake_{table} SET {column} = NULL
-
-statement ok
-DETACH meta
-
-statement error
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl; CALL ducklake_merge_adjacent_files('dl'); CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
-----
-<REGEX>:.*Corrupt DuckLake - (the table_id of a (data|delete) file is NULL|(data|delete) file [0-9]+ has no (begin snapshot|schema version)).*
-
-statement ok
-DETACH DATABASE IF EXISTS dl
-
-statement ok
-ATTACH '{DUCKLAKE_CONNECTION}' AS meta
-
-statement ok
-DELETE FROM meta.ducklake_{table}
-
-statement ok
-INSERT INTO meta.ducklake_{table} FROM kept
-
-statement ok
-DETACH meta
-
-endloop
-
-# an expiry reads the tags, a flush the deletions in the catalog
-foreach table,column metadata,scope_id snapshot_tag,snapshot_id snapshot_tag,begin_snapshot snapshot_tag,snapshot_branch_id inlined_delete_2,row_id
-
-statement ok
-ATTACH '{DUCKLAKE_CONNECTION}' AS meta
-
-statement ok
-CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_{table}
-
-statement ok
-UPDATE meta.ducklake_{table} SET {column} = NULL
-
-statement ok
-DETACH meta
-
-statement error
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl; CALL ducklake_expire_snapshots('dl', older_than => now()); CHECKPOINT dl
-----
-<REGEX>:.*Corrupt DuckLake - ducklake_[a-z_]*.[a-z_]* is NULL.*
-
-statement ok
-DETACH DATABASE IF EXISTS dl
-
-statement ok
-ATTACH '{DUCKLAKE_CONNECTION}' AS meta
-
-statement ok
-DELETE FROM meta.ducklake_{table}
-
-statement ok
-INSERT INTO meta.ducklake_{table} FROM kept
-
-statement ok
-DETACH meta
+CALL dl.set_option('{option}', '0 seconds')
 
 endloop
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+CALL dl.set_option('rewrite_delete_threshold', 0)
+
+# a compaction can name the file, its snapshot and its schema version stand in other tables
+foreach table,column,function table,schema_id,table_info table,table_id,table_info inlined_delete_2,file_id,merge_adjacent_files schema_versions,begin_snapshot,merge_adjacent_files schema_versions,schema_version,merge_adjacent_files schema_versions,table_id,merge_adjacent_files file_visibility,table_id,merge_adjacent_files file_visibility,snapshot_id,merge_adjacent_files delete_file_visibility,table_id,rewrite_data_files delete_file_visibility,snapshot_id,rewrite_data_files inlined_delete_2,row_id,flush_inlined_data data_file,path,flush_inlined_data delete_file,path,flush_inlined_data data_file,path,delete_orphaned_files delete_file,path,delete_orphaned_files snapshot_tag,snapshot_id,expire_snapshots snapshot_tag,begin_snapshot,expire_snapshots snapshot_tag,snapshot_branch_id,expire_snapshots
+
+statement ok
+CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_{table};
+UPDATE meta.ducklake_{table} SET {column} = NULL;
+
+statement error
+CALL ducklake_{function}('dl')
+----
+<REGEX>:.*Corrupt DuckLake - (ducklake_[a-z_]*[0-9]?.[a-z_]* is NULL|the (table_id|path) of a (data |delete )?file is NULL|(data|delete) file [0-9]+ has no (begin snapshot|schema version)).*
+
+statement ok
+DELETE FROM meta.ducklake_{table};
+INSERT INTO meta.ducklake_{table} FROM kept;
+
+endloop
+
+# an expiry and a revert read the snapshot of a commit
+statement ok
+CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_snapshot
+
+foreach column snapshot_time schema_version next_file_id
+
+statement ok
+UPDATE meta.ducklake_snapshot SET {column} = NULL WHERE snapshot_id = 2
+
+statement error
+CALL ducklake_expire_snapshots('dl', dry_run => true, versions => [2])
+----
+<REGEX>:.*Corrupt DuckLake - ducklake_snapshot.(snapshot_time|schema_version|next_file_id) is NULL.*
+
+statement ok
+DELETE FROM meta.ducklake_snapshot;
+INSERT INTO meta.ducklake_snapshot FROM kept;
+
+endloop
+
+foreach column schema_version next_catalog_id next_file_id
+
+statement ok
+UPDATE meta.ducklake_snapshot SET {column} = NULL WHERE snapshot_id = 2
+
+statement error
+CALL ducklake_revert('dl', 2)
+----
+<REGEX>:.*Corrupt DuckLake - ducklake_snapshot.(schema_version|next_catalog_id|next_file_id) is NULL.*
+
+statement ok
+DELETE FROM meta.ducklake_snapshot;
+INSERT INTO meta.ducklake_snapshot FROM kept;
+
+endloop
+
+# the change feed reads the first deletion, also when it starts behind it
+statement ok
+CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_inlined_delete_3;
+UPDATE meta.ducklake_inlined_delete_3 SET row_id = NULL;
+
+foreach start 0 getvariable('ended')
+
+statement error
+FROM ducklake_table_deletions('dl', 'main', 'feed', {start}, getvariable('ended'))
+----
+Corrupt DuckLake - ducklake_inlined_delete_3.row_id is NULL
+
+endloop
+
+statement ok
+DELETE FROM meta.ducklake_inlined_delete_3;
+INSERT INTO meta.ducklake_inlined_delete_3 FROM kept;
+
+query II
+SELECT count(*), sum(i) FROM ducklake_table_deletions('dl', 'main', 'feed', getvariable('ended'), getvariable('ended'))
+----
+19	189
+
+# the data file waits for its removal
+statement ok
+CALL ducklake_expire_snapshots('dl')
+
+statement ok
+CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_files_scheduled_for_deletion
+
+foreach column,function data_file_id,cleanup_old_files path,delete_orphaned_files
+
+statement ok
+UPDATE meta.ducklake_files_scheduled_for_deletion SET {column} = NULL
+
+statement error
+CALL ducklake_{function}('dl', cleanup_all => true)
+----
+<REGEX>:.*Corrupt DuckLake - (ducklake_files_scheduled_for_deletion.data_file_id|the path of a file) is NULL.*
+
+statement ok
+DELETE FROM meta.ducklake_files_scheduled_for_deletion;
+INSERT INTO meta.ducklake_files_scheduled_for_deletion FROM kept;
+
+endloop
+
+# a file without a time is removed when all are
+statement ok
+UPDATE meta.ducklake_files_scheduled_for_deletion SET schedule_start = NULL
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
 
 statement ok
 CHECKPOINT dl
 
-statement ok
-DETACH dl
+query II
+SELECT (SELECT sum(i) FROM dl.t), (SELECT sum(k) FROM dl.added)
+----
+1224	2196
 
-statement ok
-ATTACH '{DUCKLAKE_CONNECTION}' AS meta
-
-statement ok
-CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_name_mapping
-
+# an expiry drops the name maps without a file
 statement ok
 UPDATE meta.ducklake_name_mapping SET mapping_id = NULL
 
-statement ok
-DETACH meta
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
-
 # a catalog behind a Quack server cleans up after the commit, the error is then a warning
 statement maybe
-CALL ducklake_expire_snapshots('dl', older_than => now())
+CALL ducklake_expire_snapshots('dl')
 ----
 Corrupt DuckLake - ducklake_name_mapping.mapping_id is NULL
+
+# a flush that drops the inlined rows of an older schema version forgets the cached schemas
+statement ok
+CREATE TABLE dl.u AS SELECT 1 AS i
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dl.u VALUES (2, 2)
+
+statement ok
+UPDATE meta.ducklake_snapshot SET schema_version = NULL
+WHERE snapshot_id < (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
+
+statement ok
+CALL enable_logging(level => 'warning')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'u')
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE 'DuckLake post-commit cleanup failed%'
+----
+0
+
+query II
+SELECT count(*), sum(i) FROM dl.u
+----
+2	3
+
+# a new data path moves the absolute paths below the old one
+statement ok
+INSERT INTO meta.ducklake_files_scheduled_for_deletion (path, path_is_relative)
+VALUES ('{DATA_PATH}/{BASE_TEST_NAME}_files/old.parquet', false)
 
 statement ok
 DETACH dl
 
 statement ok
-ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_moved', OVERRIDE_DATA_PATH true)
 
-statement ok
-DELETE FROM meta.ducklake_name_mapping
-
-statement ok
-INSERT INTO meta.ducklake_name_mapping FROM kept
-
-statement ok
-DETACH meta
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
-
-query II
-SELECT count(*), sum(id) FROM dl.t
+statement error
+CALL dl.set_option('data_path', '{DATA_PATH}/{BASE_TEST_NAME}_moved')
 ----
-50	2500
-
-query II
-SELECT count(*), sum(k) FROM dl.added
-----
-4	6
+Corrupt DuckLake - ducklake_files_scheduled_for_deletion.data_file_id is NULL

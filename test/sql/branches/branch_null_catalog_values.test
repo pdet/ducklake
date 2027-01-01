@@ -1,0 +1,179 @@
+# name: test/sql/branches/branch_null_catalog_values.test
+# description: a merge reads a flag that is NULL as its default, a branch names an id that is NULL in an error
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the delete file is read as a parquet file
+statement ok
+SET ducklake_write_deletion_vectors = false
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 5)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(20)
+
+statement ok
+DELETE FROM dl.t WHERE i < 10
+
+statement ok
+CREATE TABLE dl.flagged (i INTEGER)
+
+statement ok
+ALTER TABLE dl.flagged ADD COLUMN j INTEGER DEFAULT 7
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 5)
+
+# the flush writes the rows of two snapshots to one file, the merge moves the snapshots in it
+statement ok
+INSERT INTO dev.t VALUES (100)
+
+statement ok
+INSERT INTO dev.t VALUES (101)
+
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+statement ok
+DELETE FROM dev.t WHERE i = 11
+
+statement ok
+CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+DETACH dev
+
+statement ok
+CREATE TABLE dl.other AS SELECT 1 AS i
+
+statement ok
+UPDATE meta.ducklake_data_file SET path_is_relative = NULL;
+UPDATE meta.ducklake_delete_file SET path_is_relative = NULL;
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+10	325
+
+query I
+SELECT DISTINCT path_is_relative::BOOLEAN FROM meta.ducklake_files_scheduled_for_deletion
+----
+true
+
+# the new delete file names its data file by the whole path
+statement ok
+SET VARIABLE delete_file = (SELECT max(delete_file) FROM ducklake_list_files('dl', 't'))
+
+query II
+SELECT count(*), count(*) FILTER (WHERE file_path IN (SELECT data_file FROM ducklake_list_files('dl', 't')))
+FROM read_parquet(getvariable('delete_file'))
+----
+12	12
+
+# a column without the flag at the fork can take a NULL on the branch
+statement ok
+CALL ducklake_create_branch('dl', 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO side.flagged VALUES (1, NULL)
+
+statement ok
+ALTER TABLE dl.flagged ALTER COLUMN j SET NOT NULL
+
+statement ok
+UPDATE meta.ducklake_column SET nulls_allowed = NULL WHERE column_name = 'j' AND nulls_allowed::BOOLEAN
+
+query I
+SELECT answers FROM ducklake_merge_conflicts('dl', 'side')
+----
+[main]
+
+# a type change reads which row of the column is live
+statement ok
+CREATE TABLE dl.f AS SELECT range::FLOAT AS f FROM range(20)
+
+query I
+SELECT sum(f) FROM dl.f
+----
+190
+
+statement ok
+UPDATE meta.ducklake_column SET branch_id = NULL WHERE column_name = 'f'
+
+statement error
+ALTER TABLE dl.f ALTER COLUMN f TYPE DOUBLE
+----
+Corrupt DuckLake - the begin_snapshot or branch_id of a column is NULL
+
+statement ok
+UPDATE meta.ducklake_column SET branch_id = 0 WHERE column_name = 'f'
+
+statement ok
+ALTER TABLE dl.f ALTER COLUMN f TYPE DOUBLE
+
+# a branch reads the inlined row of the fork
+query I
+SELECT i FROM side.other
+----
+1
+
+statement ok
+CREATE TEMPORARY TABLE kept_tables AS FROM meta.ducklake_inlined_data_tables;
+UPDATE meta.ducklake_inlined_data_tables SET schema_version = NULL;
+
+statement error
+SELECT i FROM side.other
+----
+Corrupt DuckLake - ducklake_inlined_data_tables.schema_version is NULL
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables;
+INSERT INTO meta.ducklake_inlined_data_tables FROM kept_tables;
+
+# a flush of main reads the ends that other branches gave its inlined rows
+statement ok
+INSERT INTO dl.other VALUES (2), (3)
+
+statement ok
+DELETE FROM dl.other WHERE i = 2
+
+statement ok
+CREATE TEMPORARY TABLE kept AS FROM meta.ducklake_inlined_data_visibility
+
+statement ok
+UPDATE meta.ducklake_inlined_data_visibility SET branch_id = 1, end_snapshot = NULL
+
+statement error
+CALL ducklake_flush_inlined_data('dl')
+----
+Corrupt DuckLake - ducklake_inlined_data_visibility.end_snapshot is NULL
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_visibility;
+INSERT INTO meta.ducklake_inlined_data_visibility FROM kept;
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query II
+SELECT (SELECT sum(i) FROM dl.other), (SELECT sum(i) FROM side.other)
+----
+4	1

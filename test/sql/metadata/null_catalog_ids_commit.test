@@ -1,0 +1,71 @@
+# name: test/sql/metadata/null_catalog_ids_commit.test
+# description: a commit after another one names an id or a counter that is NULL in what it reads again
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(100)
+
+# the other commit deletes one row in the catalog, or eleven rows with a delete file
+foreach table,column,rows snapshot,schema_version,1 snapshot,next_catalog_id,1 snapshot,next_file_id,1 table_stats,table_id,1 inlined_delete_1,file_id,1 delete_file,data_file_id,11
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+DELETE FROM dl.t WHERE i > (SELECT max(i) - {rows} FROM dl.t)
+
+statement ok
+CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_{table};
+UPDATE meta.ducklake_{table} SET {column} = NULL;
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Corrupt DuckLake - ducklake_[a-z_]*[0-9]?.[a-z_]* is NULL.*
+
+statement ok
+DELETE FROM meta.ducklake_{table};
+INSERT INTO meta.ducklake_{table} FROM kept;
+
+endloop
+
+query III
+SELECT count(*), min(i), max(i) FROM dl.t
+----
+84	0	83
+
+# the first value of a column that held only NULL reads each row of the column
+statement ok
+CREATE TABLE dl.n AS SELECT range AS i, NULL::INTEGER AS j FROM range(20)
+
+statement ok
+ALTER TABLE dl.n ALTER COLUMN j SET DEFAULT 5
+
+statement ok
+UPDATE meta.ducklake_column SET begin_snapshot = NULL
+WHERE column_name = 'j' AND begin_snapshot = (SELECT min(begin_snapshot) FROM meta.ducklake_column WHERE column_name = 'j')
+
+statement error
+INSERT INTO dl.n VALUES (20, 1)
+----
+Corrupt DuckLake - ducklake_column.begin_snapshot is NULL
+
+query II
+SELECT count(*), count(j) FROM dl.n
+----
+20	0

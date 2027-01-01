@@ -132,3 +132,21 @@ query I
 SELECT count(*) = 1 FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE '%postgres_query(%del_path%' AND message LIKE '%col_2_stats%' AND NOT regexp_matches(message, 'data_file_id IN \([0-9]')
 ----
 true
+
+statement ok
+DETACH other
+
+statement ok
+DETACH lake
+
+# the file of a partition value without an id would be left out
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_file_partition_value SET data_file_id = NULL WHERE partition_value = '7'
+
+statement error
+SELECT x FROM lake.t WHERE shot = 7
+----
+Corrupt DuckLake - ducklake_file_partition_value.data_file_id is NULL

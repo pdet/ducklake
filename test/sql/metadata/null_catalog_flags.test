@@ -12,10 +12,10 @@ test-env DATA_PATH {TEST_DIR}
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 5)
 
 statement ok
-CREATE TABLE dl.keep AS SELECT 7 AS i
+CREATE TABLE dl.strict (n INTEGER NOT NULL)
 
 statement ok
 CREATE TABLE dl.t (id INTEGER NOT NULL, s STRUCT(a INTEGER))
@@ -24,61 +24,100 @@ statement ok
 INSERT INTO dl.t SELECT range, {'a': range} FROM range(100)
 
 statement ok
-DELETE FROM dl.t WHERE id < 3
+DELETE FROM dl.t WHERE id < 10
 
-# a file of another writer, its columns are found with a name map
+# files of another writer are read with a name map, the column p of these two stands in their folders alone
 statement ok
-CREATE TABLE dl.added AS SELECT 100 AS k
+CREATE TABLE dl.added AS SELECT range::INTEGER AS k, 5 AS p FROM range(100, 110)
 
 statement ok
-COPY (SELECT range::INTEGER AS k FROM range(5)) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/extra.parquet'
+COPY (SELECT range::INTEGER AS k, 5 AS p FROM range(5)) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/extra.parquet'
 
 statement ok
 CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/extra.parquet')
 
 statement ok
-UPDATE meta.ducklake_column SET nulls_allowed = NULL
+COPY (SELECT range::INTEGER AS k, range % 2 AS p FROM range(4)) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/folders'
+    (FORMAT parquet, PARTITION_BY (p))
 
 statement ok
-UPDATE meta.ducklake_schema SET path_is_relative = NULL
+CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/folders/*/*.parquet',
+    hive_partitioning => true)
+
+# the same folder gives no column that a file holds itself, and none that the name map lacks
+statement ok
+COPY (SELECT 8 AS k, 9 AS p) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/folders/p=1/held.parquet'
 
 statement ok
-UPDATE meta.ducklake_table SET path_is_relative = NULL
+CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/folders/p=1/held.parquet',
+    hive_partitioning => false)
 
 statement ok
-UPDATE meta.ducklake_data_file SET path_is_relative = NULL
+COPY (SELECT 7 AS k) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/folders/p=1/missing.parquet'
 
 statement ok
-UPDATE meta.ducklake_delete_file SET path_is_relative = NULL
+CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/folders/p=1/missing.parquet',
+    hive_partitioning => false, allow_missing => true)
+
+# a nested field with the name of a folder
+statement ok
+CREATE TABLE dl.nested AS SELECT {'a': 0, 'b': 0} AS s, 0 AS a, 0 AS b FROM range(10)
 
 statement ok
-UPDATE meta.ducklake_name_mapping SET is_partition = NULL
+COPY (SELECT {'a': 7, 'b': 8} AS s, 1 AS a, 2 AS b) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/nested/folders'
+    (FORMAT parquet, PARTITION_BY (a, b))
+
+statement ok
+CALL ducklake_add_data_files('dl', 'nested', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/nested/folders/*/*/*.parquet',
+    hive_partitioning => true)
+
+foreach table,column column,nulls_allowed schema,path_is_relative table,path_is_relative data_file,path_is_relative delete_file,path_is_relative name_mapping,is_partition
+
+statement ok
+UPDATE meta.ducklake_{table} SET {column} = NULL
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_column SET nulls_allowed = false WHERE column_name = 'n'
+
+# older releases set the flag of a nested field too
+statement ok
+UPDATE meta.ducklake_name_mapping SET is_partition = true WHERE source_name = 'a' AND parent_column IS NOT NULL
 
 statement ok
 DETACH dl
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
-
-query I
-SELECT i FROM dl.keep
-----
-7
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 5)
 
 query III
 SELECT count(*), sum(id), sum(s.a) FROM dl.t WHERE id < 50
 ----
-47	1222	1222
+40	1180	1180
 
-query II
-SELECT count(*), sum(k) FROM dl.added
+query IIII
+SELECT count(*), sum(k), count(p), sum(p) FROM dl.added
 ----
-6	110
+21	1076	20	86
+
+query III
+SELECT s, a, b FROM dl.nested WHERE a = 1
+----
+{'a': 1, 'b': 8}	1	2
 
 # a column without the flag takes a NULL
 statement ok
 INSERT INTO dl.t VALUES (NULL, NULL)
+
+statement error
+INSERT INTO dl.strict VALUES (NULL)
+----
+NOT NULL constraint failed
+
+# the deletion stays in the catalog, the checkpoint flushes it
+statement ok
+DELETE FROM dl.t WHERE id = 10
 
 # no file of the DuckLake is an orphan
 query I
@@ -87,17 +126,14 @@ SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
 0
 
 statement ok
-DELETE FROM dl.t WHERE id = 3
-
-statement ok
 CHECKPOINT dl
 
 query III
 SELECT count(*), count(id), sum(s.a) FROM dl.t
 ----
-97	96	4944
+90	89	4895
 
-query II
-SELECT count(*), sum(k) FROM dl.added
+query IIII
+SELECT count(*), sum(k), count(p), sum(p) FROM dl.added
 ----
-6	110
+21	1076	20	86

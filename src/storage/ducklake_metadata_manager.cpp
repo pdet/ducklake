@@ -2198,7 +2198,9 @@ SELECT col.column_name, col.column_type, MIN(added.data_file_id),
 FROM {METADATA_CATALOG}.ducklake_column col
 JOIN {METADATA_CATALOG}.ducklake_file_visibility added ON added.table_id = col.table_id
 LEFT JOIN (
-	SELECT col.column_id, col.nulls_allowed FROM {METADATA_CATALOG}.ducklake_column col WHERE col.table_id = %d AND %s
+	SELECT col.column_id, COALESCE(col.nulls_allowed, TRUE) AS nulls_allowed
+	FROM {METADATA_CATALOG}.ducklake_column col
+	WHERE col.table_id = %d AND %s
 ) forked ON forked.column_id = col.column_id
 LEFT JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats
     ON stats.data_file_id = added.data_file_id AND stats.table_id = col.table_id AND stats.column_id = col.column_id
@@ -2999,7 +3001,7 @@ DuckLakeMetadataManager::V2_0InlinedCompanion DuckLakeMetadataManager::ProbeV2_0
 	payloads->ThrowIfError("Failed to list the inlined data tables of DuckLake while probing the layout: ");
 	for (auto &row : *payloads) {
 		V2_0InlinedPayload payload;
-		payload.table_id = row.GetValue<idx_t>(0);
+		payload.table_id = RequiredIdx(row, 0, "ducklake_inlined_data_tables.table_id");
 		payload.table = row.GetValue<Identifier>(1);
 		auto &name = payload.table.GetIdentifierName();
 		payload.present = HasMetadataColumn(name, col_names.begin_snapshot.GetIdentifierName());
@@ -4268,7 +4270,7 @@ vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetRegisteredInlinedTa
 	for (auto &row : *result) {
 		DuckLakeInlinedTableInfo inlined_table;
 		inlined_table.table_name = row.GetValue<Identifier>(0);
-		inlined_table.schema_version = row.GetValue<idx_t>(1);
+		inlined_table.schema_version = RequiredIdx(row, 1, "ducklake_inlined_data_tables.schema_version");
 		inlined_table.branch_id = row.GetValue<idx_t>(2);
 		VerifyInlinedTableName(inlined_table.table_name, table_id, inlined_table.branch_id,
 		                       inlined_table.schema_version);
@@ -4851,9 +4853,7 @@ void DuckLakeMetadataManager::ReadFileCounts(const QueryResultRow &row, idx_t &c
 
 DuckLakeFileData DuckLakeMetadataManager::ReadDataFile(DuckLakeTableEntry &table, const QueryResultRow &row,
                                                        idx_t &col_idx, bool is_encrypted) {
-	if (row.IsNull(col_idx)) {
-		throw InvalidInputException("Corrupt DuckLake - ducklake_data_file.path is NULL");
-	}
+	RequireValue(row.IsNull(col_idx), "ducklake_data_file.path");
 	auto data = ReadFile(table, row, col_idx, is_encrypted);
 	if (!row.IsNull(col_idx)) {
 		auto file_format = row.GetValue<string>(col_idx);
@@ -6560,6 +6560,7 @@ FROM main_results
 	// a pick that starts on main can meet delete files an older release filled with the rows of those before them
 	bool dates_copied_rows = read_chain && chain.OwnerOf(start_snapshot.snapshot_id) == 0;
 	// Build entries from the unified query result
+	auto row_id_name = has_inlined_table ? inlined_table_name + ".row_id" : string();
 	vector<DuckLakeDeleteScanEntry> files;
 	unordered_set<idx_t> files_with_inlined_deletions;
 	vector<idx_t> copied_entries;
@@ -6614,7 +6615,7 @@ FROM main_results
 			auto &list_children = ListValue::GetChildren(deletions_list);
 			for (auto &child : list_children) {
 				auto &struct_children = StructValue::GetChildren(child);
-				auto row_id = struct_children[0].GetValue<idx_t>();
+				auto row_id = RequiredIdx(struct_children[0], row_id_name.c_str());
 				auto snapshot_id = struct_children[1].GetValue<idx_t>();
 				entry.inlined_file_deletions[row_id] = snapshot_id;
 			}
@@ -6664,7 +6665,7 @@ WHERE %sbegin_snapshot < %d AND file_id IN (%s)
 	earlier_deletions->ThrowIfError("Failed to get inlined deletions of deleted data files from DuckLake: ");
 	for (auto &row : *earlier_deletions) {
 		auto &entry = deleted_files.at(row.GetValue<idx_t>(0)).get();
-		entry.inlined_file_deletions[row.GetValue<idx_t>(1)] = row.GetValue<idx_t>(2);
+		entry.inlined_file_deletions[RequiredIdx(row, 1, row_id_name.c_str())] = row.GetValue<idx_t>(2);
 	}
 	return files;
 }
@@ -8454,9 +8455,11 @@ map<idx_t, set<idx_t>> DuckLakeMetadataManager::ReadInlinedFileDeletions(
 	auto query_result = Query(snapshot, query);
 	query_result->ThrowIfError("Failed to read inlined file deletions from DuckLake: ");
 	auto attached_branch_id = transaction.GetCatalog().AttachedBranchId();
+	auto file_id_name = inlined_table_name + ".file_id";
+	auto row_id_name = inlined_table_name + ".row_id";
 	for (auto &row : *query_result) {
-		auto file_id = RequiredIdx(row, 0, "ducklake_inlined_delete.file_id");
-		auto row_id = RequiredIdx(row, 1, "ducklake_inlined_delete.row_id");
+		auto file_id = RequiredIdx(row, 0, file_id_name.c_str());
+		auto row_id = RequiredIdx(row, 1, row_id_name.c_str());
 		result[file_id].insert(row_id);
 		if (!inherited_deletions) {
 			continue;
@@ -8481,8 +8484,9 @@ unordered_set<idx_t> DuckLakeMetadataManager::GetFileIdsWithInlinedDeletions(Tab
 	                                InlinedDeletionView("", "{SNAPSHOT_ID}"));
 	auto query_result = Query(snapshot, query);
 	query_result->ThrowIfError("Failed to read inlined file deletion IDs from DuckLake: ");
+	auto file_id_name = inlined_table_name + ".file_id";
 	for (auto &row : *query_result) {
-		result.insert(row.GetValue<idx_t>(0));
+		result.insert(RequiredIdx(row, 0, file_id_name.c_str()));
 	}
 	return result;
 }
@@ -8928,11 +8932,14 @@ DuckLakeDeletedRowVersions DuckLakeMetadataManager::GetDeletedInlinedRowVersions
 	}
 	auto result = Query(snapshot, query);
 	CheckInlinedDataReadError(*result, inlined_table_name);
+	auto row_id_name = inlined_table_name + ".row_id";
 	DuckLakeDeletedRowVersions deleted_rows;
 	for (auto &row : *result) {
+		RequireValue(row.IsNull(0), row_id_name.c_str());
 		auto version = make_pair(row.GetValue<int64_t>(0), row.GetValue<int64_t>(1));
 		if (row_visibility && row.GetValue<idx_t>(2) != branch_id) {
-			rehomed_rows[version].push_back({row.GetValue<idx_t>(2), row.GetValue<idx_t>(3)});
+			auto end_snapshot = RequiredIdx(row, 3, "ducklake_inlined_data_visibility.end_snapshot");
+			rehomed_rows[version].push_back({row.GetValue<idx_t>(2), end_snapshot});
 			continue;
 		}
 		deleted_rows.emplace(version, row.GetValue<int64_t>(row_visibility ? 3 : 2));
@@ -8973,6 +8980,7 @@ WHERE %s OR data.data_file_id IS NULL
 	                                                 table_id.index, InlinedDeletionView("del", "{SNAPSHOT_ID}")));
 	result->ThrowIfError("Failed to query inlined file deletions for flush: ");
 	auto &separator = transaction.GetCatalog().Separator();
+	auto row_id_name = inlined_table_name + ".row_id";
 	for (auto &row : *result) {
 		if (row.IsNull(0)) {
 			// no snapshot reads the deletions of a data file that left the catalog, so no delete file takes them
@@ -8981,11 +8989,13 @@ WHERE %s OR data.data_file_id IS NULL
 		}
 		DuckLakeInlinedFileDeletionEntry entry;
 		entry.file_id = DataFileIndex(row.GetValue<idx_t>(0));
+		RequireValue(row.IsNull(1), "ducklake_data_file.path");
 		entry.data_file_path = FromRelativePath(ReadPath(row, 1), table.DataPath(), separator);
-		entry.row_id = RequiredIdx(row, 3, "ducklake_inlined_delete.row_id");
+		entry.row_id = RequiredIdx(row, 3, row_id_name.c_str());
 		entry.begin_snapshot = row.GetValue<idx_t>(4);
 		if (!row.IsNull(5)) {
 			entry.delete_file_id = DataFileIndex(row.GetValue<idx_t>(5));
+			RequireValue(row.IsNull(6), "ducklake_delete_file.path");
 			entry.delete_file.path = FromRelativePath(ReadPath(row, 6), table.DataPath(), separator);
 			entry.delete_file_begin_snapshot = row.GetValue<idx_t>(8);
 			ReadEncryptionKey(row, 9, entry.delete_file.encryption_key);
@@ -10090,7 +10100,7 @@ SnapshotChangeInfo DuckLakeMetadataManager::ParseSnapshotAndStatsAndChanges(Quer
 				// a stats row comes first when the lineage of the branch holds no snapshot, the head stays unset
 				return change_info;
 			}
-			// a stats row without a table comes ahead of the snapshot
+			// a stats row whose table id is NULL can come ahead of the snapshot
 			current_snapshot.snapshot.snapshot_id = RequiredIdx(row, 0, "ducklake_table_stats.table_id");
 			current_snapshot.snapshot.schema_version = RequiredIdx(row, 1, "ducklake_snapshot.schema_version");
 			current_snapshot.snapshot.next_catalog_id = RequiredIdx(row, 2, "ducklake_snapshot.next_catalog_id");
@@ -11089,6 +11099,7 @@ vector<DuckLakeSnapshotInfo> DuckLakeMetadataManager::GetAllSnapshots(const Duck
 	for (auto &row : *res) {
 		DuckLakeSnapshotInfo snapshot_info;
 		snapshot_info.id = row.GetValue<idx_t>(0);
+		RequireValue(row.IsNull(1), "ducklake_snapshot.snapshot_time");
 		snapshot_info.time = row.GetBaseValue(1).CastAs(context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
 		snapshot_info.schema_version = RequiredIdx(row, 2, "ducklake_snapshot.schema_version");
 		snapshot_info.change_info.changes_made = row.IsNull(3) ? string() : row.GetValue<string>(3);
@@ -11110,7 +11121,7 @@ timestamp_tz_t DuckLakeMetadataManager::GetSnapshotTime(idx_t branch_id, idx_t s
 	return snapshots.empty() ? timestamp_tz_t(0) : snapshots[0].time;
 }
 
-vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOldFilesForCleanup(ClientContext &context,
+vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOldFilesForCleanup(ClientContext &,
                                                                               const string &older_than) {
 	string query = R"(
 SELECT data_file_id, path, path_is_relative, schedule_start
@@ -11124,9 +11135,8 @@ FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
 	vector<DuckLakeFileForCleanup> result;
 	for (auto &row : *res) {
 		DuckLakeFileForCleanup info;
-		info.id = DataFileIndex(row.GetValue<idx_t>(0));
+		info.id = DataFileIndex(RequiredIdx(row, 0, "ducklake_files_scheduled_for_deletion.data_file_id"));
 		info.path = FromRelativePath(ReadPath(row, 1));
-		info.time = row.GetBaseValue(3).CastAs(context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
 		result.push_back(std::move(info));
 	}
 	if (result.empty()) {
@@ -11239,6 +11249,8 @@ vector<string> DuckLakeMetadataManager::GetKnownFilePaths(CleanupType type, cons
 	auto read_paths = [&](unique_ptr<QueryResult> known_files_res) {
 		known_files_res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
 		for (auto &row : *known_files_res) {
+			// the file of a row without a path would count as an orphan
+			RequireValue(type == CleanupType::ORPHANED_FILES && row.IsNull(0), "the path of a file");
 			result.push_back(row.GetValue<string>(0));
 		}
 	};
@@ -12175,18 +12187,18 @@ AND NOT EXISTS (
 	result->ThrowIfError("Failed to list the tables for cleanup in DuckLake: ");
 	vector<TableIndex> cleanup_tables;
 	for (auto &row : *result) {
-		cleanup_tables.push_back(TableIndex(row.GetValue<idx_t>(0)));
+		cleanup_tables.push_back(TableIndex(RequiredIdx(row, 0, "ducklake_table.table_id")));
 	}
 	auto deleted_table_ids = GenerateIDList(cleanup_tables);
 
-	auto read_cleanup_files = [&](QueryResult &files, vector<TableIndex> &file_tables) {
+	auto read_cleanup_files = [&](QueryResult &files, const char *table_id_name, vector<TableIndex> &file_tables) {
 		files.ThrowIfError("Failed to list the files for cleanup in DuckLake: ");
 		vector<DuckLakeFileForCleanup> cleanup_files;
 		vector<DuckLakePath> file_paths;
 		for (auto &row : files) {
 			DuckLakeFileForCleanup info;
 			info.id = DataFileIndex(row.GetValue<idx_t>(0));
-			file_tables.push_back(TableIndex(row.GetValue<idx_t>(1)));
+			file_tables.push_back(TableIndex(RequiredIdx(row, 1, table_id_name)));
 			file_paths.push_back(ReadPath(row, 2));
 			if (!row.IsNull(4)) {
 				info.file_size_bytes = row.GetValue<idx_t>(4);
@@ -12223,7 +12235,7 @@ AND NOT EXISTS (
 	result = Query(UnusedFilesQuery(DataFiles(), "data_file_id", table_id_filter, rewritten_files_filter,
 	                                FileVisibilityGuard("ducklake_file_visibility", "data_file_id"), snapshot_filter));
 	vector<TableIndex> data_file_tables;
-	auto cleanup_files = read_cleanup_files(*result, data_file_tables);
+	auto cleanup_files = read_cleanup_files(*result, "ducklake_data_file.table_id", data_file_tables);
 	expired_file_tables.insert(data_file_tables.begin(), data_file_tables.end());
 	auto deleted_file_ids = GenerateIDList(cleanup_files);
 	vector<string> tables_to_delete_from;
@@ -12254,7 +12266,7 @@ WHERE data_file_id IN (%s);
 	                                FileVisibilityGuard("ducklake_delete_file_visibility", "delete_file_id"),
 	                                snapshot_filter, file_id_filter));
 	vector<TableIndex> delete_file_tables;
-	auto cleanup_deletes = read_cleanup_files(*result, delete_file_tables);
+	auto cleanup_deletes = read_cleanup_files(*result, "ducklake_delete_file.table_id", delete_file_tables);
 	if (!cleanup_deletes.empty()) {
 		result = Execute(DeleteDeleteFilesSql(GenerateIDList(cleanup_deletes), file_events));
 		result->ThrowIfError("Failed to delete old delete file information in DuckLake: ");
@@ -12775,9 +12787,11 @@ WHERE path IS NOT NULL AND old_path <> %s
 		for (auto &moved_path : new_paths) {
 			transaction.AddMovedFile(LoadPath(moved_path));
 		}
+		auto id_name = string(PATH_TABLES[table_index][0]) + "." + PATH_TABLES[table_index][1];
+		auto row_id = RequiredIdx(row, 1, id_name.c_str());
 		// ".." behind a link leads to another file when the link did not move
-		file_rows.push_back({table_index, StringUtil::Format("%llu, %s", row.GetValue<idx_t>(1), SQLString(path)),
-		                     std::move(new_paths), StringUtil::Contains("/" + name, "/../"), row.GetValue<int64_t>(4)});
+		file_rows.push_back({table_index, StringUtil::Format("%llu, %s", row_id, SQLString(path)), std::move(new_paths),
+		                     StringUtil::Contains("/" + name, "/../"), row.GetValue<int64_t>(4)});
 	}
 	if (file_rows.empty()) {
 		return;
