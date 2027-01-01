@@ -727,8 +727,13 @@ void LocalTableChanges::GetLocalInlinedFileDeletesForFile(TableIndex table_id, i
 
 void LocalTableChanges::VerifyLocalCopies(TableIndex table_id, const string &data_file_path, bool drops_copy) const {
 	lock_guard<mutex> guard(lock);
+	auto table_changes = Find(table_id);
+	if (!table_changes) {
+		// the statement itself removed the files that the transaction added
+		return;
+	}
 	optional_ptr<const DuckLakeDataFile> copy;
-	for (auto &file : Find(table_id)->new_data_files) {
+	for (auto &file : table_changes->new_data_files) {
 		if (file.file_name != data_file_path) {
 			continue;
 		}
