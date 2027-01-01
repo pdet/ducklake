@@ -138,7 +138,7 @@ repeated	9	[0, 1, 2, 3, 4, 5, 6, 10, 11]
 stored	9	[0, 1, 2, 3, 4, 5, 6, 110, 111]
 turned	0	NULL
 
-# a merge into another branch takes no answers, its error names none
+# the answers of a merge into another branch leave out a table as well
 statement ok
 CALL ducklake_create_branch('dl', 'parent')
 
@@ -183,7 +183,12 @@ DETACH kid
 statement error
 CALL ducklake_merge_branch('dl', 'kid', into_branch => 'parent')
 ----
-<REGEX>:.*Cannot read the row ids of the data file .*parquet, it holds a second row with the row id 500\n
+<REGEX>:.*Cannot read the row ids of the data file .*parquet, it holds a second row with the row id 500. The answer 'main' .* to table 1.*
+
+query I
+SELECT conflict FROM ducklake_merge_branch('dl', 'kid', into_branch => 'parent', resolve_tables => MAP {1: 'main'})
+----
+NULL
 
 query II
 SELECT count(*), sum(i) FROM parent.healthy
