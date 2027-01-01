@@ -1672,6 +1672,14 @@ optional_ptr<const MergeSideSnapshot> FindReturningSnapshot(const vector<MergeSi
 	return nullptr;
 }
 
+//! Whether a snapshot can have written deleted rows of a table back under other row ids, as a revert does
+bool CanReturnRows(const MergeSideSnapshot &snapshot, TableIndex table_id) {
+	auto &changes = snapshot.changes;
+	bool inserted = changes.inserted_tables.find(table_id) != changes.inserted_tables.end() ||
+	                changes.tables_inserted_inlined.find(table_id) != changes.tables_inserted_inlined.end();
+	return inserted && !changes.reverted_snapshots.empty();
+}
+
 //! Why a commit of a side that deleted a row is not known to have only deleted it, empty when it only deleted
 string SharedDeletionDoubt(const vector<MergeSideSnapshot> &side, idx_t snapshot_id, TableIndex table_id,
                            const char *owner, bool in_delete_file = false) {
@@ -1720,10 +1728,7 @@ string SharedDeletionDoubt(const vector<MergeSideSnapshot> &side, idx_t snapshot
 string MovedRowsDoubt(const vector<MergeSideSnapshot> &side, idx_t snapshot_id, TableIndex table_id,
                       const char *owner) {
 	for (auto &snapshot : side) {
-		auto &changes = snapshot.changes;
-		bool inserted = changes.inserted_tables.find(table_id) != changes.inserted_tables.end() ||
-		                changes.tables_inserted_inlined.find(table_id) != changes.tables_inserted_inlined.end();
-		if (inserted && !changes.reverted_snapshots.empty()) {
+		if (CanReturnRows(snapshot, table_id)) {
 			return StringUtil::Format(
 			    "the revert in snapshot %d of %s can have brought a row back under another row id",
 			    snapshot.snapshot_id, owner);
@@ -1939,6 +1944,11 @@ string BothObstacleText(const MergeBothObstacle &obstacle, idx_t fork, bool ende
 		                          "the id %d, and %s",
 		                          obstacle.source_snapshot, obstacle.main_snapshot, obstacle.position.GetIndex(),
 		                          obstacle.doubt);
+	}
+	if (obstacle.kind == MergeBothObstacle::Kind::RETURNED_ROW && !obstacle.position.IsValid()) {
+		return StringUtil::Format("snapshot %d of the branch kept rows by an earlier answer, and the revert in "
+		                          "snapshot %d of main can have brought them back under other row ids",
+		                          obstacle.source_snapshot, obstacle.main_snapshot);
 	}
 	if (obstacle.kind == MergeBothObstacle::Kind::RETURNED_ROW) {
 		return StringUtil::Format("both sides brought back the row with the id %d, which main had deleted by snapshot "
@@ -3845,6 +3855,22 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			return refused_files && refused_files->files.find(file) != refused_files->files.end() &&
 			       refused_files->in_doubt.find(file) == refused_files->in_doubt.end();
 		};
+		// a row that main deleted by the fork lives on in the branch alone, a revert of main writes it once more
+		if (auto kept = FindReturningSnapshot(own, fork, table_id)) {
+			for (const auto &other : others) {
+				if (!CanReturnRows(other, table_id) || *other.changes.reverted_snapshots.begin() > fork) {
+					continue;
+				}
+				obstacle.kind = MergeBothObstacle::Kind::RETURNED_ROW;
+				obstacle.source_snapshot = kept->snapshot_id;
+				obstacle.main_snapshot = other.snapshot_id;
+				if (!refused_files) {
+					return obstacle;
+				}
+				refuse_row(DataFileIndex(), false);
+				break;
+			}
+		}
 		if (ended_inherited_tables.find(table_id) != ended_inherited_tables.end()) {
 			read_shared_row_ends();
 			for (const auto &end : shared_row_ends[table_id]) {

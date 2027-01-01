@@ -1,0 +1,147 @@
+# name: test/sql/branches/branch_rebase_resolve_rows_kept_reverted.test
+# description: a row that a rebase kept on its branch takes the answer main alone once a revert of main wrote it back too
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables have the ids 1 to 5
+foreach table files inlined later removed other
+
+statement ok
+CREATE TABLE dl.{table} (id INTEGER, v VARCHAR)
+
+endloop
+
+foreach table files inlined later removed other
+
+statement ok
+INSERT INTO dl.{table} SELECT i, 'fork' FROM range(1, 5) r(i)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshots 12 to 15 of main delete the row that the branch updates, snapshot 16 another one
+foreach table files inlined later removed
+
+statement ok
+UPDATE dev.{table} SET v = 'branch' WHERE id = 1
+
+statement ok
+DELETE FROM dl.{table} WHERE id = 1
+
+endloop
+
+statement ok
+UPDATE dev.other SET v = 'branch' WHERE id = 1
+
+statement ok
+DELETE FROM dl.other WHERE id = 4
+
+statement ok
+INSERT INTO dl.removed VALUES (5, 'main')
+
+statement ok
+DETACH dev
+
+query IIT
+SELECT source_snapshot, snapshot, resolved FROM ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP([1, 2, 3, 4, 5], ['prefer_branch', 'prefer_branch', 'prefer_branch', 'prefer_branch', 'both']))
+----
+11	18	{prefer_branch=[1]}
+12	19	{prefer_branch=[2]}
+13	20	{prefer_branch=[3]}
+14	21	{prefer_branch=[4]}
+15	22	{both=[5]}
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'inlined')
+
+# main brings back what it deleted ahead of the rebase, but for later, where it deletes another row and brings that back
+foreach snapshot 12 13
+
+statement ok
+CALL ducklake_revert('dl', {snapshot})
+
+endloop
+
+statement ok
+DELETE FROM dl.later WHERE id = 2
+
+# snapshot 17 inserted a row, its revert writes none
+foreach snapshot 21 17 16
+
+statement ok
+CALL ducklake_revert('dl', {snapshot})
+
+endloop
+
+query TTTIIT
+SELECT table_name, branch_change, main_change, first_source_snapshot, main_snapshot, answers
+FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+files	deleted_from_table	inserted_into_table	18	19	[main]
+inlined	deleted_from_table	inlined_insert	19	20	[main]
+later	deleted_from_table	inserted_into_table	20	22	[main, both]
+later	inserted_into_table	deleted_from_table	20	21	[main, both]
+other	deleted_from_table	inserted_into_table	22	24	[main, both]
+removed	inserted_into_table	deleted_from_table	21	23	[main, both]
+
+foreach answer both prefer_main prefer_branch
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP([1, 2, 3, 4, 5], ['{answer}', 'main', 'both', 'both', 'both']))
+----
+: snapshot 18 of the branch kept rows by an earlier answer, and the revert in snapshot 19 of main can have brought them back under other row ids
+
+endloop
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP([1, 2, 3, 4, 5], ['main', 'prefer_branch', 'both', 'both', 'both']))
+----
+table 2 cannot take prefer_branch: snapshot 19 of the branch kept rows by an earlier answer, and the revert in snapshot 20 of main can have brought them back under other row ids
+
+query IIT
+SELECT source_snapshot, snapshot, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP([1, 2, 3, 4, 5], ['main', 'main', 'both', 'prefer_branch', 'both']))
+----
+18	25	{main=[1]}
+19	26	{main=[2]}
+20	27	{both=[3]}
+21	28	{prefer_branch=[4]}
+22	29	{both=[5]}
+
+query TT
+SELECT 'files', list(id || ' ' || v ORDER BY id) FROM dl.files
+UNION ALL
+SELECT 'inlined', list(id || ' ' || v ORDER BY id) FROM dl.inlined
+UNION ALL
+SELECT 'later', list(id || ' ' || v ORDER BY id) FROM dl.later
+UNION ALL
+SELECT 'removed', list(id || ' ' || v ORDER BY id) FROM dl.removed
+UNION ALL
+SELECT 'other', list(id || ' ' || v ORDER BY id) FROM dl.other
+ORDER BY ALL
+----
+files	[1 fork, 2 fork, 3 fork, 4 fork]
+inlined	[1 fork, 2 fork, 3 fork, 4 fork]
+later	[1 branch, 2 fork, 3 fork, 4 fork]
+other	[1 branch, 2 fork, 3 fork, 4 fork]
+removed	[1 branch, 2 fork, 3 fork, 4 fork]
