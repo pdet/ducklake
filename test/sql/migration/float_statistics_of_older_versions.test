@@ -1,5 +1,5 @@
 # name: test/sql/migration/float_statistics_of_older_versions.test
-# description: the migration to 2.0 clears the FLOAT, DOUBLE and VARIANT statistics that may leave out values, no others
+# description: the migration to 2.0 clears the FLOAT, DOUBLE and VARIANT statistics that may leave out values
 # group: [migration]
 
 require ducklake
@@ -25,6 +25,10 @@ INSERT INTO dl.{table_name} VALUES
 
 endloop
 
+# a file of NULL alone has no bounds, the statistics of its table leave out no value
+statement ok
+INSERT INTO dl.new_file VALUES (1, NULL, {'x': 1::DOUBLE}, 'POINT(1 1)'::GEOMETRY)
+
 # the statistics of a table can leave out the values of a file that is no longer part of it
 statement ok
 INSERT INTO dl.deleted_file VALUES (2, 20, {'x': 2::DOUBLE}, 'POINT(2 2)'::GEOMETRY)
@@ -34,6 +38,10 @@ DELETE FROM dl.deleted_file WHERE d = 20
 
 statement ok
 UPDATE meta.ducklake_table_column_stats SET max_value = '10.0' WHERE max_value = '20.0'
+
+# an older snapshot still reads that file, so its own statistics go as well
+statement ok
+UPDATE meta.ducklake_file_column_stats SET max_value = '4.835703278458517e+24' WHERE max_value = '20.0'
 
 # DuckDB 1.x counts no row groups and took the flag for NaN from the last one
 statement ok
@@ -108,8 +116,8 @@ JOIN meta.ducklake_table USING (table_id)
 WHERE column_id = 2
 ORDER BY ALL
 ----
-deleted_file	false	20.0	20.0
 deleted_file	false	9.0	10.0
+deleted_file	NULL	NULL	NULL
 high_text	NULL	NULL	NULL
 low_text	NULL	NULL	NULL
 merged_high	false	9.0	10.0
@@ -119,6 +127,7 @@ merged_nan	true	9.0	10.0
 merged_text	false	9.0	10.0
 merged_unknown	true	NULL	NULL
 new_file	false	9.0	10.0
+new_file	false	NULL	NULL
 new_nan	false	9.0	10.0
 old_file	NULL	9.0	10.0
 old_nan	true	9.0	10.0

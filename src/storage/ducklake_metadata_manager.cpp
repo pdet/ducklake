@@ -2567,7 +2567,7 @@ UPDATE {METADATA_CATALOG}.ducklake_file_column_stats SET min_value = NULL, max_v
 WHERE %s;
 )",
 	                                old_file, wrong_bound);
-	// a merge of files writes right statistics of the file and keeps those of the table
+	// a merge of files writes right or unknown statistics of the file and keeps those of the table
 	query += StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_table_column_stats AS stats
 SET min_value = NULL, max_value = NULL, contains_nan = NULL

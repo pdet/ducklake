@@ -14,7 +14,7 @@ ATTACH 'ducklake:{TEST_DIR}/float_statistics_v156.db' AS dl (
 	DATA_PATH 'data/old_ducklake/float_statistics_v156/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE
 )
 
-# row 1 holds NaN in the first row group of its file, the flag for NaN came from the last one
+# row 1 was written with NaN in the first row group of a file, whose flag for NaN came from the last one
 foreach table_name nan_row merged_nan_row
 
 foreach value d f s.b v.d::DOUBLE
