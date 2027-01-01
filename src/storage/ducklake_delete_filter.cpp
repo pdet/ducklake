@@ -421,8 +421,13 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDele
 	bool rows_dated = has_embedded_snapshots || !delete_scan.earlier_delete_files.empty();
 	if (!delete_scan.previous_delete_file.path.empty() && !rows_dated) {
 		// the previous file names rows deleted before the range, its dates past its writer's cap never applied here
-		auto previous_deletes = ScanDeleteFile(context, delete_scan.previous_delete_file, optional_idx(),
-		                                       delete_scan.previous_delete_snapshot_max);
+		auto snapshot_max = delete_scan.previous_delete_snapshot_max;
+		if (delete_scan.file_deleted) {
+			// the end of the data file deletes the rows that the previous file dates past it
+			auto file_end = delete_scan.snapshot_id.GetIndex();
+			snapshot_max = snapshot_max.IsValid() ? MinValue(snapshot_max.GetIndex(), file_end) : file_end;
+		}
+		auto previous_deletes = ScanDeleteFile(context, delete_scan.previous_delete_file, optional_idx(), snapshot_max);
 		// these deletes are not new - we should not scan them
 		for (auto delete_idx : previous_deletes.deleted_rows) {
 			if (delete_idx >= delete_scan.row_count) {

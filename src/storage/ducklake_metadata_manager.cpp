@@ -6358,8 +6358,9 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	bool on_branch = chain.OnBranch();
 	string insert_snapshot = "CASE WHEN data.partial_max IS NULL THEN data.begin_snapshot END";
 	string select_list = "data.data_file_id, " + GetDataFileSelectList("data") +
-	                     ", data.row_id_start, data.record_count, data.mapping_id, " + insert_snapshot + ", " +
-	                     GetDeleteFileSelectList("current_delete") + ", " + GetDeleteFileSelectList("previous_delete");
+	                     ", data.row_id_start, data.record_count, data.mapping_id, " + insert_snapshot +
+	                     ", data.end_snapshot, " + GetDeleteFileSelectList("current_delete") + ", " +
+	                     GetDeleteFileSelectList("previous_delete");
 	// the segments of the add events bound the dated deletes and the rows of inherited files
 	string segment_column = on_branch ? ", begin_segment" : "";
 	// on an equal back dated begin the file of the later segment is the later one
@@ -6512,7 +6513,7 @@ SELECT %s, data.end_snapshot, true%s FROM (
 		query += StringUtil::Format(R"(
 UNION ALL
 
-SELECT data.data_file_id, %s, data.row_id_start, data.record_count, data.mapping_id, %s,
+SELECT data.data_file_id, %s, data.row_id_start, data.record_count, data.mapping_id, %s, data.end_snapshot,
        %s,
        %s,
        inlined_dels.min_snapshot, false%s
@@ -6568,13 +6569,22 @@ FROM main_results
 		entry.row_count = row.GetValue<idx_t>(col_idx++);
 		entry.mapping_id = ReadMappingId(row, col_idx);
 		entry.insert_snapshot = OptIdx(row, col_idx++);
+		auto file_end = OptIdx(row, col_idx++);
 		entry.delete_file = ReadDeleteFile(table, row, col_idx, IsEncrypted());
 		entry.previous_delete_file = ReadDeleteFile(table, row, col_idx, IsEncrypted());
 		entry.snapshot_id = row.GetValue<idx_t>(col_idx++);
 		entry.file_deleted = row.GetValue<bool>(col_idx++);
+		// DuckDB 1.5 can date a deletion past the end of its data file, where it deletes nothing
+		auto last_deletion = end_snapshot.snapshot_id;
+		if (file_end.IsValid()) {
+			last_deletion = MinValue(last_deletion, file_end.GetIndex());
+		}
+		if (entry.snapshot_id.GetIndex() > last_deletion) {
+			continue;
+		}
 		// store the snapshot range for filtering embedded snapshot IDs
 		entry.start_snapshot = start_snapshot.snapshot_id;
-		entry.end_snapshot = end_snapshot.snapshot_id;
+		entry.end_snapshot = last_deletion;
 		entry.dated_by_earlier_files = dates_copied_rows && entry.snapshot_id.GetIndex() >= start_snapshot.snapshot_id;
 		if (on_branch) {
 			// the embedded ids of an inherited file apply up to the cap of the segment that wrote it
@@ -6582,7 +6592,7 @@ FROM main_results
 			auto previous_segment = OptIdx(row, col_idx++);
 			auto data_segment = OptIdx(row, col_idx++);
 			auto partial_max = OptIdx(row, col_idx++);
-			entry.end_snapshot = chain.SnapshotBound(current_segment, end_snapshot.snapshot_id);
+			entry.end_snapshot = chain.SnapshotBound(current_segment, last_deletion);
 			if (previous_segment.IsValid()) {
 				entry.previous_delete_snapshot_max = chain.SegmentCap(previous_segment.GetIndex());
 				if (entry.dated_by_earlier_files && !entry.file_deleted) {
@@ -6611,7 +6621,9 @@ FROM main_results
 				auto &struct_children = StructValue::GetChildren(child);
 				auto row_id = struct_children[0].GetValue<idx_t>();
 				auto snapshot_id = struct_children[1].GetValue<idx_t>();
-				entry.inlined_file_deletions[row_id] = snapshot_id;
+				if (snapshot_id <= last_deletion) {
+					entry.inlined_file_deletions[row_id] = snapshot_id;
+				}
 			}
 		}
 
