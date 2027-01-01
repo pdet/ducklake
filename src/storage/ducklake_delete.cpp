@@ -440,8 +440,11 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 				deleted_rows.emplace(row_id, deletion->second);
 				return;
 			}
-			if (inlined != source.inlined_deletions.end()) {
-				inlined_rows.emplace(row_id, inlined->second);
+			if (inlined != source.inlined_deletions.end() && !inlined_rows.emplace(row_id, inlined->second).second) {
+				// each inlined deletion moves to a row of its own
+				throw InvalidInputException("Cannot read the row ids of the data files of table %d that main rewrote, "
+				                            "these files hold two rows with the row id %d",
+				                            rewrite.table_id.index, row_id);
 			}
 			if (source.end_snapshot.IsValid() && source.dead_positions.find(position) == source.dead_positions.end()) {
 				ended_rows.emplace(row_id, source.end_snapshot.GetIndex() + offset);
@@ -485,6 +488,24 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		auto found = found_rows.find(row_id / 64);
 		return found != found_rows.end() && (found->second >> (row_id % 64) & 1) != 0;
 	};
+	// the row ids of the rows the target deleted from the files it rewrote again, read only where a row can be one
+	unordered_set<idx_t> left_rows;
+	bool left_rows_read = false;
+	auto left_by_target = [&](idx_t row_id) {
+		if (!left_rows_read) {
+			for (const auto &entry : rewrite.rewritten_again) {
+				const auto &positions = entry.second.deleted_positions;
+				DuckLakeInsert::ScanStoredRowIds(context, RewriteFileData(entry.second.file),
+				                                 [&](idx_t position, idx_t stored_row_id) {
+					                                 if (positions.find(position) != positions.end()) {
+						                                 left_rows.insert(stored_row_id);
+					                                 }
+				                                 });
+			}
+			left_rows_read = true;
+		}
+		return left_rows.find(row_id) != left_rows.end();
+	};
 	for (const auto &output : rewrite.outputs) {
 		DuckLakeDeletesWithSnapshots deletions(context);
 		idx_t row_count = 0;
@@ -524,6 +545,12 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 				throw InvalidInputException("Cannot read the row ids of the data file %s, it stores the row id %d "
 				                            "twice",
 				                            output.path, row_id);
+			}
+			// old releases gave rows of several files one transaction local row id
+			if (DuckLakeConstants::IsTransactionLocalRowId(NumericCast<int64_t>(row_id)) && left_by_target(row_id)) {
+				throw InvalidInputException("Cannot read the row ids of the data file %s, a second row of table %d had "
+				                            "the row id %d",
+				                            output.path, rewrite.table_id.index, row_id);
 			}
 			found_rows[row_id / 64] |= uint64_t(1) << (row_id % 64);
 			if (deleted_by_target(position)) {
@@ -617,24 +644,6 @@ void DuckLakeDeleteFileWriter::FollowRewrite(ClientContext &context, DuckLakeTra
 		written_file.begin_snapshot = first_snapshot;
 		rewrite.delete_files.push_back(std::move(written_file));
 	}
-	// the row ids of the rows the target deleted from the files it rewrote again, read for a row no file holds
-	unordered_set<idx_t> left_rows;
-	bool left_rows_read = false;
-	auto left_by_target = [&](idx_t row_id) {
-		if (!left_rows_read) {
-			for (const auto &entry : rewrite.rewritten_again) {
-				const auto &positions = entry.second.deleted_positions;
-				DuckLakeInsert::ScanStoredRowIds(context, RewriteFileData(entry.second.file),
-				                                 [&](idx_t position, idx_t stored_row_id) {
-					                                 if (positions.find(position) != positions.end()) {
-						                                 left_rows.insert(stored_row_id);
-					                                 }
-				                                 });
-			}
-			left_rows_read = true;
-		}
-		return left_rows.find(row_id) != left_rows.end();
-	};
 	auto verify_found = [&](const unordered_map<idx_t, idx_t> &rows, bool inlined) {
 		for (const auto &deleted : rows) {
 			if (is_found(deleted.first)) {
