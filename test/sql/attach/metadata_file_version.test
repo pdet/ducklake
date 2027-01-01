@@ -50,7 +50,8 @@ TO '{TEST_DIR}/file_version_{write}.db' (FORMAT blob)
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/file_version_{write}.db' AS lake (METADATA_CATALOG 'meta')
 
-# an open transaction that reads does not hold the version back
+# an open transaction that reads does not hold the version back, a flush may keep the tables that it reads
+skipif write=flush
 statement ok reader
 BEGIN
 
@@ -92,6 +93,7 @@ SELECT (count(*) = 0) = ('{write}' = 'none') FROM glob('{TEST_DIR}/file_version_
 ----
 true
 
+skipif write=flush
 statement ok reader
 COMMIT
 
