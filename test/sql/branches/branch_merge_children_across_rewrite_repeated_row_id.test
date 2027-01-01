@@ -1,0 +1,99 @@
+# name: test/sql/branches/branch_merge_children_across_rewrite_repeated_row_id.test
+# description: a branch below keeps a merge and a rebase from landing where two rewritten rows share the row id it deleted
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(10)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(10, 13)
+
+statement ok
+DELETE FROM dl.t WHERE i IN (0, 12)
+
+# old releases can give rows of two files one row id, here by hand: the rows 2 and 10
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 2 WHERE row_id_start = 10
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (100)
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM kid.t WHERE i = 2
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+2	1
+
+# the call takes no answers for kid, so its error names none
+foreach call merge rebase
+
+statement error
+CALL ducklake_{call}_branch('dl', 'dev')
+----
+<REGEX>:.*it holds a second row with the row id 2\n
+
+endloop
+
+# nothing moved
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM kid.t)
+----
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 100]	[1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 100]
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH kid
+
+# behind a merge of kid into dev the answers of dev hold for its deletion
+query I
+SELECT conflict FROM ducklake_merge_branch('dl', 'kid', into_branch => 'dev')
+----
+NULL
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+it holds a second row with the row id 2. The answer 'main' of resolve_tables leaves out what the branch did to table 1
+
+query I
+SELECT count(conflict) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+0
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
