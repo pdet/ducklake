@@ -477,6 +477,8 @@
         "test/sql/branches/branch_merge_resolve_altered_inlined_commit.test",
         "test/sql/branches/branch_merge_across_rewrite_inlined_retried.test",
         "test/sql/branches/branch_merge_resolve_across_rewrite_twice_retried.test",
+        "test/sql/branches/branch_merge_resolve_repeated_row_id_commit.test",
+        "test/sql/branches/branch_merge_resolve_files_old_release_commit.test",
         "test/sql/branches/branch_merge_stats_late_inlined_only.test",
         "test/sql/branches/branch_merge_stats_late_inlined_table.test",
         "test/sql/branches/branch_merge_beside_open_main.test",
