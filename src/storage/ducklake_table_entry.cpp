@@ -889,7 +889,8 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 		throw CatalogException("Cannot drop column: table only has one column remaining!");
 	}
 	// check if we are partitioning on this column
-	VerifyPartitionColumnsKept(*this, *DuckLakeFieldData::DropColumn(*field_data, field_id.GetFieldIndex()));
+	auto new_field_data = DuckLakeFieldData::DropColumn(*field_data, field_id.GetFieldIndex());
+	VerifyPartitionColumnsKept(*this, *new_field_data);
 	// check if we are sorting on this column
 	if (sort_data) {
 		auto orders = DuckLakeCompactor::ParseSortOrders(*sort_data);
@@ -940,7 +941,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 
 	auto result = make_uniq<DuckLakeTableEntry>(*this, table_info,
 	                                            LocalChange(LocalChangeType::REMOVE_COLUMN, field_id.GetFieldIndex()));
-	result->field_data = DuckLakeFieldData::DropColumn(*field_data, field_id.GetFieldIndex());
+	result->field_data = std::move(new_field_data);
 	result->changed_fields = std::move(change_info);
 	return std::move(result);
 }

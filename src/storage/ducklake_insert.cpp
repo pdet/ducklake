@@ -492,17 +492,16 @@ static unique_ptr<Expression> GetPartitionExpression(ClientContext &context, Duc
 
 static void GeneratePartitionExpressions(ClientContext &context, DuckLakeCopyInput &copy_input,
                                          DuckLakeCopyOptions &copy_options) {
-	bool all_identity = true;
+	bool all_columns = true;
 	for (auto &field : copy_input.partition_data->fields) {
-		// the value of a field of a struct is computed as a transform is
 		bool is_nested = copy_input.field_data->GetFieldPath(field.field_id).size() > 1;
 		if (field.transform.type != DuckLakeTransformType::IDENTITY || is_nested) {
-			all_identity = false;
+			all_columns = false;
 			break;
 		}
 	}
-	if (all_identity) {
-		// all transforms are identity transforms - we can partition on the columns directly
+	if (all_columns) {
+		// every key is the value of a column - we can partition on the columns directly
 		// just set up the correct references to the partition columns
 		for (auto &field : copy_input.partition_data->fields) {
 			optional_idx col_idx;
@@ -512,7 +511,7 @@ static void GeneratePartitionExpressions(ClientContext &context, DuckLakeCopyInp
 		return;
 	}
 	idx_t virtual_column_count = WrittenInternalColumns(*copy_input.field_data, copy_input.virtual_columns).size();
-	// if we have partition columns that are NOT identity, we need to compute them separately, and NOT write them
+	// if a key is a transform or a field of a struct, we need to compute the keys separately, and NOT write them
 	idx_t partition_column_start = copy_input.columns.PhysicalColumnCount() + virtual_column_count;
 	for (idx_t part_idx = 0; part_idx < copy_input.partition_data->fields.size(); part_idx++) {
 		copy_options.copy->partition_columns.push_back(partition_column_start++);
