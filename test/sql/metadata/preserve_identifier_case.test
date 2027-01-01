@@ -50,6 +50,12 @@ SELECT count(*), sum(id), sum(s."Fa") FROM dl.t
 statement ok
 TRUNCATE dl.t
 
+# the setting of the user stays
+query I
+SELECT current_setting('preserve_identifier_case') = '{mode}'
+----
+true
+
 endloop
 
 # a migration under the setting
@@ -61,6 +67,19 @@ CREATE TABLE old.t AS SELECT 1 AS i
 
 statement ok
 DETACH old
+
+# the migration finds a metadata table whose name is in capital letters
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_old.db' AS meta
+
+statement ok
+ALTER TABLE meta.ducklake_data_file RENAME TO renamed
+
+statement ok
+ALTER TABLE meta.renamed RENAME TO "DUCKLAKE_DATA_FILE"
+
+statement ok
+DETACH meta
 
 statement ok
 SET GLOBAL preserve_identifier_case = 'uppercase'

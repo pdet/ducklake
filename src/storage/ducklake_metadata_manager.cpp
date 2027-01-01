@@ -3491,7 +3491,7 @@ bool DuckLakeMetadataManager::ProbeMetadataColumns() {
 				for (auto &column : entry.Cast<TableCatalogEntry>().GetColumns().Logical()) {
 					columns.push_back(column.Name());
 				}
-				probed_columns[entry.name.GetIdentifierName()] = std::move(columns);
+				probed_columns[StringUtil::Lower(entry.name.GetIdentifierName())] = std::move(columns);
 			});
 		});
 	} catch (std::exception &) {
