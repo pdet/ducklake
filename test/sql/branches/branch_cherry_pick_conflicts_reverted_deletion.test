@@ -68,7 +68,7 @@ SELECT rowid, table_name, commit_change, answers FROM ducklake_cherry_pick_confl
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 3, resolve_tables => MAP {1: 'both_prefer_commit', 2: 'both_prefer_commit'})
 ----
-Cannot cherry pick snapshot 3 of branch "dev": it deletes row 0 of table "returned", which the attached branch does not hold, a revert can have brought it back under another row id, 'both_prefer_attached' leaves it as it is
+Cannot cherry pick snapshot 3 of branch "dev": it deletes row 0 of table "returned", which the attached branch does not hold, a revert or a cherry pick can have given it another row id, 'both_prefer_attached' leaves it as it is
 
 query TTIII
 FROM ducklake_cherry_pick('lake', 'dev', 3, resolve_tables => MAP {1: 'both_prefer_attached', 2: 'both_prefer_commit'}) ORDER BY ALL

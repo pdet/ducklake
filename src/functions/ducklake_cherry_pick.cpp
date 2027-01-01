@@ -309,13 +309,13 @@ static constexpr DuckLakePickAnswer PICK_ANSWERS[] {
 
 //! Whether an answer settles a row of the commit that does not land without one
 static bool AnswerSettles(DuckLakePickAnswer answer, bool row_held, bool row_updated, bool column_contested,
-                          bool rows_returned) {
+                          bool rows_copied) {
 	if (AnswerHolds(answer, DuckLakePickAnswer::PREFER_ATTACHED)) {
 		return true;
 	}
 	if (!row_held) {
 		// the new version of a row the attached branch does not hold is not written, it could stand there twice
-		return !row_updated && !rows_returned;
+		return !row_updated && !rows_copied;
 	}
 	// a row that the commit deletes cannot keep the change of the attached branch
 	return AnswerHolds(answer, DuckLakePickAnswer::PREFER_COMMIT) || (row_updated && !column_contested);
@@ -361,8 +361,8 @@ struct DuckLakeResolvedRows {
 	optional<DuckLakePickAnswer> answer;
 	//! Whether the attached branch lacks columns of the commit, an answer can be needed for their values alone
 	bool lacks_columns = false;
-	//! Whether a revert can have brought a deleted row of the table back under another row id
-	bool rows_returned = false;
+	//! Whether a cherry pick or a revert can have given a row of the table another row id
+	bool rows_copied = false;
 	//! The columns in which an updated row can keep the value that the attached branch holds
 	vector<idx_t> kept_columns;
 	//! The row ids and behind them the values that an updated row takes in these columns
@@ -456,7 +456,7 @@ public:
 				continue;
 			}
 			bool contested = conflicts[row_idx].IsValid();
-			if (answer && AnswerSettles(*answer, row_held, row_updated, contested, resolved->rows_returned)) {
+			if (answer && AnswerSettles(*answer, row_held, row_updated, contested, resolved->rows_copied)) {
 				bool joined = joins_changes && row_updated && !contested;
 				bool lands = row_held && (prefers_commit || joined);
 				gstate.answer_taken = true;
@@ -519,8 +519,8 @@ public:
 				    gstate.refused_row_held ? "delete" : "bring back",
 				    gstate.refused_row_held ? ONE_SIDE_WINS : ", 'both_prefer_attached' leaves it deleted");
 				if (!gstate.refused_row_held && !gstate.refused_row_updated) {
-					not_settled = ", a revert can have brought it back under another row id, 'both_prefer_attached' "
-					              "leaves it as it is";
+					not_settled = ", a revert or a cherry pick can have given it another row id, "
+					              "'both_prefer_attached' leaves it as it is";
 				}
 			}
 			DuckLakeTransaction::ThrowCannotCherryPick(
@@ -620,7 +620,7 @@ public:
 			names.push_back(input.data[col_idx].Values<string_t>());
 		}
 		bool takes_answers = commit->unanswered_tables.count(table.GetTableId()) == 0;
-		bool rows_returned = commit->returned_tables.count(table.GetTableId()) > 0;
+		bool rows_copied = commit->copied_tables.count(table.GetTableId()) > 0;
 		SelectionVector listed(input.size());
 		idx_t count = 0;
 		for (idx_t row_idx = 0; row_idx < input.size(); row_idx++) {
@@ -669,7 +669,7 @@ public:
 			}
 			auto words = answers.WriteDynamicList();
 			for (auto answer : PICK_ANSWERS) {
-				if (takes_answers && AnswerSettles(answer, row_held, row_updated, contested, rows_returned)) {
+				if (takes_answers && AnswerSettles(answer, row_held, row_updated, contested, rows_copied)) {
 					words.WriteElement().WriteStringRef(PickAnswerName(answer));
 				}
 			}
@@ -2169,19 +2169,6 @@ static bool SharesRowIds(ClientContext &context, DuckLakeTransaction &transactio
 	       shared_snapshot.IsValid() && transaction.HasRepeatedRowId(context, table_id, shared_snapshot.GetIndex());
 }
 
-//! The tables in which a revert can have given a row another row id since the two lineages of a pick part
-static set<TableIndex> ReturnedTables(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit) {
-	optional_idx shared_snapshot;
-	if (!DuckLakeBranchChain::SharedSnapshot(commit.chain, transaction.GetCatalog().AttachedChain(), shared_snapshot) ||
-	    !shared_snapshot.IsValid()) {
-		return {};
-	}
-	auto tables = transaction.GetReturnedTables(shared_snapshot.GetIndex());
-	tables.merge(transaction.GetMetadataManager().ReadReturnedTables(commit.chain, shared_snapshot.GetIndex(),
-	                                                                 commit.snapshot.snapshot_id - 1));
-	return tables;
-}
-
 //! Reads the bound commit, with an end its range, and plans the steps that write or undo the changes, or refuses it
 static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Binder &binder,
                                                     DuckLakeTransaction &transaction,
@@ -2262,9 +2249,9 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 			    StringUtil::Format("table %d can take no answer, rows of it share one row id", answer.first.index));
 		}
 	}
-	set<TableIndex> returned_tables;
+	set<TableIndex> copied_tables;
 	if (!commit->answers.empty()) {
-		returned_tables = ReturnedTables(transaction, *commit);
+		copied_tables = transaction.GetCopiedTables(*commit);
 	}
 	// a commit that removed rows, without an answer, or has a copy that no scan finds is refused behind a delete too
 	auto can_pick_again = deleted_tables.empty();
@@ -2278,7 +2265,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	vector<unique_ptr<LogicalOperator>> steps;
 	if (commit->lists_conflicts) {
 		bool has_other_row_ids = transaction.GetMetadataManager().CanHaveOtherRowIds(*commit);
-		commit->returned_tables = ReturnedTables(transaction, *commit);
+		commit->copied_tables = transaction.GetCopiedTables(*commit);
 		for (auto &entry : entries) {
 			auto table_id = entry.table.GetTableId();
 			auto &inserts = copies[table_id];
@@ -2342,7 +2329,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		bool lacks_columns = writes_rows && !entry.lacking_fields.empty();
 		if (resolved && has_answer) {
 			resolved->answer = answer->second;
-			resolved->rows_returned = returned_tables.count(table_id) > 0;
+			resolved->rows_copied = copied_tables.count(table_id) > 0;
 			resolved->lacks_columns = lacks_columns;
 			// the rows that land are collected ahead of the look for a copy
 			plan_check();
