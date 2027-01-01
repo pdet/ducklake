@@ -916,13 +916,13 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		if (changes.tables_inserted_inlined.count(table_id) > 0 || changes.tables_deleted_inlined.count(table_id) > 0) {
 			CheckInlinedDataTables(transaction, *commit, table);
 		}
-		// each commit of a range is asked by its own list
+		// each commit of a range is asked by its own list, for a named table all are, DuckDB 1.3 can leave it out
 		for (auto id = commit->snapshot.snapshot_id; id <= commit->Last().snapshot.snapshot_id; id++) {
 			auto own = SnapshotChangeInformation::ParseChangesMade(commit->At(id).changes_made);
 			if (own.tables_inserted_inlined.count(table_id) > 0 || own.tables_deleted_inlined.count(table_id) > 0) {
 				CheckInlinedRowsKept(transaction, commit->At(id), table, true);
-			} else if (commit->revert &&
-			           (own.inserted_tables.count(table_id) > 0 || own.tables_deleted_from.count(table_id) > 0)) {
+			} else if (commit->revert && (commit->tables || own.inserted_tables.count(table_id) > 0 ||
+			                              own.tables_deleted_from.count(table_id) > 0)) {
 				CheckInlinedRowsKept(transaction, commit->At(id), table, false);
 			}
 		}
