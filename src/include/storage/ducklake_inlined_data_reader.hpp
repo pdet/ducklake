@@ -76,6 +76,8 @@ private:
 	shared_ptr<DuckLakeCommittedInlinedRows> committed_rows;
 	set<DuckLakeInlinedRowVersion> deleted_rows;
 	shared_ptr<DuckLakeDeleteMap> delete_map;
+	//! The row numbers that the scan added behind the columns of the table
+	unordered_set<column_t> row_number_columns;
 	//! How many rows the scan read before it reads them with all columns, to tell rows of one version apart
 	optional_idx reread_row_count;
 	bool initialized_scan = false;

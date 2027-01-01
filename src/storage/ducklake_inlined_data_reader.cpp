@@ -160,9 +160,7 @@ bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, Global
 }
 
 bool DuckLakeInlinedDataReader::IsRowNumber(const ColumnIndex &column_id) const {
-	auto &identifier = columns[column_id.GetPrimaryIndex()].identifier;
-	return !identifier.IsNull() && identifier.type().id() == LogicalTypeId::INTEGER &&
-	       IntegerValue::Get(identifier) == MultiFileReader::ORDINAL_FIELD_ID;
+	return row_number_columns.find(column_id.GetPrimaryIndex()) != row_number_columns.end();
 }
 
 //! The rows of a scan whose last two columns are their versions
@@ -524,6 +522,7 @@ void DuckLakeInlinedDataReader::AddVirtualColumn(column_t virtual_column_id) {
 	} else {
 		throw InternalException("Unsupported virtual column id %d for inlined data reader", virtual_column_id);
 	}
+	row_number_columns.insert(columns.size() - 1);
 }
 
 // only reached by pdet/ducklake_internal#112
