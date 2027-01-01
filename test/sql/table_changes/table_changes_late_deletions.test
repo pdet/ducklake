@@ -1,0 +1,160 @@
+# name: test/sql/table_changes/table_changes_late_deletions.test
+# description: the change feed leaves out a deletion that DuckDB 1.5 dated past the end of its data file
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6, where one client deletes a row while another deletes or rewrites the whole data file
+unzip data/old_ducklake/late_deletions.db.gz {TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the stored files are read where they are, a flush and a revert write new ones to the test directory
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}.db' AS old
+
+foreach kind data delete
+
+statement ok
+UPDATE old.ducklake_{kind}_file AS file SET path_is_relative = false,
+    path = 'data/old_ducklake/late_deletions/main/' || tbl.table_name || '/' || file.path
+FROM old.ducklake_table AS tbl WHERE tbl.table_id = file.table_id
+
+endloop
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta')
+
+# 6, 8 and 10 end the data files of whole, rest and moved, the commit behind each deletes a row of the file
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 0 ORDER BY snapshot_id
+----
+1	created_table:"main"."whole",inserted_into_table:1
+2	created_table:"main"."rest",inserted_into_table:2
+3	created_table:"main"."moved",inserted_into_table:3
+4	deleted_from_table:2
+5	deleted_from_table:3
+6	deleted_from_table:1
+7	inlined_delete:1
+8	deleted_from_table:2
+9	inlined_delete:2
+10	rewrite_delete:3
+11	inlined_delete:3
+
+statement ok
+CREATE MACRO changes(catalog, first, last) AS TABLE
+    SELECT 'whole' AS tbl, * FROM ducklake_table_changes(catalog, 'main', 'whole', first, last) UNION ALL
+    SELECT 'rest' AS tbl, * FROM ducklake_table_changes(catalog, 'main', 'rest', first, last) UNION ALL
+    SELECT 'moved' AS tbl, * FROM ducklake_table_changes(catalog, 'main', 'moved', first, last)
+
+# a flush moves the late deletions into delete files, a branch made behind them inherits these
+foreach state,name stored,lake flushed,lake migrated,lake inherited,qa
+
+onlyif state=flushed
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+onlyif state=migrated
+statement ok
+DETACH lake
+
+onlyif state=migrated
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+onlyif state=inherited
+statement ok
+CALL ducklake_create_branch('lake', 'qa')
+
+onlyif state=inherited
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS qa (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', BRANCH 'qa')
+
+query ITTT
+SELECT snapshot_id, tbl, change_type, list(id ORDER BY id) FROM changes('{name}', 4, 11) GROUP BY ALL ORDER BY ALL
+----
+4	rest	delete	[0, 1]
+5	moved	delete	[0, 1]
+6	whole	delete	[0, 1, 2]
+8	rest	delete	[2, 3, 4, 5]
+
+query ITTT
+SELECT snapshot_id, tbl, change_type, list(id ORDER BY id) FROM (
+    FROM changes('{name}', 6, 6) UNION ALL FROM changes('{name}', 7, 7) UNION ALL
+    FROM changes('{name}', 8, 8) UNION ALL FROM changes('{name}', 9, 9) UNION ALL
+    FROM changes('{name}', 10, 10) UNION ALL FROM changes('{name}', 11, 11)) GROUP BY ALL ORDER BY ALL
+----
+6	whole	delete	[0, 1, 2]
+8	rest	delete	[2, 3, 4, 5]
+
+# the snapshot of a late deletion alone opens no file
+statement ok
+CALL enable_logging('FileSystem', storage => 'memory')
+
+query I
+SELECT count(*) FROM ducklake_table_deletions('{name}', 'main', 'whole', 7, 7)
+----
+0
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE '%.parquet%' OR message LIKE '%.puffin%'
+----
+0
+
+endloop
+
+# a branch made right before the data file of rest ended picks its end
+statement ok
+CALL ducklake_create_branch('lake', 'dev', version => 7)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 8)
+----
+main	rest	0	0	4
+
+query I
+SELECT count(*) FROM dev.rest
+----
+0
+
+# a late deletion changed no row, neither alone nor in a range with the end of its data file
+foreach snapshot 7 9 11
+
+statement error
+CALL ducklake_revert('lake', {snapshot})
+----
+it changed no rows
+
+endloop
+
+query TTIII
+CALL ducklake_revert('lake', 6, end_snapshot => 7)
+----
+main	whole	3	0	0
+
+query TTIII
+CALL ducklake_revert('lake', 8)
+----
+main	rest	4	0	0
+
+query TT
+SELECT 'whole', list(id ORDER BY id) FROM lake.whole UNION ALL
+SELECT 'rest', list(id ORDER BY id) FROM lake.rest UNION ALL
+SELECT 'moved', list(id ORDER BY id) FROM lake.moved
+----
+whole	[0, 1, 2]
+rest	[2, 3, 4, 5]
+moved	[2, 3]
