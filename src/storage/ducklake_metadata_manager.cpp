@@ -10614,7 +10614,7 @@ WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIK
 	return changes;
 }
 
-bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit) {
+bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit, bool any_commit) {
 	auto &catalog = transaction.GetCatalog();
 	// no release before 2.0 commits to a branch
 	if (commit.snapshot.branch_id != 0 || (!CreatedByOldRelease(catalog) && !CreatedByRelease15(catalog))) {
@@ -10629,7 +10629,7 @@ UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file
 	WHERE row_group_count IS NOT NULL AND delete_file_id < {NEXT_FILE_ID})" +
 	             lists + R"(regexp_matches(regexp_replace(changes_made, '"[^"]*"', '', 'g'),
 	'created_branch|expired_snapshot|reverted_snapshot'))";
-	if (!CreatedByOldRelease(catalog, true)) {
+	if (!any_commit && !CreatedByOldRelease(catalog, true)) {
 		// no row was inlined yet where every list up to the commit stands without one, DuckDB 1.3 lists none
 		marks += lists + "COALESCE(changes_made, '') NOT LIKE '%inlined_insert:%' HAVING count(*) = {SNAPSHOT_ID} + 1";
 	}
@@ -10648,6 +10648,28 @@ UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file
 	auto result = Query(commit.snapshot, "SELECT EXISTS (" + marks + ");");
 	result->ThrowIfError("Failed to look for the marks of later releases in DuckLake: ");
 	return !result->Fetch()->GetValue(0, 0).GetValue<bool>();
+}
+
+bool DuckLakeMetadataManager::CanHaveOtherRowIds(const DuckLakePickedCommit &commit) {
+	auto &catalog = transaction.GetCatalog();
+	auto &attached_chain = catalog.AttachedChain();
+	optional_idx shared_snapshot;
+	if (!CreatedByOldRelease(catalog) ||
+	    !DuckLakeBranchChain::SharedSnapshot(commit.chain, attached_chain, shared_snapshot) ||
+	    !shared_snapshot.IsValid()) {
+		return false;
+	}
+	// no release before 2.0 commits to a branch, so the commits of main count that one of the two lineages lacks
+	DuckLakePickedCommit first;
+	first.snapshot.snapshot_id = shared_snapshot.GetIndex() + 1;
+	// no file dates a commit whose snapshot expired
+	first.snapshot.next_file_id = 0;
+	if (!commit.chain.Contains(0, first.snapshot.snapshot_id) &&
+	    !attached_chain.Contains(0, first.snapshot.snapshot_id)) {
+		return false;
+	}
+	// an expiry ahead of version 2.0 removed the changes of its snapshot
+	return !ReadPickedCommit(first) || CanPrecedeOldFlush(first, true);
 }
 
 map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableIndex table_id,

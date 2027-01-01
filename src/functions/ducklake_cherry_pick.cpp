@@ -1448,6 +1448,10 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 			                       answer.first.index));
 		}
 	}
+	if (!commit->answers.empty() && transaction.GetMetadataManager().CanHaveOtherRowIds(*commit)) {
+		DuckLakeTransaction::ThrowCannotCherryPick(
+		    *commit, "no table can take an answer, DuckDB 1.4 or older can have given its rows other row ids");
+	}
 	map<TableIndex, DuckLakeTableInserts> copies;
 	if (!commit->revert) {
 		transaction.GetMetadataManager().ReadPickedMove(*commit);

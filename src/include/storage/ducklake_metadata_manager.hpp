@@ -977,7 +977,10 @@ public:
 	map<idx_t, SnapshotChangeInformation> ReadRevertsAndCompactions(const DuckLakePickedCommit &commit,
 	                                                                idx_t last_snapshot_id);
 	//! Whether DuckDB 1.5 or older can have flushed inlined rows that a commit changed, no list has to name them
-	bool CanPrecedeOldFlush(const DuckLakePickedCommit &commit);
+	//! With any_commit whether such a release can have written the commit, also where no row was inlined yet
+	bool CanPrecedeOldFlush(const DuckLakePickedCommit &commit, bool any_commit = false);
+	//! Whether MERGE INTO of DuckDB 1.4 can have given rows other row ids since the two lineages of a pick part
+	bool CanHaveOtherRowIds(const DuckLakePickedCommit &commit);
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
 	map<idx_t, DuckLakeColumnRow> GetTableColumnRows(TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                                 const DuckLakeBranchChain &chain);
