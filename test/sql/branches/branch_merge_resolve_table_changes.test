@@ -131,6 +131,7 @@ FROM ducklake_merge_conflicts('dl', 'dev')
 12	fresh	created_table	created_table	[main]	[]
 8	gone	dropped_table	dropped_table	[main]	[]
 9	swap	dropped_table	altered_table	[main]	[13]
+9	swap	dropped_table	inserted_into_table	[main]	[13]
 10	lost	altered_table	dropped_table	[main]	[]
 
 # the texts of the dry run name the tables as before
