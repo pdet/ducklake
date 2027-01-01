@@ -712,7 +712,8 @@
         "test/sql/branches/branch_revert_inlined_later_commits.test",
         "test/sql/branches/branch_revert_inlined_superseded.test",
         "test/sql/branches/branch_revert_undated_cumulative.test",
-        "test/sql/branches/branch_revert_end_snapshot_inlined.test"
+        "test/sql/branches/branch_revert_end_snapshot_inlined.test",
+        "test/sql/branches/branch_revert_end_snapshot_maintenance.test"
       ]
     },
     {
