@@ -525,7 +525,7 @@ struct DuckLakeWrittenFileDeletions {
 //! A data file a rewrite of the target wrote that the target deleted from and rewrote again
 struct DuckLakeRewrittenAgainFile {
 	DuckLakeRewriteFile file;
-	//! The positions the target deleted from it, whose rows no later file holds
+	//! The positions the target deleted from it, whose versions of the rows the later rewrite left out
 	set<idx_t> deleted_positions;
 };
 
@@ -563,6 +563,8 @@ struct DuckLakeMergedRewrite {
 	map<pair<idx_t, idx_t>, idx_t> contested_inlined_rows;
 	//! Whether the written files are those of the branch, which give up the rows both sides changed
 	bool leaves_out_rows = false;
+	//! Whether the target keeps the newer version it wrote of a row that both sides changed
+	bool keeps_newer_rows = false;
 	//! The rows the written files give up that a delete file of the branch or one beside it takes in, by file and
 	//! position, each with its snapshot on the target
 	map<DataFileIndex, map<idx_t, idx_t>> left_out_rows;
@@ -845,7 +847,7 @@ struct DuckLakeBranchMerge {
 	bool collect_conflicts = false;
 	//! The snapshots of main below this one can be of DuckDB 1.5 or older, asked for the list and a call with answers
 	idx_t first_later_snapshot = 0;
-	//! Whether DuckDB 1.4 or older can have given two rows of a table one row id, asked at the same place
+	//! Whether DuckDB 1.5 or older can have given two rows of a table one row id, asked at the same place
 	bool can_repeat_row_ids = false;
 	//! Whether two rows shared a row id at the fork, by table, for the tables the plan asked for
 	map<TableIndex, bool> repeated_row_ids;
@@ -1394,6 +1396,8 @@ struct DuckLakePickedCommit {
 	set<idx_t> standing_reverts;
 	//! The tables that DuckDB 1.4 or older compacted behind a reverted commit, each with the first snapshot of these
 	map<TableIndex, idx_t> compacted_tables;
+	//! The tables in which a merge behind a reverted commit preferred its branch, it can have kept deleted rows
+	set<TableIndex> preferred_tables;
 
 	//! The last commit of the call
 	const DuckLakePickedCommit &Last() const {

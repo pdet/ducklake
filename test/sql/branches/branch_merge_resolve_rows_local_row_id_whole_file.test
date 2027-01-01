@@ -1,0 +1,89 @@
+# name: test/sql/branches/branch_merge_resolve_rows_local_row_id_whole_file.test
+# description: no side is preferred where a row of a file the branch emptied shares a transaction local row id with another one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i, 0 AS n FROM range(10)
+
+# a rewrite stores row 2 ahead of row 10
+statement ok
+ALTER TABLE dl.t SET SORTED BY (i ASC)
+
+statement ok
+INSERT INTO dl.t VALUES (10, 0), (12, 0)
+
+# DuckDB 2.0 and older stored rows under the row ids a transaction counts for itself, by hand here: 2 and 10 share one
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 1000000000000000000 + row_id_start % 8
+
+statement ok
+INSERT INTO dl.t SELECT range, 0 FROM range(20, 24)
+
+statement ok
+DELETE FROM dl.t WHERE i = 5 OR i = 12
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# main joins the first two files and deletes row 2 from the new file, the branch empties the second one
+query I
+SELECT files_processed FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+2
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+# both sides update a row of the third file
+foreach side,value dev,1 dl,2
+
+statement ok
+UPDATE {side}.t SET n = {value} WHERE i = 20
+
+endloop
+
+statement ok
+DETACH dev
+
+query IT
+SELECT data_file_id, answers FROM ducklake_merge_conflicts('dl', 'dev') WHERE unit = 'data file' ORDER BY ALL
+----
+1	[main, both]
+2	[main, prefer_main, prefer_branch]
+
+foreach answer prefer_main prefer_branch
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: '{answer}'})
+----
+a second row of table 1 had the row id 1000000000000000002
+
+endloop
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+
+query II
+SELECT i, n FROM dl.t WHERE i IN (2, 10, 20) ORDER BY i
+----
+10	0
+20	2

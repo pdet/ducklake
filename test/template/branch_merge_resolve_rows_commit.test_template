@@ -138,3 +138,32 @@ query I
 SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
 ----
 0
+
+# a revert that writes a row of m back meets a merge that keeps the row behind its call
+statement ok
+DELETE FROM dl.m WHERE id = 5
+
+statement ok con1
+BEGIN
+
+query TTIII con1
+CALL ducklake_revert('dl', 22)
+----
+main	m	1	0	0
+
+query IIT con2
+SELECT source_snapshot, snapshot, resolved
+FROM ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {1: 'prefer_branch', 2: 'main'})
+----
+6	23	{prefer_branch=[1]}
+7	24	{main=[2]}
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to insert into table with index "1" - but another transaction has deleted from it
+
+statement error
+CALL ducklake_revert('dl', 22)
+----
+Cannot revert snapshot 22 of branch "main": it deleted row 4 of table "m", which the attached branch holds again
