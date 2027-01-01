@@ -5876,13 +5876,6 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		batch_queries += context.write_inlined_file_deletes(inlined_file_deletes);
 
 		// write compactions
-		auto compacted_tables = local_changes.GetCompactedTables();
-		if (!compacted_tables.empty() && !context.SupportsBranching()) {
-			// the files that show which stats are incomplete go away or get their missing stats
-			batch_queries += DuckLakeMetadataManager::ClearIncompleteColumnStatsSql(
-			    DuckLakeMetadataManager::DataFileSource(false, "{METADATA_CATALOG}"), context.SupportsV1_1Metadata(),
-			    compacted_tables);
-		}
 		auto compaction_merge_adjacent_changes =
 		    GetCompactionChanges(commit_state, CompactionType::MERGE_ADJACENT_TABLES);
 		auto &merge_compacted_files = compaction_merge_adjacent_changes.compacted_files;
@@ -5927,6 +5920,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 
 		if (context.KeepsTableStats()) {
 			// compacted files differ in size from their sources
+			auto compacted_tables = local_changes.GetCompactedTables();
 			refreshed_table_sizes.insert(compacted_tables.begin(), compacted_tables.end());
 		}
 	}

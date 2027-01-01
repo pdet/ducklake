@@ -2578,7 +2578,7 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	                     V2_0InlinedCompanionSql(layout.inlined);
 	migrate_query += V2_0SnapshotRemapSql(layout.remap);
 	if (!from_dev1) {
-		migrate_query += ClearIncompleteColumnStatsSql(DataFileSource(true, "{METADATA_CATALOG}"), true);
+		migrate_query += ClearIncompleteColumnStatsSql(DataFileSource(true, "{METADATA_CATALOG}"));
 	}
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
 	migrate_query += V2_0IdCounterSql(layout.id_counter);
@@ -4758,7 +4758,7 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetGlobalTableStats(Duc
 	auto &catalog = transaction.GetCatalog();
 	shared_ptr<const DuckLakeIncompleteColumnStats> incomplete_stats;
 	if (!catalog.SupportsBranching() && table_ids.empty()) {
-		// read first, a commit that removes a file which shows incomplete stats clears them
+		// read first, commits in between can complete the stats and remove the file that shows what they lack
 		incomplete_stats = catalog.GetIncompleteColumnStats(transaction, snapshot);
 	}
 	auto result = Query(snapshot, GlobalTableStatsQuery(catalog.SupportsV1_1Metadata(), table_ids));
@@ -4784,70 +4784,126 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetGlobalTableStats(Duc
 	return global_stats;
 }
 
+//! Older releases leave the fields of a new STRUCT column out of the stats of inlined rows of the same transaction,
+//! the column itself has stats then, or an older column of a table that was emptied lost its own
+static constexpr const char *INLINED_FIELDS_WITHOUT_STATS = R"(SELECT field.table_id, field.column_id
+FROM known field
+JOIN (
+	SELECT table_id, column_type, first_snapshot FROM known WHERE contains_null IS NULL OR column_type = 'struct'
+) sign ON sign.table_id = field.table_id AND CASE WHEN sign.column_type = 'struct'
+	THEN sign.first_snapshot = field.first_snapshot ELSE sign.first_snapshot < field.first_snapshot END
+WHERE field.parent_column IS NOT NULL AND NOT field.contains_null)";
+
+//! Whether a value lies outside of a bound of the table stats, two texts whose order is not known count as such
+static string IsOutsideSql(const string &value, const string &bound, const string &comparison,
+                           const string &text_types) {
+	// any text can stand here, no number of these forms is too large or too small for a DOUBLE
+	static constexpr const char *NUMBER = "'^[-+]?(inf|[0-9]+([.][0-9]+)?|[1-9]([.][0-9]+)?e[-+]?[0-2]?[0-9]?[0-9])$'";
+	static constexpr const char *FOUR_DIGIT_YEAR = "'^[0-9]{4}-[-0-9]+( [0-9:.]+([+]00)?)?$'";
+	auto text = DuckLakeUtil::WithBinaryCollation(value);
+	auto outside = text + " " + comparison + " " + bound;
+	return StringUtil::Format(R"(CASE WHEN %s IS NULL THEN FALSE WHEN %s IS NULL THEN TRUE WHEN %s = %s THEN FALSE
+		WHEN column_type IN (%s) THEN %s
+		WHEN %s ~ %s AND %s ~ %s AND length(%s) < 50 AND length(%s) < 50
+		THEN CAST(%s AS DOUBLE PRECISION) %s CAST(%s AS DOUBLE PRECISION)
+		WHEN %s ~ %s AND %s ~ %s THEN %s ELSE TRUE END)",
+	                          bound, value, text, bound, text_types, outside, value, NUMBER, bound, NUMBER, value,
+	                          bound, value, comparison, bound, value, FOUR_DIGIT_YEAR, bound, FOUR_DIGIT_YEAR, outside);
+}
+
 string DuckLakeMetadataManager::IncompleteColumnStatsSql(const string &data_files, idx_t first_file_id,
-                                                         const set<TableIndex> &table_ids) {
-	string table_filter;
-	if (!table_ids.empty()) {
-		table_filter = StringUtil::Format("\n	WHERE stats.table_id IN (%s)", GenerateIDList(table_ids));
-	}
+                                                         const string &is_live) {
+	// other types store a default in another form than a bound, that of a BLOB or of JSON can look like a number
+	auto default_outside = "column_type IN ('blob', 'json') OR " +
+	                       IsOutsideSql("initial_default", "min_value", "<=", "'varchar'") + " OR " +
+	                       IsOutsideSql("initial_default", "max_value", ">=", "'varchar'");
+	static constexpr const char *TEXT_TYPES = "'varchar', 'json', 'blob', 'uuid', 'time'";
+	auto file_outside = IsOutsideSql("stats.min_value", "known.min_value", "<=", TEXT_TYPES) + " OR " +
+	                    IsOutsideSql("stats.max_value", "known.max_value", ">=", TEXT_TYPES);
 	// a file lacks a column that its name map leaves out, or that its commit added behind the write of the file
+	// where an older release merged or rewrote such a file, the stats of the new one show what the table stats lack
+	// they can only lack a bound where the default lies outside, extra stats do not tell whether they hold the default
 	return StringUtil::Format(R"(WITH known AS (
-	SELECT stats.table_id, stats.column_id, MIN(col.begin_snapshot) AS first_snapshot
-	FROM {METADATA_CATALOG}.ducklake_table_column_stats stats
-	JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = stats.table_id AND col.column_id = stats.column_id%s
-	GROUP BY stats.table_id, stats.column_id
+	SELECT *, initial_default IS NOT NULL AND (%s) AS default_outside
+	FROM (
+		SELECT stats.table_id, stats.column_id, stats.contains_null, stats.min_value, stats.max_value,
+			MIN(col.begin_snapshot) AS first_snapshot, MIN(col.initial_default) AS initial_default,
+			MAX(col.column_type) AS column_type, MIN(col.parent_column) AS parent_column,
+			MAX(stats.extra_stats) AS extra_stats
+		FROM {METADATA_CATALOG}.ducklake_table_column_stats stats
+		JOIN {METADATA_CATALOG}.ducklake_column col
+			ON col.table_id = stats.table_id AND col.column_id = stats.column_id
+		GROUP BY stats.table_id, stats.column_id, stats.contains_null, stats.min_value, stats.max_value
+	) stored
+), live_files AS (
+	SELECT data_file_id, table_id, begin_snapshot, mapping_id
+	FROM %s file
+	WHERE data_file_id >= %llu AND %s
 ), candidates AS (
 	SELECT file.data_file_id, known.table_id, known.column_id
 	FROM {METADATA_CATALOG}.ducklake_column_mapping mapping
 	JOIN known ON known.table_id = mapping.table_id
-	JOIN %s file ON file.mapping_id = mapping.mapping_id AND file.begin_snapshot >= known.first_snapshot
-	WHERE file.data_file_id >= %llu AND NOT EXISTS (
+	JOIN live_files file ON file.mapping_id = mapping.mapping_id AND file.begin_snapshot >= known.first_snapshot
+	WHERE NOT EXISTS (
 		SELECT 1 FROM {METADATA_CATALOG}.ducklake_name_mapping mapped
 		WHERE mapped.mapping_id = mapping.mapping_id AND mapped.target_field_id = known.column_id)
 	UNION ALL
 	SELECT file.data_file_id, known.table_id, known.column_id
-	FROM %s file
+	FROM live_files file
 	JOIN known ON known.table_id = file.table_id AND known.first_snapshot = file.begin_snapshot
-	WHERE file.data_file_id >= %llu AND file.mapping_id IS NULL
+	WHERE file.mapping_id IS NULL
 )
-SELECT DISTINCT table_id, column_id
+SELECT table_id, column_id
 FROM candidates
 WHERE NOT EXISTS (
 	SELECT 1 FROM {METADATA_CATALOG}.ducklake_file_column_stats stats
-	WHERE stats.data_file_id = candidates.data_file_id AND stats.column_id = candidates.column_id))",
-	                          table_filter, data_files, first_file_id, data_files, first_file_id);
+	WHERE stats.data_file_id = candidates.data_file_id AND stats.column_id = candidates.column_id)
+UNION
+SELECT known.table_id, known.column_id
+FROM {METADATA_CATALOG}.ducklake_table_column_stats known
+JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats
+	ON stats.table_id = known.table_id AND stats.column_id = known.column_id
+JOIN live_files file ON file.data_file_id = stats.data_file_id
+WHERE (stats.null_count > 0 AND NOT known.contains_null) OR (stats.contains_nan AND NOT known.contains_nan)
+UNION
+SELECT known.table_id, known.column_id
+FROM known
+JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats
+	ON stats.table_id = known.table_id AND stats.column_id = known.column_id
+JOIN live_files file ON file.data_file_id = stats.data_file_id
+WHERE known.default_outside AND stats.value_count > 0 AND (%s)
+UNION
+SELECT table_id, column_id
+FROM known
+WHERE initial_default IS NOT NULL AND extra_stats IS NOT NULL
+UNION
+%s)",
+	                          default_outside, data_files, first_file_id, is_live, file_outside,
+	                          INLINED_FIELDS_WITHOUT_STATS);
 }
 
-static string IncompleteColumnStatsFilter(const string &data_files, const set<TableIndex> &table_ids) {
-	return StringUtil::Format(R"(EXISTS (
-	SELECT 1 FROM (%s) incomplete
-	WHERE incomplete.table_id = stored.table_id AND incomplete.column_id = stored.column_id))",
-	                          DuckLakeMetadataManager::IncompleteColumnStatsSql(data_files, 0, table_ids));
-}
-
-string DuckLakeMetadataManager::ClearIncompleteColumnStatsSql(const string &data_files, bool has_exactness,
-                                                              const set<TableIndex> &table_ids) {
-	string exactness = has_exactness ? ", min_is_exact = NULL, max_is_exact = NULL" : "";
+string DuckLakeMetadataManager::ClearIncompleteColumnStatsSql(const string &data_files) {
 	return StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_table_column_stats AS stored
-SET contains_null = NULL, contains_nan = NULL, min_value = NULL, max_value = NULL, extra_stats = NULL%s
-WHERE %s;
+SET contains_null = NULL, contains_nan = NULL, min_value = NULL, max_value = NULL, extra_stats = NULL,
+	min_is_exact = NULL, max_is_exact = NULL
+WHERE EXISTS (
+	SELECT 1 FROM (%s) incomplete
+	WHERE incomplete.table_id = stored.table_id AND incomplete.column_id = stored.column_id);
 )",
-	                          exactness, IncompleteColumnStatsFilter(data_files, table_ids));
+	                          IncompleteColumnStatsSql(data_files, 0, "end_snapshot IS NULL"));
 }
 
-string DuckLakeMetadataManager::RemoveIncompleteColumnStatsSql(const string &data_files,
-                                                               const set<TableIndex> &table_ids) {
-	return "DELETE FROM {METADATA_CATALOG}.ducklake_table_column_stats AS stored WHERE " +
-	       IncompleteColumnStatsFilter(data_files, table_ids) + ";";
+string DuckLakeMetadataManager::GetIncompleteColumnStatsQuery(const DuckLakeSnapshot &snapshot,
+                                                              idx_t first_file_id) const {
+	return IncompleteColumnStatsSql(
+	    DataFiles(), first_file_id,
+	    StringUtil::Format("(%llu < end_snapshot OR end_snapshot IS NULL)", snapshot.snapshot_id));
 }
 
-string DuckLakeMetadataManager::GetIncompleteColumnStatsQuery(idx_t first_file_id) const {
-	return IncompleteColumnStatsSql(DataFiles(), first_file_id);
-}
-
-map<TableIndex, set<FieldIndex>> DuckLakeMetadataManager::ReadIncompleteColumnStats(idx_t first_file_id) {
-	auto result = Query(GetIncompleteColumnStatsQuery(first_file_id));
+map<TableIndex, set<FieldIndex>> DuckLakeMetadataManager::ReadIncompleteColumnStats(DuckLakeSnapshot snapshot,
+                                                                                    idx_t first_file_id) {
+	auto result = Query(snapshot, GetIncompleteColumnStatsQuery(snapshot, first_file_id));
 	result->ThrowIfError("Failed to read which column stats leave out a data file from DuckLake: ");
 	map<TableIndex, set<FieldIndex>> columns;
 	for (auto &row : *result) {
@@ -12311,13 +12367,6 @@ AND NOT EXISTS (
 	auto deleted_file_ids = GenerateIDList(cleanup_files);
 	vector<string> tables_to_delete_from;
 	if (!cleanup_files.empty()) {
-		auto &catalog = transaction.GetCatalog();
-		if (!catalog.SupportsBranching()) {
-			// a rewrite can have copied the rows of an expired file that shows which stats are incomplete
-			set<TableIndex> file_tables(data_file_tables.begin(), data_file_tables.end());
-			result = Execute(RemoveIncompleteColumnStatsSql(DataFiles(), file_tables));
-			result->ThrowIfError("Failed to remove incomplete column stats from DuckLake: ");
-		}
 		// delete the data files
 		tables_to_delete_from = DataFileTables();
 		if (file_events) {

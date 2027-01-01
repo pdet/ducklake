@@ -1,0 +1,247 @@
+# name: test/sql/stats/incomplete_column_stats_merged.test
+# description: Table statistics that leave out the rows which an older release merged or rewrote into another data file
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table merged rewritten counted
+
+statement ok
+COPY (SELECT unnest(CASE '{table}' WHEN 'rewritten' THEN [100, 101] ELSE [100] END) AS id) TO '{TEST_DIR}/{BASE_TEST_NAME}_{table}.parquet' (FORMAT parquet)
+
+statement ok
+CREATE TABLE ducklake.{table}(id INTEGER, c INTEGER, d INTEGER DEFAULT 100, e DOUBLE DEFAULT 'nan', f INTEGER DEFAULT -5, g VARCHAR DEFAULT 'B', v VARIANT DEFAULT 70, p GEOMETRY DEFAULT 'POINT(50 50)')
+
+statement ok
+INSERT INTO ducklake.{table} SELECT i, i, i, i, i, CASE WHEN i < 10 THEN 'a' ELSE 'z' END, i, ('POINT(' || i || ' ' || i || ')')::GEOMETRY FROM range(20) t(i)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', '{table}', '{TEST_DIR}/{BASE_TEST_NAME}_{table}.parquet', allow_missing => true)
+
+endloop
+
+# the first file lacks the columns that the same transaction adds
+statement ok
+CREATE TABLE ducklake.altered(id INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.altered VALUES (100)
+
+statement ok
+ALTER TABLE ducklake.altered ADD COLUMN c INTEGER
+
+statement ok
+ALTER TABLE ducklake.altered ADD COLUMN d INTEGER DEFAULT 100
+
+statement ok
+ALTER TABLE ducklake.altered ADD COLUMN e DOUBLE DEFAULT 'nan'
+
+statement ok
+ALTER TABLE ducklake.altered ADD COLUMN f INTEGER DEFAULT -5
+
+statement ok
+ALTER TABLE ducklake.altered ADD COLUMN g VARCHAR DEFAULT 'B'
+
+statement ok
+ALTER TABLE ducklake.altered ADD COLUMN v VARIANT DEFAULT 70
+
+statement ok
+ALTER TABLE ducklake.altered ADD COLUMN p GEOMETRY DEFAULT 'POINT(50 50)'
+
+statement ok
+INSERT INTO ducklake.altered SELECT i, i, i, i, i, CASE WHEN i < 10 THEN 'a' ELSE 'z' END, i, ('POINT(' || i || ' ' || i || ')')::GEOMETRY FROM range(20) t(i)
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM ducklake.rewritten WHERE id = 101
+
+query I
+SELECT sum(files_created) FROM ducklake_rewrite_data_files('ducklake', 'rewritten', delete_threshold => 0)
+----
+1
+
+foreach table merged counted altered
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', '{table}')
+----
+2	1
+
+endloop
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now())
+
+# each remaining file has statistics for each column
+query II
+SELECT count(*), count(DISTINCT data_file_id) FROM ducklake_meta.ducklake_file_column_stats
+----
+40	5
+
+# the files of the first commit hold a NULL that is gone and NULLs alone, the defaults lie inside of the bounds and beyond
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.whole(id INTEGER, c INTEGER, d INTEGER DEFAULT 5, e VARCHAR DEFAULT 'bb', f DATE DEFAULT '2020-01-05', g INTEGER DEFAULT 100, h VARCHAR DEFAULT 'zz', i DATE DEFAULT '2030-01-01', p GEOMETRY)
+
+statement ok
+INSERT INTO ducklake.whole VALUES (1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
+
+statement ok
+INSERT INTO ducklake.whole(id, c, g, h, i) VALUES (2, 2, 5, 'b', '2020-01-05')
+
+statement ok
+INSERT INTO ducklake.whole VALUES (5, 4, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO ducklake.whole VALUES (3, 3, -1, 'a', '2020-01-01', 0, 'a', '2020-01-01', 'POINT(1 1)'), (4, 4, 10, 'c', '2020-01-10', 19, 'c', '2020-01-10', 'POINT(2 2)')
+
+statement ok
+UPDATE ducklake.whole SET c = 1 WHERE c IS NULL
+
+statement ok
+UPDATE ducklake_meta.ducklake_table_column_stats SET contains_null = false WHERE table_id = 5 AND column_id = 2
+
+# defaults beyond the bounds of the table whose text has another order or form, rounds to the same DOUBLE or is missing
+statement ok
+CREATE TABLE ducklake.bounds(id INTEGER, c DATE DEFAULT '0044-03-15 (BC)', d BIGINT DEFAULT 9007199254740993, e DOUBLE DEFAULT 'nan', f VARCHAR DEFAULT 'zz', g BLOB DEFAULT '35', h DATE DEFAULT '12000-01-01', i BOOLEAN DEFAULT true, j JSON DEFAULT '20')
+
+statement ok
+INSERT INTO ducklake.bounds SELECT i, DATE '0043-01-01 (BC)' + i::INTEGER, 9007199254740973 + i, i, 'a', (CASE WHEN i < 10 THEN '4' ELSE '7' END)::BLOB, DATE '2020-01-01' + i::INTEGER, false, CASE WHEN i < 10 THEN '5' ELSE '50' END FROM range(20) t(i)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'bounds', '{TEST_DIR}/{BASE_TEST_NAME}_merged.parquet', allow_missing => true)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 'bounds')
+----
+2	1
+
+# a rewrite behind the merge leaves only the file that has ended in the snapshot of the column
+statement ok
+CREATE TABLE ducklake.ended(id INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.ended VALUES (100), (101)
+
+statement ok
+ALTER TABLE ducklake.ended ADD COLUMN c INTEGER
+
+statement ok
+INSERT INTO ducklake.ended SELECT i, i FROM range(20) t(i)
+
+statement ok
+COMMIT
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 'ended')
+----
+2	1
+
+statement ok
+DELETE FROM ducklake.ended WHERE id = 101
+
+query I
+SELECT sum(files_created) FROM ducklake_rewrite_data_files('ducklake', 'ended', delete_threshold => 0)
+----
+1
+
+# DuckDB 1.4 to 1.5.6 stored none for the added file, and merged or rewrote it without a change of the table statistics
+statement ok
+UPDATE ducklake_meta.ducklake_table_column_stats SET contains_null = false, contains_nan = CASE column_id WHEN 4 THEN false END, min_value = CASE WHEN column_id < 6 THEN '0' WHEN column_id = 6 THEN 'a' END, max_value = CASE WHEN column_id < 6 THEN '19' WHEN column_id = 6 THEN 'z' END, extra_stats = CASE column_id WHEN 7 THEN '[{"field_name":"root","shredded_type":"int64","null_count":0,"min":"0","max":"19","num_values":20,"column_size_bytes":117,"any_valid":true}]' WHEN 8 THEN '{"bbox":{"xmin":0.0,"xmax":19.0,"ymin":0.0,"ymax":19.0,"zmin":null,"zmax":null,"mmin":null,"mmax":null},"types":["point"]}' END WHERE table_id IN (1, 2, 4, 7) AND column_id > 1
+
+statement ok
+UPDATE ducklake_meta.ducklake_table_column_stats SET contains_null = false, contains_nan = CASE column_id WHEN 4 THEN false END, min_value = CASE column_id WHEN 2 THEN '0043-01-01 (BC)' WHEN 3 THEN '9007199254740973' WHEN 5 THEN 'a' WHEN 6 THEN '34' WHEN 7 THEN '2020-01-01' WHEN 9 THEN '5' END, max_value = CASE column_id WHEN 2 THEN '0043-01-20 (BC)' WHEN 3 THEN '9007199254740992' WHEN 5 THEN 'a' WHEN 6 THEN '37' WHEN 7 THEN '2020-01-20' WHEN 8 THEN 'false' WHEN 9 THEN '50' END WHERE table_id = 6 AND column_id > 1
+
+# the release stores the statistics of a file without the bounds of a text that it cannot shorten
+statement ok
+UPDATE ducklake_meta.ducklake_file_column_stats SET min_value = NULL, max_value = NULL WHERE table_id = 6 AND column_id = 5
+
+# statistics of a table that count the rows of such a file
+statement ok
+UPDATE ducklake_meta.ducklake_table_column_stats SET contains_null = (column_id = 2), contains_nan = CASE column_id WHEN 4 THEN true END, min_value = CASE column_id WHEN 4 THEN '0.0' WHEN 5 THEN NULL WHEN 6 THEN 'B' ELSE '0' END, max_value = CASE column_id WHEN 3 THEN '100' WHEN 4 THEN '19.0' WHEN 6 THEN 'z' ELSE '19' END WHERE table_id = 3 AND column_id BETWEEN 2 AND 6
+
+foreach migrates false true
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION {migrates})
+
+foreach table merged rewritten counted altered
+
+query IIIIII
+SELECT (SELECT count(*) FROM ducklake.{table} WHERE c IS NULL), (SELECT count(*) FROM ducklake.{table} WHERE g = 'B'), (SELECT count(*) FROM ducklake.{table} WHERE d = 100), (SELECT count(*) FROM (SELECT d, count(*) FROM ducklake.{table} GROUP BY d)), max(d), min(f) FROM ducklake.{table}
+----
+1	1	1	21	100	-5
+
+query III
+SELECT (SELECT count(*) FROM ducklake.{table} WHERE isnan(e)), (SELECT count(*) FROM ducklake.{table} WHERE v::INTEGER = 70), (SELECT count(*) FROM ducklake.{table} WHERE p && 'POINT(50 50)'::GEOMETRY)
+----
+1	1	1
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM ducklake.{table} WHERE c IS NOT NULL
+
+query I
+SELECT id FROM ducklake.{table}
+----
+100
+
+statement ok
+ROLLBACK
+
+endloop
+
+query I
+SELECT id FROM ducklake.ended WHERE c IS NULL
+----
+100
+
+foreach condition c<make_date(-42,1,1) d>9007199254740992 isnan(e) f='zz' g='35'::BLOB h>'2020-01-20' i
+
+query I
+SELECT id FROM ducklake.bounds WHERE {condition}
+----
+100
+
+endloop
+
+endloop
+
+# the migration keeps what counts each file, where the catalog can tell it
+query IIIIII
+SELECT table_id, count(extra_stats), max(contains_null::INTEGER) FILTER (WHERE column_id = 2), count(contains_nan), string_agg(min_value, ' ' ORDER BY column_id), string_agg(max_value, ' ' ORDER BY column_id) FROM ducklake_meta.ducklake_table_column_stats WHERE column_id > 1 GROUP BY table_id ORDER BY table_id
+----
+1	0	NULL	0	NULL	NULL
+2	0	NULL	0	NULL	NULL
+3	0	1	1	0 0 0.0 B	19 100 19.0 19 z
+4	0	NULL	0	NULL	NULL
+5	1	0	0	1 -1 a 2020-01-01 0 a 2020-01-01	4 10 c 2020-01-10 19 c 2020-01-10
+6	0	NULL	0	NULL	NULL
+7	0	NULL	0	NULL	NULL

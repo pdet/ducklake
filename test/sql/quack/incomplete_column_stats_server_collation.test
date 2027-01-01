@@ -1,0 +1,54 @@
+# name: test/sql/quack/incomplete_column_stats_server_collation.test
+# description: Table statistics that leave out the default of a merged file are found when the Quack server sets a default collation
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t(id INTEGER, k VARCHAR DEFAULT 'A')
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'a'), (2, 'z')
+
+statement ok
+COPY (SELECT 3 AS id) TO '{TEST_DIR}/{BASE_TEST_NAME}.parquet' (FORMAT parquet)
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}.parquet', allow_missing => true)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('lake', 't')
+----
+2	1
+
+# DuckDB 1.4 to 1.5.6 stored the bounds without the default, which differs from one of them in case alone
+statement ok
+UPDATE meta.ducklake_table_column_stats SET contains_null = false, min_value = 'a', max_value = 'z' WHERE column_id = 2
+
+statement ok
+CALL quack_query_by_name('meta', 'SET GLOBAL default_collation = ''nocase''')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta')
+
+query I
+SELECT id FROM lake.t WHERE k = 'A'
+----
+3
+
+statement ok
+CALL quack_query_by_name('meta', 'RESET GLOBAL default_collation')

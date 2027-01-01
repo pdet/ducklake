@@ -581,14 +581,10 @@ public:
 	static unique_ptr<DuckLakeSnapshot> ParseSnapshot(QueryResult &result,
 	                                                  optional_ptr<string> catalog_version = nullptr);
 	static vector<DuckLakeGlobalStatsInfo> ParseGlobalTableStats(QueryResult &result);
-	//! Selects the columns whose table stats leave out a file, given files from this id on or those of some tables
-	static string IncompleteColumnStatsSql(const string &data_files, idx_t first_file_id,
-	                                       const set<TableIndex> &table_ids = {});
+	//! Selects the columns whose table stats leave out a live file, given the files from this id on
+	static string IncompleteColumnStatsSql(const string &data_files, idx_t first_file_id, const string &is_live);
 	//! Makes the table stats of such columns unknown
-	static string ClearIncompleteColumnStatsSql(const string &data_files, bool has_exactness,
-	                                            const set<TableIndex> &table_ids = {});
-	//! Removes the table stats of such columns, a commit that has read them does not write them again
-	static string RemoveIncompleteColumnStatsSql(const string &data_files, const set<TableIndex> &table_ids);
+	static string ClearIncompleteColumnStatsSql(const string &data_files);
 	//! Take the table sizes that stats rows lack from the live data files of the source
 	static void FillMissingTableSizes(vector<DuckLakeGlobalStatsInfo> &stats,
 	                                  const std::function<unique_ptr<QueryResult>(string)> &executor,
@@ -610,7 +606,7 @@ public:
 	virtual vector<DuckLakeGlobalStatsInfo> GetGlobalTableStats(DuckLakeSnapshot snapshot,
 	                                                            const vector<TableIndex> &table_ids = {});
 	//! The columns whose table stats leave out a data file with this id or a later one
-	map<TableIndex, set<FieldIndex>> ReadIncompleteColumnStats(idx_t first_file_id);
+	map<TableIndex, set<FieldIndex>> ReadIncompleteColumnStats(DuckLakeSnapshot snapshot, idx_t first_file_id);
 	//! Get the record count of every table that has global stats
 	virtual map<TableIndex, idx_t> GetTableRecordCounts(DuckLakeSnapshot snapshot);
 	//! The projection lists the top-level columns that the scan reads, all of them if it is not set
@@ -1540,7 +1536,7 @@ protected:
 	                                     vector<idx_t> &runtime_filter_stats_columns,
 	                                     FileListType file_list_type = FileListType::SCAN,
 	                                     const string &metadata_table_prefix = "{METADATA_CATALOG}");
-	virtual string GetIncompleteColumnStatsQuery(idx_t first_file_id) const;
+	virtual string GetIncompleteColumnStatsQuery(const DuckLakeSnapshot &snapshot, idx_t first_file_id) const;
 
 	//! Wrap field selections with list aggregation of struct objects (DBMS-specific)
 	//! For DuckDB: LIST({'key1': val1, 'key2': val2, ...})

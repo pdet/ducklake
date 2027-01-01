@@ -1,0 +1,145 @@
+# name: test/sql/stats/incomplete_column_stats_inlined_fields.test
+# description: Table statistics that leave out inlined rows which lack the fields of a STRUCT column of the same transaction
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10)
+
+foreach table made emptied
+
+statement ok
+CREATE TABLE ducklake.{table}(id INTEGER, w STRUCT(a INTEGER))
+
+endloop
+
+statement ok
+INSERT INTO ducklake.emptied SELECT i, {'a': i} FROM range(20) t(i)
+
+statement ok
+DELETE FROM ducklake.emptied
+
+foreach table made emptied
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.{table} VALUES (0, {'a': 0}), (1, {'a': 1})
+
+statement ok
+ALTER TABLE ducklake.{table} ADD COLUMN s STRUCT(a INTEGER, b STRUCT(c INTEGER))
+
+statement ok
+ALTER TABLE ducklake.{table} ADD COLUMN n INTEGER DEFAULT 5
+
+statement ok
+INSERT INTO ducklake.{table} SELECT i, {'a': i}, {'a': i, 'b': {'c': i}}, 5 FROM range(100, 120) t(i)
+
+statement ok
+COMMIT
+
+endloop
+
+# fields that hold no NULL, also in a table whose first column has unknown statistics
+statement ok
+CREATE TABLE ducklake.whole(id INTEGER, s STRUCT(a INTEGER, b STRUCT(c INTEGER)))
+
+statement ok
+INSERT INTO ducklake.whole SELECT i, {'a': i, 'b': {'c': i}} FROM range(100, 120) t(i)
+
+# DuckDB 1.5 and 2.0.0 stored that the fields hold no NULL, and statistics of the STRUCT column itself
+statement ok
+UPDATE ducklake_meta.ducklake_table_column_stats SET contains_null = false WHERE table_id IN (1, 2) AND column_id IN (5, 7)
+
+statement ok
+INSERT INTO ducklake_meta.ducklake_table_column_stats (table_id, column_id, contains_null) VALUES (1, 4, true)
+
+# DuckDB 2.0.0 stored none of the STRUCT column in a table that was emptied, its older columns lost what they knew of NULL
+statement ok
+UPDATE ducklake_meta.ducklake_table_column_stats SET contains_null = NULL WHERE (table_id = 2 AND column_id < 4) OR (table_id = 3 AND column_id = 1)
+
+query IIII
+SELECT table_id, count(*), count(contains_null), count(*) FILTER (WHERE NOT contains_null) FROM ducklake_meta.ducklake_table_column_stats GROUP BY table_id ORDER BY table_id
+----
+1	6	6	5
+2	5	3	3
+3	3	2	2
+
+# a commit of this version leaves the statistics of the fields as they are
+foreach rows 20 40
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 10)
+
+foreach table made emptied
+
+query IIIIII
+SELECT count(s.a) - {rows}, count(s.b.c) - {rows}, (SELECT count(*) FROM ducklake.{table} WHERE s.a IS NULL), (SELECT count(*) FROM ducklake.{table} WHERE s.b.c IS NULL), (SELECT count(*) FROM ducklake.{table} WHERE s.a IS NOT NULL) - {rows}, max(s.b.c) - {rows} FROM ducklake.{table}
+----
+0	0	2	2	0	99
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM ducklake.{table} WHERE s.b.c IS NOT NULL
+
+query I
+SELECT id FROM ducklake.{table} ORDER BY id
+----
+0
+1
+
+statement ok
+ROLLBACK
+
+statement ok
+INSERT INTO ducklake.{table} SELECT i, {'a': i}, {'a': i, 'b': {'c': i}}, 5 FROM range(100 + {rows}, 120 + {rows}) t(i)
+
+endloop
+
+endloop
+
+# statistics that count every row still answer, a field is as old as its table
+query II
+EXPLAIN SELECT id FROM ducklake.whole WHERE s.b.c IS NULL
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+# the flush counts the rows, then the DuckLake can be migrated
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+query II
+SELECT table_id, count(*) FROM ducklake_meta.ducklake_table_column_stats WHERE table_id < 3 AND column_id IN (5, 7) AND contains_null GROUP BY table_id ORDER BY table_id
+----
+1	2
+2	2
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', AUTOMATIC_MIGRATION TRUE)
+
+query II
+SELECT count(*), (SELECT count(*) FROM ducklake.emptied WHERE s.b.c IS NULL) FROM ducklake.made WHERE s.a IS NULL
+----
+2	2
+
+# the migration keeps the statistics of every column
+query II
+SELECT table_id, string_agg(concat_ws(':', column_id, contains_null::INTEGER, min_value, max_value), ' ' ORDER BY column_id) FROM ducklake_meta.ducklake_table_column_stats GROUP BY table_id ORDER BY table_id
+----
+1	1:0:0:159 3:0:0:159 4 5:1:100:159 7:1:100:159 8:0:5:5
+2	1:0:159 3:0:159 5:1:100:159 7:1:100:159 8:0:5:5
+3	1:100:119 3:0:100:119 5:0:100:119

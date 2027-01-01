@@ -799,9 +799,10 @@ SELECT data_file_id, FALSE FROM (
 	return true;
 }
 
-string PostgresMetadataManager::GetIncompleteColumnStatsQuery(idx_t first_file_id) const {
+string PostgresMetadataManager::GetIncompleteColumnStatsQuery(const DuckLakeSnapshot &snapshot,
+                                                              idx_t first_file_id) const {
 	// the scanner would fetch the column stats of every file
-	auto remote_query = DuckLakeMetadataManager::GetIncompleteColumnStatsQuery(first_file_id);
+	auto remote_query = DuckLakeMetadataManager::GetIncompleteColumnStatsQuery(snapshot, first_file_id);
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	return PostgresQuery(remote_query);

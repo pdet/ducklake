@@ -186,7 +186,7 @@ unique_ptr<CreateMacroInfo> CreateMacroInfoFromDucklake(ClientContext &context, 
 
 //! The columns whose table stats leave out a data file
 struct DuckLakeIncompleteColumnStats {
-	//! An older transaction can still read a file that shows such a column and is removed by now
+	//! An older transaction can still read a file that shows such a column and has ended by now
 	transaction_t first_transaction = 0;
 	idx_t next_file_id = 0;
 	map<TableIndex, set<FieldIndex>> columns;

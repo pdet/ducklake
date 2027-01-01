@@ -1331,7 +1331,7 @@ DuckLakeCatalog::GetIncompleteColumnStats(DuckLakeTransaction &transaction, cons
 		known = incomplete_column_stats;
 	}
 	if (known && transaction.GetTransactionNumber() < known->first_transaction) {
-		// a commit in between can have removed a file that this transaction still reads
+		// a commit in between can have ended a file that this transaction still reads
 		known = nullptr;
 	}
 	if (known && known->next_file_id >= snapshot.next_file_id) {
@@ -1339,15 +1339,12 @@ DuckLakeCatalog::GetIncompleteColumnStats(DuckLakeTransaction &transaction, cons
 	}
 	auto loaded = make_shared_ptr<DuckLakeIncompleteColumnStats>();
 	loaded->next_file_id = snapshot.next_file_id;
-	loaded->columns = transaction.GetMetadataManager().ReadIncompleteColumnStats(known ? known->next_file_id : 0);
+	auto first_file_id = known ? known->next_file_id : 0;
+	loaded->columns = transaction.GetMetadataManager().ReadIncompleteColumnStats(snapshot, first_file_id);
 	if (known) {
 		for (auto &entry : known->columns) {
 			loaded->columns[entry.first].insert(entry.second.begin(), entry.second.end());
 		}
-	}
-	if (transaction.ExpiredSnapshotsInMetadataTransaction()) {
-		// a rollback brings back the files that the expiry removed
-		return loaded;
 	}
 	loaded->first_transaction = DatabaseManager::Get(GetDatabase()).ActiveTransactionNumber();
 	lock_guard<mutex> guard(incomplete_column_stats_lock);

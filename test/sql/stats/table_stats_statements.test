@@ -216,22 +216,18 @@ endloop
 statement ok
 CALL disable_logging()
 
-# below 2.0 a read behind new files and a commit that takes files away look for a file that the stats leave out
+# below 2.0 a read behind new files looks for a file that the stats leave out
 query III
 SELECT version, step, count(*) FROM logged WHERE contains(query, 'candidates') GROUP BY ALL ORDER BY version DESC, min(logged_at)
 ----
 1.1	row delete	1
 1.1	file drop	1
 1.1	fill	1
-1.1	rewrite	1
 1.1	scan	1
-1.1	expiry	1
 1.0	row delete	1
 1.0	file drop	1
 1.0	fill	1
-1.0	rewrite	1
 1.0	scan	1
-1.0	expiry	1
 
 # the stats tables of main
 query I

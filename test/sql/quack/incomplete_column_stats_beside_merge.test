@@ -1,5 +1,5 @@
 # name: test/sql/quack/incomplete_column_stats_beside_merge.test
-# description: On Quack a read does not trust incomplete statistics when a merge removes the file that shows them
+# description: On Quack a read does not trust incomplete statistics that other commits complete behind it
 # group: [quack]
 
 require ducklake
@@ -39,7 +39,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta')
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'other_meta')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG 'other_meta', DATA_INLINING_ROW_LIMIT 0)
 
 # the read of the statistics waits
 set variable read 1
@@ -73,6 +73,17 @@ query II
 SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('other', 't')
 ----
 2	1
+
+onlyif threadid=1
+statement ok
+DELETE FROM other.t WHERE id = 5
+
+# counts the statistics anew
+onlyif threadid=1
+query I
+SELECT files_created FROM ducklake_rewrite_data_files('other', 't', delete_threshold => 0)
+----
+1
 
 onlyif threadid=1
 statement ok

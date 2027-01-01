@@ -64,11 +64,4 @@ SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', '
 
 endloop
 
-query IIII rest_db:rest_server_con
-SELECT column_id, contains_null, min_value, max_value FROM __ducklake_metadata_rest_lake.ducklake_table_column_stats ORDER BY column_id
-----
-1	false	0	100
-2	NULL	NULL	NULL
-3	NULL	NULL	NULL
-
 include test/template/rest_teardown.test_template
