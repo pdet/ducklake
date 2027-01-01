@@ -546,6 +546,7 @@
         "test/sql/branches/branch_cherry_pick_answers_repeated_row_id.test",
         "test/sql/branches/branch_cherry_pick_answers_onto_branch.test",
         "test/sql/branches/branch_cherry_pick_answers_refused.test",
+        "test/sql/branches/branch_cherry_pick_answers_reverted_deletion.test",
         "test/sql/branches/branch_cherry_pick_answers_transaction.test",
         "test/sql/branches/branch_cherry_pick_answers_twice.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_beside_source.test",

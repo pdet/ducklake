@@ -983,6 +983,9 @@ public:
 	bool CanHaveOtherRowIds(const DuckLakePickedCommit &commit);
 	//! Whether a release created the lake that can have given two rows of a table one row id
 	bool CanRepeatRowIds();
+	//! The tables that reverts of a lineage wrote rows to behind a snapshot, a deleted row gets another row id there
+	set<TableIndex> ReadReturnedTables(const DuckLakeBranchChain &chain, idx_t after_snapshot_id,
+	                                   idx_t last_snapshot_id);
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
 	map<idx_t, DuckLakeColumnRow> GetTableColumnRows(TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                                 const DuckLakeBranchChain &chain);
