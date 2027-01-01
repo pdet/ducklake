@@ -1029,6 +1029,10 @@ DuckLakeInsertPipeline DuckLakeInsert::PlanInsertPipeline(ClientContext &context
 	if (data_inlining_row_limit > 0) {
 		auto &inline_data =
 		    planner.Make<DuckLakeInlineData>(result.root.get(), schema.ParentCatalog(), data_inlining_row_limit);
+		// rows are inlined with the field names of the table, those of the query can differ in case
+		for (auto &column : columns.Physical()) {
+			inline_data.types[column.Physical().index] = column.Type();
+		}
 		result.inline_data = inline_data.Cast<DuckLakeInlineData>();
 		result.root = inline_data;
 		// with sort_on_insert off only the Parquet bound overflow rows are sorted, after inlining
