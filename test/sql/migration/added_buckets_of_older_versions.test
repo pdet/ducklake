@@ -61,6 +61,9 @@ CALL ducklake_merge_adjacent_files('dl', 'merged')
 statement ok
 ALTER TABLE dl.former SET PARTITIONED BY (k)
 
+statement ok
+INSERT INTO dl.former VALUES (7, 7)
+
 # DuckDB 1.5 counted no row groups and could store the value of the column, a compaction passed it on
 statement ok
 UPDATE meta.ducklake_data_file SET row_group_count = NULL
@@ -108,7 +111,7 @@ ORDER BY ALL
 ----
 added	4	2	0	0
 checked	4	2	2	2
-former	4	2	0	0
+former	5	2	1	1
 merged	2	0	0	0
 plain_key	6	3	6	6
 written	2	0	2	2
