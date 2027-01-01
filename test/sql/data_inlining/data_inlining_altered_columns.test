@@ -31,7 +31,7 @@ statement ok
 DETACH dl
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/data_inlining_altered_columns', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/data_inlining_altered_columns', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 INSERT INTO dl.t VALUES (1, 2)
@@ -45,3 +45,43 @@ query II
 FROM dl.t
 ----
 1	2
+
+# a commit that runs again puts the rows into that order once
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (3, 4)
+
+statement ok con2
+CREATE TABLE dl.edited (a INTEGER, b INTEGER)
+
+statement ok con1
+COMMIT
+
+query II
+FROM dl.t ORDER BY a
+----
+1	2
+3	4
+
+# an expiry loads the schema again, its columns can have been moved by hand meanwhile
+statement ok
+INSERT INTO dl.edited VALUES (1, 2)
+
+statement ok
+UPDATE meta.ducklake_column SET column_order = 3 WHERE column_name = 'a' AND table_id = (SELECT max(table_id) FROM meta.ducklake_table)
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [3])
+----
+1
+
+statement ok
+INSERT INTO dl.edited (a, b) VALUES (3, 4)
+
+query II
+SELECT a, b FROM dl.edited ORDER BY a
+----
+1	2
+3	4

@@ -8189,11 +8189,14 @@ string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, Duck
 		                           schema_changes, true, new_schema_version, batch_query);
 
 		unique_ptr<DuckLakeInlinedData> reordered;
-		if (schema_versions.moved_columns && batch_query.size() == batch_length) {
-			// the inlined data table is not created in this batch
-			auto table = transaction.GetCatalog().GetEntryById(transaction, transaction.GetSnapshot(), entry.table_id);
-			reordered = ReorderInlinedRows(context, transaction, table->Cast<DuckLakeTableEntry>(), *entry.data,
-			                               inlined_table_name);
+		// an inlined data table that this batch creates has the order of the rows
+		if (!new_inlined_table && batch_query.size() == batch_length) {
+			auto &table = transaction.GetCatalog()
+			                  .GetEntryById(transaction, transaction.GetSnapshot(), entry.table_id)
+			                  ->Cast<DuckLakeTableEntry>();
+			if (table.HasMovedColumns(schema_versions)) {
+				reordered = ReorderInlinedRows(context, transaction, table, *entry.data, inlined_table_name);
+			}
 		}
 		if (reordered) {
 			entry.data = *reordered;

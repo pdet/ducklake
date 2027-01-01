@@ -149,8 +149,19 @@ bool DuckLakeTableEntry::IsCurrentInlinedDataTable(idx_t schema_version, optiona
 	return !last_schema_change.IsValid() || schema_version >= last_schema_change.GetIndex();
 }
 
+bool DuckLakeTableEntry::HasMovedColumns(const DuckLakeTableSchemaVersions &schema_versions) const {
+	for (auto &field : field_data->GetFieldIds()) {
+		// the schema can be loaded again behind the cached schema versions
+		auto &column_order = field->GetColumnData().column_order;
+		if (column_order && *column_order != NumericCast<int64_t>(field->GetFieldIndex().index)) {
+			return true;
+		}
+	}
+	return schema_versions.moved_columns;
+}
+
 bool DuckLakeTableEntry::HasCurrentInlinedDataTable(const DuckLakeTableSchemaVersions &schema_versions) const {
-	if (schema_versions.moved_columns) {
+	if (HasMovedColumns(schema_versions)) {
 		return false;
 	}
 	for (auto &inlined_table : inlined_data_tables) {
