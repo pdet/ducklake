@@ -1,0 +1,41 @@
+# name: test/sql/add_files/add_files_hive_nested_older_map.test
+# description: A nested field that an older version mapped to a hive folder is read from the folder
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/add_files_hive_nested_older_map', METADATA_CATALOG 'ducklake_meta')
+
+statement ok
+CREATE TABLE ducklake.t (s STRUCT(a INTEGER, b INTEGER))
+
+statement ok
+COPY (SELECT {'b': 8} AS s, 7 AS a)
+TO '{DATA_PATH}/add_files_hive_nested_older_map_src' (FORMAT parquet, PARTITION_BY (a))
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 't', '{DATA_PATH}/add_files_hive_nested_older_map_src/*/*.parquet', allow_missing => true, hive_partitioning => true)
+
+# an older version mapped a nested field to the folder of its name
+statement ok
+INSERT INTO ducklake_meta.ducklake_name_mapping
+SELECT mapping_id, column_id + 1000, 'a', target_field_id + 1, column_id, true
+FROM ducklake_meta.ducklake_name_mapping WHERE source_name = 's'
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/add_files_hive_nested_older_map', METADATA_CATALOG 'ducklake_meta')
+
+query I
+SELECT s FROM ducklake.t
+----
+{'a': 7, 'b': 8}

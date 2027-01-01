@@ -616,6 +616,7 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &
 static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, MultiFileReaderData &reader_data,
                                                     const vector<MultiFileColumnDefinition> &global_map,
                                                     const vector<unique_ptr<DuckLakeNameMapEntry>> &column_maps,
+                                                    const vector<ColumnIndex> &column_ids,
                                                     bool parent_is_list = false) {
 	// create a map of field id -> column map index for the mapping at this level
 	unordered_map<idx_t, idx_t> field_id_map;
@@ -628,7 +629,8 @@ static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, Mult
 	// make a copy of the global column map
 	auto result = global_map;
 	// now perform the actual remapping for the file
-	for (auto &result_col : result) {
+	for (idx_t col_idx = 0; col_idx < result.size(); col_idx++) {
+		auto &result_col = result[col_idx];
 		auto field_id = result_col.identifier.GetValue<idx_t>();
 		// look up the field id
 		auto entry = field_id_map.find(field_id);
@@ -657,6 +659,12 @@ static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, Mult
 			Value partition_val =
 			    HivePartitioning::GetValue(context, column_map->source_name, entry->second, result_col.type);
 			result_col.default_expression = ConstantExpression::FromValue(partition_val);
+			// a column of the table takes a constant of its type, GetValue returns a JSON value as a VARCHAR
+			for (idx_t i = 0; i < column_ids.size(); i++) {
+				if (column_ids[i].GetPrimaryIndex() == col_idx) {
+					reader_data.constant_map.Add(MultiFileGlobalIndex(i), partition_val.WithType(result_col.type));
+				}
+			}
 			continue;
 		}
 
@@ -670,7 +678,7 @@ static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, Mult
 		if (!column_map->child_entries.empty()) {
 			bool is_list = result_col.type.id() == LogicalTypeId::LIST;
 			result_col.children =
-			    MapColumns(context, reader_data, result_col.children, column_map->child_entries, is_list);
+			    MapColumns(context, reader_data, result_col.children, column_map->child_entries, {}, is_list);
 		}
 	}
 	return result;
@@ -708,7 +716,7 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
 		auto transaction = read_info.GetTransaction();
 		auto mapping = transaction->GetMappingById(MappingIndex(mapping_id));
 		// use the mapping to generate a new set of global columns for this file
-		auto mapped_columns = MapColumns(context, reader_data, global_columns, mapping->column_maps);
+		auto mapped_columns = MapColumns(context, reader_data, global_columns, mapping->column_maps, column_ids_to_use);
 		return MultiFileReader::CreateMapping(context, reader_data, mapped_columns, column_ids_to_use, filters,
 		                                      multi_file_list, bind_data, virtual_columns,
 		                                      MultiFileColumnMappingMode::BY_NAME);
@@ -724,7 +732,7 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
 			target_field_ids.emplace_back(global_columns[i].identifier.GetValue<idx_t>());
 		}
 		auto positional_map = DuckLakeNameMap::CreatePositionalMapping(source_names, target_field_ids);
-		auto mapped_columns = MapColumns(context, reader_data, global_columns, positional_map);
+		auto mapped_columns = MapColumns(context, reader_data, global_columns, positional_map, column_ids_to_use);
 		return MultiFileReader::CreateMapping(context, reader_data, mapped_columns, column_ids_to_use, filters,
 		                                      multi_file_list, bind_data, virtual_columns,
 		                                      MultiFileColumnMappingMode::BY_NAME);
