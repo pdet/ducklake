@@ -969,6 +969,8 @@ public:
 	                                                                idx_t last_snapshot_id);
 	//! Whether DuckDB 1.4 or older can have flushed inlined rows of a table that a commit changed, listed or not
 	bool CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id, bool listed);
+	//! The first snapshot of main that DuckDB 2.0 or later is known to have made, zero where it created the lake
+	idx_t FirstLaterReleaseSnapshot();
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
 	map<idx_t, DuckLakeColumnRow> GetTableColumnRows(TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                                 const DuckLakeBranchChain &chain);
