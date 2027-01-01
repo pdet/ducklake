@@ -15,6 +15,13 @@
       ]
     },
     {
+      "reason": "A DuckLake 1.0 catalog lists the files of a partition by their statistics, not by their partition values",
+      "paths": [
+        "test/sql/partitioning/identity_partition_pruning.test",
+        "test/sql/rest/rest_identity_partition_lookup.test"
+      ]
+    },
+    {
       "reason": "The file_size_bytes column of ducklake_files_scheduled_for_deletion does not exist in a DuckLake 1.0 catalog",
       "paths": [
         "test/sql/cleanup/scheduled_file_size.test",

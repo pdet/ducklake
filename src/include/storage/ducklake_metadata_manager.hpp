@@ -1110,7 +1110,7 @@ public:
 	static string V2_0FileRenameSql(const V2_0FileRanges &ranges);
 	//! Creates the event tables a catalog lacks and turns the ranges of the renamed tables into events
 	static string V2_0FileEventsSql(const V2_0FileRanges &ranges);
-	//! Leaves files without a partition where DuckDB 1.5 may have stored the wrong bucket of an added file
+	//! Leaves files without a partition that lack the value of a key or may hold the wrong bucket of an added file
 	static string V2_0FilePartitionSql();
 	//! The branch 0 events of the ranges a file table holds inline
 	static string VisibilityEventBackfillSql(const string &visibility_table, const string &file_table,
@@ -1612,13 +1612,12 @@ protected:
 	void ReadFileCounts(const QueryResultRow &row, idx_t &col_idx, DuckLakeFileData &data);
 	string GetDataFileSelectList(const string &prefix);
 	string GetDeleteFileSelectList(const string &prefix);
-	//! Build an additional WHERE fragment that prunes files by bucket() partition value.
+	//! Build an additional WHERE fragment that prunes files by bucket() partition value, a file without a value stays.
 	//! Returns "" when no foldable equality / IN-list predicate exists on a bucket-partitioned column.
 	//! The fragment uses only string equality against ducklake_file_partition_value, so it works against
 	//! any metadata backend (DuckDB / Postgres / SQLite). Bucket hashes are pre-computed in C++.
-	string BuildBucketPartitionPruningClause(
-	    DuckLakeTableEntry &table, const FilterPushdownInfo &filter_info,
-	    const string &partition_value_table = "{METADATA_CATALOG}.ducklake_file_partition_value");
+	string BuildBucketPartitionPruningClause(DuckLakeTableEntry &table, const FilterPushdownInfo &filter_info,
+	                                         const string &metadata_table_prefix);
 	//! Find the files of the filters on identity partition columns through ducklake_file_partition_value
 	PartitionFiles FindPartitionFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                                  const FilterPushdownInfo &filter_info, const string &metadata_table_prefix);

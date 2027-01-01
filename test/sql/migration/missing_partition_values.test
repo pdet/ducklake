@@ -1,0 +1,173 @@
+# name: test/sql/migration/missing_partition_values.test
+# description: the migration to 2.0 leaves a file without a partition when it has no value for one of the keys
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/missing_partition_values.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/missing_partition_values',
+	METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1')
+
+# the third snapshot alone has the file of this table
+statement ok
+CREATE TABLE dl.ended (id INTEGER, k INTEGER)
+
+statement ok
+ALTER TABLE dl.ended SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.ended VALUES (1, 10)
+
+statement ok
+DELETE FROM dl.ended
+
+foreach table_name complete identity no_table_id null_value bucket two_keys former converted converted_two_keys
+
+statement ok
+CREATE TABLE dl.{table_name} (id INTEGER, k INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE dl.{table_name} SET PARTITIONED BY (k)
+
+endloop
+
+statement ok
+ALTER TABLE dl.bucket SET PARTITIONED BY (bucket(4, k))
+
+statement ok
+ALTER TABLE dl.two_keys SET PARTITIONED BY (p, k)
+
+statement ok
+ALTER TABLE dl.converted_two_keys SET PARTITIONED BY (k, p)
+
+foreach table_name complete identity no_table_id null_value bucket two_keys former converted converted_two_keys
+
+statement ok
+INSERT INTO dl.{table_name} VALUES (1, 10, 7), (2, NULL, 7)
+
+endloop
+
+# another writer can leave out values
+statement ok
+DELETE FROM meta.ducklake_file_partition_value USING meta.ducklake_table t
+WHERE ducklake_file_partition_value.table_id = t.table_id
+	AND CASE table_name WHEN 'ended' THEN TRUE WHEN 'identity' THEN TRUE WHEN 'bucket' THEN TRUE WHEN 'two_keys' THEN partition_key_index = 1
+		WHEN 'null_value' THEN partition_value IS NULL WHEN 'former' THEN partition_value IS NULL ELSE FALSE END
+
+# or store them without the id of the table
+statement ok
+UPDATE meta.ducklake_file_partition_value SET table_id = NULL
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'no_table_id')
+
+statement ok
+ALTER TABLE dl.former SET PARTITIONED BY (bucket(4, k))
+
+foreach table_name complete identity no_table_id null_value bucket two_keys former converted converted_two_keys
+
+statement ok
+INSERT INTO dl.{table_name} VALUES (3, 10, 7), (4, 4, 7)
+
+endloop
+
+# iceberg_to_ducklake of DuckDB 1.4 can give the partitions of two tables one id
+foreach metadata_table ducklake_partition_info ducklake_partition_column ducklake_data_file
+
+statement ok
+UPDATE meta.{metadata_table} SET partition_id = 0
+WHERE table_id IN (SELECT table_id FROM meta.ducklake_table WHERE table_name LIKE 'converted%')
+
+endloop
+
+foreach table_name months identity_and_year merged
+
+statement ok
+CREATE TABLE dl.{table_name} (id INTEGER, k INTEGER, d DATE)
+
+endloop
+
+statement ok
+ALTER TABLE dl.months SET PARTITIONED BY (year(d), month(d))
+
+statement ok
+ALTER TABLE dl.identity_and_year SET PARTITIONED BY (k, year(d))
+
+statement ok
+ALTER TABLE dl.merged SET PARTITIONED BY (k, year(d))
+
+foreach table_name months identity_and_year merged
+
+statement ok
+INSERT INTO dl.{table_name} VALUES (1, 10, '2024-03-01')
+
+statement ok
+INSERT INTO dl.{table_name} VALUES (3, 10, '2024-03-01')
+
+endloop
+
+# DuckDB 1.5 stored both values of a file added from a folder like year=2024/d=2024-03-01 under the last key of d
+statement ok
+UPDATE meta.ducklake_file_partition_value
+SET partition_key_index = 1, partition_value = CASE partition_value WHEN '10' THEN '2024-03-01' ELSE partition_value END
+WHERE table_id IN (SELECT table_id FROM meta.ducklake_table WHERE table_name IN ('months', 'identity_and_year', 'merged'))
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'merged')
+
+# only a catalog with many files looks up the files of a partition
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+foreach migrate FALSE TRUE
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/missing_partition_values',
+	METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION {migrate})
+
+foreach table_name complete identity no_table_id null_value bucket two_keys former months identity_and_year merged
+
+query I
+SELECT id FROM dl.{table_name} WHERE k = 10 ORDER BY id
+----
+1
+3
+
+endloop
+
+query I
+SELECT id FROM dl.ended AT (VERSION => 3) WHERE k = 10
+----
+1
+
+endloop
+
+# files of the table, files that keep a partition and their values
+query IIII
+SELECT table_name, count(DISTINCT data_file_id), count(DISTINCT CASE WHEN partition_id IS NOT NULL THEN data_file_id END), count(partition_key_index)
+FROM meta.ducklake_data_file
+JOIN meta.ducklake_table USING (table_id)
+LEFT JOIN meta.ducklake_file_partition_value USING (data_file_id)
+GROUP BY ALL
+ORDER BY ALL
+----
+bucket	4	2	2
+complete	4	4	4
+converted	4	4	4
+converted_two_keys	4	4	8
+ended	1	0	0
+former	4	3	3
+identity	4	2	2
+identity_and_year	2	0	0
+merged	1	0	0
+months	2	2	4
+no_table_id	4	2	2
+null_value	4	3	3
+two_keys	4	2	4

@@ -1,0 +1,157 @@
+# name: test/sql/partitioning/files_without_partition_values.test
+# description: filters read a file without a value for a partition key and a compaction writes it without a partition
+# group: [partitioning]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/files_without_partition_values', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table_name null_value bucket two_keys last_key checkpoint no_keys
+
+statement ok
+CREATE TABLE dl.{table_name} (id INTEGER, k INTEGER, p INTEGER)
+
+endloop
+
+statement ok
+ALTER TABLE dl.null_value SET PARTITIONED BY (k)
+
+statement ok
+ALTER TABLE dl.bucket SET PARTITIONED BY (bucket(4, k))
+
+statement ok
+ALTER TABLE dl.two_keys SET PARTITIONED BY (bucket(4, k), p)
+
+statement ok
+ALTER TABLE dl.last_key SET PARTITIONED BY (p, bucket(4, k))
+
+statement ok
+ALTER TABLE dl.checkpoint SET PARTITIONED BY (bucket(4, k), p)
+
+statement ok
+ALTER TABLE dl.no_keys SET PARTITIONED BY (bucket(4, k))
+
+foreach table_name null_value bucket two_keys last_key checkpoint no_keys
+
+statement ok
+INSERT INTO dl.{table_name} VALUES (1, 1, 7), (2, 10, 7), (3, 3, 7), (4, 11, 7), (5, NULL, 7), (6, NULL, 7)
+
+endloop
+
+# another writer can store no buckets
+statement ok
+DELETE FROM meta.ducklake_file_partition_value WHERE (table_id, partition_key_index) IN (
+	SELECT table_id, CASE table_name WHEN 'last_key' THEN 1 ELSE 0 END FROM meta.ducklake_table WHERE table_name <> 'null_value')
+
+foreach table_name null_value bucket two_keys last_key checkpoint no_keys
+
+statement ok
+INSERT INTO dl.{table_name} VALUES (7, 1, 7), (8, 10, 7), (9, 3, 7), (10, 11, 7), (11, NULL, 7), (12, NULL, 7)
+
+endloop
+
+# it can also leave out a value that is NULL
+statement ok
+DELETE FROM meta.ducklake_file_partition_value WHERE partition_value IS NULL
+
+# a file of NULLs is known to hold no bucket, a BLOB has no statistics
+statement ok
+CREATE TABLE dl.blobs (k BLOB)
+
+statement ok
+ALTER TABLE dl.blobs SET PARTITIONED BY (bucket(4, k))
+
+statement ok
+INSERT INTO dl.blobs VALUES ('a'), (NULL)
+
+query II
+EXPLAIN ANALYZE FROM dl.blobs WHERE k = 'a'::BLOB
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1 .*
+
+# of the files with the buckets of 1 and 10 and of 3 and 11 the last one alone is known to hold another bucket
+foreach table_name bucket two_keys last_key
+
+query II
+EXPLAIN ANALYZE FROM dl.{table_name} WHERE k = 10
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 3 .*
+
+endloop
+
+foreach table_name null_value bucket two_keys last_key
+
+query I
+SELECT id FROM dl.{table_name} WHERE k IN (3, 10) ORDER BY id
+----
+2
+3
+8
+9
+
+query I
+DELETE FROM dl.{table_name} WHERE k = 10
+----
+2
+
+query I
+DELETE FROM dl.{table_name} WHERE id = 5
+----
+1
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', '{table_name}', delete_threshold => 0)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', '{table_name}')
+
+query II
+SELECT id, k FROM dl.{table_name} ORDER BY id
+----
+1	1
+3	3
+4	11
+6	NULL
+7	1
+9	3
+10	11
+11	NULL
+12	NULL
+
+endloop
+
+# one file without a partition beside those of the values 1, 3 and 11 and of two buckets
+query IIII
+SELECT (SELECT count(*) FROM ducklake_list_files('dl', 'null_value')), (SELECT count(*) FROM ducklake_list_files('dl', 'bucket')),
+	(SELECT count(*) FROM ducklake_list_files('dl', 'two_keys')), (SELECT count(*) FROM ducklake_list_files('dl', 'last_key'))
+----
+4	3	3	3
+
+# iceberg_to_ducklake of DuckDB 1.4 can store a partition without its keys
+statement ok
+DELETE FROM meta.ducklake_partition_column WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'no_keys')
+
+statement ok
+CHECKPOINT dl
+
+foreach table_name checkpoint no_keys
+
+query II
+SELECT count(*), sum(id) FROM dl.{table_name}
+----
+12	78
+
+query I
+SELECT id FROM dl.{table_name} WHERE k = 10 ORDER BY id
+----
+2
+8
+
+endloop

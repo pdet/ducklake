@@ -2636,6 +2636,20 @@ string DuckLakeMetadataManager::V2_0FileEventsSql(const V2_0FileRanges &ranges) 
 	return query;
 }
 
+//! Selects the files that lack a value for a key of their partition
+static string FilesWithoutPartitionValueSql(const string &file_filter = string()) {
+	// DuckDB 1.5 stored the values of year(d) and month(d) both under the last key, so values are counted by column
+	return R"(
+    SELECT f.data_file_id
+    FROM {METADATA_CATALOG}.ducklake_data_file f
+    JOIN {METADATA_CATALOG}.ducklake_partition_column c ON c.partition_id = f.partition_id AND c.table_id = f.table_id
+    LEFT JOIN {METADATA_CATALOG}.ducklake_file_partition_value v
+    ON v.data_file_id = f.data_file_id AND v.table_id = f.table_id AND v.partition_key_index = c.partition_key_index)" +
+	       file_filter + R"(
+    GROUP BY f.data_file_id, c.column_id
+    HAVING COUNT(v.data_file_id) < COUNT(DISTINCT c.partition_key_index))";
+}
+
 string DuckLakeMetadataManager::V2_0FilePartitionSql() {
 	// a merged file does not tell that it holds added files, DuckDB 2.0 checks a bucket and counts the row groups
 	return R"(
@@ -2643,6 +2657,8 @@ UPDATE {METADATA_CATALOG}.ducklake_data_file SET partition_id = NULL
 WHERE table_id IN (SELECT table_id FROM {METADATA_CATALOG}.ducklake_column_mapping)
 AND (mapping_id IS NULL OR row_group_count IS NULL) AND partition_id IN (
     SELECT partition_id FROM {METADATA_CATALOG}.ducklake_partition_column WHERE transform LIKE 'bucket(%');
+UPDATE {METADATA_CATALOG}.ducklake_data_file SET partition_id = NULL WHERE data_file_id IN ()" +
+	       FilesWithoutPartitionValueSql() + R"();
 DELETE FROM {METADATA_CATALOG}.ducklake_file_partition_value WHERE data_file_id IN (
     SELECT data_file_id FROM {METADATA_CATALOG}.ducklake_data_file WHERE partition_id IS NULL);
 )";
@@ -5605,7 +5621,7 @@ static bool CollectEqualityPartitionValues(const Expression &expr, const partiti
 
 string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableEntry &table,
                                                                   const FilterPushdownInfo &filter_info,
-                                                                  const string &partition_value_table) {
+                                                                  const string &metadata_table_prefix) {
 	auto partition_data = table.GetPartitionData();
 	// a transaction-local spec has no committed files written with it, so there is nothing to prune
 	if (!partition_data || DuckLakeTransaction::IsTransactionLocal(partition_data->partition_id)) {
@@ -5652,10 +5668,17 @@ string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableE
 		}
 
 		auto in_list = StringUtil::Join(bucket_values, bucket_values.size(), ", ", SQLString::ToString);
-		string clause =
-		    StringUtil::Format("data.data_file_id IN (SELECT data_file_id FROM %s "
-		                       "WHERE table_id = %d AND partition_key_index = %d AND partition_value IN (%s))",
-		                       partition_value_table, table_id.index, field.partition_key_index, in_list);
+		// a file without a value can hold any bucket, PostgreSQL would not hash a long list of an anti join
+		string clause = StringUtil::Format(
+		    "data.data_file_id IN (SELECT data_file_id FROM %s.ducklake_file_partition_value "
+		    "WHERE table_id = %d AND partition_key_index = %d AND partition_value IN (%s) "
+		    "UNION ALL SELECT data_file_id FROM (SELECT data_file_id, 0 AS has_value FROM %s.ducklake_data_file "
+		    "WHERE table_id = %d AND partition_id = %d UNION ALL SELECT data_file_id, 1 "
+		    "FROM %s.ducklake_file_partition_value WHERE table_id = %d AND partition_key_index = %d) file_values "
+		    "GROUP BY data_file_id HAVING MAX(has_value) = 0)",
+		    metadata_table_prefix, table_id.index, field.partition_key_index, in_list, metadata_table_prefix,
+		    table_id.index, partition_data->partition_id, metadata_table_prefix, table_id.index,
+		    field.partition_key_index);
 
 		if (!result.empty()) {
 			result += " AND ";
@@ -5842,6 +5865,10 @@ PartitionFiles DuckLakeMetadataManager::FindPartitionFiles(DuckLakeTableEntry &t
 	    snapshot.next_file_id < MIN_FILES_FOR_PARTITION_LOOKUP) {
 		return files;
 	}
+	if (!transaction.GetCatalog().SupportsBranching()) {
+		// a catalog below 2.0 can hold wrong partition values, the migration to 2.0 removes them
+		return files;
+	}
 	auto &fields = partition_data->fields;
 	vector<PartitionKeyFilter> keys;
 	set<idx_t> settled_columns;
@@ -5994,8 +6021,7 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 		}
 		filter_result = ConvertFilterPushdownToSQL(*filter_info);
 		if (table.GetPartitionData()) {
-			auto partition_value_table = metadata_table_prefix + ".ducklake_file_partition_value";
-			auto bucket_clause = BuildBucketPartitionPruningClause(table, *filter_info, partition_value_table);
+			auto bucket_clause = BuildBucketPartitionPruningClause(table, *filter_info, metadata_table_prefix);
 			if (!bucket_clause.empty()) {
 				if (!transaction.GetCatalog().SupportsBranching()) {
 					// DuckDB 1.5 stored wrong buckets for added files, the migration to 2.0 removes them
@@ -6868,10 +6894,13 @@ vector<DuckLakeCompactionFileEntry> DuckLakeMetadataManager::GetFilesForCompacti
 	// Determine the effective max file size threshold for filtering
 	idx_t effective_max_file_size =
 	    options.max_file_size.IsValid() ? options.max_file_size.GetIndex() : options.target_file_size;
+	// other writers can leave out values, a file that lacks one is merged as one without a partition
+	auto table_filter = StringUtil::Format("\n    WHERE f.table_id = %d", table_id.index);
+	string partition_id = "CASE WHEN partition_info.keys IS NOT NULL AND data.data_file_id NOT IN (" +
+	                      FilesWithoutPartitionValueSql(table_filter) + ") THEN data.partition_id END";
 	string data_select_list = "data.data_file_id, data.record_count, data.row_id_start, data.begin_snapshot, "
-	                          "data.end_snapshot, data.mapping_id, sr.schema_version , data.partial_max, "
-	                          "data.partition_id, partition_info.keys, " +
-	                          GetDataFileSelectList("data");
+	                          "data.end_snapshot, data.mapping_id, sr.schema_version , data.partial_max, " +
+	                          partition_id + ", partition_info.keys, " + GetDataFileSelectList("data");
 	string delete_select_list = "del.data_file_id AS del_data_file_id,"
 	                            "del.delete_file_id AS del_delete_file_id, "
 	                            "del.delete_count, "
@@ -6992,7 +7021,7 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 		new_entry.schema_version = row.GetValue<idx_t>(col_idx++);
 		new_entry.max_partial_file_snapshot = OptIdx(row, col_idx++);
 		new_entry.file.partition_id = OptIdx(row, col_idx++);
-		if (!row.IsNull(col_idx)) {
+		if (new_entry.file.partition_id.IsValid()) {
 			auto list_val = row.GetValue<Value>(col_idx);
 			for (auto &entry : ListValue::GetChildren(list_val)) {
 				new_entry.file.partition_values.push_back(entry);
