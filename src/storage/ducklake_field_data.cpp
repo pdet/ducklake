@@ -43,17 +43,21 @@ DuckLakeFieldId::DuckLakeFieldId(DuckLakeColumnData column_data_p, Identifier na
 	}
 }
 
+static void VerifyDefaultExpression(const ParsedExpression &default_expr) {
+	if (default_expr.HasSubquery()) {
+		throw NotImplementedException("Expressions with subqueries are not yet supported as default expressions");
+	}
+	if (default_expr.IsWindow()) {
+		throw NotImplementedException("Expressions with window functions are not yet supported as default expressions");
+	}
+}
+
 static unique_ptr<ParsedExpression> ExtractDefaultExpression(optional_ptr<const ParsedExpression> default_expr,
                                                              const LogicalType &type) {
 	if (!default_expr) {
 		return ConstantExpression::FromValue(Value(type));
 	}
-	if (default_expr->HasSubquery()) {
-		throw NotImplementedException("Expressions with subqueries are not yet supported as default expressions");
-	}
-	if (default_expr->IsWindow()) {
-		throw NotImplementedException("Expressions with window functions are not yet supported as default expressions");
-	}
+	VerifyDefaultExpression(*default_expr);
 	return default_expr->Copy();
 }
 
@@ -120,6 +124,7 @@ unique_ptr<DuckLakeFieldId> DuckLakeFieldId::FieldIdFromType(const Identifier &n
 	}
 	column_data.initial_default = ExtractInitialValue(default_expr, type, context, add_column, initial_default);
 	if (default_expr) {
+		VerifyDefaultExpression(*default_expr);
 		column_data.default_value = default_expr->Copy();
 	}
 

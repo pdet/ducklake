@@ -92,3 +92,14 @@ statement error
 ALTER TABLE t_2 ADD COLUMN j INTEGER DEFAULT RANDOM()
 ----
 We cannot add a column with a non-literal default value. Add the column and then explicitly set the default for new values using "ALTER ... SET DEFAULT"
+
+# a default does not read tables, also not inside of TRY
+statement error
+CREATE TABLE t_3 (a INTEGER, b INTEGER DEFAULT (TRY((SELECT max(id) FROM t))))
+----
+subqueries
+
+statement error
+ALTER TABLE t_2 ALTER b SET DEFAULT (TRY((SELECT max(id) FROM t)))
+----
+Expressions with subqueries are not yet supported as default expressions
