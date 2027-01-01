@@ -5650,12 +5650,12 @@ string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableE
 
 		auto in_list = StringUtil::Join(bucket_values, bucket_values.size(), ", ", SQLString::ToString);
 		// a file with a value beyond the keys of the spec holds the values of another spec as well
-		string clause =
-		    StringUtil::Format("data.data_file_id IN (SELECT data_file_id FROM %s "
-		                       "WHERE table_id = %d AND partition_key_index = %d AND partition_value IN (%s) "
-		                       "OR table_id = %d AND partition_key_index = %d)",
-		                       partition_value_table, table_id.index, field.partition_key_index, in_list,
-		                       table_id.index, partition_data->fields.size());
+		string clause = StringUtil::Format(
+		    "data.data_file_id IN (SELECT data_file_id FROM %s "
+		    "WHERE table_id = %d AND partition_key_index = %d AND partition_value IN (%s) "
+		    "UNION ALL SELECT data_file_id FROM %s WHERE table_id = %d AND partition_key_index = %d)",
+		    partition_value_table, table_id.index, field.partition_key_index, in_list, partition_value_table,
+		    table_id.index, partition_data->fields.size());
 
 		if (!result.empty()) {
 			result += " AND ";
@@ -5888,16 +5888,19 @@ bool DuckLakeMetadataManager::SelectPartitionFiles(TableIndex table_id, const Du
 	// only a table with imported files has a name mapping
 	auto has_imports = StringUtil::Format("EXISTS (SELECT 1 FROM %s.ducklake_column_mapping WHERE table_id = %d)",
 	                                      metadata_table_prefix, table_id.index);
-	string key_filter;
-	string path_text;
+	// a file with a value beyond the keys of the spec holds the values of another spec as well
+	auto next_key_index = to_string(partition.fields.size());
+	auto key_indexes = next_key_index;
+	auto key_filter = "partition_key_index = " + next_key_index;
+	auto path_text = " WHEN " + next_key_index + " THEN TRUE";
 	for (auto &key : keys) {
+		key_indexes += ", " + to_string(key.partition_key_index);
 		auto values = StringUtil::Join(key.partition_values, key.partition_values.size(), ", ", SQLString::ToString);
 		if (key.partition_values.size() > MAX_COMPARED_VALUES) {
 			values = "SELECT UNNEST([" + values + "])";
 		}
-		key_filter += StringUtil::Format("%s(partition_key_index = %d AND (%s IN (%s) OR (%s AND %s)))",
-		                                 key_filter.empty() ? "" : " OR ", key.partition_key_index, partition_value,
-		                                 values, key.path_text, has_imports);
+		key_filter += StringUtil::Format(" OR (partition_key_index = %d AND (%s IN (%s) OR (%s AND %s)))",
+		                                 key.partition_key_index, partition_value, values, key.path_text, has_imports);
 		path_text += StringUtil::Format(" WHEN %d THEN %s", key.partition_key_index, key.path_text);
 	}
 	// partition values are only comparable for files written with the current partition spec alone
@@ -5907,18 +5910,14 @@ bool DuckLakeMetadataManager::SelectPartitionFiles(TableIndex table_id, const Du
   FROM %s.ducklake_data_file
   WHERE table_id = %d AND partition_id IS DISTINCT FROM %d
   UNION ALL
-  SELECT data_file_id, TRUE
-  FROM %s.ducklake_file_partition_value
-  WHERE table_id = %d AND partition_key_index = %d
-  UNION ALL
   SELECT data_file_id, BOOL_OR(CASE partition_key_index%s END)
   FROM %s.ducklake_file_partition_value
-  WHERE table_id = %d AND (%s)
+  WHERE table_id = %d AND partition_key_index IN (%s) AND (%s)
   GROUP BY data_file_id
-  HAVING COUNT(*) >= %d
+  HAVING COUNT(*) >= %d OR MAX(partition_key_index) = %s
 ))",
-	    metadata_table_prefix, table_id.index, partition.partition_id, metadata_table_prefix, table_id.index,
-	    partition.fields.size(), path_text, metadata_table_prefix, table_id.index, key_filter, keys.size());
+	    metadata_table_prefix, table_id.index, partition.partition_id, path_text, metadata_table_prefix, table_id.index,
+	    key_indexes, key_filter, keys.size(), next_key_index);
 	files.file_ids = "SELECT data_file_id FROM partition_files";
 	files.unsettled_file_ids = "SELECT data_file_id FROM partition_files WHERE check_stats";
 	return true;
@@ -6968,6 +6967,7 @@ LEFT JOIN (
 	SELECT data_file_id, ARRAY_AGG(partition_value ORDER BY partition_key_index ASC) keys
 	FROM {METADATA_CATALOG}.ducklake_file_partition_value%s
 	GROUP BY data_file_id
+	HAVING COUNT(*) > MAX(partition_key_index)
 ) partition_info USING (data_file_id)
 WHERE data.table_id=%d %s
 ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, del.begin_snapshot ASC
@@ -6992,7 +6992,7 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 		new_entry.max_partial_file_snapshot = OptIdx(row, col_idx++);
 		auto partition_id = OptIdx(row, col_idx++);
 		if (!row.IsNull(col_idx)) {
-			// a file without partition values counts as one without partitions
+			// a file without partition values, or with a gap in them, counts as one without partitions
 			new_entry.file.partition_id = partition_id;
 			auto list_val = row.GetValue<Value>(col_idx);
 			for (auto &entry : ListValue::GetChildren(list_val)) {

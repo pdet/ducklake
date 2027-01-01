@@ -67,6 +67,15 @@ SELECT count(*) FROM lake.new
 ----
 20
 
+# a bucket filter still skips the files of the other buckets
+statement ok
+INSERT INTO lake.new SELECT i, i FROM range(100, 200) r(i)
+
+query II
+EXPLAIN ANALYZE SELECT a FROM lake.new WHERE b = 150
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
 # by hand the spec of old has an id that the counter has not reached, the drop of old ends the spec
 statement ok
 {batch_begin}

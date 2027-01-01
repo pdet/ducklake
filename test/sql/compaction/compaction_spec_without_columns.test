@@ -15,7 +15,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/compacti
 
 foreach hive true false
 
-foreach table merged rewritten checked
+foreach table merged rewritten checked taken
 
 statement ok
 CREATE TABLE lake.{table}_{hive} (i INTEGER)
@@ -41,6 +41,9 @@ statement ok
 INSERT INTO {batch_tables}ducklake_partition_info (partition_id, table_id, begin_snapshot)
 SELECT table_id, table_id, begin_snapshot FROM {batch_tables}ducklake_table;
 UPDATE {batch_tables}ducklake_data_file SET partition_id = table_id;
+INSERT INTO {batch_tables}ducklake_file_partition_value
+SELECT data_file_id, table_id, 0, '0' FROM {batch_tables}ducklake_data_file
+WHERE table_id IN (SELECT table_id FROM {batch_tables}ducklake_table WHERE table_name LIKE 'taken%');
 {batch_end}
 
 foreach hive true false
@@ -57,6 +60,12 @@ query II
 SELECT files_processed, files_created FROM ducklake_rewrite_data_files('lake', 'rewritten_{hive}', delete_threshold => 0)
 ----
 1	1
+
+# the files of taken hold the value of another table's spec with the same id
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('lake', 'taken_{hive}')
+----
+2	1
 
 endloop
 
@@ -119,4 +128,33 @@ SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('lake',
 query I
 SELECT i FROM lake.keyed WHERE i = 3
 ----
+3
+
+# a file can lack the value of one key alone, another writer leaves out the NULL of b
+statement ok
+CREATE TABLE lake.gaps (b INTEGER, c INTEGER)
+
+statement ok
+ALTER TABLE lake.gaps SET PARTITIONED BY (bucket(4, b), bucket(4, c))
+
+statement ok
+INSERT INTO lake.gaps VALUES (NULL, 3)
+
+statement ok
+INSERT INTO lake.gaps VALUES (NULL, 3)
+
+statement ok
+{batch_begin}
+DELETE FROM {batch_tables}ducklake_file_partition_value WHERE partition_value IS NULL;
+{batch_end}
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('lake', 'gaps')
+----
+2	1
+
+query I
+SELECT c FROM lake.gaps WHERE c = 3
+----
+3
 3
