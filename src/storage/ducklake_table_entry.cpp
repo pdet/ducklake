@@ -215,8 +215,8 @@ const ColumnDefinition &DuckLakeTableEntry::GetColumnByFieldId(FieldIndex field_
 	return GetColumn(field_id->Name());
 }
 
-static unique_ptr<BaseStatistics> GetColumnStats(const DuckLakeFieldId &field_id,
-                                                 const DuckLakeTableStats &table_stats) {
+static unique_ptr<BaseStatistics> GetColumnStats(const DuckLakeFieldId &field_id, const DuckLakeTableStats &table_stats,
+                                                 bool is_repeated = false) {
 	auto &field_children = field_id.Children();
 	if (field_children.empty()) {
 		// non-nested type - lookup the field id in the stats map
@@ -228,27 +228,32 @@ static unique_ptr<BaseStatistics> GetColumnStats(const DuckLakeFieldId &field_id
 			// don't serve stale stats from before a retype
 			return nullptr;
 		}
-		return entry->second.ToStats();
+		auto stats = entry->second.ToStats();
+		if (stats && is_repeated && entry->second.bounds_unknown) {
+			// DuckDB 1.3 and 1.4 stored that such values hold no NULL without counting them
+			stats->Set(StatsInfo::CAN_HAVE_NULL_VALUES);
+		}
+		return stats;
 	}
 	// nested type
 	switch (field_id.Type().id()) {
 	case LogicalTypeId::STRUCT: {
 		auto struct_stats = StructStats::CreateUnknown(field_id.Type());
 		for (idx_t child_idx = 0; child_idx < field_children.size(); ++child_idx) {
-			auto child_stats = GetColumnStats(*field_children[child_idx], table_stats);
+			auto child_stats = GetColumnStats(*field_children[child_idx], table_stats, is_repeated);
 			StructStats::SetChildStats(struct_stats, child_idx, std::move(child_stats));
 		}
 		return struct_stats.ToUnique();
 	}
 	case LogicalTypeId::LIST: {
 		auto list_stats = ListStats::CreateUnknown(field_id.Type());
-		auto child_stats = GetColumnStats(*field_children[0], table_stats);
+		auto child_stats = GetColumnStats(*field_children[0], table_stats, true);
 		ListStats::SetChildStats(list_stats, std::move(child_stats));
 		return list_stats.ToUnique();
 	}
 	case LogicalTypeId::MAP: {
-		auto key_stats = GetColumnStats(*field_children[0], table_stats);
-		auto value_stats = GetColumnStats(*field_children[1], table_stats);
+		auto key_stats = GetColumnStats(*field_children[0], table_stats, true);
+		auto value_stats = GetColumnStats(*field_children[1], table_stats, true);
 		auto map_stats = ListStats::CreateUnknown(field_id.Type());
 		auto &entry_stats = ListStats::GetChildStats(map_stats);
 		StructStats::SetChildStats(entry_stats, 0, std::move(key_stats));
