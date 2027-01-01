@@ -129,6 +129,12 @@ SELECT list(i ORDER BY i) FROM dl.t
 ----
 [0, 2, 5, 6, 8, 8, 9, 9, 30, 30]
 
+# a top n names one copy of a row
+query I
+DELETE FROM dl.t WHERE rowid IN (SELECT rowid FROM dl.t WHERE i < 10 ORDER BY i DESC LIMIT 1)
+----
+1
+
 statement ok
 TRUNCATE dl.t
 

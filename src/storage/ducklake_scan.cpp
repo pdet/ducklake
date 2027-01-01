@@ -145,6 +145,14 @@ vector<column_t> DuckLakeGetRowIdColumn(ClientContext &context, optional_ptr<con
 	vector<column_t> result;
 	result.emplace_back(MultiFileReader::COLUMN_IDENTIFIER_FILENAME);
 	result.emplace_back(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER);
+	// the copies of a file that is listed twice differ in their row ids alone
+	unordered_set<string> paths;
+	for (auto &file : bind_data->Cast<MultiFileBindData>().file_list->Cast<DuckLakeMultiFileList>().GetFiles()) {
+		if (!paths.insert(file.file.path).second) {
+			result.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
+			break;
+		}
+	}
 	return result;
 }
 
