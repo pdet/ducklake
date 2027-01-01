@@ -381,30 +381,14 @@ optional_ptr<const DuckLakeFieldId> DuckLakeFieldData::GetByNames(PhysicalIndex 
 	return result.get();
 }
 
-static bool FindFieldPath(const DuckLakeFieldId &field, FieldIndex field_index,
-                          vector<const_reference<DuckLakeFieldId>> &path) {
-	path.push_back(field);
-	if (field.GetFieldIndex() == field_index) {
-		return true;
-	}
-	// only fields of structs can be referred to by name
-	if (field.Type().id() == LogicalTypeId::STRUCT) {
-		for (auto &child : field.Children()) {
-			if (FindFieldPath(*child, field_index, path)) {
-				return true;
-			}
-		}
-	}
-	path.pop_back();
-	return false;
-}
-
 vector<const_reference<DuckLakeFieldId>> DuckLakeFieldData::GetFieldPath(FieldIndex id) const {
 	vector<const_reference<DuckLakeFieldId>> path;
-	for (auto &field_id : field_ids) {
-		if (FindFieldPath(*field_id, id, path)) {
-			break;
+	for (auto field = GetByFieldIndex(id); field; field = field->Parent()) {
+		// only fields of structs can be referred to by name
+		if (!path.empty() && field->Type().id() != LogicalTypeId::STRUCT) {
+			return {};
 		}
+		path.insert(path.begin(), *field);
 	}
 	return path;
 }

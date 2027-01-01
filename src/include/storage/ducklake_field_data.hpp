@@ -56,6 +56,10 @@ public:
 	const LogicalType &Type() const {
 		return type;
 	}
+	//! The field that holds this one, not set for a column
+	optional_ptr<const DuckLakeFieldId> Parent() const {
+		return parent;
+	}
 	bool HasChildren() const {
 		return !children.empty();
 	}
@@ -93,7 +97,7 @@ private:
 	LogicalType type;
 	vector<unique_ptr<DuckLakeFieldId>> children;
 	identifier_map_t<idx_t> child_map;
-	optional_ptr<DuckLakeFieldId> parent;
+	optional_ptr<const DuckLakeFieldId> parent;
 };
 
 //! The nested type with the names and types of the given children
