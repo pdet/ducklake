@@ -554,6 +554,8 @@ struct DuckLakeMergedRewrite {
 	map<pair<idx_t, idx_t>, idx_t> contested_inlined_rows;
 	//! Whether the written files are those of the branch, which give up the rows both sides changed
 	bool leaves_out_rows = false;
+	//! Whether the target keeps the newer version it wrote of a row that both sides changed
+	bool keeps_newer_rows = false;
 	//! The rows the written files give up that a delete file of the branch or one beside it takes in, by file and
 	//! position, each with its snapshot on the target
 	map<DataFileIndex, map<idx_t, idx_t>> left_out_rows;

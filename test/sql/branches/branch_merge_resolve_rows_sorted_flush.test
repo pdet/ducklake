@@ -1,0 +1,97 @@
+# name: test/sql/branches/branch_merge_resolve_rows_sorted_flush.test
+# description: a row is given to one side where a flush stored its newer version ahead of an older one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 3)
+
+foreach table m b
+
+statement ok
+CREATE TABLE dl.{table} AS SELECT range AS i, 10 * range AS k FROM range(1, 6)
+
+endloop
+
+foreach table m b
+
+statement ok
+ALTER TABLE dl.{table} SET SORTED BY (k ASC)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 3)
+
+# the version with 5 is the newer one of main, a flush writes it ahead of the one with 60
+foreach table m b
+
+statement ok
+UPDATE dev.{table} SET k = 11 WHERE i = 1
+
+statement ok
+UPDATE dl.{table} SET k = 60 WHERE i = 1
+
+statement ok
+UPDATE dl.{table} SET k = 5 WHERE i = 1
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dl', table_name => '{table}')
+----
+2
+
+endloop
+
+statement ok
+DETACH dev
+
+query TT
+SELECT DISTINCT table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+b	[main, prefer_main, prefer_branch]
+m	[main, prefer_main, prefer_branch]
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch'})
+
+query TII
+SELECT 'm', i, k FROM dl.m
+UNION ALL
+SELECT 'b', i, k FROM dl.b
+ORDER BY ALL
+----
+b	1	11
+b	2	20
+b	3	30
+b	4	40
+b	5	50
+m	1	5
+m	2	20
+m	3	30
+m	4	40
+m	5	50
+
+# main reads each version of the row of b
+query II
+SELECT 9, k FROM dl.b AT (VERSION => 9) WHERE i = 1
+UNION ALL
+SELECT 10, k FROM dl.b AT (VERSION => 10) WHERE i = 1
+UNION ALL
+SELECT 14, k FROM dl.b AT (VERSION => 14) WHERE i = 1
+ORDER BY ALL
+----
+9	60
+10	5
+14	11

@@ -1703,6 +1703,16 @@ string SharedDeletionDoubt(const vector<MergeSideSnapshot> &side, idx_t snapshot
 string MovedRowsDoubt(const vector<MergeSideSnapshot> &side, idx_t snapshot_id, TableIndex table_id,
                       const char *owner) {
 	for (auto &snapshot : side) {
+		auto &changes = snapshot.changes;
+		bool inserted = changes.inserted_tables.find(table_id) != changes.inserted_tables.end() ||
+		                changes.tables_inserted_inlined.find(table_id) != changes.tables_inserted_inlined.end();
+		if (inserted && !changes.reverted_snapshots.empty()) {
+			return StringUtil::Format(
+			    "the revert in snapshot %d of %s can have brought a row back under another row id",
+			    snapshot.snapshot_id, owner);
+		}
+	}
+	for (auto &snapshot : side) {
 		if (snapshot.snapshot_id != snapshot_id) {
 			continue;
 		}
@@ -3099,6 +3109,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		DuckLakeMergedRewrite merged;
 		merged.table_id = key.first;
 		merged.schema_id = schema_id;
+		merged.keeps_newer_rows = merge.HasAnswer(key.first, DuckLakeMergeAnswer::PREFER_MAIN);
 		merge.rewrites.push_back(std::move(merged));
 		return rewrite_places.emplace(key, merge.rewrites.size() - 1).first->second;
 	};
