@@ -2673,6 +2673,10 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				known_snapshots.insert(expired.begin(), expired.end());
 			}
 			for (const auto &other : others) {
+				if (!other.changes.created_branches.empty()) {
+					// no older release opens a catalog that holds a branch
+					break;
+				}
 				if (known_snapshots.find(other.snapshot_id) != known_snapshots.end()) {
 					continue;
 				}
