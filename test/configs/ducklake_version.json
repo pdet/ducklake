@@ -1072,6 +1072,8 @@
         "test/sql/branches/branch_merge_resolve_rows_inlined.test",
         "test/sql/branches/branch_merge_resolve_rows_inlined_sides.test",
         "test/sql/branches/branch_merge_resolve_rows_reverted_deletion.test",
+        "test/sql/branches/branch_merge_resolve_rows_kept_revert.test",
+        "test/sql/branches/branch_merge_resolve_rows_kept_revert_inlined.test",
         "test/sql/branches/branch_merge_resolve_rows_later_rows.test",
         "test/sql/branches/branch_merge_resolve_rows_lists.test",
         "test/sql/branches/branch_merge_resolve_rows_maintained.test",

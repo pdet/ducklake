@@ -10676,7 +10676,7 @@ SELECT snapshot_id, COALESCE(changes_made, ''), previous_id
 FROM (SELECT snapshot_id, changes_made, LAG(snapshot_id) OVER (ORDER BY snapshot_id) AS previous_id
 	FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id <= %llu%s) lineage_changes
 WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIKE '%%reverted_snapshot:%%'
-	OR changes_made LIKE '%%compacted_table:%%';)",
+	OR changes_made LIKE '%%compacted_table:%%' OR changes_made LIKE '%%resolved_prefer_branch:%%';)",
 	                                       last_snapshot_id, BranchLineageFilter(commit.chain), snapshot_id));
 	result->ThrowIfError("Failed to read the reverts and the compactions from DuckLake: ");
 	map<idx_t, SnapshotChangeInformation> changes;

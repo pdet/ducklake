@@ -3256,6 +3256,8 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 			for (auto &table_id : entry->second.tables_compacted) {
 				commit.compacted_tables[table_id] = other_id;
 			}
+			auto &preferred = entry->second.tables_resolved_prefer_branch;
+			commit.preferred_tables.insert(preferred.begin(), preferred.end());
 		}
 		if (commit.standing_reverts.find(other_id) != commit.standing_reverts.end()) {
 			// a revert stands until a newer one that stands undoes it, the one of this call undoes its own snapshots
