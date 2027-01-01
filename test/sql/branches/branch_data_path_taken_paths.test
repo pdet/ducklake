@@ -1,0 +1,106 @@
+# name: test/sql/branches/branch_data_path_taken_paths.test
+# description: set_option of the data path fails while a branch lists an added file at its old and at its new path
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+foreach folder taken_old taken_new
+
+statement ok
+COPY (SELECT 1::INTEGER AS i) TO '{DATA_PATH}/{folder}' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/taken_old')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/taken_old/data_0.parquet')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ALTER TABLE dl.t RENAME TO renamed
+
+# main lists the old path alone, the branch the new one
+statement ok
+CALL ducklake_add_data_files('dl', 'u', '{DATA_PATH}/taken_old/data_0.parquet')
+
+# the file is no longer in the old folder
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other (DATA_PATH '{DATA_PATH}/taken_old')
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('other', cleanup_all => true)
+----
+1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS moved (DATA_PATH '{DATA_PATH}/taken_new', OVERRIDE_DATA_PATH true)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/taken_new', OVERRIDE_DATA_PATH true, BRANCH 'dev')
+
+statement ok
+CALL ducklake_add_data_files('dev', 'u', '{DATA_PATH}/taken_new/data_0.parquet')
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/taken_new/data_0.parquet')
+
+# a table that the transaction drops on main is still one of the branch
+statement ok
+BEGIN
+
+statement ok
+DROP TABLE moved.renamed
+
+statement error
+CALL moved.set_option('data_path', '{DATA_PATH}/taken_new')
+----
+<REGEX>:.*table "t" of branch "dev" lists the added file .* Remove the new path with ducklake_remove_data_files first.*
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL ducklake_remove_data_files('dev', 't', '{DATA_PATH}/taken_new/data_0.parquet')
+
+# a reset in front of the next add leaves a branch row without a name that lists both
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{DATA_PATH}/taken_new/data_0.parquet')
+
+statement ok
+CALL ducklake_create_branch('moved', 'dropped', from_branch => 'dev')
+
+statement ok
+CALL ducklake_reset_branch('moved', 'dev', version => 6)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_branch('moved', 'dropped')
+
+statement ok
+CALL moved.set_option('data_path', '{DATA_PATH}/taken_new')
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM moved.renamed
+----
+1

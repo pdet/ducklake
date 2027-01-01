@@ -53,6 +53,7 @@ class MacroCatalogEntry;
 struct SnapshotAndStats;
 struct FlushedInlinedTableInfo;
 struct FlushedInlinedFileDeletions;
+struct MovedFileRow;
 
 //! How an AT clause picks a snapshot: the bounds of a change feed take the nearest snapshot after or before a
 //! timestamp, time travel takes the newest snapshot at or before it and refuses times before expired snapshots
@@ -1580,6 +1581,8 @@ protected:
 	                                    optional_ptr<unordered_map<string, string>> directories = nullptr);
 	//! Rewrites the absolute paths below the stored data path whose files are now below the attached one
 	void UpdateMovedFilePaths(bool as_spelled = false);
+	//! Keeps the old path of a row whose table lists the new one already, fails when the old file is gone
+	void KeepTakenPaths(vector<MovedFileRow> &file_rows);
 
 	//! Optimized data file writing using DuckDB Appender API (DuckDB and SQLite metadata managers)
 	void WriteNewDataFilesWithAppender(DuckLakeSnapshot &commit_snapshot, const vector<DuckLakeFileInfo> &new_files,

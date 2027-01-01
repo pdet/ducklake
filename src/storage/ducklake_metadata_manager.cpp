@@ -12672,11 +12672,109 @@ static constexpr idx_t SCHEDULED_FILES_TABLE = 4;
 //! A row of these tables with the paths that its file can have in the new folder
 struct MovedFileRow {
 	idx_t table_index;
-	string id_and_path;
+	idx_t file_id;
+	string path;
 	vector<string> new_paths;
 	bool compare_size;
 	int64_t file_size;
+	//! The path that the row takes, empty when it keeps its own
+	string new_path;
 };
+
+//! The names of one store begin with the same letter, as in s3:// and s3a://
+static string StoreLetter(const string &path) {
+	return StringUtil::Lower(path.substr(0, DuckLakeUtil::IsRemotePath(path) ? 1 : 0));
+}
+
+void DuckLakeMetadataManager::KeepTakenPaths(vector<MovedFileRow> &file_rows) {
+	unordered_map<idx_t, reference<MovedFileRow>> moved_files;
+	for (auto &row : file_rows) {
+		if (!row.new_path.empty()) {
+			moved_files.emplace(row.file_id, row);
+		}
+	}
+	if (moved_files.empty()) {
+		return;
+	}
+	auto &catalog = transaction.GetCatalog();
+	// a catalog without branches has main alone
+	auto branches = catalog.SupportsBranching() ? LoadBranches() : vector<DuckLakeBranchInfo>(1);
+	auto dropped_branches = transaction.GetDroppedBranches();
+	vector<string> listings;
+	for (auto &branch : branches) {
+		if (branch.branch_id != 0 &&
+		    (branch.name.empty() || DuckLakeBranchChain::FindBranch(dropped_branches, branch.branch_id))) {
+			// nothing reads the head of a branch that a reset left without a name or that the transaction drops
+			continue;
+		}
+		auto chain = DuckLakeBranchChain::Resolve(branches, branch.branch_id);
+		listings.push_back(StringUtil::Format(
+		    "SELECT %s AS of_branch, f.table_id, t.table_name, f.data_file_id, f.path, f.path_is_relative FROM %s f "
+		    "JOIN {METADATA_CATALOG}.ducklake_table t ON t.table_id = f.table_id WHERE f.end_snapshot IS NULL AND %s",
+		    SQLString(branch.branch_id == 0 ? string() : StringUtil::Format(" of branch \"%s\"", branch.name)),
+		    DataFileSource(WritesFileVisibilityEvents(), chain, "{METADATA_CATALOG}", optional_idx(),
+		                   "SELECT data_file_id FROM named_files"),
+		    catalog.SupportsRowVisibility() ? RowVisibility(chain, "t", RowKind("table"), string())
+		                                    : "t.end_snapshot IS NULL"));
+	}
+	auto rows = Query("WITH named_files AS (SELECT data_file_id FROM {METADATA_CATALOG}.ducklake_data_file WHERE "
+	                  "parse_filename(path) IN (SELECT parse_filename(path) FROM {METADATA_CATALOG}.ducklake_data_file "
+	                  "WHERE NOT path_is_relative)) " +
+	                  StringUtil::Join(listings, " UNION ALL "));
+	rows->ThrowIfError("Failed to read the files with the names of added ones from DuckLake: ");
+	auto path_key = [&](const string &table, const string &path) {
+		return table + StoreLetter(path) + CanonicalFilePath(path, nullptr, true);
+	};
+	// the tables of each branch with the paths they list and the rows that take another one
+	unordered_map<string, string> table_names;
+	unordered_map<string, string> listed_paths;
+	vector<pair<string, reference<MovedFileRow>>> moves;
+	for (auto &row : *rows) {
+		auto of_branch = row.GetValue<string>(0);
+		auto table_id = TableIndex(row.GetValue<idx_t>(1));
+		auto file_id = DataFileIndex(row.GetValue<idx_t>(3));
+		auto entry = catalog.GetEntryById(transaction, transaction.GetSnapshot(), table_id);
+		if (of_branch.empty() && (transaction.FileIsDropped(file_id) || (entry && transaction.IsDeleted(*entry)))) {
+			continue;
+		}
+		auto table = StringUtil::Format("%s %d ", of_branch, table_id.index);
+		table_names[table] = StringUtil::Format("\"%s\"%s", row.GetValue<string>(2), of_branch);
+		auto moved_file = moved_files.find(file_id.index);
+		if (moved_file != moved_files.end()) {
+			moves.emplace_back(table, moved_file->second);
+			continue;
+		}
+		auto path = FromRelativePath(table_id, ReadPath(row, 4));
+		listed_paths.emplace(path_key(table, path), path);
+	}
+	for (auto &entry : transaction.GetLocalChanges().Changes()) {
+		auto table = StringUtil::Format(" %d ", entry.first.index);
+		for (auto &file : entry.second.new_data_files) {
+			listed_paths.emplace(path_key(table, file.file_name), file.file_name);
+		}
+	}
+	bool keeps_path = false;
+	for (auto &move : moves) {
+		auto &row = move.second.get();
+		auto taken_path = listed_paths.find(path_key(move.first, row.new_path));
+		if (row.new_path.empty() || taken_path == listed_paths.end()) {
+			continue;
+		}
+		if (!GetFileSystem().FileExists(LoadPath(row.path))) {
+			throw InvalidInputException(
+			    "The data_path option cannot be set while table %s lists the added file \"%s\" also at its new path "
+			    "\"%s\". Remove the new path with ducklake_remove_data_files%s first",
+			    table_names[move.first], row.path, taken_path->second,
+			    StringUtil::StartsWith(move.first, " of branch") ? "" : " in the same transaction");
+		}
+		row.new_path.clear();
+		keeps_path = true;
+	}
+	if (keeps_path) {
+		// the path of such a row can be the new one of another row
+		KeepTakenPaths(file_rows);
+	}
+}
 
 void DuckLakeMetadataManager::UpdateMovedFilePaths(bool as_spelled) {
 	vector<string> absolute_paths;
@@ -12704,9 +12802,8 @@ WHERE path IS NOT NULL AND old_path <> %s
 	auto &fs = GetFileSystem();
 	unordered_map<string, string> directories;
 	auto canonical_path = [&](const string &path) {
-		// the names of one store begin with the same letter, as in s3:// and s3a://
-		auto store = StringUtil::Lower(path.substr(0, DuckLakeUtil::IsRemotePath(path) ? 1 : 0));
-		return store + StorePath(CanonicalFilePath(path, directories, true), DuckLakeUtil::PathSeparator(fs, path));
+		return StoreLetter(path) +
+		       StorePath(CanonicalFilePath(path, directories, true), DuckLakeUtil::PathSeparator(fs, path));
 	};
 	// DuckDB writes files to a remote data path without its empty parts, so rows can have it in both forms
 	auto folder_path = [&](const string &path) {
@@ -12761,34 +12858,47 @@ WHERE path IS NOT NULL AND old_path <> %s
 			transaction.AddMovedFile(LoadPath(moved_path));
 		}
 		// ".." behind a link leads to another file when the link did not move
-		file_rows.push_back({table_index, StringUtil::Format("%llu, %s", row.GetValue<idx_t>(1), SQLString(path)),
-		                     std::move(new_paths), StringUtil::Contains("/" + name, "/../"), row.GetValue<int64_t>(4)});
+		file_rows.push_back({table_index, row.GetValue<idx_t>(1), path, std::move(new_paths),
+		                     StringUtil::Contains("/" + name, "/../"), row.GetValue<int64_t>(4), string()});
 	}
 	if (file_rows.empty()) {
 		return;
 	}
 	unordered_set<string> remote_files;
+	unordered_map<string, OpenFileInfo> listed_files;
 	if (DuckLakeUtil::IsRemotePath(new_folder)) {
 		// one request lists many files
 		for (auto &file : fs.GlobFiles(new_folder + "**", FileGlobOptions::ALLOW_EMPTY)) {
 			remote_files.insert(CanonicalFilePath(file.path));
+			if (!StringUtil::Contains(file.path, "?")) {
+				// a listed file has its size with it, a question mark can begin the parameters of a URL
+				listed_files.emplace(file.path, file);
+			}
 		}
 	}
-	map<idx_t, vector<string>> moved_rows;
 	for (auto &row : file_rows) {
 		for (auto &path : row.new_paths) {
 			if (DuckLakeUtil::IsRemotePath(path) ? !remote_files.count(CanonicalFilePath(path))
 			                                     : !fs.FileExists(LoadPath(path))) {
 				continue;
 			}
-			if (row.compare_size) {
-				auto stats = fs.GetStatsIfExists(LoadPath(path));
+			if (row.compare_size || row.file_size > 0) {
+				auto listed = listed_files.find(path);
+				auto stats = fs.GetStatsIfExists(listed == listed_files.end() ? LoadPath(path) : listed->second);
 				if (!stats || stats->file_size != row.file_size) {
 					continue;
 				}
 			}
-			moved_rows[row.table_index].push_back(StringUtil::Format("(%s, %s)", row.id_and_path, SQLString(path)));
+			row.new_path = path;
 			break;
+		}
+	}
+	KeepTakenPaths(file_rows);
+	map<idx_t, vector<string>> moved_rows;
+	for (auto &row : file_rows) {
+		if (!row.new_path.empty()) {
+			moved_rows[row.table_index].push_back(
+			    StringUtil::Format("(%llu, %s, %s)", row.file_id, SQLString(row.path), SQLString(row.new_path)));
 		}
 	}
 	if (moved_rows.empty()) {
