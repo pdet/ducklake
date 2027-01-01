@@ -3170,7 +3170,12 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 	auto row_changes = [&](idx_t id, idx_t last_id) {
 		if (commits[id].row_changes.empty()) {
 			// the list of a commit that reverted nothing is read once it is asked for, with those up to the last one
-			for (auto &read : GetMetadataManager().ReadPickedCommits(commit, id, last_id)) {
+			auto lists = GetMetadataManager().ReadPickedCommits(commit, id, last_id);
+			if (lists.find(id) == lists.end()) {
+				ThrowCannotCherryPick(commit,
+				                      StringUtil::Format("the changes of snapshot %d are gone with its expiry", id));
+			}
+			for (auto &read : lists) {
 				commits[read.first] = SnapshotChangeInformation::ParseChangesMade(read.second.changes_made);
 			}
 		}

@@ -108,3 +108,18 @@ statement error
 CALL ducklake_revert('lake', 4, tables => [1])
 ----
 Failed to read the commits of a revert from DuckLake: list_probe_failure
+
+# where an older build took that list away with its snapshot the revert is refused
+statement ok
+DROP VIEW meta.ducklake_snapshot_changes
+
+statement ok
+ALTER TABLE meta.ducklake_snapshot_changes_rows RENAME TO ducklake_snapshot_changes
+
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 1
+
+statement error
+CALL ducklake_revert('lake', 4, tables => [1])
+----
+Cannot revert snapshot 4 of branch "main": for the named tables, the changes of snapshot 1 are gone with its expiry
