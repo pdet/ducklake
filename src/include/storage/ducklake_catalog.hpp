@@ -118,11 +118,23 @@ struct DuckLakeTableRecordCountCacheEntry : public ObjectCacheEntry {
 
 //! Cache entry for a DuckLake schema version
 struct DuckLakeSchemaCacheEntry : public ObjectCacheEntry {
-	DuckLakeSchemaCacheEntry(unique_ptr<DuckLakeCatalogSet> catalog_set_p, idx_t catalog_version_p)
-	    : catalog_set(std::move(*catalog_set_p)), catalog_version(catalog_version_p) {
+	DuckLakeSchemaCacheEntry(unique_ptr<DuckLakeCatalogSet> catalog_set_p, const DuckLakeSnapshot &snapshot_p,
+	                         idx_t catalog_version_p)
+	    : catalog_set(std::move(*catalog_set_p)), snapshot(snapshot_p), catalog_version(catalog_version_p) {
+	}
+
+	//! Whether a read at the snapshot, which has the same schema version, can use the set
+	bool Serves(const DuckLakeSnapshot &read_snapshot) const {
+		if (snapshot.version_row) {
+			return read_snapshot.version_row;
+		}
+		// a set that was loaded ahead of a version row lacks its change
+		return !read_snapshot.version_row || snapshot.snapshot_id >= read_snapshot.snapshot_id;
 	}
 
 	DuckLakeCatalogSet catalog_set;
+	//! The snapshot the set was loaded at
+	DuckLakeSnapshot snapshot;
 	//! Differs for every loaded set, also for a set of the same schema version that was loaded again
 	idx_t catalog_version;
 
@@ -154,10 +166,10 @@ struct DuckLakeAttachedCatalogs : public ObjectCacheEntry {
 //! Holds pins on DuckLake schema cache entries, keeping them alive while they are still referenced.
 class DuckLakeSchemaPinState {
 public:
-	//! The entry that the query reads for the schema version, if it has pinned one
-	shared_ptr<DuckLakeSchemaCacheEntry> GetQueryEntry(transaction_t query, idx_t schema_version);
-	//! Pins the entry and returns the entry that the query reads for the schema version, the first it pinned
-	shared_ptr<DuckLakeSchemaCacheEntry> Pin(transaction_t query, idx_t schema_version,
+	//! The entry that the query reads for the cache key, if it has pinned one
+	shared_ptr<DuckLakeSchemaCacheEntry> GetQueryEntry(transaction_t query, const string &key);
+	//! Pins the entry and returns the entry that the query reads for the cache key, the first it pinned
+	shared_ptr<DuckLakeSchemaCacheEntry> Pin(transaction_t query, const string &key,
 	                                         shared_ptr<DuckLakeSchemaCacheEntry> entry);
 	//! Clear all pinned schema cache entries for this pin state.
 	void Clear();
@@ -172,8 +184,8 @@ private:
 	unordered_map<DuckLakeSchemaCacheEntry *, shared_ptr<DuckLakeSchemaCacheEntry>> pins;
 	//! The query of query_entries
 	transaction_t entries_query = MAXIMUM_QUERY_ID;
-	//! One entry per schema version, so that the catalog entries and the catalog version of a query are of one set
-	unordered_map<idx_t, shared_ptr<DuckLakeSchemaCacheEntry>> query_entries;
+	//! One entry per cache key, so that the catalog entries and the catalog version of a query are of one set
+	unordered_map<string, shared_ptr<DuckLakeSchemaCacheEntry>> query_entries;
 };
 
 enum class InlinedDeletionCacheResult { EXISTS, DOES_NOT_EXIST, UNKNOWN };
@@ -586,6 +598,9 @@ private:
 	//! Look up (or load) the ObjectCache entry for a given snapshot and pin it for the transaction.
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
 	                                                         DuckLakeSnapshot snapshot);
+	//! The entry of the cache key, loaded at the snapshot if the cache has none
+	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
+	                                                         DuckLakeSnapshot snapshot, const string &key);
 	//! Loads the stats of the snapshot, or of the given tables, into the object cache and returns those of the table
 	shared_ptr<DuckLakeTableStatsCacheEntry> LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                                        TableIndex table_id, DuckLakeCatalogSet &catalog_set,

@@ -279,11 +279,11 @@ public:
 	//! Releases the metadata transaction until the next metadata access
 	void ReleaseMetadataTransaction();
 
-	//! Pins the entry until the transaction ends and returns the entry the running query reads for the schema version
-	shared_ptr<DuckLakeSchemaCacheEntry> PinSchemaCacheEntry(idx_t schema_version,
+	//! Pins the entry until the transaction ends and returns the entry the running query reads for the cache key
+	shared_ptr<DuckLakeSchemaCacheEntry> PinSchemaCacheEntry(const string &key,
 	                                                         shared_ptr<DuckLakeSchemaCacheEntry> entry);
-	//! The entry that the running query reads for the schema version, if it has pinned one
-	shared_ptr<DuckLakeSchemaCacheEntry> GetQuerySchemaCacheEntry(idx_t schema_version);
+	//! The entry that the running query reads for the cache key, if it has pinned one
+	shared_ptr<DuckLakeSchemaCacheEntry> GetQuerySchemaCacheEntry(const string &key);
 
 	DuckLakeSnapshot GetSnapshot();
 	//! Pins the snapshot that the transaction operates on

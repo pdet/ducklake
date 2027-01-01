@@ -1,0 +1,139 @@
+# name: test/sql/branches/branch_lower_version_row.test
+# description: version rows with a lower version than their snapshot, beside branches and an expiry
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN price INTEGER
+
+statement ok
+INSERT INTO lake.t VALUES (2, 20), (3, 30)
+
+include test/template/hand_batch.test_template
+
+# iceberg_to_ducklake writes the version before a change into the row of the change
+statement ok
+{batch_begin}
+UPDATE {batch_tables}ducklake_schema_versions SET schema_version = schema_version - 1;
+{batch_end}
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO lake.t VALUES (4, 40)
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN note VARCHAR
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_create_branch('lake', 'old', version => 2)
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the attach caches the columns of the version that it reads
+query I
+SELECT * FROM dev.t AT (VERSION => 2)
+----
+1
+
+query III
+SELECT * FROM dev.t ORDER BY id
+----
+1	NULL	NULL
+2	20	NULL
+3	30	NULL
+4	40	NULL
+
+statement ok
+INSERT INTO dev.t (id) VALUES (5)
+
+query I
+SELECT count(*) FROM dev.t
+----
+5
+
+statement ok
+INSERT INTO dev.t (id) VALUES (6)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT count(*) FROM dev.t
+----
+6
+
+statement ok
+CALL disable_logging()
+
+# a scan behind an insert keeps the columns that the attach has loaded, a load reads the macros
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_macro%'
+----
+0
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the fork of a branch outlives the snapshot of the version row
+statement ok
+CALL ducklake_drop_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+query II
+SELECT count(*) FILTER (snapshot_id = 2), count(*) FILTER (snapshot_id = 3) FROM ducklake_snapshots('lake')
+----
+1	0
+
+query I
+SELECT * FROM lake.t AT (VERSION => 2)
+----
+1
+
+statement ok
+DELETE FROM lake.t WHERE id = 2
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+CALL ducklake_rewrite_data_files('lake', 't', delete_threshold => 0)
+
+query III
+SELECT * FROM lake.t ORDER BY id
+----
+1	NULL	NULL
+3	30	NULL
+4	40	NULL

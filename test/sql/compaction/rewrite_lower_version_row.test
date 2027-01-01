@@ -1,0 +1,90 @@
+# name: test/sql/compaction/rewrite_lower_version_row.test
+# description: a rewrite keeps the columns of a file whose version row holds a lower version than its snapshot
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach tbl t u
+
+statement ok
+CREATE TABLE lake.{tbl} (id INTEGER)
+
+statement ok
+INSERT INTO lake.{tbl} VALUES (1)
+
+statement ok
+ALTER TABLE lake.{tbl} ADD COLUMN price INTEGER
+
+statement ok
+INSERT INTO lake.{tbl} VALUES (2, 20), (3, 30)
+
+statement ok
+ALTER TABLE lake.{tbl} ADD COLUMN note VARCHAR
+
+endloop
+
+include test/template/hand_batch.test_template
+
+# iceberg_to_ducklake writes the version before a change into the row of the change
+statement ok
+{batch_begin}
+UPDATE {batch_tables}ducklake_schema_versions SET schema_version = schema_version - 1;
+{batch_end}
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the attach caches the columns of the versions that it reads
+query II
+SELECT (SELECT count(*) FROM lake.t AT (VERSION => 2)), (SELECT count(*) FROM lake.u AT (VERSION => 7))
+----
+1	1
+
+statement ok
+DELETE FROM lake.t WHERE id = 2
+
+statement ok
+CALL ducklake_rewrite_data_files('lake', 't', delete_threshold => 0)
+
+query III
+SELECT * FROM lake.t ORDER BY id
+----
+1	NULL	NULL
+3	30	NULL
+
+# the rewrite leaves the columns of the older version alone
+query I
+SELECT * FROM lake.t AT (VERSION => 2)
+----
+1
+
+# another attach expires every snapshot of the cached versions
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CALL ducklake_expire_snapshots('other', older_than => now())
+
+statement ok
+DELETE FROM lake.u WHERE id = 2
+
+statement ok
+CALL ducklake_rewrite_data_files('lake', 'u', delete_threshold => 0)
+
+query III
+SELECT * FROM lake.u ORDER BY id
+----
+1	NULL	NULL
+3	30	NULL

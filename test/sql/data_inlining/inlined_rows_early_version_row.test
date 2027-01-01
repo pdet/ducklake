@@ -1,0 +1,108 @@
+# name: test/sql/data_inlining/inlined_rows_early_version_row.test
+# description: version rows that begin at the creation of their table keep reading the columns that the session read first
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.added (id INTEGER)
+
+statement ok
+ALTER TABLE lake.added ADD COLUMN price INTEGER
+
+statement ok
+CREATE TABLE lake.created (id INTEGER, price INTEGER)
+
+statement ok
+CREATE TABLE lake.renamed (id INTEGER, a INTEGER)
+
+statement ok
+ALTER TABLE lake.renamed RENAME COLUMN a TO b
+
+statement ok
+ALTER TABLE lake.renamed RENAME COLUMN b TO a
+
+include test/template/hand_batch.test_template
+
+# DuckDB 1.5.0 and 1.5.1 let the version rows of a table begin at its creation, those of created and renamed are converted
+statement ok
+{batch_begin}
+UPDATE {batch_tables}ducklake_schema_versions SET begin_snapshot = 1 WHERE table_id = 1;
+UPDATE {batch_tables}ducklake_schema_versions SET schema_version = 2 WHERE table_id = 2;
+UPDATE {batch_tables}ducklake_schema_versions SET begin_snapshot = 4, schema_version = schema_version - 1 WHERE table_id = 3;
+{batch_end}
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+foreach tbl added created renamed
+
+statement ok
+INSERT INTO lake.{tbl} VALUES (1, 10)
+
+statement ok
+ALTER TABLE lake.{tbl} ADD COLUMN note VARCHAR
+
+endloop
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+# the version row of created is read first and serves the one of added
+foreach tbl created added renamed
+
+query III
+SELECT * FROM lake.{tbl}
+----
+1	10	NULL
+
+endloop
+
+# the versions themselves have no table created and another name for the column of renamed
+statement error
+SELECT * FROM lake.created AT (VERSION => 2)
+----
+does not exist at version 2
+
+query I
+SELECT count(b) FROM lake.renamed AT (VERSION => 5)
+----
+0
+
+query III
+SELECT * FROM lake.renamed
+----
+1	10	NULL
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+# the version itself is read first and serves the version row of added
+query I
+SELECT count(price) FROM lake.added AT (VERSION => 2)
+----
+0
+
+foreach tbl created added
+
+query III
+SELECT * FROM lake.{tbl}
+----
+1	10	NULL
+
+endloop

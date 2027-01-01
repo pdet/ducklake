@@ -3948,7 +3948,7 @@ string DuckLakeMetadataManager::VersionSnapshotSql(const DuckLakeBranchChain &ch
 	auto fork_cap = chain.SegmentCap(0);
 	auto fork = fork_cap.IsValid() ? fork_cap.GetIndex() : 0;
 	return StringUtil::Format(R"(
-SELECT snapshot_id, schema_version
+SELECT snapshot_id, schema_version, precedence = 2
 FROM (%s
 	SELECT snapshot_id, schema_version, 1 AS precedence
 	FROM {METADATA_CATALOG}.ducklake_snapshot
@@ -3968,7 +3968,9 @@ DuckLakeSnapshot DuckLakeMetadataManager::GetSnapshotForSchemaVersion(TableIndex
                                                                       idx_t registrar) {
 	auto &catalog = transaction.GetCatalog();
 	if (!catalog.OnBranch()) {
-		return GetSchemaVersionRowSnapshot(table_id, schema_version);
+		auto version_row = GetSchemaVersionRowSnapshot(table_id, schema_version);
+		version_row.version_row = true;
+		return version_row;
 	}
 	DuckLakeSnapshot current;
 	optional_ptr<const DuckLakeSnapshot> snapshot;
@@ -3980,7 +3982,9 @@ DuckLakeSnapshot DuckLakeMetadataManager::GetSnapshotForSchemaVersion(TableIndex
 	auto result = Query(VersionSnapshotSql(catalog.AttachedChain(), table_id, schema_version, snapshot));
 	result->ThrowIfError("Failed to get the version row of a schema version from DuckLake: ");
 	for (auto &row : *result) {
-		return DuckLakeSnapshot(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1), 0, 0);
+		DuckLakeSnapshot version_snapshot(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1), 0, 0);
+		version_snapshot.version_row = row.GetValue<bool>(2);
+		return version_snapshot;
 	}
 	return GetTableCreationSnapshot(table_id, schema_version);
 }

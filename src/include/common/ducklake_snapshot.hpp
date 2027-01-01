@@ -32,6 +32,8 @@ struct DuckLakeSnapshot {
 	idx_t next_file_id;
 	//! The branch that owns snapshot_id, ids are numbered per branch
 	idx_t branch_id = 0;
+	//! Whether schema_version comes from a version row, the snapshot can have another one
+	bool version_row = false;
 
 	void Serialize(Serializer &serializer) const;
 	static DuckLakeSnapshot Deserialize(Deserializer &deserializer);

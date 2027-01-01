@@ -314,21 +314,21 @@ void DuckLakeSchemaPinState::SetQuery(transaction_t query) {
 	}
 }
 
-shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeSchemaPinState::GetQueryEntry(transaction_t query, idx_t schema_version) {
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeSchemaPinState::GetQueryEntry(transaction_t query, const string &key) {
 	lock_guard<mutex> guard(lock);
 	SetQuery(query);
-	auto entry = query_entries.find(schema_version);
+	auto entry = query_entries.find(key);
 	return entry == query_entries.end() ? nullptr : entry->second;
 }
 
-shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeSchemaPinState::Pin(transaction_t query, idx_t schema_version,
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeSchemaPinState::Pin(transaction_t query, const string &key,
                                                                  shared_ptr<DuckLakeSchemaCacheEntry> entry) {
 	D_ASSERT(entry);
 	lock_guard<mutex> guard(lock);
 	SetQuery(query);
 	auto *raw = entry.get();
 	pins.emplace(raw, entry);
-	return query_entries.emplace(schema_version, std::move(entry)).first->second;
+	return query_entries.emplace(key, std::move(entry)).first->second;
 }
 
 void DuckLakeCatalog::EnsureCommitInfoProvided(const DuckLakeSnapshotCommit &commit_info) const {
@@ -596,15 +596,30 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 	return &entry->Cast<DuckLakeTableEntry>();
 }
 
+//! The cache key of a snapshot that the first set of its schema version does not serve
+static string OwnSetKey(const string &key, const DuckLakeSnapshot &snapshot) {
+	return key + (snapshot.version_row ? ":row:" + to_string(snapshot.snapshot_id) : ":snapshot");
+}
+
 shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLakeTransaction &transaction,
                                                                           DuckLakeSnapshot snapshot) {
+	auto key = SchemaCacheKey(snapshot.schema_version);
+	auto entry = GetSchemaCacheEntry(transaction, snapshot, key);
+	if (!entry->Serves(snapshot)) {
+		// the first set stays for the reads that it serves
+		entry = GetSchemaCacheEntry(transaction, snapshot, OwnSetKey(key, snapshot));
+	}
+	return entry;
+}
+
+shared_ptr<DuckLakeSchemaCacheEntry>
+DuckLakeCatalog::GetSchemaCacheEntry(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot, const string &key) {
 	// a query keeps the set it read first, another connection can drop that set from the cache meanwhile
-	auto query_entry = transaction.GetQuerySchemaCacheEntry(snapshot.schema_version);
+	auto query_entry = transaction.GetQuerySchemaCacheEntry(key);
 	if (query_entry) {
 		return query_entry;
 	}
 	auto &cache = GetObjectCacheInstance();
-	auto key = SchemaCacheKey(snapshot.schema_version);
 	auto cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
 	if (!cached) {
 		// a caller that misses the version while it loads waits for that load, then looks again before it loads
@@ -613,12 +628,12 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 		if (!cached) {
 			auto catalog_set = LoadSchemaForSnapshot(transaction, snapshot);
 			lock_guard<mutex> guard(cache_entries_lock);
-			cached = cache.GetOrCreate<DuckLakeSchemaCacheEntry>(key, std::move(catalog_set),
+			cached = cache.GetOrCreate<DuckLakeSchemaCacheEntry>(key, std::move(catalog_set), snapshot,
 			                                                     GetNewUncommittedCatalogVersion());
 			TrackCacheEntry(key, cached);
 		}
 	}
-	return transaction.PinSchemaCacheEntry(snapshot.schema_version, std::move(cached));
+	return transaction.PinSchemaCacheEntry(key, std::move(cached));
 }
 
 DuckLakeCatalogSet &DuckLakeCatalog::GetSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot) {
@@ -1926,7 +1941,10 @@ void DuckLakeCatalog::InvalidateTableStatsCaches(const unordered_set<idx_t> &nex
 }
 
 void DuckLakeCatalog::InvalidateSchemaCache(idx_t schema_version) {
-	GetObjectCacheInstance().Delete(SchemaCacheKey(schema_version));
+	auto &cache = GetObjectCacheInstance();
+	auto key = SchemaCacheKey(schema_version);
+	cache.Delete(key);
+	cache.Delete(OwnSetKey(key, DuckLakeSnapshot()));
 }
 
 void DuckLakeCatalog::InvalidateNameMapCache(MappingIndex mapping_id) {
