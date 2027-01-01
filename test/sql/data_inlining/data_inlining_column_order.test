@@ -41,9 +41,9 @@ INSERT INTO dl.encoded VALUES (1, 2, 3)
 statement ok
 INSERT INTO dl.renamed VALUES (1, 2)
 
-# a change by an older version could move a column, the inlined data tables kept their order
+# an older version could move a column, its inlined data table kept the order and can have lost capital letters
 statement ok
-UPDATE meta.ducklake_column SET column_order = 10 WHERE column_name = 'a' AND table_id IN (2, 3)
+UPDATE meta.ducklake_column SET column_order = 10, column_name = 'A' WHERE column_name = 'a' AND table_id IN (2, 3)
 
 # or give two columns one order
 statement ok
@@ -72,8 +72,8 @@ query II
 SELECT table_name, string_agg(column_name, ', ' ORDER BY column_index) FROM duckdb_columns()
 WHERE database_name = 'dl' GROUP BY ALL ORDER BY ALL
 ----
-encoded	b, v, a
-moved	b, C d, a
+encoded	b, v, A
+moved	b, C d, A
 renamed	z, b
 tied	a, b, c
 

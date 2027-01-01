@@ -4378,7 +4378,7 @@ ORDER BY table_id ASC, parent_column ASC NULLS FIRST, column_order ASC, column_i
 	result->ThrowIfError("Failed to get table information from DuckLake: ");
 	const idx_t COLUMN_INDEX_START = 8;
 	auto &tables = catalog.tables;
-	// child indexes from the root column to each column, stable since children are only appended
+	// child indexes from the root column to each column
 	unordered_map<idx_t, vector<idx_t>> column_paths;
 	for (auto &row : *result) {
 		auto table_id = TableIndex(row.GetValue<uint64_t>(1));
@@ -8030,7 +8030,7 @@ static unique_ptr<DuckLakeInlinedData> ReorderInlinedRows(ClientContext &context
 	vector<column_t> order;
 	vector<LogicalType> types;
 	for (auto &name : stored->GetNames()) {
-		auto column = std::find(rows.columns.begin(), rows.columns.end(), name.GetIdentifierName());
+		auto column = std::find(rows.columns.begin(), rows.columns.end(), name);
 		if (column != rows.columns.end()) {
 			order.push_back(NumericCast<column_t>(column - rows.columns.begin()));
 			types.push_back(rows.data->Types()[order.back()]);
