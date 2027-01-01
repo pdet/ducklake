@@ -96,12 +96,27 @@ static Value ExtractInitialValue(optional_ptr<const ParsedExpression> initial_ex
 	return context ? literal_value.CastAs(*context, type) : literal_value.DefaultCastAs(type);
 }
 
+bool DuckLakeFieldId::FitsDataFile(FieldIndex field_index) {
+	switch (field_index.index) {
+	case MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID:
+	case MultiFileReader::ROW_ID_FIELD_ID:
+	case MultiFileReader::ORDINAL_FIELD_ID:
+		return false;
+	default:
+		return field_index.index <= static_cast<idx_t>(NumericLimits<int32_t>::Maximum());
+	}
+}
+
 unique_ptr<DuckLakeFieldId> DuckLakeFieldId::FieldIdFromType(const Identifier &name, const LogicalType &type,
                                                              optional_ptr<const ParsedExpression> default_expr,
                                                              idx_t &column_id, optional_ptr<ClientContext> context,
                                                              bool add_column, const Value &initial_default) {
 	DuckLakeColumnData column_data;
 	column_data.id = FieldIndex(column_id++);
+	if (!FitsDataFile(column_data.id)) {
+		throw InvalidInputException("Cannot add column %s: data files cannot hold its id %d", name,
+		                            column_data.id.index);
+	}
 	vector<unique_ptr<DuckLakeFieldId>> field_children;
 	switch (type.id()) {
 	case LogicalTypeId::STRUCT:
@@ -335,13 +350,12 @@ const DuckLakeFieldId &DuckLakeFieldData::GetByRootIndex(PhysicalIndex id) const
 	return *field_ids[id.index];
 }
 
-void DuckLakeFieldData::VerifyFileFieldIds() const {
-	// the ids of the row lineage, of delete files and of virtual columns begin here
-	static constexpr idx_t FIRST_RESERVED_ID = MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID;
+void DuckLakeFieldData::VerifyFieldIds(const Identifier &table_name) const {
 	for (auto &entry : field_references) {
-		if (entry.first.index >= FIRST_RESERVED_ID) {
-			throw InvalidInputException("Column %s has the column id %d, but ids from %d on are reserved in data files",
-			                            entry.second.get().Name(), entry.first.index, FIRST_RESERVED_ID);
+		if (!DuckLakeFieldId::FitsDataFile(entry.first)) {
+			throw InvalidInputException(
+			    "Cannot read or write table %s: data files cannot hold the id %d of its column %s", table_name,
+			    entry.first.index, entry.second.get().Name());
 		}
 	}
 }

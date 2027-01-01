@@ -411,7 +411,6 @@ static vector<pair<Identifier, int32_t>> WrittenInternalColumns(const DuckLakeFi
 }
 
 static Value WrittenFieldIds(DuckLakeFieldData &field_data, InsertVirtualColumns virtual_columns) {
-	field_data.VerifyFileFieldIds();
 	child_list_t<Value> values;
 	for (idx_t c_idx = 0; c_idx < field_data.GetColumnCount(); c_idx++) {
 		auto &field_id = field_data.GetByRootIndex(PhysicalIndex(c_idx));
@@ -428,6 +427,7 @@ DuckLakeCopyInput::DuckLakeCopyInput(ClientContext &context, DuckLakeTableEntry 
       data_path(table.DataPath() + hive_partition) {
 	partition_data = table.GetPartitionData();
 	field_data = table.GetFieldData();
+	field_data->VerifyFieldIds(table.name);
 	schema_id = table.GetSchemaId();
 	table_id = table.GetTableId();
 	table_options = table.GetTableOptions();

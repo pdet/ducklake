@@ -244,7 +244,11 @@ shared_ptr<MultiFileList> DuckLakeMultiFileReader::CreateFileList(ClientContext 
 static MultiFileColumnDefinition CreateColumnFromFieldId(const DuckLakeFieldId &field_id, bool emit_key_value) {
 	MultiFileColumnDefinition column(field_id.Name(), field_id.Type());
 	column.default_expression = field_id.GetInitialDefault();
-	column.identifier = Value::INTEGER(NumericCast<int32_t>(field_id.GetFieldIndex().index));
+	// the inlined rows of an older version of the table can have such a column, no scan reads it
+	static constexpr int32_t NO_FIELD_ID = -1;
+	auto field_index = field_id.GetFieldIndex();
+	bool has_field_id = DuckLakeFieldId::FitsDataFile(field_index);
+	column.identifier = Value::INTEGER(has_field_id ? NumericCast<int32_t>(field_index.index) : NO_FIELD_ID);
 	for (auto &child : field_id.Children()) {
 		column.children.push_back(CreateColumnFromFieldId(*child, emit_key_value));
 	}
@@ -270,7 +274,7 @@ vector<MultiFileColumnDefinition> DuckLakeMultiFileReader::ColumnsFromFieldData(
 bool DuckLakeMultiFileReader::Bind(MultiFileOptions &options, MultiFileList &files, vector<LogicalType> &return_types,
                                    vector<Identifier> &names, MultiFileReaderBindData &bind_data) {
 	auto &field_data = read_info.table.GetFieldData();
-	field_data.VerifyFileFieldIds();
+	field_data.VerifyFieldIds(read_info.table.name);
 	auto &columns = bind_data.schema;
 	columns = ColumnsFromFieldData(field_data);
 	//	bind_data.file_row_number_idx = names.size();

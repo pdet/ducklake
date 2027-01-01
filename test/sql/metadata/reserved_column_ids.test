@@ -11,54 +11,50 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/reserved_column_ids.db
 test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/reserved_column_ids', METADATA_CATALOG 'meta')
-
-statement ok
-CREATE TABLE dl.t (a INTEGER, s STRUCT(b INTEGER))
-
-statement ok
-INSERT INTO dl.t VALUES (1, {'b': 1})
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/reserved_column_ids', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 CREATE TABLE dl.other AS SELECT 1 AS i
 
-# one that Parquet has no room for, and the ids of the snapshot id, the file row number and the row id
-foreach column_id 4294967296 2147483539 2147483645 2147483540
+# the ids of the snapshot id, the row id and the file row number, and the first one that Parquet has no room for
+foreach column_id 2147483539 2147483540 2147483645 2147483648
 
 statement ok
-UPDATE meta.ducklake_column SET column_id = {column_id} WHERE column_name = 'b'
+CREATE TABLE dl.t (a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 10)
+
+statement ok
+UPDATE meta.ducklake_column SET column_id = {column_id}
+WHERE column_name = 'b' AND table_id = (SELECT max(table_id) FROM meta.ducklake_table)
 
 statement ok
 DETACH dl
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/reserved_column_ids', METADATA_CATALOG 'meta')
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/reserved_column_ids', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
 
 statement error
-INSERT INTO dl.t VALUES (2, {'b': 2})
+INSERT INTO dl.t VALUES (2, 20)
 ----
-ids from 2147483539 on are reserved in data files
+<REGEX>:.*Cannot read or write table "t": data files cannot hold the id \d+ of its column "b".*
 
 statement error
 FROM dl.t
 ----
-ids from 2147483539 on are reserved in data files
+<REGEX>:.*Cannot read or write table "t": data files cannot hold the id \d+ of its column "b".*
 
 query I
 FROM dl.other
 ----
 1
 
-endloop
-
-statement error
-FROM dl.t
-----
-Column "b" has the column id 2147483540, but ids from 2147483539 on are reserved in data files
-
 # the first row is inlined with the dropped column
 statement ok
-ALTER TABLE dl.t DROP COLUMN s
+ALTER TABLE dl.t DROP COLUMN b
 
 statement ok
 INSERT INTO dl.t VALUES (2)
@@ -68,3 +64,41 @@ FROM dl.t ORDER BY a
 ----
 1
 2
+
+statement ok
+DROP TABLE dl.t
+
+endloop
+
+# the ids beside them are ids like any other
+foreach column_id 2147483541 2147483647
+
+statement ok
+CREATE TABLE dl.t (a INTEGER, b INTEGER)
+
+statement ok
+UPDATE meta.ducklake_column SET column_id = {column_id}
+WHERE column_name = 'b' AND table_id = (SELECT max(table_id) FROM meta.ducklake_table)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/reserved_column_ids', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 10)
+
+statement ok
+INSERT INTO dl.t SELECT i, 10 * i FROM range(2, 20) r(i)
+
+query III
+SELECT count(*), sum(b), count(*) FILTER (b = 10 * a) FROM dl.t
+----
+19	1900	19
+
+statement ok
+DROP TABLE dl.t
+
+endloop

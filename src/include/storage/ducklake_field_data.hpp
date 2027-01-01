@@ -69,6 +69,8 @@ public:
 	//! The value of this field in rows written before it existed
 	unique_ptr<ParsedExpression> GetInitialDefault() const;
 
+	//! Whether data files can hold this id, they keep some ids for other columns
+	static bool FitsDataFile(FieldIndex field_index);
 	//! The context casts the default to its initial value in the time zone of the session, unless initial_default is
 	//! set
 	static unique_ptr<DuckLakeFieldId> FieldIdFromColumn(const ColumnDefinition &col, idx_t &column_id,
@@ -121,8 +123,8 @@ public:
 	const vector<unique_ptr<DuckLakeFieldId>> &GetFieldIds() const {
 		return field_ids;
 	}
-	//! Throws if a field has an id that the file reader keeps for itself or that a data file cannot hold
-	void VerifyFileFieldIds() const;
+	//! Throws if data files cannot hold the id of a field
+	void VerifyFieldIds(const Identifier &table_name) const;
 
 	static shared_ptr<DuckLakeFieldData> FromColumns(const ColumnList &columns, ClientContext &context);
 	static shared_ptr<DuckLakeFieldData> FromColumns(const ColumnList &columns, idx_t &column_id,
