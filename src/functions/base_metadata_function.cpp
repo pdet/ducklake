@@ -123,8 +123,9 @@ BoundAtClause DuckLakeTableFunctionUtil::VersionAtClauseFromValue(const Value &i
 
 //! Refuses a call that writes in a statement that the engine runs as several, such as a PIVOT without an IN list
 static void VerifyRunsOnce(const ClientContext &context, TableFunctionBindInput &input) {
-	// the query of a view that an IMPORT DATABASE creates does not run, its binder holds no parameters
-	if (!context.ActiveQueryIsLastStatement() && input.binder && input.binder->GetParameters()) {
+	// an IMPORT DATABASE runs neither the query of a view, bound without parameters, nor the body of a macro
+	if (!context.ActiveQueryIsLastStatement() && input.binder && input.binder->GetParameters() &&
+	    !input.binder->macro_binding) {
 		// the engine runs all of them but the last also for an EXPLAIN, a DESCRIBE or a PREPARE
 		throw BinderException("This call cannot stand in a statement that the engine runs as several, name the values "
 		                      "of a PIVOT in an IN list");
