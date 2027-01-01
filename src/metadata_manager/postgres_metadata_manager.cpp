@@ -228,6 +228,29 @@ string PostgresMetadataManager::CastStatsToTarget(const string &stats, const Log
 	return string();
 }
 
+string PostgresMetadataManager::ListLookupCondition(const vector<Value> &values, StatsListLookups &lookups,
+                                                    const string &stats_alias) {
+	auto &type = lookups.type;
+	vector<string> constants;
+	for (auto &value : values) {
+		constants.push_back(CastValueToTarget(value, type));
+		if (constants.back().empty()) {
+			return string();
+		}
+	}
+	auto min_value = CastStatsToTarget(stats_alias + ".min_value", type, StatsCastType::MIN);
+	auto max_value = CastStatsToTarget(stats_alias + ".max_value", type, StatsCastType::MAX);
+	auto list_type = RequiresValueComparison(type) ? GetPostgresStatsType(type) : "VARCHAR";
+	// a subquery without references to the file is evaluated once
+	auto sorted_list = StringUtil::Format("ARRAY(SELECT UNNEST(ARRAY[%s]::%s[]) ORDER BY 1)",
+	                                      StringUtil::Join(constants, ", "), list_type);
+	// another writer may keep the bounds as TEXT, which Postgres before 14 does not look up in a VARCHAR array
+	auto position = StringUtil::Format("WIDTH_BUCKET(CAST(%s AS %s), %s)", max_value, list_type, sorted_list);
+	// a file that covers the first value skips the search, which walks through the elements of a text or NUMERIC array
+	return StringUtil::Format("%s BETWEEN %s AND %s OR (%s)[%s] >= %s", constants[0], min_value, max_value, sorted_list,
+	                          position, min_value);
+}
+
 PostgresMetadataManager::PostgresMetadataManager(DuckLakeTransaction &transaction)
     : DuckLakeMetadataManager(transaction) {
 }
@@ -384,8 +407,8 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 string PostgresMetadataManager::CommitErrorHint(const string &message) const {
 	if (StringUtil::Contains(message, "canceling statement due to lock timeout")) {
 		return "Another transaction holds a lock that this commit needs, such as the lock of a reader on an inlined "
-		       "data table that the commit drops (see pg_stat_activity). End that transaction or run the statement "
-		       "again later.\n";
+		       "data table that the commit drops or renames (see pg_stat_activity). End that transaction or run the "
+		       "statement again later.\n";
 	}
 	return DuckLakeMetadataManager::CommitErrorHint(message);
 }
@@ -510,7 +533,7 @@ string PostgresMetadataManager::ConfigOptionLockSql() const {
 }
 
 string PostgresMetadataManager::BoundedLockWaitSql(const string &statements) const {
-	// a DROP TABLE behind an open reader of the table gives up, the wait outlasts a vacuum of the system tables
+	// a drop or a rename behind an open reader of the table gives up, the wait outlasts a vacuum of the system tables
 	return "SET LOCAL lock_timeout = 100;\n" + statements + "SET LOCAL lock_timeout TO DEFAULT;\n";
 }
 
