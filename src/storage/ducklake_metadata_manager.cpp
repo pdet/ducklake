@@ -10662,6 +10662,19 @@ WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIK
 	return changes;
 }
 
+bool DuckLakeMetadataManager::StoodAtVersion10() {
+	if (!stood_at_version_10.has_value()) {
+		// version 1.0 counts no row groups and leaves open whether a bound is exact, and a merge keeps the bounds
+		auto result = Query(R"(
+SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file WHERE row_group_count IS NULL)
+	OR EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_table_column_stats
+		WHERE min_value IS NOT NULL AND min_is_exact IS NULL);)");
+		result->ThrowIfError("Failed to look for traces of version 1.0 in DuckLake: ");
+		stood_at_version_10 = result->Fetch()->GetValue(0, 0).GetValue<bool>();
+	}
+	return *stood_at_version_10;
+}
+
 bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id, bool listed) {
 	// DuckDB 1.4 lists the changes of inlined rows by kinds of their own
 	if (!CreatedByOldRelease(transaction.GetCatalog(), !listed)) {
@@ -10701,12 +10714,11 @@ UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file
 bool DuckLakeMetadataManager::CanRepeatRowIds() {
 	// a rewrite and a MERGE INTO of DuckDB 1.4 and a merge of files of DuckDB 1.5 can count the row ids of a file anew
 	auto &catalog = transaction.GetCatalog();
-	return CreatedByOldRelease(catalog) || CreatedByRelease15(catalog);
+	return CreatedByOldRelease(catalog) || CreatedByRelease15(catalog) || StoodAtVersion10();
 }
 
 idx_t DuckLakeMetadataManager::FirstLaterReleaseSnapshot() {
-	auto &catalog = transaction.GetCatalog();
-	if (!CreatedByOldRelease(catalog) && !CreatedByRelease15(catalog)) {
+	if (!CanRepeatRowIds()) {
 		return 0;
 	}
 	// DuckDB 1.5 and older list no such change and count no row groups, the migration keeps no inlined data table
