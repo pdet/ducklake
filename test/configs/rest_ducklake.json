@@ -1582,6 +1582,8 @@
         "test/sql/branches/branch_cherry_pick_inlined_kinds.test",
         "test/sql/branches/branch_cherry_pick_inlined_limits.test",
         "test/sql/branches/branch_cherry_pick_inlined_refusal.test",
+        "test/sql/branches/branch_cherry_pick_inlined_row_deleted_ahead.test",
+        "test/sql/branches/branch_table_deletions_row_deleted_ahead.test",
         "test/sql/branches/branch_cherry_pick_inlined_superseded.test",
         "test/sql/branches/branch_cherry_pick_inlined_superseded_number.test",
         "test/sql/branches/branch_cherry_pick_maintained_branch.test",
