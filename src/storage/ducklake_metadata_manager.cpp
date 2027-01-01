@@ -10654,7 +10654,7 @@ bool DuckLakeMetadataManager::CanHaveOtherRowIds(const DuckLakePickedCommit &com
 	auto &catalog = transaction.GetCatalog();
 	auto &attached_chain = catalog.AttachedChain();
 	optional_idx shared_snapshot;
-	if (!CreatedByOldRelease(catalog) ||
+	if ((!CreatedByOldRelease(catalog) && !CreatedByRelease15(catalog)) ||
 	    !DuckLakeBranchChain::SharedSnapshot(commit.chain, attached_chain, shared_snapshot) ||
 	    !shared_snapshot.IsValid()) {
 		return false;
@@ -10670,6 +10670,11 @@ bool DuckLakeMetadataManager::CanHaveOtherRowIds(const DuckLakePickedCommit &com
 	}
 	// an expiry ahead of version 2.0 removed the changes of its snapshot
 	return !ReadPickedCommit(first) || CanPrecedeOldFlush(first, true);
+}
+
+bool DuckLakeMetadataManager::CanRepeatRowIds() {
+	// MERGE INTO and a rewrite of DuckDB 1.4 counted the row ids of a file anew, it writes no lake of a later release
+	return CreatedByOldRelease(transaction.GetCatalog());
 }
 
 map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableIndex table_id,

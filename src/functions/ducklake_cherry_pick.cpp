@@ -1396,6 +1396,16 @@ static void AddPickedTables(DuckLakeTransaction &transaction, const DuckLakePick
 	deleted_tables.insert(changes.tables_deleted_inlined.begin(), changes.tables_deleted_inlined.end());
 }
 
+//! Whether two rows of a table shared a row id where the lineage of a picked commit and the attached one part
+static bool SharesRowIds(ClientContext &context, DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
+                         TableIndex table_id) {
+	optional_idx shared_snapshot;
+	return transaction.GetMetadataManager().CanRepeatRowIds() &&
+	       DuckLakeBranchChain::SharedSnapshot(commit.chain, transaction.GetCatalog().AttachedChain(),
+	                                           shared_snapshot) &&
+	       shared_snapshot.IsValid() && transaction.HasRepeatedRowId(context, table_id, shared_snapshot.GetIndex());
+}
+
 //! Reads the bound commit, with an end its range, and plans the steps that write or undo the changes, or refuses it
 static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Binder &binder,
                                                     DuckLakeTransaction &transaction,
@@ -1450,7 +1460,15 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	}
 	if (!commit->answers.empty() && transaction.GetMetadataManager().CanHaveOtherRowIds(*commit)) {
 		DuckLakeTransaction::ThrowCannotCherryPick(
-		    *commit, "no table can take an answer, DuckDB 1.4 or older can have given its rows other row ids");
+		    *commit, "no table can take an answer, DuckDB 1.5 or older can have given its rows other row ids");
+	}
+	for (auto &answer : commit->answers) {
+		// an answer finds the row of the attached branch by its row id
+		if (SharesRowIds(context, transaction, *commit, answer.first)) {
+			DuckLakeTransaction::ThrowCannotCherryPick(
+			    *commit,
+			    StringUtil::Format("table %d can take no answer, rows of it share one row id", answer.first.index));
+		}
 	}
 	map<TableIndex, DuckLakeTableInserts> copies;
 	if (!commit->revert) {

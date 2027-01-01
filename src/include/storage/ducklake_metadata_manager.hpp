@@ -979,8 +979,10 @@ public:
 	//! Whether DuckDB 1.5 or older can have flushed inlined rows that a commit changed, no list has to name them
 	//! With any_commit whether such a release can have written the commit, also where no row was inlined yet
 	bool CanPrecedeOldFlush(const DuckLakePickedCommit &commit, bool any_commit = false);
-	//! Whether MERGE INTO of DuckDB 1.4 can have given rows other row ids since the two lineages of a pick part
+	//! Whether DuckDB 1.5 or older can have given rows other row ids since the two lineages of a pick part
 	bool CanHaveOtherRowIds(const DuckLakePickedCommit &commit);
+	//! Whether a release created the lake that can have given two rows of a table one row id
+	bool CanRepeatRowIds();
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id
 	map<idx_t, DuckLakeColumnRow> GetTableColumnRows(TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                                 const DuckLakeBranchChain &chain);
