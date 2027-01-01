@@ -1,0 +1,106 @@
+# name: test/sql/branches/branch_rebase_answers_unfollowed.test
+# description: the answer main settles a table of a rebase that cannot follow a rewrite of main
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table healthy repeated
+
+statement ok
+CREATE TABLE dl.{table} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{table} SELECT range FROM range(10)
+
+statement ok
+INSERT INTO dl.{table} SELECT range FROM range(10, 13)
+
+statement ok
+DELETE FROM dl.{table} WHERE i IN (0, 12)
+
+endloop
+
+# old releases can give rows of two files one row id, here by hand: the rows 2 and 10 of one table
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 2 WHERE table_id = 2 AND row_id_start = 10
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+foreach table healthy repeated
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', '{table}', delete_threshold => 0)
+----
+2	1
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table healthy repeated
+
+statement ok
+DELETE FROM dev.{table} WHERE i = 2
+
+endloop
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+it holds a second row with the row id 2. The answer 'main' of resolve_tables leaves out what the branch did to table 2
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {2: 'both'})
+----
+resolve_tables names table 2, which has no conflict
+
+query TTT
+SELECT changes, conflict, resolved FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {2: 'main'})
+----
+{tables_deleted_from=[1]}	NULL	{}
+{}	NULL	{main=[2]}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dev.healthy), (SELECT list(i ORDER BY i) FROM dev.repeated)
+----
+[1, 3, 4, 5, 6, 7, 8, 9, 10, 11]	[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+
+statement ok
+DETACH dev
+
+# the merge behind the rebase needs no answer
+query T
+SELECT conflict FROM ducklake_merge_branch('dl', 'dev') ORDER BY source_snapshot
+----
+NULL
+NULL
+
+query TT
+SELECT (SELECT list(i ORDER BY i) FROM dl.healthy), (SELECT list(i ORDER BY i) FROM dl.repeated)
+----
+[1, 3, 4, 5, 6, 7, 8, 9, 10, 11]	[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
