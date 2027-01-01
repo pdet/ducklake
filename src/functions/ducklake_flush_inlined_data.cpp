@@ -307,6 +307,10 @@ static unique_ptr<LogicalOperator> GenerateFlushCommand(ClientContext &context, 
 	auto sort_order_sql = GetFlushSortOrderSQL(context, transaction, binder, table);
 	optional_idx partition_id;
 	auto partition_data = table.GetPartitionData();
+	if (partition_data && !DuckLakePartitionUtils::HasPartitionColumns(table)) {
+		// a key lost its field, so this version is written without partitions
+		partition_data = nullptr;
+	}
 	if (partition_data) {
 		partition_id = partition_data->partition_id;
 	}
@@ -317,6 +321,7 @@ static unique_ptr<LogicalOperator> GenerateFlushCommand(ClientContext &context, 
 	}
 
 	DuckLakeCopyInput copy_input(context, table);
+	copy_input.partition_data = partition_data;
 	unique_ptr<LogicalCopyToFile> copy;
 	auto root = DuckLakeCompactor::PlanRewriteScan(
 	    context, binder, table, copy_input, true,

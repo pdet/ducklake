@@ -74,6 +74,8 @@ struct DuckLakePartitionUtils {
 	static vector<string> GetPartitionKeyNames(const DuckLakePartition &partition, const DuckLakeFieldData &field_data);
 	//! The field of a partition key, throws when the table does not have it anymore
 	static const DuckLakeFieldId &GetPartitionColumn(const DuckLakeFieldData &field_data, FieldIndex field_id);
+	//! Whether the table has the field of each partition key, older versions could drop the struct that holds one
+	static bool HasPartitionColumns(const DuckLakeTableEntry &table);
 
 	//! Whether the transform is an Iceberg-style epoch transform (units since 1970-01-01)
 	static bool IsEpochTransform(DuckLakeTransformType transform_type);

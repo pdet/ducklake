@@ -703,10 +703,10 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 		auto &table_path = table.DataPath();
 		auto separator = catalog.PathSeparator(table_path);
 		auto partition_table = ResolvePartitionSpecTable(table, source_files[0], partition_id.GetIndex());
-		if (partition_table) {
+		if (partition_table && DuckLakePartitionUtils::HasPartitionColumns(*partition_table)) {
 			data_path = DuckLakePartitionUtils::BuildHivePartitionPath(*partition_table, partition_values, separator);
 		} else {
-			// no schema version has the spec, as when it was set and reset in one transaction
+			// no schema version has the spec, as when it was set and reset in one transaction, or a key lost its field
 			auto &file_path = source_files[0].file.data.path;
 			if (StringUtil::StartsWith(file_path, table_path)) {
 				// keep the directory of the source files, which is the table directory without hive_file_pattern

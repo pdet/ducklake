@@ -11,28 +11,28 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/partition_on_dropped_field', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/partition_on_dropped_field', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 2)
 
 statement ok
-CREATE TABLE lake.t (id INTEGER, s STRUCT(x INTEGER), other STRUCT(m INTEGER, n INTEGER))
+CREATE TABLE lake.t (id INTEGER, s STRUCT(x INTEGER), v INTEGER)
 
 statement ok
-ALTER TABLE lake.t SET PARTITIONED BY (id)
+ALTER TABLE lake.t SET PARTITIONED BY (id, bucket(4, id))
 
 statement ok
-INSERT INTO lake.t VALUES (1, {'x': 1}, {'m': 1, 'n': 1})
+INSERT INTO lake.t SELECT 1, {'x': 1}, range FROM range(1, 4)
 
 statement ok
 ALTER TABLE lake.t DROP COLUMN s
 
 include test/template/hand_batch.test_template
 
-# by hand the key is the dropped s.x, DuckLake accepted such a drop before
+# by hand the first key is the dropped s.x
 statement ok
 {batch_begin}
 UPDATE {batch_tables}ducklake_partition_column SET column_id = (
     SELECT column_id FROM {batch_tables}ducklake_column WHERE column_name = 'x'
-);
+) WHERE partition_key_index = 0;
 {batch_end}
 
 statement ok
@@ -44,22 +44,33 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/partitio
 statement ok
 ALTER TABLE lake.t ALTER id TYPE BIGINT
 
-statement ok
-ALTER TABLE lake.t DROP COLUMN other.n
+statement error
+ALTER TABLE lake.t DROP COLUMN id
+----
+Cannot drop column "id" - the table is partitioned by this column
+
+# the second rewrite reads a file that was written after the drop
+foreach dropped 2 3
 
 statement ok
-ALTER TABLE lake.t ADD COLUMN other.k INTEGER
+DELETE FROM lake.t WHERE v = {dropped}
 
 statement ok
-ALTER TABLE lake.t RENAME COLUMN other.m TO w
+CALL ducklake_rewrite_data_files('lake', delete_threshold => 0)
+
+endloop
+
+# the drop registered an inlined table of a version without the key
+statement ok
+CALL ducklake_flush_inlined_data('lake')
 
 statement error
-INSERT INTO lake.t VALUES (2, {'w': 2, 'k': 2})
+INSERT INTO lake.t VALUES (2, 2)
 ----
 Partitioned column not found. Reset or change the partitioning on this table in order to write to it
 
 statement ok
-COPY (SELECT 3::BIGINT AS id, {'w': 3, 'k': 3} AS other) TO '{DATA_PATH}/partition_on_dropped_field.parquet'
+COPY (SELECT 3::BIGINT AS id, 3 AS v) TO '{DATA_PATH}/partition_on_dropped_field.parquet'
 
 statement error
 CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/partition_on_dropped_field.parquet')
@@ -70,10 +81,10 @@ statement ok
 ALTER TABLE lake.t RESET PARTITIONED BY
 
 statement ok
-INSERT INTO lake.t VALUES (2, {'w': 2, 'k': 2})
+INSERT INTO lake.t VALUES (2, 2)
 
-query III
-SELECT id, other.w, other.k FROM lake.t ORDER BY id
+query II
+SELECT id, v FROM lake.t ORDER BY id
 ----
-1	1	NULL
-2	2	2
+1	1
+2	2

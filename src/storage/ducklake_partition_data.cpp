@@ -111,6 +111,15 @@ const DuckLakeFieldId &DuckLakePartitionUtils::GetPartitionColumn(const DuckLake
 	return *entry;
 }
 
+bool DuckLakePartitionUtils::HasPartitionColumns(const DuckLakeTableEntry &table) {
+	for (auto &field : table.GetPartitionData()->fields) {
+		if (!table.GetFieldId(field.field_id)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool DuckLakePartitionUtils::IsEpochTransform(DuckLakeTransformType transform_type) {
 	switch (transform_type) {
 	case DuckLakeTransformType::EPOCH_YEAR:
