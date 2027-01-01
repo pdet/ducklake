@@ -1,0 +1,54 @@
+# name: test/sql/delete/flush_local_delete_file_listed_twice.test
+# description: A flush behind a DELETE of the same transaction keeps the deletions of both copies of a file listed twice
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+COPY (SELECT range AS i FROM range(100)) TO '{TEST_DIR}/{BASE_TEST_NAME}.parquet'
+
+statement ok
+CREATE TABLE dl.t (i BIGINT)
+
+loop copy 0 2
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}.parquet')
+
+endloop
+
+# the catalog holds one deletion of each copy
+statement ok
+DELETE FROM dl.t WHERE rowid IN (5, 107)
+
+statement ok
+BEGIN
+
+# the transaction writes a delete file for the first copy
+statement ok
+DELETE FROM dl.t WHERE rowid BETWEEN 20 AND 39
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*) FILTER (WHERE rowid < 100), count(*) FILTER (WHERE rowid >= 100) FROM dl.t
+----
+79	99
+
+query I
+SELECT count(*) FROM dl.t WHERE rowid IN (5, 107) OR rowid BETWEEN 20 AND 39
+----
+0
