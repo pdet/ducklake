@@ -447,3 +447,64 @@ main	f	0	0	1
 
 statement ok
 DETACH lake
+
+# a MERGE INTO of DuckDB 1.4.2 could give a row the row id of a deleted one, here the row 5 of k takes that of the row 2
+unzip data/old_ducklake/compacted_behind_deletes.db.gz {TEST_DIR}/{BASE_TEST_NAME}_row_ids.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_row_ids.db' AS lake (OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'row_ids',
+    DATA_PATH 'data/old_ducklake/compacted_behind_deletes', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+INSERT INTO lake.k VALUES (5, 50)
+
+statement ok
+UPDATE row_ids.ducklake_inlined_data_2_4 SET _ducklake_row_id = 1
+
+query TTIII
+CALL ducklake_revert('lake', 4)
+----
+main	k	1	0	0
+
+# the row 2 comes back under a new row id, so a delete of the row 5 leaves it alone
+statement ok
+DELETE FROM lake.k WHERE i = 5
+
+query II
+SELECT rowid, i FROM lake.k ORDER BY rowid
+----
+0	1
+2	3
+3	4
+5	2
+
+# DuckDB 2.0.0 and 2.0.1 could store a row id that counts in one transaction alone, a row takes a new one there too
+foreach id,snapshot d54cbbe3df,20 8d78114e90,22
+
+statement ok
+UPDATE row_ids.ducklake_metadata SET value = 'DuckDB {id}' WHERE key = 'created_by'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_row_ids.db' AS lake (OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'row_ids',
+    DATA_PATH 'data/old_ducklake/compacted_behind_deletes', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM lake.k WHERE i = 2
+
+query TTIII
+CALL ducklake_revert('lake', {snapshot})
+----
+main	k	1	0	0
+
+endloop
+
+query II
+SELECT rowid, i FROM lake.k ORDER BY rowid
+----
+0	1
+2	3
+3	4
+7	2

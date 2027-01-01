@@ -69,11 +69,27 @@ SELECT rowid, id, a, s FROM lake.k1 ORDER BY rowid
 5	6	60	r6
 8	21	210	later
 
-# a commit that only deleted is undone by one write of its rows, without a check and without a delete
+# a commit that only deleted is undone by an insert, without a check and without a delete
 query II
 EXPLAIN (FORMAT JSON) CALL ducklake_revert('lake', 6)
 ----
-logical_opt	<!REGEX>:.*("DUCKLAKE_REVERT_CHECK"|"DELETE"|"INSERT"|"UNION").*
+logical_opt	<!REGEX>:.*("DUCKLAKE_REVERT_CHECK"|"DUCKLAKE_REVERT_UPDATE"|"DELETE"|"UNION").*
+
+# its call in a WITH clause that the query reads runs to its end, also when no row is asked for
+statement ok
+BEGIN
+
+query TTIII
+WITH p AS (SELECT * FROM ducklake_revert('lake', 6)) SELECT * FROM p LIMIT 0
+----
+
+query I
+SELECT list(id ORDER BY id) FROM lake.k2
+----
+[1, 2, 3, 4, 5, 6]
+
+statement ok
+ROLLBACK
 
 query IIII
 SELECT next_row_id, record_count, (SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 2),
@@ -163,7 +179,7 @@ SELECT rowid, id, a, s FROM lake.k3 ORDER BY rowid
 query II
 EXPLAIN (FORMAT JSON) CALL ducklake_revert('lake', 8)
 ----
-logical_opt	<REGEX>:.*"UNION".*"DUCKLAKE_REVERT_CHECK".*"DELETE".*("DUCKLAKE_REVERT_UPDATE".*){2}
+logical_opt	<REGEX>:.*"UNION".*"DUCKLAKE_REVERT_CHECK".*"DELETE".*"DUCKLAKE_REVERT_UPDATE".*"INSERT".*
 
 statement ok
 SET explain_output = 'physical_only'

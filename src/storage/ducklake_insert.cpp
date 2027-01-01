@@ -1112,6 +1112,10 @@ PhysicalOperator &DuckLakeCatalog::PlanInsert(ClientContext &context, PhysicalPl
 
 	DuckLakeCopyInput copy_input(context, ducklake_table);
 	copy_input.ordered_input = pipeline.sorted;
+	if (plan->types.size() > ducklake_table.GetColumns().PhysicalColumnCount()) {
+		// a revert hands the row ids of the rows behind their columns
+		copy_input.virtual_columns = InsertVirtualColumns::WRITE_ROW_ID;
+	}
 	auto &physical_copy = DuckLakeInsert::PlanCopyForInsert(context, planner, copy_input, pipeline.root.get());
 	auto &insert = DuckLakeInsert::PlanInsert(context, planner, ducklake_table, std::move(copy_input.encryption_key));
 	return pipeline.AttachInsert(planner, insert, physical_copy);

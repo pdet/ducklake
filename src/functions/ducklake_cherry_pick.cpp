@@ -404,7 +404,7 @@ public:
 	}
 };
 
-//! Writes rows under the row ids they have, versions of updated rows or those a revert brings back, returns their count
+//! Writes versions of the rows a commit updated under the row ids they have, returns their count
 class DuckLakeLogicalCherryPickUpdate : public DuckLakeLogicalPickOperator {
 public:
 	DuckLakeLogicalCherryPickUpdate(TableIndex table_index, shared_ptr<DuckLakePickedCommit> commit_p,
@@ -693,6 +693,12 @@ static bool RowIdsCanRepeat(const DuckLakeCatalog &catalog) {
 	       SOURCES_1_5.count(catalog.GetConfigOption<string>("created_by", {}, "")) > 0;
 }
 
+//! Whether DuckDB 2.0.0 or 2.0.1 created the DuckLake, those releases could write a row id of one transaction alone
+static bool CreatedByRelease20(const DuckLakeCatalog &catalog) {
+	static const unordered_set<string> SOURCES_2_0 {"DuckDB d54cbbe3df", "DuckDB 8d78114e90"};
+	return SOURCES_2_0.count(catalog.GetConfigOption<string>("created_by", {}, "")) > 0;
+}
+
 //! Adds a verdict for each row of a range that cancels out in one scan more often than in the other one
 static void AddCancelledRows(ClientContext &context, Binder &binder, DuckLakeTransaction &transaction,
                              const DuckLakePickedCommit &commit, DuckLakeTableEntry &table,
@@ -800,10 +806,10 @@ static unique_ptr<LogicalOperator> PlanPickedDelete(ClientContext &context, Bind
 	return std::move(del);
 }
 
-//! The rows the call writes, the versions of the rows the commit updated or the other rows, a pick numbers those anew
+//! The rows the call writes, the versions of the rows the commit updated or the other rows, with their row ids if asked
 static unique_ptr<LogicalOperator> ScanWrittenRows(ClientContext &context, Binder &binder,
                                                    DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit,
-                                                   DuckLakeTableEntry &table, bool updated_rows) {
+                                                   DuckLakeTableEntry &table, bool updated_rows, bool row_ids) {
 	// the commit wrote rows of the table and removed rows of it, the scans of a range return its net change
 	bool net_change = !commit.range.empty();
 	auto written_rows =
@@ -815,7 +821,7 @@ static unique_ptr<LogicalOperator> ScanWrittenRows(ClientContext &context, Binde
 	// a row is updated by the commit when its row id stands among the removed rows as well
 	auto rows = JoinRowIds(context, binder, updated_rows ? JoinType::SEMI : JoinType::ANTI, std::move(written_rows),
 	                       *written.back(), std::move(removed_rows), *removed[0]);
-	if (!updated_rows && !commit.revert) {
+	if (!row_ids) {
 		written.pop_back();
 	}
 	auto result = make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(written));
@@ -858,22 +864,20 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 	if (removes_rows && writes_rows) {
 		// the written versions follow the delete, which must not read them under the row ids it deletes
 		auto update = make_uniq<DuckLakeLogicalCherryPickUpdate>(binder.GenerateTableIndex(), commit, table);
-		update->SetChild(ScanWrittenRows(context, binder, transaction, *commit, table, true));
+		update->SetChild(ScanWrittenRows(context, binder, transaction, *commit, table, true, true));
 		steps.push_back(PlanStepResult(binder, table, std::move(update), ROWS_UPDATED_COLUMN));
 	}
 	if (writes_rows) {
-		auto rows = removes_rows ? ScanWrittenRows(context, binder, transaction, *commit, table, false)
-		                         : ScanPickedChanges(context, binder, transaction, *commit, table, WrittenScan(*commit),
-		                                             true, commit->revert, false);
-		unique_ptr<LogicalOperator> insert;
-		if (commit->revert) {
-			auto update = make_uniq<DuckLakeLogicalCherryPickUpdate>(binder.GenerateTableIndex(), commit, table);
-			update->SetChild(std::move(rows));
-			insert = std::move(update);
+		// in a DuckLake of an older release a row id can stand again, so a row comes back under a new one there
+		auto &catalog = transaction.GetCatalog();
+		bool keeps_row_ids = commit->revert && !RowIdsCanRepeat(catalog) && !CreatedByRelease20(catalog);
+		auto insert = make_uniq<LogicalInsert>(table, binder.GenerateTableIndex());
+		if (removes_rows) {
+			insert->children.push_back(
+			    ScanWrittenRows(context, binder, transaction, *commit, table, false, keeps_row_ids));
 		} else {
-			// the rows of a pick get new row ids through the insert of the attached branch
-			insert = make_uniq<LogicalInsert>(table, binder.GenerateTableIndex());
-			insert->children.push_back(std::move(rows));
+			insert->children.push_back(ScanPickedChanges(context, binder, transaction, *commit, table,
+			                                             WrittenScan(*commit), true, keeps_row_ids, false));
 		}
 		steps.push_back(PlanStepResult(binder, table, std::move(insert), ROWS_INSERTED_COLUMN));
 	}
