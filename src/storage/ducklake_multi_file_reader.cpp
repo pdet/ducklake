@@ -658,11 +658,13 @@ static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, Mult
 			// Use GetValue to handle NULL values (__HIVE_DEFAULT_PARTITION__) and type casting
 			Value partition_val =
 			    HivePartitioning::GetValue(context, column_map->source_name, entry->second, result_col.type);
+			// GetValue returns a JSON value as a VARCHAR
+			partition_val = partition_val.WithType(result_col.type);
 			result_col.default_expression = ConstantExpression::FromValue(partition_val);
-			// a column of the table takes a constant of its type, GetValue returns a JSON value as a VARCHAR
+			// a column of the table takes the value without a cast, its text does not have to be JSON
 			for (idx_t i = 0; i < column_ids.size(); i++) {
 				if (column_ids[i].GetPrimaryIndex() == col_idx) {
-					reader_data.constant_map.Add(MultiFileGlobalIndex(i), partition_val.WithType(result_col.type));
+					reader_data.constant_map.Add(MultiFileGlobalIndex(i), partition_val);
 				}
 			}
 			continue;

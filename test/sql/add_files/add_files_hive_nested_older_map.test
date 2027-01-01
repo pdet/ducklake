@@ -1,10 +1,12 @@
 # name: test/sql/add_files/add_files_hive_nested_older_map.test
-# description: A nested field that an older version mapped to a hive folder is read from the folder
+# description: Nested fields that an older version mapped to hive folders are read from the folders
 # group: [add_files]
 
 require ducklake
 
 require parquet
+
+require json
 
 test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
@@ -14,20 +16,20 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/add_files_hive_nested_older_map', METADATA_CATALOG 'ducklake_meta')
 
 statement ok
-CREATE TABLE ducklake.t (s STRUCT(a INTEGER, b INTEGER))
+CREATE TABLE ducklake.t (s STRUCT(a INTEGER, b INTEGER, j JSON))
 
 statement ok
-COPY (SELECT {'b': 8} AS s, 7 AS a)
-TO '{DATA_PATH}/add_files_hive_nested_older_map_src' (FORMAT parquet, PARTITION_BY (a))
+COPY (SELECT {'b': 8} AS s, 7 AS a, '[1, null]' AS j)
+TO '{DATA_PATH}/add_files_hive_nested_older_map_src' (FORMAT parquet, PARTITION_BY (a, j))
 
 statement ok
-CALL ducklake_add_data_files('ducklake', 't', '{DATA_PATH}/add_files_hive_nested_older_map_src/*/*.parquet', allow_missing => true, hive_partitioning => true)
+CALL ducklake_add_data_files('ducklake', 't', '{DATA_PATH}/add_files_hive_nested_older_map_src/*/*/*.parquet', allow_missing => true, hive_partitioning => true)
 
-# an older version mapped a nested field to the folder of its name
+# an older version mapped the nested fields to the folders of their names
 statement ok
 INSERT INTO ducklake_meta.ducklake_name_mapping
-SELECT mapping_id, column_id + 1000, 'a', target_field_id + 1, column_id, true
-FROM ducklake_meta.ducklake_name_mapping WHERE source_name = 's'
+SELECT mapping_id, column_id + 1000 + offs, name, target_field_id + offs, column_id, true
+FROM ducklake_meta.ducklake_name_mapping, (VALUES ('a', 1), ('j', 3)) nested(name, offs) WHERE source_name = 's'
 
 statement ok
 DETACH ducklake
@@ -38,4 +40,4 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/add_
 query I
 SELECT s FROM ducklake.t
 ----
-{'a': 7, 'b': 8}
+{'a': 7, 'b': 8, 'j': '[1, null]'}
