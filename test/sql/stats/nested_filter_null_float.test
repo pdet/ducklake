@@ -1,5 +1,5 @@
 # name: test/sql/stats/nested_filter_null_float.test
-# description: a filter compares a FLOAT or DOUBLE field of a STRUCT with NULL
+# description: a filter compares a FLOAT or DOUBLE column or a field of a STRUCT with NULL
 # group: [stats]
 
 require ducklake
@@ -16,39 +16,60 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/nest
 foreach type FLOAT DOUBLE
 
 statement ok
-CREATE OR REPLACE TABLE ducklake.t (id INTEGER, s STRUCT(a {type}))
+CREATE OR REPLACE TABLE ducklake.t (id INTEGER, part INTEGER, v {type}, s STRUCT(a {type}))
+
+# one file holds a value and a NULL, one holds NULLs alone and one holds values alone
+statement ok
+ALTER TABLE ducklake.t SET PARTITIONED BY (part)
+
+# four rows are inlined, forty are written to files
+foreach copies 1 10
 
 statement ok
-INSERT INTO ducklake.t VALUES (1, {'a': 1.5}), (2, {'a': NULL}), (3, NULL)
+INSERT INTO ducklake.t
+SELECT r.* FROM (VALUES (1, 1, 1.5, {'a': 1.5}), (2, 1, NULL, {'a': NULL}), (3, 2, NULL, NULL), (4, 3, 2.5, {'a': 2.5})) r,
+	range({copies})
 
-# the rows are inlined at first and stand in a file then
-foreach rows inlined flushed
-
-query I
-SELECT id FROM ducklake.t WHERE s.a IS NOT DISTINCT FROM NULL ORDER BY id
+query II
+SELECT id, count(*) = {copies} FROM ducklake.t WHERE s.a IS NOT DISTINCT FROM NULL GROUP BY id ORDER BY id
 ----
-2
-3
+2	true
+3	true
 
-query I
-SELECT id FROM ducklake.t WHERE s.a IS DISTINCT FROM NULL
+query II
+SELECT id, count(*) = {copies} FROM ducklake.t WHERE s.a IS DISTINCT FROM NULL GROUP BY id ORDER BY id
 ----
-1
+1	true
+4	true
+
+# the filter of a plain column keeps the NULL of a subquery
+query II
+SELECT id, count(*) = {copies} FROM ducklake.t WHERE v IS NOT DISTINCT FROM (SELECT NULL::{type}) GROUP BY id ORDER BY id
+----
+2	true
+3	true
+
+query II
+SELECT id, count(*) = {copies} FROM ducklake.t WHERE v IS DISTINCT FROM (SELECT NULL::{type}) GROUP BY id ORDER BY id
+----
+1	true
+4	true
 
 statement ok
-CALL ducklake_flush_inlined_data('ducklake')
+PREPARE delete_{type}_{copies} AS DELETE FROM ducklake.t WHERE s.a IS NOT DISTINCT FROM ?
+
+statement ok
+EXECUTE delete_{type}_{copies}(NULL)
+
+query II
+SELECT id, count(*) = {copies} FROM ducklake.t GROUP BY id ORDER BY id
+----
+1	true
+4	true
+
+statement ok
+DELETE FROM ducklake.t
 
 endloop
-
-statement ok
-PREPARE delete_{type} AS DELETE FROM ducklake.t WHERE s.a IS NOT DISTINCT FROM ?
-
-statement ok
-EXECUTE delete_{type}(NULL)
-
-query I
-SELECT id FROM ducklake.t
-----
-1
 
 endloop
