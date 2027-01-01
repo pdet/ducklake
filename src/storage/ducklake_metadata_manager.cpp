@@ -26,6 +26,7 @@
 #include "metadata_manager/rest_metadata_manager.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "storage/ducklake_partition_data.hpp"
@@ -141,9 +142,11 @@ vector<string> DuckLakeMetadataManager::SystemColumnNames() const {
 }
 
 string DuckLakeMetadataManager::TimestampTzColumnType() const {
-	// a catalog without the type stores it as text, like the tag table it creates
+	// a catalog without the type stores it as text, like the tag table it creates, SQLite under every profile
+	auto metadata_type = ExtensionHelper::ApplyExtensionAlias(transaction.GetCatalog().MetadataType());
 	auto &unsupported_types = GetMetadataProfile().natively_unsupported_types;
-	return unsupported_types.count(LogicalTypeId::TIMESTAMP_TZ) ? "VARCHAR" : "TIMESTAMPTZ";
+	bool is_unsupported = metadata_type == "sqlite_scanner" || unsupported_types.count(LogicalTypeId::TIMESTAMP_TZ);
+	return is_unsupported ? "VARCHAR" : "TIMESTAMPTZ";
 }
 
 bool DuckLakeMetadataManager::IsRetryableCommitError(const string &message) const {

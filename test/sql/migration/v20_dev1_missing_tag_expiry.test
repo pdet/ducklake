@@ -137,11 +137,21 @@ ALTER TABLE meta.ducklake_snapshot_tag DROP COLUMN expires_at
 statement ok
 DETACH dl
 
+foreach catalog_type duckdb sqlite
+
 statement ok
-CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"TIMESTAMP WITH TIME ZONE": "DATE"}}}')
+CALL ducklake_register_metadata_profile('{catalog_type}', '{"types": {"column_type_overrides": {"TIMESTAMP WITH TIME ZONE": "DATE"}}}')
+
+endloop
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/v20_dev1_missing_tag_expiry', METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT count(DISTINCT data_type) FROM duckdb_columns()
+WHERE database_name = 'meta' AND column_name IN ('expires_at', 'snapshot_time')
+----
+1
 
 statement ok
 CALL ducklake_create_tag('dl', 'third', version => 1, expires_at => TIMESTAMPTZ '2099-01-01 12:34:56+00')
