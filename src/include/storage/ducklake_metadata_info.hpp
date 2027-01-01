@@ -610,6 +610,8 @@ struct DuckLakeMergeCall {
 	map<TableIndex, DuckLakeMergeAnswer> answers;
 	//! The newest snapshot of the branch the plan of the call read
 	idx_t head = 0;
+	//! The snapshots of main below this one can be of DuckDB 1.5 or older
+	idx_t first_later_snapshot = 0;
 };
 
 //! What a conflict of a merge is about: a table, a data file, or neither of them
@@ -700,6 +702,8 @@ struct DuckLakeBranchMerge {
 	bool commit_attempt = false;
 	//! Whether the plan keeps every conflict of the merge, not only the first of each snapshot
 	bool collect_conflicts = false;
+	//! The snapshots of main below this one can be of DuckDB 1.5 or older, asked for the list and a call with answers
+	idx_t first_later_snapshot = 0;
 	//! The conflicts the plan kept, in the order they are listed
 	vector<DuckLakeMergeConflict> conflicts;
 	//! The tables with the answer both that the target altered since the fork, each with the columns whose bounds in
