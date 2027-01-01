@@ -173,9 +173,22 @@ vector<ParsedChange> ParseChangesList(const string &changes_made) {
 	return result;
 }
 
+//! Whether an entry is that of maintenance, a tag or a branch, which changes neither a row nor a schema
+bool ChangesNoRow(const string &entry) {
+	for (auto &kind :
+	     {"inline_flush:", "merge_adjacent:", "rewrite_delete:", "expired_snapshot:", "created_tag:", "dropped_tag:",
+	      "created_branch:", "dropped_branch:", "merged_branch:", "resolved_main:", "resolved_both:"}) {
+		if (StringUtil::StartsWith(entry, kind)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 } // namespace
 
-bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, bool inlined_rows, string &entry) {
+bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, bool inlined_rows, bool range,
+                                                    string &entry) {
 	// an entry ends at an unquoted comma, its kind is compared by name since a newer build can have written others
 	idx_t pos = 0;
 	while (pos < changes_made.size()) {
@@ -183,7 +196,7 @@ bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, 
 		if (!StringUtil::StartsWith(entry, "inserted_into_table:") &&
 		    !StringUtil::StartsWith(entry, "deleted_from_table:") &&
 		    !StringUtil::StartsWith(entry, "delete_attempted_on_table:") &&
-		    !StringUtil::StartsWith(entry, "reverted_snapshot:") &&
+		    !StringUtil::StartsWith(entry, "reverted_snapshot:") && !(range && ChangesNoRow(entry)) &&
 		    !(inlined_rows &&
 		      (StringUtil::StartsWith(entry, "inlined_insert:") || StringUtil::StartsWith(entry, "inlined_delete:")))) {
 			return true;

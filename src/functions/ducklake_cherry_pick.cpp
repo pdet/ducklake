@@ -821,7 +821,7 @@ static SnapshotChangeInformation AddPickedTables(DuckLakeTransaction &transactio
 	}
 	string other_change;
 	// a revert reads the inlined rows of its commit, the scans of a pick list no inlined data table
-	if (SnapshotChangeInformation::FindChangeNotPicked(commit.changes_made, commit.revert, other_change)) {
+	if (SnapshotChangeInformation::FindChangeNotPicked(commit.changes_made, commit.revert, range, other_change)) {
 		DuckLakeTransaction::ThrowCannotCherryPick(
 		    commit, StringUtil::Format("it holds the change %s, only inserts, updates and deletes of rows are %s",
 		                               other_change, commit.revert ? "reverted" : "picked"));
@@ -829,7 +829,7 @@ static SnapshotChangeInformation AddPickedTables(DuckLakeTransaction &transactio
 	// each request of a metadata catalog that commits each statement reads the commits of its moment
 	bool sees_commits = transaction.GetMetadataManager().CommitsEachStatement();
 	if (commit.revert && sees_commits &&
-	    SnapshotChangeInformation::FindChangeNotPicked(commit.changes_made, false, other_change)) {
+	    SnapshotChangeInformation::FindChangeNotPicked(commit.changes_made, false, range, other_change)) {
 		// a flush between two reads of the call could move the inlined rows of the commit
 		DuckLakeTransaction::ThrowCannotCherryPick(
 		    commit, StringUtil::Format("it holds the change %s, a commit with inlined rows is not reverted on this "
