@@ -264,3 +264,32 @@ query II
 EXPLAIN ANALYZE SELECT count(*) FROM ducklake.healthy WHERE flag IS NULL
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1[^a-zA-Z]*Filename.*
+
+# another writer can number the columns of a table from 0
+statement ok
+CREATE TABLE ducklake.numbered(number INTEGER)
+
+statement ok
+UPDATE ducklake_meta.ducklake_column SET column_id = 0 WHERE column_name = 'number'
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO ducklake.numbered SELECT range FROM range(5)
+
+statement ok
+ALTER TABLE ducklake.numbered ADD COLUMN status INTEGER DEFAULT 7
+
+query II
+SELECT status, sum(number) FROM ducklake.numbered GROUP BY ALL
+----
+7	10
+
+query I
+DELETE FROM ducklake.numbered WHERE status + 0 < 7
+----
+0

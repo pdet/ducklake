@@ -59,8 +59,8 @@ static optional_idx FindColumnByFieldId(const vector<MultiFileColumnDefinition> 
 //! another column that had the same id
 static void HideLaterColumns(vector<MultiFileColumnDefinition> &columns, const DuckLakeFieldData &field_data,
                              idx_t last_insert_snapshot) {
-	// no column has this id
-	static constexpr int32_t ABSENT_FIELD_ID = 0;
+	// no column of a file has this id, another writer can number the columns from 0
+	static constexpr int32_t ABSENT_FIELD_ID = NumericLimits<int32_t>::Maximum();
 	for (auto &column : columns) {
 		auto &identifier = column.identifier;
 		if (!identifier.IsNull() && identifier.type().id() == LogicalTypeId::INTEGER) {
