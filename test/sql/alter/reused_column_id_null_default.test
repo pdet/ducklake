@@ -1,0 +1,70 @@
+# name: test/sql/alter/reused_column_id_null_default.test
+# description: A column without a default that has the id of a dropped one is NULL in the file with the values of the dropped one
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_meta', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.t (id INTEGER)
+
+statement ok
+ALTER TABLE ducklake.t ADD COLUMN mark INTEGER
+
+statement ok
+INSERT INTO ducklake.t SELECT i, i % 4 FROM range(20) t(i)
+
+statement ok
+ALTER TABLE ducklake.t DROP COLUMN mark
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE ducklake.t ADD COLUMN status INTEGER
+
+# DuckDB 1.5.3 to 1.5.6 kept no row of the dropped column and gave its id to the next one
+statement ok
+DELETE FROM ducklake_meta.ducklake_column WHERE column_name = 'mark'
+
+statement ok
+UPDATE ducklake_meta.ducklake_column SET column_id = 2 WHERE column_name = 'status'
+
+statement ok
+DELETE FROM ducklake_meta.ducklake_table_column_stats WHERE column_id = 3
+
+foreach migrates false true
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', AUTOMATIC_MIGRATION {migrates})
+
+query I
+SELECT count(*) FROM ducklake.t WHERE status IS NULL
+----
+20
+
+query II
+SELECT count(*), count(DISTINCT status) FROM ducklake.t WHERE status IS DISTINCT FROM 3
+----
+20	0
+
+query III
+SELECT count(status), min(status), max(status) FROM ducklake.t
+----
+0	NULL	NULL
+
+endloop

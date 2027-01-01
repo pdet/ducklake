@@ -1,0 +1,47 @@
+# name: test/sql/alter/reused_column_id_merged_deletions.test
+# description: The deletion feed reads a merged file that holds rows from before and behind a new column
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 0)
+
+foreach condition true id<=12
+
+statement ok
+CREATE OR REPLACE TABLE ducklake.t (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.t SELECT range FROM range(10)
+
+statement ok
+ALTER TABLE ducklake.t ADD COLUMN status INTEGER DEFAULT 2
+
+statement ok
+INSERT INTO ducklake.t SELECT range, 5 FROM range(10, 15)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 't')
+----
+2	1
+
+statement ok
+DELETE FROM ducklake.t WHERE {condition}
+
+statement ok
+SET VARIABLE head = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+query II
+SELECT status, min(id) FROM ducklake_table_deletions('ducklake', 'main', 't', getvariable('head'), getvariable('head')) GROUP BY ALL ORDER BY ALL
+----
+2	0
+5	10
+
+endloop
