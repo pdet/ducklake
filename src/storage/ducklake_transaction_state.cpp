@@ -5925,14 +5925,16 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			}
 			auto recompute_snapshot = context.get_snapshot();
 			for (auto &table_entry : removed_source_ids_by_table) {
-				bool deleted_rows_remain;
-				if (RecomputeGlobalStatsAfterRewrite(batch_queries, table_entry.first, recompute_snapshot,
+				bool recount_rows = tables_changed_by_others.find(table_entry.first) == tables_changed_by_others.end();
+				// below 1.1 the bounds keep the rows a rewrite removes, DuckDB 1.5 reads older snapshots with them
+				if (context.SupportsV1_1Metadata() &&
+				    RecomputeGlobalStatsAfterRewrite(batch_queries, table_entry.first, recompute_snapshot,
 				                                     compaction_rewrite_delete_changes, table_entry.second, context,
-				                                     deleted_rows_remain)) {
+				                                     recount_rows)) {
 					continue;
 				}
-				// keep the overcount while deleted rows remain, so the bounds stay inexact
-				if (deleted_rows_remain) {
+				// keep the count above the live rows, so the bounds stay inexact
+				if (recount_rows) {
 					refreshed_record_counts.insert(table_entry.first);
 				}
 			}
@@ -5961,6 +5963,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	    context.SupportsRowVisibility(), context.commit_chain.OnBranch());
 	// the live files and inlined rows decide the stats that this commit cannot update from memory
 	batch_queries += DuckLakeMetadataManager::RefreshTableSizesSql(refreshed_table_sizes, refreshed_record_counts,
+	                                                               !context.SupportsV1_1Metadata(),
 	                                                               context.SupportsFileVisibilityEvents());
 	for (auto &table_id : refreshed_record_counts) {
 		// no other transaction changed the table, so the inlined tables of the snapshot are the registered ones

@@ -1,0 +1,178 @@
+# name: test/sql/stats/rewrite_keeps_bounds_v10.test
+# description: The table statistics of a catalog below 1.1 keep the rows that a rewrite removes, which older snapshots still hold
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0,
+	DUCKLAKE_VERSION '1.0', METADATA_CATALOG 'meta')
+
+# DuckDB 1.5 reads every version and the change feeds of a table with these statistics
+statement ok
+CREATE MACRO table_bounds() AS TABLE
+SELECT column_id, contains_null::BOOLEAN, contains_nan::BOOLEAN, min_value, max_value
+FROM meta.ducklake_table_column_stats WHERE table_id = getvariable('table_id') ORDER BY column_id
+
+statement ok
+CREATE MACRO table_count() AS
+(SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = getvariable('table_id'))
+
+# the deleted rows hold the largest values, the only NULL and the only NaN
+statement ok
+CREATE TABLE dl.orders (id INTEGER, status VARCHAR, amount DOUBLE)
+
+statement ok
+INSERT INTO dl.orders VALUES (1, 'b', 1.5), (2, 'c', 2.5), (3, 'd', 3.5)
+
+statement ok
+INSERT INTO dl.orders VALUES (4, 'e', 4.5), (5, NULL, 'nan'), (1000, 'z', 6.5)
+
+statement ok
+DELETE FROM dl.orders WHERE id >= 5
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 'orders', delete_threshold => 0)
+----
+1	1
+
+statement ok
+SET VARIABLE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'orders')
+
+query IIIII
+FROM table_bounds()
+----
+1	false	NULL	1	1000
+2	true	NULL	b	z
+3	false	true	1.5	6.5
+
+# one row more than the table holds, so no reader takes MIN and MAX from the bounds
+query I
+SELECT table_count()
+----
+5
+
+query IIII
+SELECT min(id), max(id), max(status), max(amount) FROM dl.orders
+----
+1	4	e	4.5
+
+query II
+SELECT count(*), count(status) FROM dl.orders
+----
+4	4
+
+query III
+SELECT count(*), count(status), max(id) FROM dl.orders AT (VERSION => 3)
+----
+6	5	1000
+
+# a later insert and a dropped file keep the count above the rows
+statement ok
+INSERT INTO dl.orders VALUES (7, 'f', 7.5)
+
+statement ok
+DELETE FROM dl.orders WHERE id = 4
+
+query IIIII
+FROM table_bounds()
+----
+1	false	NULL	1	1000
+2	true	NULL	b	z
+3	false	true	1.5	7.5
+
+query II
+SELECT count(*), table_count() > count(*) FROM dl.orders
+----
+4	true
+
+query IIII
+SELECT min(id), max(id), max(status), max(amount) FROM dl.orders
+----
+1	7	f	7.5
+
+# inlined rows count as long as they are stored
+statement ok
+CREATE TABLE dl.visits (day INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'visits')
+
+statement ok
+INSERT INTO dl.visits SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.visits VALUES (100), (200)
+
+statement ok
+DELETE FROM dl.visits WHERE day IN (0, 200)
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 'visits', delete_threshold => 0)
+----
+1	1
+
+statement ok
+SET VARIABLE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'visits')
+
+query IIIII
+FROM table_bounds()
+----
+1	false	NULL	0	200
+
+query I
+SELECT table_count()
+----
+22
+
+query III
+SELECT count(*), min(day), max(day) FROM dl.visits
+----
+20	1	100
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'visits')
+
+query III
+SELECT count(*), min(day), max(day) FROM dl.visits
+----
+20	1	100
+
+# a later version computes the statistics of a rewritten table again
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE, METADATA_CATALOG 'meta')
+
+query III
+SELECT count(*), min(day), max(day) FROM dl.visits
+----
+20	1	100
+
+statement ok
+DELETE FROM dl.visits WHERE day = 1
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'visits', delete_threshold => 0)
+
+query IIIII
+FROM table_bounds()
+----
+1	false	NULL	2	100
+
+query I
+SELECT table_count()
+----
+19
+
+query III
+SELECT count(*), min(day), max(day) FROM dl.visits
+----
+19	2	100

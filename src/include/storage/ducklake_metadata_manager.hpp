@@ -919,9 +919,9 @@ public:
 	static string MoveRowCounterSql(const DuckLakeGlobalStatsInfo &stats);
 	static string InsertTableColumnStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness);
 	//! Set the stored table sizes to the size of the live data files, and the known record counts of the given tables
-	//! to the rows of the live data files
+	//! to the rows of the live data files, and to one more where the bounds also keep removed rows
 	static string RefreshTableSizesSql(const set<TableIndex> &table_ids, const set<TableIndex> &record_count_tables,
-	                                   bool file_events);
+	                                   bool keeps_bounds, bool file_events);
 	//! Add the rows stored in the inlined data tables to a known record count
 	static string AddInlinedRowCountsSql(TableIndex table_id, const vector<Identifier> &inlined_table_names);
 	static SnapshotChangeInfo

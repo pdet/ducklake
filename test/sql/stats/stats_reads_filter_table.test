@@ -74,17 +74,21 @@ CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
 statement ok
 CALL disable_logging()
 
+# the bounds of a 1.0 catalog keep the removed rows
+statement ok
+SET VARIABLE recomputes = (SELECT count(*) FROM meta.ducklake_metadata WHERE key = 'version' AND value <> '1.0')
+
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'ducklake_file_column_stats stats\s+ON stats\.data_file_id = data\.data_file_id AND stats\.table_id = \d+\s')
+SELECT count(*) = getvariable('recomputes') FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'ducklake_file_column_stats stats\s+ON stats\.data_file_id = data\.data_file_id AND stats\.table_id = \d+\s')
 ----
-1
+true
 
 query III
-SELECT c.contains_null::BOOLEAN, c.min_value, c.max_value
+SELECT c.contains_null::BOOLEAN, c.min_value, c.max_value = CASE WHEN getvariable('recomputes') = 1 THEN 'w' ELSE 'x' END
 FROM meta.ducklake_table_column_stats c JOIN meta.ducklake_table t USING (table_id)
 WHERE t.table_name = 't' AND c.column_id = 2
 ----
-true	v	w
+true	v	true
 
 query II
 SELECT count(*), max(s) FROM dl.t

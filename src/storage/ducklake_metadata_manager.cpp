@@ -11001,19 +11001,20 @@ WHERE table_id = %d AND record_count IS NOT NULL;)",
 }
 
 string DuckLakeMetadataManager::RefreshTableSizesSql(const set<TableIndex> &table_ids,
-                                                     const set<TableIndex> &record_count_tables, bool file_events) {
+                                                     const set<TableIndex> &record_count_tables, bool keeps_bounds,
+                                                     bool file_events) {
 	string batch_query;
 	for (auto &table_id : table_ids) {
 		auto data_files = DataFileSource(file_events, "{METADATA_CATALOG}", table_id.index);
 		string record_count;
 		if (record_count_tables.find(table_id) != record_count_tables.end()) {
-			// an unknown count stays unknown
+			// an unknown count stays unknown, one more row keeps MIN and MAX from being read from wider bounds
 			record_count = StringUtil::Format(R"(, record_count = CASE WHEN record_count IS NULL THEN NULL ELSE (
 	SELECT COALESCE(SUM(data.record_count), 0)
 	FROM %s data
 	WHERE data.table_id = %d AND data.end_snapshot IS NULL
-) END)",
-			                                  data_files, table_id.index);
+)%s END)",
+			                                  data_files, table_id.index, keeps_bounds ? " + 1" : "");
 		}
 		batch_query += StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_table_stats SET file_size_bytes = (

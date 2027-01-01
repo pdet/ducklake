@@ -31,7 +31,7 @@
       ]
     },
     {
-      "reason": "The table statistics of a DuckLake 1.0 catalog keep the rows of dropped data files, later versions compute them again",
+      "reason": "The table statistics of a DuckLake 1.0 catalog keep the rows of dropped and rewritten data files, later versions compute them again",
       "paths": [
         "test/sql/delete/full_file_delete_stats.test",
         "test/sql/delete/full_file_delete_stats_default_inlining.test",
@@ -39,8 +39,12 @@
         "test/sql/geo/ducklake_geometry_stats_emptied_table.test",
         "test/sql/metadata/duckdb_tables_record_counts.test",
         "test/sql/metadata/duckdb_tables_record_counts_concurrent.test",
+        "test/sql/stats/count_not_null_optimization_time_travel.test",
+        "test/sql/stats/min_max_optimization_compaction.test",
+        "test/sql/stats/min_max_optimization_deletes.test",
         "test/sql/stats/null_first_bounds_other_catalog.test",
-        "test/sql/stats/null_first_bounds_removed_values.test"
+        "test/sql/stats/null_first_bounds_removed_values.test",
+        "test/sql/stats/rewrite_global_stats_recompute.test"
       ]
     },
     {
