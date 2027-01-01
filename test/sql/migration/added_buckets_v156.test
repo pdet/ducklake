@@ -13,7 +13,8 @@ foreach migrate FALSE TRUE
 
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/added_buckets_v156.db' AS dl (
-	DATA_PATH 'data/old_ducklake/added_buckets_v156/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION {migrate}
+	METADATA_CATALOG 'meta', DATA_PATH 'data/old_ducklake/added_buckets_v156/', OVERRIDE_DATA_PATH TRUE,
+	AUTOMATIC_MIGRATION {migrate}
 )
 
 query I
@@ -37,6 +38,13 @@ query II
 EXPLAIN ANALYZE FROM dl.written WHERE country = 'FR'
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1 .*
+
+# a file without a partition has no values
+query I
+SELECT count(*) FROM meta.ducklake_file_partition_value JOIN meta.ducklake_data_file USING (data_file_id)
+WHERE partition_id IS NULL
+----
+0
 
 statement ok
 DETACH dl

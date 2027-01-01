@@ -2574,7 +2574,7 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	}
 	rebuilds_snapshots = !HasMetadataColumn("ducklake_snapshot", "snapshot_id");
 	auto migrate_query = V2_0SnapshotAdditionsSql(layout.additions) + V2_0ColumnMappingRebuildSql(layout.mapping) +
-	                     V2_0FileEventsSql(layout.ranges) + V2_0BucketValuesSql() + V2_0RowCompanionsSql(layout.rows) +
+	                     V2_0FileEventsSql(layout.ranges) + V2_0FilePartitionSql() + V2_0RowCompanionsSql(layout.rows) +
 	                     V2_0InlinedCompanionSql(layout.inlined);
 	migrate_query += V2_0SnapshotRemapSql(layout.remap);
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
@@ -2636,15 +2636,16 @@ string DuckLakeMetadataManager::V2_0FileEventsSql(const V2_0FileRanges &ranges) 
 	return query;
 }
 
-string DuckLakeMetadataManager::V2_0BucketValuesSql() {
-	// a merged file does not tell that it holds added files, later versions check a bucket and count the row groups
-	const string files = R"(data_file_id IN (
-    SELECT data_file_id FROM {METADATA_CATALOG}.ducklake_data_file
-    WHERE table_id IN (SELECT table_id FROM {METADATA_CATALOG}.ducklake_column_mapping)
-    AND (mapping_id IS NULL OR row_group_count IS NULL) AND partition_id IN (
-        SELECT partition_id FROM {METADATA_CATALOG}.ducklake_partition_column WHERE transform LIKE 'bucket(%')))";
-	return "DELETE FROM {METADATA_CATALOG}.ducklake_file_partition_value WHERE " + files + ";\n" +
-	       "UPDATE {METADATA_CATALOG}.ducklake_data_file SET partition_id = NULL WHERE " + files + ";\n";
+string DuckLakeMetadataManager::V2_0FilePartitionSql() {
+	// a merged file does not tell that it holds added files, DuckDB 2.0 checks a bucket and counts the row groups
+	return R"(
+UPDATE {METADATA_CATALOG}.ducklake_data_file SET partition_id = NULL
+WHERE table_id IN (SELECT table_id FROM {METADATA_CATALOG}.ducklake_column_mapping)
+AND (mapping_id IS NULL OR row_group_count IS NULL) AND partition_id IN (
+    SELECT partition_id FROM {METADATA_CATALOG}.ducklake_partition_column WHERE transform LIKE 'bucket(%');
+DELETE FROM {METADATA_CATALOG}.ducklake_file_partition_value WHERE data_file_id IN (
+    SELECT data_file_id FROM {METADATA_CATALOG}.ducklake_data_file WHERE partition_id IS NULL);
+)";
 }
 
 DuckLakeMetadataManager::V2_0FileRanges DuckLakeMetadataManager::ProbeV2_0FileRanges() {

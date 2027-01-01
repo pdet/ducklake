@@ -1,5 +1,5 @@
 # name: test/sql/migration/added_buckets_of_older_versions.test
-# description: the migration to 2.0 removes the buckets that DuckDB 1.5 may have stored wrong for added files, no others
+# description: the migration to 2.0 removes the buckets of tables with files that DuckDB 1.5 may have added
 # group: [migration]
 
 require ducklake
