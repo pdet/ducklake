@@ -24,11 +24,14 @@ class ColumnList;
 
 struct DuckLakeColumnData {
 	FieldIndex id;
+	//! The snapshot that added the column to its table, unset for a column the table was created with
+	optional_idx added_snapshot;
 	Value initial_default;
 	unique_ptr<ParsedExpression> default_value;
 	DuckLakeColumnData Copy() const {
 		DuckLakeColumnData copy;
 		copy.id = id;
+		copy.added_snapshot = added_snapshot;
 		copy.initial_default = initial_default;
 
 		if (default_value) {
@@ -121,6 +124,14 @@ public:
 	const vector<unique_ptr<DuckLakeFieldId>> &GetFieldIds() const {
 		return field_ids;
 	}
+	//! The snapshot that added the column, unset for a column the table was created with
+	optional_idx GetAddedSnapshot(FieldIndex id) const;
+	//! Whether a column was added to the table behind its creation
+	bool HasAddedColumns() const {
+		return last_added_snapshot.IsValid();
+	}
+	//! The last snapshot that inserted rows of a data file, unset when no column was added later
+	optional_idx GetLastInsertSnapshot(idx_t begin_snapshot, optional_idx partial_max) const;
 
 	static shared_ptr<DuckLakeFieldData> FromColumns(const ColumnList &columns, ClientContext &context);
 	static shared_ptr<DuckLakeFieldData> FromColumns(const ColumnList &columns, idx_t &column_id,
@@ -141,6 +152,8 @@ public:
 private:
 	vector<unique_ptr<DuckLakeFieldId>> field_ids;
 	map<FieldIndex, const_reference<DuckLakeFieldId>> field_references;
+	//! The last snapshot that added a column
+	optional_idx last_added_snapshot;
 };
 
 } // namespace duckdb

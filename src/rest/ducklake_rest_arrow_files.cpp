@@ -120,17 +120,17 @@ string WriteEntries(ClientContext &context, const vector<ArrowColumn<ENTRY>> &co
 
 template <class ENTRY>
 void ReadEntries(ClientContext &context, shared_ptr<const string> data, idx_t offset, idx_t size,
-                 const vector<ArrowColumn<ENTRY>> &columns, vector<ENTRY> &result) {
+                 const vector<ArrowColumn<ENTRY>> &columns, vector<ENTRY> &result, idx_t optional_columns = 0) {
 	vector<LogicalType> types;
 	for (auto &column : columns) {
 		types.push_back(column.type);
 	}
 	vector<string> names;
-	auto rows = RESTArrow::Read(context, std::move(data), offset, size, types, names);
+	auto rows = RESTArrow::Read(context, std::move(data), offset, size, types, names, optional_columns);
 	for (auto &chunk : rows->Chunks()) {
 		auto start = result.size();
 		result.resize(start + chunk.size());
-		for (idx_t i = 0; i < columns.size(); i++) {
+		for (idx_t i = 0; i < chunk.ColumnCount(); i++) {
 			columns[i].read(chunk.data[i], result.data() + start, chunk.size());
 		}
 	}
@@ -506,15 +506,42 @@ vector<ArrowColumn<DuckLakeDeleteScanEntry>> DeleteScanColumns(bool branch_colum
 	        InlinedDeletionsColumn("inlined_file_deletions", &ENTRY::inlined_file_deletions)};
 }
 
+//===--------------------------------------------------------------------===//
+// The last insert of a file
+//===--------------------------------------------------------------------===//
+//! The last column, which the table only has where a file needs it
+template <class ENTRY>
+ArrowColumn<ENTRY> LastInsertColumn() {
+	return NumberColumn("last_insert_snapshot", &ENTRY::last_insert_snapshot);
+}
+
+template <class ENTRY>
+string WriteFiles(ClientContext &context, vector<ArrowColumn<ENTRY>> columns, const vector<ENTRY> &files) {
+	for (auto &file : files) {
+		if (file.last_insert_snapshot.IsValid()) {
+			columns.push_back(LastInsertColumn<ENTRY>());
+			break;
+		}
+	}
+	return WriteEntries(context, columns, files);
+}
+
+template <class ENTRY>
+void ReadFiles(ClientContext &context, shared_ptr<const string> data, idx_t offset, idx_t size,
+               vector<ArrowColumn<ENTRY>> columns, vector<ENTRY> &result) {
+	columns.push_back(LastInsertColumn<ENTRY>());
+	ReadEntries(context, std::move(data), offset, size, columns, result, 1);
+}
+
 } // namespace
 
 string RESTArrowFiles::Write(ClientContext &context, const vector<DuckLakeFileListEntry> &files, bool branch_columns) {
-	return WriteEntries(context, FileListColumns(branch_columns), files);
+	return WriteFiles(context, FileListColumns(branch_columns), files);
 }
 
 void RESTArrowFiles::Read(ClientContext &context, shared_ptr<const string> data, idx_t offset, idx_t size,
                           vector<DuckLakeFileListEntry> &result, bool branch_columns) {
-	ReadEntries(context, std::move(data), offset, size, FileListColumns(branch_columns), result);
+	ReadFiles(context, std::move(data), offset, size, FileListColumns(branch_columns), result);
 }
 
 string RESTArrowFiles::Write(ClientContext &context, const vector<DuckLakeFileListExtendedEntry> &files) {
@@ -528,12 +555,12 @@ void RESTArrowFiles::Read(ClientContext &context, shared_ptr<const string> data,
 
 string RESTArrowFiles::Write(ClientContext &context, const vector<DuckLakeDeleteScanEntry> &files,
                              bool branch_columns) {
-	return WriteEntries(context, DeleteScanColumns(branch_columns), files);
+	return WriteFiles(context, DeleteScanColumns(branch_columns), files);
 }
 
 void RESTArrowFiles::Read(ClientContext &context, shared_ptr<const string> data, idx_t offset, idx_t size,
                           vector<DuckLakeDeleteScanEntry> &result, bool branch_columns) {
-	ReadEntries(context, std::move(data), offset, size, DeleteScanColumns(branch_columns), result);
+	ReadFiles(context, std::move(data), offset, size, DeleteScanColumns(branch_columns), result);
 }
 
 } // namespace duckdb

@@ -263,6 +263,7 @@ member. The members that only a catalog at a branch sets (`delete_snapshot_filte
 `row_snapshot_max` and `earlier_delete_files` of a deletion) are the last columns, and only the tables of a catalog at
 a branch have them: `files` and `insertions` have 18 columns there and `deletions` has 16, where a catalog at `main`
 sends 14, 14 and 13.
+`last_insert_snapshot` is one more column behind all others, which a table only has if one of its files sets it.
 Members that have their default value are `NULL`, and the members of a file (`file`, `delete_file`,
 `previous_delete_file`) are structs with the members `path`, `encryption_key`, `file_size_bytes`, `footer_size` and
 `format`. `column_min_max` is a list of structs with the members `column_id`, `min`, `max` and `contains_nan`,
@@ -1004,6 +1005,7 @@ A column of a table, as stored in `ducklake_column`.
 | `column_id` | `uint64` (optional) | The field id of the column. |
 | `column_name` | `string` | The name of the column. |
 | `column_type` | `string` | The type of the column, as a type name of the DuckLake specification (e.g. `int32`, `varchar`). |
+| `added_snapshot` | `uint64` (optional) | The snapshot that added the column to its table, absent for a column that the table was created with. |
 | `initial_default` | `text` (optional) | The value of the column for rows that were written before the column was added. |
 | `default_value` | `text` (optional) | The default value of the column. |
 | `default_value_type` | `string` (default `""`) | Whether the default is a `literal` or an `expression`. |
@@ -1157,6 +1159,7 @@ A data file whose rows were deleted between two snapshots.
 | `mapping_id` | `uint64` (optional) | The name map of the file. |
 | `snapshot_id` | `uint64` (optional) | The snapshot of the deletes. |
 | `insert_snapshot` | `uint64` (optional) | The snapshot that inserted every row of the data file, unset when its rows carry their own. |
+| `last_insert_snapshot` | `uint64` (optional) | The last snapshot that inserted rows of the data file. Set when a column of the table was added later, the file holds no values of such a column. |
 | `file_deleted` | `bool` (default `false`) | Whether the data file was deleted entirely. |
 | `start_snapshot` | `uint64` (optional) | The first snapshot of the range. |
 | `end_snapshot` | `uint64` (optional) | The last snapshot of the range. |
@@ -1275,6 +1278,7 @@ A data file of a table that is visible in a snapshot, together with its deletes.
 | `delete_file` | [`FileData`](#filedata) (optional) | The delete file of the data file. |
 | `row_id_start` | `uint64` (optional) | The row id of the first row of the file. |
 | `snapshot_id` | `uint64` (optional) | The snapshot that added the file. |
+| `last_insert_snapshot` | `uint64` (optional) | The last snapshot that inserted rows of the file. Set when a column of the table was added later, the file holds no values of such a column. |
 | `snapshot_filter_max` | `uint64` (optional) | Only read rows that were inserted up to this snapshot. |
 | `snapshot_filter_min` | `uint64` (optional) | Only read rows that were inserted from this snapshot. |
 | `snapshot_filter_excluded` | list of `uint64` (default `[]`) | Skip the rows that these snapshots wrote, which rewrote rows that other files hold as well. |

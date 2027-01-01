@@ -1,0 +1,266 @@
+# name: test/sql/alter/reused_column_id.test
+# description: A column has the id of one that DuckDB 1.5.3 to 1.5.6 added, filled and dropped in one transaction
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.updated(id INTEGER)
+
+statement ok
+ALTER TABLE ducklake.updated ADD COLUMN s STRUCT(a INTEGER)
+
+statement ok
+INSERT INTO ducklake.updated SELECT i, {'a': i} FROM range(20) t(i)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.updated ADD COLUMN mark VARCHAR
+
+statement ok
+ALTER TABLE ducklake.updated ADD COLUMN s.mark INTEGER
+
+statement ok
+ALTER TABLE ducklake.updated ADD COLUMN note INTEGER
+
+statement ok
+UPDATE ducklake.updated SET mark = 'x' || id, s = {'a': id, 'mark': id % 4}, note = id
+
+statement ok
+DELETE FROM ducklake.updated WHERE id > 14
+
+statement ok
+CREATE TABLE ducklake.created(id INTEGER, s STRUCT(a INTEGER))
+
+statement ok
+ALTER TABLE ducklake.created ADD COLUMN mark INTEGER
+
+statement ok
+ALTER TABLE ducklake.created ADD COLUMN s.mark VARCHAR
+
+statement ok
+ALTER TABLE ducklake.created ADD COLUMN note INTEGER
+
+statement ok
+INSERT INTO ducklake.created SELECT i, {'a': i, 'mark': 'x' || i}, i % 4, i FROM range(15) t(i)
+
+foreach table updated created
+
+statement ok
+ALTER TABLE ducklake.{table} DROP COLUMN mark
+
+statement ok
+ALTER TABLE ducklake.{table} DROP COLUMN s.mark
+
+statement ok
+ALTER TABLE ducklake.{table} DROP COLUMN note
+
+endloop
+
+statement ok
+COMMIT
+
+foreach table updated created
+
+statement ok
+INSERT INTO ducklake.{table} SELECT i, {'a': i} FROM range(15, 20) t(i)
+
+statement ok
+ALTER TABLE ducklake.{table} ADD COLUMN status INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE ducklake.{table} ADD COLUMN s.status INTEGER DEFAULT 8
+
+statement ok
+ALTER TABLE ducklake.{table} ADD COLUMN later STRUCT(x INTEGER)
+
+statement ok
+DELETE FROM ducklake.{table} WHERE id = 3
+
+endloop
+
+# these releases kept no row of the dropped columns and gave their ids to the next ones
+statement ok
+DELETE FROM ducklake_meta.ducklake_column WHERE column_name IN ('mark', 'note')
+
+statement ok
+UPDATE ducklake_meta.ducklake_column
+SET column_id = column_id - 3, parent_column = parent_column - CASE WHEN column_name = 'x' THEN 3 ELSE 0 END
+WHERE column_id > 6
+
+statement ok
+DELETE FROM ducklake_meta.ducklake_table_column_stats WHERE column_id > 6
+
+query IIII
+SELECT table_id, column_id, min_value, max_value FROM ducklake_meta.ducklake_table_column_stats WHERE column_id > 3 ORDER BY ALL
+----
+2	4	0	3
+2	5	x0	x9
+2	6	0	14
+
+query II
+SELECT column_id, count(DISTINCT table_id) FROM ducklake_meta.ducklake_file_column_stats WHERE column_id > 3 GROUP BY ALL ORDER BY ALL
+----
+4	2
+5	2
+6	2
+
+statement ok
+DETACH ducklake
+
+foreach migrates false true
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION {migrates})
+
+statement ok
+SET VARIABLE head = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+foreach table updated created
+
+# the rows from before the columns hold the defaults
+query IIIIII
+SELECT status, s.status, later, count(*), sum(id), sum(s.a) FROM ducklake.{table} GROUP BY ALL
+----
+7	8	NULL	19	187	187
+
+# the statistics of the file are those of the dropped columns
+query IIII
+SELECT (SELECT count(*) FROM ducklake.{table} WHERE status = 7), (SELECT count(*) FROM ducklake.{table} WHERE status < 7),
+    (SELECT count(*) FROM ducklake.{table} WHERE s.status = 8), (SELECT count(*) FROM ducklake.{table} WHERE s.status < 8)
+----
+19	0	19	0
+
+query II
+SELECT min(status), max(status) FROM ducklake.{table}
+----
+7	7
+
+query III
+SELECT max(later.x), count(later), (SELECT count(*) FROM ducklake.{table} WHERE later IS NULL) FROM ducklake.{table}
+----
+NULL	0	19
+
+query III
+SELECT id, status, s.status FROM ducklake.{table} ORDER BY status DESC, id LIMIT 2
+----
+0	7	8
+1	7	8
+
+query II
+SELECT count(*), count(DISTINCT id) FROM ducklake.{table} JOIN (VALUES (7), (70)) wanted(value) ON status = value
+----
+19	19
+
+query III
+SELECT DISTINCT status, s.status, s.a = id FROM ducklake_table_insertions('ducklake', 'main', '{table}', 0, getvariable('head'))
+----
+7	8	true
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.{table} RENAME COLUMN status TO state
+
+statement ok
+ALTER TABLE ducklake.{table} ALTER COLUMN later SET DATA TYPE STRUCT(x INTEGER, y INTEGER)
+
+query IIII
+SELECT state, s.status, later, count(*) FROM ducklake.{table} GROUP BY ALL
+----
+7	8	NULL	19
+
+statement ok
+ROLLBACK
+
+endloop
+
+query IIII
+SELECT status, s.status, count(*), sum(id) FROM ducklake_table_deletions('ducklake', 'main', 'updated', 0, getvariable('head')) GROUP BY ALL
+----
+7	8	21	193
+
+statement ok
+DETACH ducklake
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table updated created
+
+statement ok
+INSERT INTO ducklake.{table} SELECT i, {'a': i, 'status': 9}, 9, {'x': i} FROM range(100, 105) t(i)
+
+# the table statistics are computed again from the files that stay
+query I
+DELETE FROM ducklake.{table} WHERE status = 9
+----
+5
+
+query II
+SELECT (SELECT count(*) FROM ducklake.{table} WHERE status = 7), (SELECT count(*) FROM ducklake.{table} WHERE s.status = 8)
+----
+19	19
+
+endloop
+
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('ducklake', delete_threshold => 0) ORDER BY ALL
+----
+created	1	1
+updated	1	1
+
+foreach table updated created
+
+query IIIII
+SELECT status, s.status, later, count(*), sum(id) FROM ducklake.{table} WHERE status = 7 AND s.status = 8 GROUP BY ALL
+----
+7	8	NULL	19	187
+
+endloop
+
+statement ok
+CREATE TABLE ducklake.healthy(id INTEGER)
+
+loop i 0 2
+
+statement ok
+INSERT INTO ducklake.healthy SELECT range FROM range(10)
+
+endloop
+
+statement ok
+ALTER TABLE ducklake.healthy ADD COLUMN status INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE ducklake.healthy ADD COLUMN flag BOOLEAN DEFAULT true
+
+# this merge writes the defaults of the later columns into its file, whose statistics count
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'healthy')
+
+statement ok
+INSERT INTO ducklake.healthy SELECT range, range, NULL FROM range(5)
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM ducklake.healthy WHERE status = 3
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+# the listing leaves it out, the scan would skip it
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM ducklake.healthy WHERE flag IS NULL
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^a-zA-Z]*Filename.*

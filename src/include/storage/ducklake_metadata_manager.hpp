@@ -1648,7 +1648,8 @@ protected:
 	//! Whether the stats CTEs of the file list query are materialized, for a database that plans the query itself
 	virtual bool MaterializeStatsCTEs() const;
 	//! Join each column's stats CTE once. Leading newline per join, empty when there are none.
-	static string GenerateStatsJoinList(const map<idx_t, CTERequirement> &requirements);
+	static string GenerateStatsJoinList(const map<idx_t, CTERequirement> &requirements,
+	                                    const DuckLakeTableEntry &table);
 	virtual bool ValueIsFinite(const Value &val);
 	//! Unknown bounds must keep the file
 	static string BoundOrInfinity(const string &bound, const string &type_name, StatsCastType cast_type);

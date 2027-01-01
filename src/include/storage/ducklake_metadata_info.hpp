@@ -82,6 +82,8 @@ struct DuckLakeSchemaInfo {
 
 struct DuckLakeColumnInfo {
 	FieldIndex id;
+	//! The snapshot that added the column to its table, unset for a column the table was created with
+	optional_idx added_snapshot;
 	Identifier name;
 	string type;
 	Value initial_default;
@@ -740,6 +742,8 @@ struct DuckLakeFileListEntry {
 	DuckLakeFileData delete_file;
 	optional_idx row_id_start;
 	optional_idx snapshot_id;
+	//! The last snapshot that inserted rows of the file, set when the table got one of its columns later
+	optional_idx last_insert_snapshot;
 	//! The branch of the add event the lineage reads the file through
 	idx_t snapshot_branch_id = 0;
 	//! Upper bound filter, we only include rows where _ducklake_internal_snapshot_id <= snapshot_filter
@@ -797,6 +801,8 @@ struct DuckLakeDeleteScanEntry {
 	optional_idx snapshot_id;
 	//! The snapshot that inserted every row of the data file, unset when its rows carry their own
 	optional_idx insert_snapshot;
+	//! The last snapshot that inserted rows of the file, set when the table got one of its columns later
+	optional_idx last_insert_snapshot;
 	//! Whether the data file itself was deleted at snapshot_id
 	bool file_deleted = false;
 	//! The start of the snapshot range for filtering

@@ -652,6 +652,8 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 		result.file_id = source.file.id;
 		result.row_id_start = source.file.row_id_start;
 		result.snapshot_id = source.file.begin_snapshot;
+		result.last_insert_snapshot =
+		    table.GetFieldData().GetLastInsertSnapshot(source.file.begin_snapshot, source.max_partial_file_snapshot);
 		result.mapping_id = source.file.mapping_id;
 		result.inlined_file_deletions = source.inlined_file_deletions;
 		switch (type) {

@@ -28,7 +28,8 @@ string RESTArrow::Write(ClientContext &context, const vector<string> &names, con
 }
 
 unique_ptr<ColumnDataCollection> RESTArrow::Read(ClientContext &context, shared_ptr<const string> data, idx_t offset,
-                                                 idx_t size, const vector<LogicalType> &types, vector<string> &names) {
+                                                 idx_t size, vector<LogicalType> types, vector<string> &names,
+                                                 idx_t optional_types) {
 	auto stream = RESTArrowIPC::Read(std::move(data), offset, size);
 	ArrowTableSchema arrow_table;
 	ArrowTableFunction::PopulateArrowTableSchema(context, arrow_table, stream->schema);
@@ -37,6 +38,9 @@ unique_ptr<ColumnDataCollection> RESTArrow::Read(ClientContext &context, shared_
 	for (idx_t col_idx = 0; col_idx < NumericCast<idx_t>(stream->schema.n_children); col_idx++) {
 		arrow_types.push_back(arrow_table.GetColumns().at(col_idx)->GetDuckType());
 		names.push_back(stream->schema.children[col_idx]->name);
+	}
+	if (types.size() != arrow_types.size()) {
+		types.resize(types.size() - optional_types);
 	}
 	if (!types.empty() && types.size() != arrow_types.size()) {
 		throw InvalidInputException("The Arrow stream has %llu columns instead of %llu", arrow_types.size(),

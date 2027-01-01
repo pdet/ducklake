@@ -4341,6 +4341,8 @@ WHERE %s
 	};
 
 	auto in_chain = BirthChainFilter(row_visibility, chain, "inlined_data_tables");
+	auto born_in_view = row_visibility ? ChainView(chain, "", "begin_snapshot", "{SNAPSHOT_ID}")
+	                                   : string("begin_snapshot <= {SNAPSHOT_ID}");
 	// load the table information
 	result = query_executor(
 	    snapshot, StringUtil::Format(R"(
@@ -4363,20 +4365,27 @@ SELECT schema_id, tbl.table_id, table_uuid::VARCHAR, table_name,
 		FROM {METADATA_CATALOG}.ducklake_column_tag col_tag
 		WHERE col_tag.table_id=tbl.table_id AND col_tag.column_id=col.column_id AND
 		      %s
-	) AS column_tags, default_value_type
+	) AS column_tags, default_value_type, added.added_snapshot
 FROM {METADATA_CATALOG}.ducklake_table tbl
 LEFT JOIN (
 	SELECT *
 	FROM {METADATA_CATALOG}.ducklake_column col
 	WHERE %s
 ) col USING (table_id)
+LEFT JOIN (
+	SELECT table_id, column_id, MIN(begin_snapshot) AS added_snapshot
+	FROM {METADATA_CATALOG}.ducklake_column
+	WHERE %s
+	GROUP BY table_id, column_id
+	QUALIFY MIN(begin_snapshot) > MIN(MIN(begin_snapshot)) OVER (PARTITION BY table_id)
+) added USING (table_id, column_id)
 WHERE %s
 ORDER BY table_id ASC, parent_column ASC NULLS FIRST, column_order ASC
 )",
 	                                 ListAggregation(TAG_FIELDS), LiveRowFilter(row_visibility, chain, "tag", "tag"),
 	                                 ListAggregation(INLINED_DATA_TABLES_FIELDS), in_chain, ListAggregation(TAG_FIELDS),
 	                                 LiveRowFilter(row_visibility, chain, "col_tag", "column_tag"),
-	                                 LiveRowFilter(row_visibility, chain, "col", "column"),
+	                                 LiveRowFilter(row_visibility, chain, "col", "column"), born_in_view,
 	                                 LiveRowFilter(row_visibility, chain, "tbl", "table")));
 	result->ThrowIfError("Failed to get table information from DuckLake: ");
 	const idx_t COLUMN_INDEX_START = 8;
@@ -4421,6 +4430,7 @@ ORDER BY table_id ASC, parent_column ASC NULLS FIRST, column_order ASC
 		}
 		DuckLakeColumnInfo column_info;
 		column_info.id = FieldIndex(row.GetValue<uint64_t>(COLUMN_INDEX_START));
+		column_info.added_snapshot = OptIdx(row, COLUMN_INDEX_START + 9);
 		column_info.name = row.GetValue<Identifier>(COLUMN_INDEX_START + 1);
 		column_info.type = row.GetValue<string>(COLUMN_INDEX_START + 2);
 		if (!row.IsNull(COLUMN_INDEX_START + 3)) {
@@ -4804,41 +4814,103 @@ static string IsOutsideSql(const string &value, const string &bound, const strin
 	auto outside = text + " " + comparison + " " + bound;
 	return StringUtil::Format(R"(CASE WHEN %s IS NULL THEN FALSE WHEN %s IS NULL THEN TRUE WHEN %s = %s THEN FALSE
 		WHEN column_type IN (%s) THEN %s
+		WHEN column_type = 'boolean' THEN (%s IN ('1', 'true')) %s (%s IN ('1', 'true'))
 		WHEN %s ~ %s AND %s ~ %s AND length(%s) < 50 AND length(%s) < 50
 		THEN CAST(%s AS DOUBLE PRECISION) %s CAST(%s AS DOUBLE PRECISION)
 		WHEN %s ~ %s AND %s ~ %s THEN %s ELSE TRUE END)",
-	                          bound, value, text, bound, text_types, outside, value, NUMBER, bound, NUMBER, value,
-	                          bound, value, comparison, bound, value, FOUR_DIGIT_YEAR, bound, FOUR_DIGIT_YEAR, outside);
+	                          bound, value, text, bound, text_types, outside, value, comparison.substr(0, 1), bound,
+	                          value, NUMBER, bound, NUMBER, value, bound, value, comparison, bound, value,
+	                          FOUR_DIGIT_YEAR, bound, FOUR_DIGIT_YEAR, outside);
+}
+
+//! The initial default of a column as the stats of a file hold it
+static constexpr const char *DEFAULT_BOUND_SQL =
+    "CASE WHEN col.column_type <> 'boolean' THEN col.initial_default WHEN col.initial_default = 'true' THEN '1' "
+    "WHEN col.initial_default = 'false' THEN '0' END";
+
+//! Whether the stats of a file name no other value of a column than this default
+static string HoldsOnlyDefaultSql(const string &stats, const string &default_bound) {
+	auto bound = DuckLakeUtil::WithBinaryCollation(default_bound);
+	return StringUtil::Format(
+	    "CASE WHEN %s IS NULL THEN %s.value_count = 0 ELSE %s.min_value = %s AND %s.max_value = %s END", default_bound,
+	    stats, stats, bound, stats, bound);
+}
+
+//! Selects the snapshot that added each column of these tables, and its default as a bound
+static string AddedColumnsSql(const string &table_ids) {
+	return StringUtil::Format(R"(
+	SELECT col.table_id, col.column_id, MIN(col.begin_snapshot) AS added_snapshot, MIN(%s) AS default_bound
+	FROM {METADATA_CATALOG}.ducklake_column col
+	WHERE col.table_id IN (%s)
+	GROUP BY col.table_id, col.column_id)",
+	                          DEFAULT_BOUND_SQL, table_ids);
+}
+
+//! Whether a file from before a column has the stats of a dropped one that had the same id
+static string HoldsDroppedColumnSql() {
+	return "COALESCE(data.partial_max, data.begin_snapshot) < added.added_snapshot AND (" +
+	       HoldsOnlyDefaultSql("stats", "added.default_bound") + ") IS NOT TRUE";
+}
+
+//! Removes the table stats of the columns for which one of these files has the stats of a dropped one
+static string RemoveDroppedColumnStatsSql(const string &data_file_ids) {
+	static constexpr const char *FILES = "{METADATA_CATALOG}.ducklake_data_file data";
+	auto table_ids =
+	    StringUtil::Format("SELECT data.table_id FROM %s WHERE data.data_file_id IN (%s)", FILES, data_file_ids);
+	return StringUtil::Format(R"(
+DELETE FROM {METADATA_CATALOG}.ducklake_table_column_stats AS stored
+WHERE EXISTS (
+	SELECT 1
+	FROM %s
+	JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats ON stats.data_file_id = data.data_file_id
+	JOIN (%s) added ON added.table_id = stats.table_id AND added.column_id = stats.column_id
+	WHERE data.data_file_id IN (%s) AND %s
+		AND stats.table_id = stored.table_id AND stats.column_id = stored.column_id);
+)",
+	                          FILES, AddedColumnsSql(table_ids), data_file_ids, HoldsDroppedColumnSql());
 }
 
 string DuckLakeMetadataManager::IncompleteColumnStatsSql(const string &data_files, idx_t first_file_id,
                                                          const string &is_live) {
 	// other types store a default in another form than a bound, that of a BLOB or of JSON can look like a number
+	static constexpr const char *DEFAULT_TEXT_TYPES = "'varchar', 'uuid', 'time'";
 	auto default_outside = "column_type IN ('blob', 'json') OR " +
-	                       IsOutsideSql("initial_default", "min_value", "<=", "'varchar'") + " OR " +
-	                       IsOutsideSql("initial_default", "max_value", ">=", "'varchar'");
+	                       IsOutsideSql("initial_default", "min_value", "<=", DEFAULT_TEXT_TYPES) + " OR " +
+	                       IsOutsideSql("initial_default", "max_value", ">=", DEFAULT_TEXT_TYPES);
 	static constexpr const char *TEXT_TYPES = "'varchar', 'json', 'blob', 'uuid', 'time'";
 	auto file_outside = IsOutsideSql("stats.min_value", "known.min_value", "<=", TEXT_TYPES) + " OR " +
 	                    IsOutsideSql("stats.max_value", "known.max_value", ">=", TEXT_TYPES);
 	// a file lacks a column that its name map leaves out, or that its commit added behind the write of the file
 	// where an older release merged or rewrote such a file, the stats of the new one show what the table stats lack
 	// they can only lack a bound where the default lies outside, extra stats do not tell whether they hold the default
-	return StringUtil::Format(R"(WITH known AS (
-	SELECT *, initial_default IS NOT NULL AND (%s) AS default_outside
+	// a row from before a column holds its default, the stats of its file can be those of a dropped one with the id
+	// no read uses the bounds of a BLOB or of JSON
+	return StringUtil::Format(R"(WITH files AS (
+	SELECT data_file_id, table_id, begin_snapshot, COALESCE(partial_max, begin_snapshot) AS last_insert, mapping_id,
+		%s AS is_live
+	FROM %s file
+	WHERE data_file_id >= %llu
+), known AS (
+	SELECT stored.*, initial_default IS NOT NULL AND (%s) AS default_outside,
+		oldest.last_insert < first_snapshot AS has_older_file, oldest.live_insert < first_snapshot AS has_older_live_file
 	FROM (
 		SELECT stats.table_id, stats.column_id, stats.contains_null, stats.min_value, stats.max_value,
-			MIN(col.begin_snapshot) AS first_snapshot, MIN(col.initial_default) AS initial_default,
+			MIN(col.begin_snapshot) AS first_snapshot, MIN(%s) AS initial_default,
 			MAX(col.column_type) AS column_type, MIN(col.parent_column) AS parent_column,
 			MAX(stats.extra_stats) AS extra_stats
 		FROM {METADATA_CATALOG}.ducklake_table_column_stats stats
-		JOIN {METADATA_CATALOG}.ducklake_column col
+		LEFT JOIN {METADATA_CATALOG}.ducklake_column col
 			ON col.table_id = stats.table_id AND col.column_id = stats.column_id
 		GROUP BY stats.table_id, stats.column_id, stats.contains_null, stats.min_value, stats.max_value
 	) stored
+	LEFT JOIN (
+		SELECT table_id, MIN(last_insert) AS last_insert, MIN(CASE WHEN is_live THEN last_insert END) AS live_insert
+		FROM files
+		GROUP BY table_id
+	) oldest ON oldest.table_id = stored.table_id
+		AND (initial_default IS NULL OR column_type NOT IN ('blob', 'json'))
 ), live_files AS (
-	SELECT data_file_id, table_id, begin_snapshot, mapping_id
-	FROM %s file
-	WHERE data_file_id >= %llu AND %s
+	SELECT * FROM files WHERE is_live
 ), candidates AS (
 	SELECT file.data_file_id, known.table_id, known.column_id
 	FROM {METADATA_CATALOG}.ducklake_column_mapping mapping
@@ -4870,16 +4942,18 @@ SELECT known.table_id, known.column_id
 FROM known
 JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats
 	ON stats.table_id = known.table_id AND stats.column_id = known.column_id
-JOIN live_files file ON file.data_file_id = stats.data_file_id
-WHERE known.default_outside AND stats.value_count > 0 AND (%s)
+JOIN files file ON file.data_file_id = stats.data_file_id
+WHERE (known.default_outside AND file.is_live AND stats.value_count > 0 AND (%s))
+	OR (known.has_older_file AND file.last_insert < known.first_snapshot AND (%s) IS NOT TRUE)
 UNION
 SELECT table_id, column_id
 FROM known
-WHERE initial_default IS NOT NULL AND extra_stats IS NOT NULL
+WHERE first_snapshot IS NULL OR (initial_default IS NOT NULL AND extra_stats IS NOT NULL)
+	OR (has_older_live_file AND CASE WHEN initial_default IS NULL THEN NOT contains_null ELSE default_outside END)
 UNION
 %s)",
-	                          default_outside, data_files, first_file_id, is_live, file_outside,
-	                          INLINED_FIELDS_WITHOUT_STATS);
+	                          is_live, data_files, first_file_id, default_outside, DEFAULT_BOUND_SQL, file_outside,
+	                          HoldsOnlyDefaultSql("stats", "known.initial_default"), INLINED_FIELDS_WITHOUT_STATS);
 }
 
 string DuckLakeMetadataManager::ClearIncompleteColumnStatsSql(const string &data_files) {
@@ -5567,12 +5641,32 @@ string DuckLakeMetadataManager::GenerateFileColumnStatsCTEBody(const CTERequirem
 	return lookups.lists.empty() ? stats : AddListLookups(stats, lookups);
 }
 
-string DuckLakeMetadataManager::GenerateStatsJoinList(const map<idx_t, CTERequirement> &requirements) {
+//! The initial default of a column as the stats of a file hold it
+static string DefaultBound(const DuckLakeTableEntry &table, idx_t column_field_index) {
+	auto &initial_default = table.GetFieldId(FieldIndex(column_field_index))->GetColumnData().initial_default;
+	if (initial_default.IsNull()) {
+		return "CAST(NULL AS VARCHAR)";
+	}
+	if (initial_default.type().id() == LogicalTypeId::BOOLEAN) {
+		return initial_default.GetValue<bool>() ? "'1'" : "'0'";
+	}
+	return SQLString::ToString(initial_default.ToString());
+}
+
+string DuckLakeMetadataManager::GenerateStatsJoinList(const map<idx_t, CTERequirement> &requirements,
+                                                      const DuckLakeTableEntry &table) {
 	string result;
 	for (const auto &entry : requirements) {
 		auto cte_name = StatsCteName(entry.first);
 		result += StringUtil::Format("\nLEFT JOIN %s ON %s.data_file_id = data.data_file_id", cte_name.c_str(),
 		                             cte_name.c_str());
+		auto added_snapshot = table.GetFieldData().GetAddedSnapshot(FieldIndex(entry.first));
+		if (added_snapshot.IsValid()) {
+			// the stats of a file from before the column can be those of another column that had the same id
+			result += StringUtil::Format(" AND (COALESCE(data.partial_max, data.begin_snapshot) >= %llu OR %s)",
+			                             added_snapshot.GetIndex(),
+			                             HoldsOnlyDefaultSql(cte_name, DefaultBound(table, entry.first)));
+		}
 	}
 	return result;
 }
@@ -6189,6 +6283,11 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	auto live_condition = StringUtil::Format("table_id=%d  AND {SNAPSHOT_ID} >= begin_snapshot\n"
 	                                         "          AND ({SNAPSHOT_ID} < end_snapshot OR end_snapshot IS NULL)",
 	                                         table_id.index);
+	for (auto &entry : filter_result.required_ctes) {
+		if (table.GetFieldData().GetAddedSnapshot(FieldIndex(entry.first)).IsValid()) {
+			entry.second.referenced_stats.insert({"value_count", "null_count", "min_value", "max_value"});
+		}
+	}
 	string live_files;
 	const bool has_lookups =
 	    std::any_of(filter_result.required_ctes.begin(), filter_result.required_ctes.end(),
@@ -6200,7 +6299,7 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	string query = GenerateCTESectionFromRequirements(filter_result.required_ctes, table_id, metadata_table_prefix,
 	                                                  partition_files, live_files);
 	// one join per column serves both the filter conditions and the runtime stats below
-	string stats_join_list = GenerateStatsJoinList(filter_result.required_ctes);
+	string stats_join_list = GenerateStatsJoinList(filter_result.required_ctes, table);
 
 	string stats_select_list;
 	string order_by_clause;
@@ -6342,6 +6441,8 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 		file_entry.row_id_start = OptIdx(row, col_idx++);
 		file_entry.snapshot_id = row.GetValue<idx_t>(col_idx++);
 		auto partial_max = OptIdx(row, col_idx++);
+		file_entry.last_insert_snapshot =
+		    table.GetFieldData().GetLastInsertSnapshot(file_entry.snapshot_id.GetIndex(), partial_max);
 		file_entry.mapping_id = ReadMappingId(row, col_idx);
 		file_entry.delete_file = ReadDeleteFile(table, row, col_idx, IsEncrypted());
 		for (auto &column_field_index : runtime_filter_stats_columns) {
@@ -6448,6 +6549,7 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 		auto begin_snapshot = row.GetValue<idx_t>(col_idx++);
 		file_entry.snapshot_id = begin_snapshot;
 		auto partial_max = OptIdx(row, col_idx++);
+		file_entry.last_insert_snapshot = table.GetFieldData().GetLastInsertSnapshot(begin_snapshot, partial_max);
 		file_entry.mapping_id = ReadMappingId(row, col_idx);
 		file_entry.delete_file = ReadDeleteFile(table, row, col_idx, IsEncrypted());
 		optional_idx begin_segment;
@@ -6510,6 +6612,10 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	auto &chain = ReadChain(read_chain);
 	bool on_branch = chain.OnBranch();
 	string insert_snapshot = "CASE WHEN data.partial_max IS NULL THEN data.begin_snapshot END";
+	auto &field_data = table.GetFieldData();
+	if (field_data.HasAddedColumns()) {
+		insert_snapshot += ", COALESCE(data.partial_max, data.begin_snapshot)";
+	}
 	string select_list = "data.data_file_id, " + GetDataFileSelectList("data") +
 	                     ", data.row_id_start, data.record_count, data.mapping_id, " + insert_snapshot + ", " +
 	                     GetDeleteFileSelectList("current_delete") + ", " + GetDeleteFileSelectList("previous_delete");
@@ -6721,6 +6827,10 @@ FROM main_results
 		entry.row_count = row.GetValue<idx_t>(col_idx++);
 		entry.mapping_id = ReadMappingId(row, col_idx);
 		entry.insert_snapshot = OptIdx(row, col_idx++);
+		if (field_data.HasAddedColumns()) {
+			entry.last_insert_snapshot =
+			    field_data.GetLastInsertSnapshot(row.GetValue<idx_t>(col_idx++), optional_idx());
+		}
 		entry.delete_file = ReadDeleteFile(table, row, col_idx, IsEncrypted());
 		entry.previous_delete_file = ReadDeleteFile(table, row, col_idx, IsEncrypted());
 		entry.snapshot_id = row.GetValue<idx_t>(col_idx++);
@@ -9173,14 +9283,16 @@ string DuckLakeMetadataManager::ReadFileColumnStatsForTableSql(TableIndex table_
 FROM %s data
 LEFT JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats
     ON stats.data_file_id = data.data_file_id AND stats.table_id = %d
+LEFT JOIN (%s) added ON added.column_id = stats.column_id
 WHERE data.table_id = %d
   AND data.data_file_id < {NEXT_FILE_ID}
   AND {SNAPSHOT_ID} >= data.begin_snapshot
   AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL)
+  AND (%s) IS NOT TRUE
 ORDER BY data.data_file_id ASC;
 )",
 	                          DataFileSource(file_events, "{METADATA_CATALOG}", table_id.index), table_id.index,
-	                          table_id.index);
+	                          AddedColumnsSql(to_string(table_id.index)), table_id.index, HoldsDroppedColumnSql());
 }
 
 string DuckLakeMetadataManager::FileColumnStatsQuery(const set<DataFileIndex> &file_ids, bool include_exactness) {
@@ -11614,6 +11726,9 @@ DELETE FROM {METADATA_CATALOG}.ducklake_delete_file_visibility
 WHERE delete_file_id IN (SELECT delete_file_id FROM {METADATA_CATALOG}.ducklake_delete_file WHERE data_file_id IN (%s));
 )",
 		                                  deleted_file_ids);
+	} else {
+		// no read finds the stats of a dropped column once its file is gone
+		batch_query += RemoveDroppedColumnStatsSql(deleted_file_ids);
 	}
 	for (auto &delete_from_tbl : tables_to_delete_from) {
 		batch_query += StringUtil::Format(R"(

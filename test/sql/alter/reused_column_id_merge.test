@@ -1,0 +1,112 @@
+# name: test/sql/alter/reused_column_id_merge.test
+# description: A merge of files removes the file with the values of a dropped column whose id a later one has
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_meta', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.merged(id INTEGER)
+
+statement ok
+ALTER TABLE ducklake.merged ADD COLUMN mark INTEGER
+
+statement ok
+INSERT INTO ducklake.merged SELECT i, i % 4 FROM range(20) t(i)
+
+statement ok
+ALTER TABLE ducklake.merged DROP COLUMN mark
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO ducklake.merged SELECT range FROM range(20, 30)
+
+statement ok
+ALTER TABLE ducklake.merged ADD COLUMN status INTEGER DEFAULT 2
+
+# DuckDB 1.5.3 to 1.5.6 kept no row of the dropped column and gave its id to the next one
+statement ok
+DELETE FROM ducklake_meta.ducklake_column WHERE column_name = 'mark'
+
+statement ok
+UPDATE ducklake_meta.ducklake_column SET column_id = 2 WHERE column_name = 'status'
+
+statement ok
+DELETE FROM ducklake_meta.ducklake_table_column_stats WHERE column_id = 3
+
+# the first merge writes the default of the later column into its file, the others merge that file
+statement ok
+CREATE TABLE ducklake.healthy(id INTEGER)
+
+loop i 0 2
+
+statement ok
+INSERT INTO ducklake.healthy SELECT range FROM range(10)
+
+endloop
+
+statement ok
+ALTER TABLE ducklake.healthy ADD COLUMN status INTEGER DEFAULT 2
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'healthy')
+
+statement ok
+INSERT INTO ducklake.healthy SELECT range, range FROM range(4)
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 0)
+
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 'merged')
+----
+merged	2	1
+
+loop i 0 2
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 'healthy')
+----
+2	1
+
+statement ok
+INSERT INTO ducklake.healthy VALUES (0, 3)
+
+endloop
+
+# the bounds of the dropped column are gone, those of the other columns stay
+query IIII
+SELECT table_id, column_id, min_value, max_value FROM ducklake_meta.ducklake_table_column_stats ORDER BY ALL
+----
+1	1	0	29
+2	1	0	9
+2	2	0	3
+
+foreach migrates false true
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', AUTOMATIC_MIGRATION {migrates})
+
+query III
+SELECT min(status), max(status), count(status) FROM ducklake.merged
+----
+2	2	30
+
+endloop

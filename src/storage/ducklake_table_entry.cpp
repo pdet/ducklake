@@ -1073,6 +1073,7 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::GetNestedEvolution(const DuckLak
 	auto &source_children = source_id.Children();
 	DuckLakeColumnData column_data;
 	column_data.id = source_id.GetFieldIndex();
+	column_data.added_snapshot = source_id.GetColumnData().added_snapshot;
 
 	// the catalog keeps the existing fields in their order, and new fields after them
 	vector<unique_ptr<DuckLakeFieldId>> promoted_children(source_children.size());

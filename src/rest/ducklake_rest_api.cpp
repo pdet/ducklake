@@ -412,6 +412,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLak
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "column_id", value.id, !RESTIsNull(value.id));
 	result.Add("column_name", RESTWriteValue<RESTStringCodec>(writer, value.name));
 	result.Add("column_type", RESTWriteValue<RESTStringCodec>(writer, value.type));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "added_snapshot", value.added_snapshot,
+	                                   !RESTIsNull(value.added_snapshot));
 	RESTWriteOptional<RESTTextCodec>(writer, result, "initial_default", value.initial_default,
 	                                 !RESTIsNull(value.initial_default));
 	RESTWriteOptional<RESTTextCodec>(writer, result, "default_value", value.default_value,
@@ -430,6 +432,7 @@ DuckLakeColumnInfo DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTUInt64Codec>(in, "column_id", result.id);
 	RESTReadValue<RESTStringCodec>(in.Get("column_name"), result.name);
 	RESTReadValue<RESTStringCodec>(in.Get("column_type"), result.type);
+	RESTReadOptional<RESTUInt64Codec>(in, "added_snapshot", result.added_snapshot);
 	RESTReadOptional<RESTTextCodec>(in, "initial_default", result.initial_default);
 	RESTReadOptional<RESTTextCodec>(in, "default_value", result.default_value);
 	RESTReadOptional<RESTStringCodec>(in, "default_value_type", result.default_value_type, string(""));
@@ -658,6 +661,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLak
 	                                   !RESTIsNull(value.snapshot_id));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "insert_snapshot", value.insert_snapshot,
 	                                   !RESTIsNull(value.insert_snapshot));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "last_insert_snapshot", value.last_insert_snapshot,
+	                                   !RESTIsNull(value.last_insert_snapshot));
 	result.Add("file_deleted", RESTWriteValue<RESTBoolCodec>(writer, value.file_deleted));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "start_snapshot", value.start_snapshot,
 	                                   !RESTIsNull(value.start_snapshot));
@@ -696,6 +701,7 @@ DuckLakeDeleteScanEntry DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTUInt64Codec>(in, "mapping_id", result.mapping_id);
 	RESTReadOptional<RESTUInt64Codec>(in, "snapshot_id", result.snapshot_id);
 	RESTReadOptional<RESTUInt64Codec>(in, "insert_snapshot", result.insert_snapshot);
+	RESTReadOptional<RESTUInt64Codec>(in, "last_insert_snapshot", result.last_insert_snapshot);
 	RESTReadOptional<RESTBoolCodec>(in, "file_deleted", result.file_deleted, false);
 	RESTReadOptional<RESTUInt64Codec>(in, "start_snapshot", result.start_snapshot);
 	RESTReadOptional<RESTUInt64Codec>(in, "end_snapshot", result.end_snapshot);
@@ -855,6 +861,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLak
 	                                   !RESTIsNull(value.row_id_start));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "snapshot_id", value.snapshot_id,
 	                                   !RESTIsNull(value.snapshot_id));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "last_insert_snapshot", value.last_insert_snapshot,
+	                                   !RESTIsNull(value.last_insert_snapshot));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "snapshot_filter_max", value.snapshot_filter_max,
 	                                   !RESTIsNull(value.snapshot_filter_max));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "snapshot_filter_min", value.snapshot_filter_min,
@@ -906,6 +914,7 @@ DuckLakeFileListEntry DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTObjectCodec<DuckLakeFileData>>(in, "delete_file", result.delete_file);
 	RESTReadOptional<RESTUInt64Codec>(in, "row_id_start", result.row_id_start);
 	RESTReadOptional<RESTUInt64Codec>(in, "snapshot_id", result.snapshot_id);
+	RESTReadOptional<RESTUInt64Codec>(in, "last_insert_snapshot", result.last_insert_snapshot);
 	RESTReadOptional<RESTUInt64Codec>(in, "snapshot_filter_max", result.snapshot_filter_max);
 	RESTReadOptional<RESTUInt64Codec>(in, "snapshot_filter_min", result.snapshot_filter_min);
 	RESTReadOptional<RESTListCodec<RESTUInt64Codec>>(in, "snapshot_filter_excluded", result.snapshot_filter_excluded);

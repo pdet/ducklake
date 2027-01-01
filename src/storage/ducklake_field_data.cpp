@@ -19,6 +19,11 @@ void DuckLakeFieldData::Add(unique_ptr<DuckLakeFieldId> field_info) {
 		}
 		field_references.insert(
 		    make_pair(current_field.GetFieldIndex(), const_reference<DuckLakeFieldId>(current_field)));
+		auto &added_snapshot = current_field.GetColumnData().added_snapshot;
+		if (added_snapshot.IsValid() &&
+		    (!last_added_snapshot.IsValid() || last_added_snapshot.GetIndex() < added_snapshot.GetIndex())) {
+			last_added_snapshot = added_snapshot;
+		}
 	}
 
 	field_ids.push_back(std::move(field_info));
@@ -340,6 +345,19 @@ optional_ptr<const DuckLakeFieldId> DuckLakeFieldData::GetByFieldIndex(FieldInde
 		return nullptr;
 	}
 	return entry->second.get();
+}
+
+optional_idx DuckLakeFieldData::GetAddedSnapshot(FieldIndex id) const {
+	auto field_id = GetByFieldIndex(id);
+	return field_id ? field_id->GetColumnData().added_snapshot : optional_idx();
+}
+
+optional_idx DuckLakeFieldData::GetLastInsertSnapshot(idx_t begin_snapshot, optional_idx partial_max) const {
+	auto last_insert = partial_max.IsValid() ? MaxValue(begin_snapshot, partial_max.GetIndex()) : begin_snapshot;
+	if (!last_added_snapshot.IsValid() || last_added_snapshot.GetIndex() <= last_insert) {
+		return optional_idx();
+	}
+	return last_insert;
 }
 
 optional_ptr<const DuckLakeFieldId> DuckLakeFieldId::GetChildByName(const Identifier &child_name) const {

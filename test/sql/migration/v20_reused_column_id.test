@@ -1,0 +1,260 @@
+# name: test/sql/migration/v20_reused_column_id.test
+# description: The migration to 2.0 clears table statistics of a dropped column under the id of a later one
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_meta', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+# the table statistics keep the bounds of the column that the transaction drops
+foreach table,type,value numbers,INTEGER,i%4 words,VARCHAR,'x'||i large,VARCHAR,'1e400' long,VARCHAR,'9'.repeat(400) inside,INTEGER,i gone,INTEGER,i%4 lost,INTEGER,i%4 late,INTEGER,i%4
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.{table}(id INTEGER)
+
+statement ok
+ALTER TABLE ducklake.{table} ADD COLUMN mark {type}
+
+statement ok
+INSERT INTO ducklake.{table} SELECT i, {value} FROM range(20) t(i)
+
+statement ok
+ALTER TABLE ducklake.{table} DROP COLUMN mark
+
+statement ok
+COMMIT
+
+endloop
+
+# the file with the dropped column expires, another one from before the new column stays
+foreach table gone lost
+
+statement ok
+INSERT INTO ducklake.{table} SELECT range FROM range(20, 30)
+
+statement ok
+DELETE FROM ducklake.{table} WHERE id < 20
+
+endloop
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now())
+
+foreach table numbers words large long inside gone
+
+statement ok
+ALTER TABLE ducklake.{table} ADD COLUMN status DOUBLE DEFAULT 7
+
+endloop
+
+statement ok
+ALTER TABLE ducklake.lost ADD COLUMN status DOUBLE
+
+# DuckDB 1.5.3 to 1.5.6 kept no row of the dropped column and gave its id to the next one
+statement ok
+DELETE FROM ducklake_meta.ducklake_column WHERE column_name = 'mark'
+
+statement ok
+UPDATE ducklake_meta.ducklake_column SET column_id = 2 WHERE column_name = 'status'
+
+statement ok
+DELETE FROM ducklake_meta.ducklake_table_column_stats WHERE column_id = 3
+
+# the statistics of this table count the defaults of its later columns
+statement ok
+CREATE TABLE ducklake.healthy(id INTEGER)
+
+loop i 0 2
+
+statement ok
+INSERT INTO ducklake.healthy SELECT range FROM range(10)
+
+endloop
+
+foreach name,type,value a,INTEGER,7 b,BOOLEAN,true c,BOOLEAN,false d,UUID,'a0000000-0000-0000-0000-00000000000b' e,TIME,'12:30:00' f,VARCHAR,'x' g,DOUBLE,1e30 h,BLOB,'ab' i,INTEGER,NULL
+
+statement ok
+ALTER TABLE ducklake.healthy ADD COLUMN {name} {type} DEFAULT {value}
+
+endloop
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'healthy')
+
+# a file spells a BOOLEAN bound in another way than a default
+statement ok
+INSERT INTO ducklake.healthy(id, b, d, e) VALUES (10, false, 'f0000000-0000-0000-0000-000000000000', '13:00:00')
+
+# its file holds rows from before and from behind the later column
+statement ok
+CREATE TABLE ducklake.merged(id INTEGER)
+
+statement ok
+INSERT INTO ducklake.merged SELECT range FROM range(10)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.merged ADD COLUMN status INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO ducklake.merged SELECT range, range FROM range(5)
+
+statement ok
+COMMIT
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 'merged')
+----
+2	1
+
+statement ok
+ALTER TABLE ducklake.merged RENAME COLUMN status TO state
+
+# the rows from before the later column and those with a 3 are gone
+statement ok
+CREATE TABLE ducklake.counted(id INTEGER)
+
+statement ok
+INSERT INTO ducklake.counted VALUES (1)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.counted ADD COLUMN status INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO ducklake.counted VALUES (2, 2)
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO ducklake.counted VALUES (3, 3)
+
+statement ok
+DELETE FROM ducklake.counted WHERE id <> 2
+
+query IIIII
+SELECT table_id, column_id, contains_null::BOOLEAN, left(min_value, 9), left(max_value, 9) FROM ducklake_meta.ducklake_table_column_stats WHERE column_id > 1 ORDER BY ALL
+----
+1	2	false	0	3
+2	2	false	x0	x9
+3	2	false	1e400	1e400
+4	2	false	999999999	999999999
+5	2	false	0	19
+6	2	false	0	3
+7	2	false	0	3
+8	2	false	0	3
+9	2	false	7	7
+9	3	false	0	true
+9	4	false	false	false
+9	5	false	a0000000-	f0000000-
+9	6	false	12:30:00	13:00:00
+9	7	false	x	x
+9	8	false	1e+30	1e+30
+9	9	false	6162	ab
+9	10	true	NULL	NULL
+10	2	false	0	7
+11	2	false	2	2
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+query IIIII
+SELECT table_id, column_id, contains_null::BOOLEAN, left(min_value, 9), left(max_value, 9) FROM ducklake_meta.ducklake_table_column_stats WHERE column_id > 1 ORDER BY ALL
+----
+1	2	NULL	NULL	NULL
+2	2	NULL	NULL	NULL
+3	2	NULL	NULL	NULL
+4	2	NULL	NULL	NULL
+5	2	NULL	NULL	NULL
+6	2	NULL	NULL	NULL
+7	2	NULL	NULL	NULL
+8	2	NULL	NULL	NULL
+9	2	false	7	7
+9	3	false	0	true
+9	4	false	false	false
+9	5	false	a0000000-	f0000000-
+9	6	false	12:30:00	13:00:00
+9	7	false	x	x
+9	8	false	1e+30	1e+30
+9	9	false	6162	ab
+9	10	true	NULL	NULL
+10	2	false	0	7
+11	2	false	2	2
+
+# the next column takes the id that a dropped one had
+statement ok
+ALTER TABLE ducklake.late ADD COLUMN status DOUBLE DEFAULT 7
+
+foreach table numbers words large long inside late
+
+query IIII
+SELECT count(*), min(status), max(status), (SELECT count(*) FROM ducklake.{table} WHERE status = 7) FROM ducklake.{table}
+----
+20	7.0	7.0	20
+
+endloop
+
+query IIII
+SELECT count(*), min(status), max(status), (SELECT count(*) FROM ducklake.gone WHERE status = 7) FROM ducklake.gone
+----
+10	7.0	7.0	10
+
+query III
+SELECT count(*), count(status), (SELECT count(*) FROM ducklake.lost WHERE status IS NULL) FROM ducklake.lost
+----
+10	0	10
+
+# the table statistics are computed again from the file that stays
+statement ok
+INSERT INTO ducklake.numbers VALUES (20, 5)
+
+statement ok
+DELETE FROM ducklake.numbers WHERE id = 20
+
+query II
+SELECT min_value, max_value FROM ducklake_meta.ducklake_table_column_stats WHERE table_id = 1 AND column_id = 2
+----
+NULL	NULL
+
+# a merge across the later column writes its default for the rows from before it
+statement ok
+INSERT INTO ducklake.numbers VALUES (20, 9)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 'numbers')
+----
+2	1
+
+query II
+SELECT status, count(*) FROM ducklake.numbers GROUP BY ALL ORDER BY ALL
+----
+7.0	20
+9.0	1
+
+# the statistics of the merged file count
+statement ok
+INSERT INTO ducklake.numbers VALUES (21, 5)
+
+statement ok
+DELETE FROM ducklake.numbers WHERE id = 21
+
+query II
+SELECT min_value, max_value FROM ducklake_meta.ducklake_table_column_stats WHERE table_id = 1 AND column_id = 2
+----
+7.0	9.0

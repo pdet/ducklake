@@ -55,6 +55,25 @@ static optional_idx FindColumnByFieldId(const vector<MultiFileColumnDefinition> 
 	return optional_idx();
 }
 
+//! Columns added after the rows of a file were written read their initial default, the file can hold the values of
+//! another column that had the same id
+static void HideLaterColumns(vector<MultiFileColumnDefinition> &columns, const DuckLakeFieldData &field_data,
+                             idx_t last_insert_snapshot) {
+	// no column has this id
+	static constexpr int32_t ABSENT_FIELD_ID = 0;
+	for (auto &column : columns) {
+		auto &identifier = column.identifier;
+		if (!identifier.IsNull() && identifier.type().id() == LogicalTypeId::INTEGER) {
+			auto added_snapshot = field_data.GetAddedSnapshot(FieldIndex(identifier.GetValue<idx_t>()));
+			if (added_snapshot.IsValid() && added_snapshot.GetIndex() > last_insert_snapshot) {
+				identifier = Value::INTEGER(ABSENT_FIELD_ID);
+				continue;
+			}
+		}
+		HideLaterColumns(column.children, field_data, last_insert_snapshot);
+	}
+}
+
 //! Add a snapshot filter to the reader's filter set
 static void AddSnapshotFilter(BaseFileReader &reader, const ColumnIndex &col_idx, const LogicalType &col_type,
                               idx_t snapshot_value, ExpressionType comparison_type,
@@ -479,8 +498,14 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 
 	FinalizeBind(reader_data, bind_data.file_options, bind_data.reader_bind, global_columns, global_column_ids, context,
 	             global_state);
+	vector<MultiFileColumnDefinition> columns_at_insert;
+	if (file_entry.last_insert_snapshot.IsValid()) {
+		columns_at_insert = global_columns;
+		HideLaterColumns(columns_at_insert, read_info.table.GetFieldData(), file_entry.last_insert_snapshot.GetIndex());
+	}
+	auto &file_columns = file_entry.last_insert_snapshot.IsValid() ? columns_at_insert : global_columns;
 	auto result =
-	    CreateMappingWithGlobalState(context, reader_data, global_columns, global_column_ids, table_filters,
+	    CreateMappingWithGlobalState(context, reader_data, file_columns, global_column_ids, table_filters,
 	                                 gstate.file_list, bind_data.reader_bind, bind_data.virtual_columns, global_state);
 
 	// Handle snapshot filters for files with multiple snapshots (partial_max set)

@@ -158,6 +158,9 @@ structure ColumnInfo {
     @cppMember("type")
     column_type: String
 
+    /// The snapshot that added the column to its table, absent for a column that the table was created with.
+    added_snapshot: UInt64
+
     /// The value of the column for rows that were written before the column was added.
     initial_default: Text
 
@@ -617,6 +620,10 @@ structure FileListEntry {
     /// The snapshot that added the file.
     snapshot_id: UInt64
 
+    /// The last snapshot that inserted rows of the file. Set when a column of the table was added later, the file
+    /// holds no values of such a column.
+    last_insert_snapshot: UInt64
+
     /// Only read rows that were inserted up to this snapshot.
     snapshot_filter_max: UInt64
 
@@ -863,6 +870,10 @@ structure DeleteScanEntry {
 
     /// The snapshot that inserted every row of the data file, unset when its rows carry their own.
     insert_snapshot: UInt64
+
+    /// The last snapshot that inserted rows of the data file. Set when a column of the table was added later, the
+    /// file holds no values of such a column.
+    last_insert_snapshot: UInt64
 
     /// Whether the data file was deleted entirely.
     file_deleted: Boolean = false

@@ -21,9 +21,10 @@ struct RESTArrow {
 	//! The Arrow IPC stream of rows. Types that Arrow does not have (UUID, HUGEINT, GEOMETRY, ...) are extension types
 	static string Write(ClientContext &context, const vector<string> &names, const ColumnDataCollection &rows);
 	//! Reads the rows of an Arrow IPC stream from a region of the data. The columns are cast to the types, if there
-	//! are any
+	//! are any. The stream has all of the types or lacks the optional ones at their end
 	static unique_ptr<ColumnDataCollection> Read(ClientContext &context, shared_ptr<const string> data, idx_t offset,
-	                                             idx_t size, const vector<LogicalType> &types, vector<string> &names);
+	                                             idx_t size, vector<LogicalType> types, vector<string> &names,
+	                                             idx_t optional_types = 0);
 };
 
 } // namespace duckdb
