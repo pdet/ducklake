@@ -67,22 +67,22 @@ endloop
 statement error
 CALL ducklake_merge_branch('dl', 'dev_repeated')
 ----
-<REGEX>:.*Cannot read the row ids of the data file .*parquet, it stores the row id 2 twice.*
+<REGEX>:.*Cannot read the row ids of the data file .*parquet, it holds a second row with the row id 2.*
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev_stored')
 ----
-<REGEX>:.*Cannot read the row ids of the data file .*parquet, it stores the row id 10 twice.*
+<REGEX>:.*Cannot read the row ids of the data file .*parquet, it holds a second row with the row id 10.*
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev_above')
 ----
-<REGEX>:.*Cannot read the row ids of the data file .*parquet, another data file of table 6 holds the row id 2 as well.*
+Cannot merge the deletion of all rows of a data file of table 6 that main rewrote or merged, the 1 files it wrote hold 2 of its 7 rows
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev_below')
 ----
-<REGEX>:.*Cannot read the row ids of the data file .*parquet, another data file of table 7 holds the row id 10 as well.*
+Cannot merge the deletion of all rows of a data file of table 7 that main rewrote or merged, the 1 files it wrote hold 1 of its 2 rows
 
 # no row id stands twice where one file counts on behind the other
 foreach table healthy emptied turned
