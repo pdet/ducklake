@@ -1,0 +1,108 @@
+# name: test/sql/branches/branch_rebase_across_rewrite_expired_by_release.test
+# description: a rebase follows no rewrite of main behind a deletion that an older release expired
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table deleted later
+
+statement ok
+CREATE TABLE dl.{table} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{table} SELECT range FROM range(10)
+
+endloop
+
+statement ok
+INSERT INTO dl.later SELECT range FROM range(10, 13)
+
+statement ok
+DELETE FROM dl.later WHERE i = 1
+
+foreach table deleted later
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev_{table}')
+
+endloop
+
+# main deletes from one table ahead of its rewrite and from the other behind it
+statement ok
+DELETE FROM dl.deleted WHERE i = 7
+
+foreach table deleted later
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', '{table}', delete_threshold => 0)
+
+endloop
+
+statement ok
+DELETE FROM dl.later WHERE i = 12
+
+# an expiry keeps the newest snapshot
+statement ok
+CREATE TABLE dl.newest (i INTEGER)
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 8 ORDER BY snapshot_id
+----
+9	deleted_from_table:1
+10	rewrite_delete:1
+11	rewrite_delete:2
+12	deleted_from_table:2
+13	created_table:"main"."newest"
+
+# DuckDB 2.0.1 expires both deletions with the delete file the rewrite ended and names no snapshot, here by hand
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id IN (9, 12)
+
+statement ok
+DELETE FROM meta.ducklake_delete_file WHERE table_id = 1
+
+statement ok
+DELETE FROM meta.ducklake_delete_file_visibility WHERE table_id = 1
+
+foreach table deleted later
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev_{table}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.{table} WHERE i = 7
+
+statement ok
+DETACH dev
+
+endloop
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev_deleted')
+----
+attempting to delete from file with index "0" - but another transaction has deleted from it
+
+query I
+SELECT conflict FROM ducklake_rebase_branch('dl', 'dev_later')
+----
+NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev_later', DATA_INLINING_ROW_LIMIT 0)
+
+query T
+SELECT list(i ORDER BY i) FROM dev.later
+----
+[0, 2, 3, 4, 5, 6, 8, 9, 10, 11]
