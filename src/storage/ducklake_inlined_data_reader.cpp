@@ -11,6 +11,9 @@
 
 namespace duckdb {
 
+//! The field id of the row number, a column of a table has no negative one
+static constexpr int32_t ROW_NUMBER_FIELD_ID = -2;
+
 DuckLakeInlinedDataReader::DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info,
                                                      Identifier table_name_p)
     : BaseFileReader(info), read_info(read_info), table_name(std::move(table_name_p)) {
@@ -35,7 +38,7 @@ void DuckLakeInlinedDataReader::GetColumnToRead(const DuckLakeFunctionInfo &read
 	if (!col.identifier.IsNull() && col.identifier.type().id() == LogicalTypeId::INTEGER) {
 		Identifier virtual_column;
 		switch (IntegerValue::Get(col.identifier)) {
-		case MultiFileReader::ORDINAL_FIELD_ID:
+		case ROW_NUMBER_FIELD_ID:
 		case MultiFileReader::ROW_ID_FIELD_ID:
 			virtual_column = col_names.row_id;
 			break;
@@ -384,7 +387,7 @@ AsyncResult DuckLakeInlinedDataReader::Scan(ClientContext &context, GlobalTableF
 
 void DuckLakeInlinedDataReader::AddVirtualColumn(column_t virtual_column_id) {
 	if (virtual_column_id == MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER) {
-		columns.back().identifier = Value::INTEGER(MultiFileReader::ORDINAL_FIELD_ID);
+		columns.back().identifier = Value::INTEGER(ROW_NUMBER_FIELD_ID);
 	} else {
 		throw InternalException("Unsupported virtual column id %d for inlined data reader", virtual_column_id);
 	}

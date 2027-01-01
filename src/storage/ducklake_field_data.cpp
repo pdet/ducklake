@@ -100,7 +100,6 @@ bool DuckLakeFieldId::FitsDataFile(FieldIndex field_index) {
 	switch (field_index.index) {
 	case MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID:
 	case MultiFileReader::ROW_ID_FIELD_ID:
-	case MultiFileReader::ORDINAL_FIELD_ID:
 		return false;
 	default:
 		return field_index.index <= static_cast<idx_t>(NumericLimits<int32_t>::Maximum());
@@ -350,13 +349,20 @@ const DuckLakeFieldId &DuckLakeFieldData::GetByRootIndex(PhysicalIndex id) const
 	return *field_ids[id.index];
 }
 
-void DuckLakeFieldData::VerifyFieldIds(const Identifier &table_name) const {
+optional_ptr<const DuckLakeFieldId> DuckLakeFieldData::FieldOutsideDataFiles() const {
 	for (auto &entry : field_references) {
 		if (!DuckLakeFieldId::FitsDataFile(entry.first)) {
-			throw InvalidInputException(
-			    "Cannot read or write table %s: data files cannot hold the id %d of its column %s", table_name,
-			    entry.first.index, entry.second.get().Name());
+			return entry.second.get();
 		}
+	}
+	return nullptr;
+}
+
+void DuckLakeFieldData::VerifyFieldIds(const Identifier &table_name) const {
+	auto field = FieldOutsideDataFiles();
+	if (field) {
+		throw InvalidInputException("Cannot read or write table %s: data files cannot hold the id %d of its column %s",
+		                            table_name, field->GetFieldIndex().index, field->Name());
 	}
 }
 

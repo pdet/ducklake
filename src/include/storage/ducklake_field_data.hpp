@@ -69,7 +69,7 @@ public:
 	//! The value of this field in rows written before it existed
 	unique_ptr<ParsedExpression> GetInitialDefault() const;
 
-	//! Whether data files can hold this id, they keep some ids for other columns
+	//! Whether data files can hold this id, they keep two ids for the row id and the snapshot id
 	static bool FitsDataFile(FieldIndex field_index);
 	//! The context casts the default to its initial value in the time zone of the session, unless initial_default is
 	//! set
@@ -123,6 +123,8 @@ public:
 	const vector<unique_ptr<DuckLakeFieldId>> &GetFieldIds() const {
 		return field_ids;
 	}
+	//! A field whose id data files cannot hold, if there is one
+	optional_ptr<const DuckLakeFieldId> FieldOutsideDataFiles() const;
 	//! Throws if data files cannot hold the id of a field
 	void VerifyFieldIds(const Identifier &table_name) const;
 

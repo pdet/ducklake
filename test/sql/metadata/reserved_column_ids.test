@@ -17,18 +17,20 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/reserved_c
 statement ok
 CREATE TABLE dl.other AS SELECT 1 AS i
 
-# the ids of the snapshot id, the row id and the file row number, and the first one that Parquet has no room for
-foreach column_id 2147483539 2147483540 2147483645 2147483648
+# the ids of the snapshot id and the row id, and the first one that Parquet has no room for
+foreach column_id 2147483539 2147483540 2147483648
 
 statement ok
 CREATE TABLE dl.t (a INTEGER, b INTEGER)
 
 statement ok
+CREATE TABLE dl.without_rows (a INTEGER, b INTEGER)
+
+statement ok
 INSERT INTO dl.t VALUES (1, 10)
 
 statement ok
-UPDATE meta.ducklake_column SET column_id = {column_id}
-WHERE column_name = 'b' AND table_id = (SELECT max(table_id) FROM meta.ducklake_table)
+UPDATE meta.ducklake_column SET column_id = {column_id} WHERE column_name = 'b' AND column_id = 2
 
 statement ok
 DETACH dl
@@ -52,7 +54,9 @@ FROM dl.other
 ----
 1
 
-# the first row is inlined with the dropped column
+statement ok
+ALTER TABLE dl.without_rows DROP COLUMN b
+
 statement ok
 ALTER TABLE dl.t DROP COLUMN b
 
@@ -65,20 +69,47 @@ FROM dl.t ORDER BY a
 1
 2
 
+# a flush writes the first row with the dropped column
+statement error
+CALL ducklake_flush_inlined_data('dl')
+----
+<REGEX>:.*Cannot read or write table "t": data files cannot hold the id \d+ of its column "b".*
+
+statement ok
+CREATE TABLE dl.copied AS FROM dl.t
+
 statement ok
 DROP TABLE dl.t
 
+statement ok
+INSERT INTO dl.without_rows VALUES (3)
+
+statement ok
+CHECKPOINT dl
+
+query I
+FROM dl.copied UNION ALL FROM dl.without_rows ORDER BY a
+----
+1
+2
+3
+
+statement ok
+DROP TABLE dl.copied
+
+statement ok
+DROP TABLE dl.without_rows
+
 endloop
 
-# the ids beside them are ids like any other
-foreach column_id 2147483541 2147483647
+# the other ids DuckDB keeps are ids like any other
+foreach column_id 2147483541 2147483645 2147483647
 
 statement ok
 CREATE TABLE dl.t (a INTEGER, b INTEGER)
 
 statement ok
-UPDATE meta.ducklake_column SET column_id = {column_id}
-WHERE column_name = 'b' AND table_id = (SELECT max(table_id) FROM meta.ducklake_table)
+UPDATE meta.ducklake_column SET column_id = {column_id} WHERE column_name = 'b' AND column_id = 2
 
 statement ok
 DETACH dl
@@ -93,10 +124,31 @@ INSERT INTO dl.t VALUES (1, 10)
 statement ok
 INSERT INTO dl.t SELECT i, 10 * i FROM range(2, 20) r(i)
 
-query III
-SELECT count(*), sum(b), count(*) FILTER (b = 10 * a) FROM dl.t
+# a row of the file is written again as an inlined one
+statement ok
+UPDATE dl.t SET a = a + 100 WHERE b = 50
+
+statement ok
+DELETE FROM dl.t WHERE b = 60
+
+query I
+SELECT a FROM dl.t WHERE b IN (10, 50) ORDER BY a
 ----
-19	1900	19
+1
+105
+
+query III
+SELECT count(*), sum(a), sum(b) FROM dl.t
+----
+18	284	1840
+
+statement ok
+CHECKPOINT dl
+
+query III
+SELECT count(*), sum(a), sum(b) FROM dl.t
+----
+18	284	1840
 
 statement ok
 DROP TABLE dl.t
