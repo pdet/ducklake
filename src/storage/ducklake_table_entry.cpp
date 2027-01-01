@@ -854,6 +854,27 @@ void ColumnChangeInfo::DropField(const DuckLakeFieldId &field_id) {
 	}
 }
 
+//! Throws when the new fields lack a column or a field of a struct that the table is partitioned by
+static void VerifyPartitionColumnsKept(const DuckLakeTableEntry &table, const DuckLakeFieldData &new_fields) {
+	auto partition_data = table.GetPartitionData();
+	if (!partition_data) {
+		return;
+	}
+	for (auto &partition_field : partition_data->fields) {
+		auto field_id = table.GetFieldId(partition_field.field_id);
+		if (!field_id || new_fields.GetByFieldIndex(partition_field.field_id)) {
+			continue;
+		}
+		vector<string> names;
+		for (auto &field : table.GetFieldData().GetFieldPath(partition_field.field_id)) {
+			names.push_back(field.get().Name().GetIdentifierName());
+		}
+		throw CatalogException("Cannot drop column %s - the table is partitioned by this column. Reset or change the "
+		                       "partitioning on this table in order to drop this column",
+		                       names.empty() ? field_id->Name() : Identifier(StringUtil::Join(names, ".")));
+	}
+}
+
 unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
                                                         RemoveColumnInfo &info) {
 	auto create_info = GetInfo();
@@ -868,15 +889,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 		throw CatalogException("Cannot drop column: table only has one column remaining!");
 	}
 	// check if we are partitioning on this column
-	if (partition_data) {
-		for (auto &partition_field : partition_data->fields) {
-			if (field_id.GetFieldIndex() == partition_field.field_id) {
-				throw CatalogException("Cannot drop column %s - the table is partitioned by this column. Reset or "
-				                       "change the partitioning on this table in order to drop this column",
-				                       col.Name());
-			}
-		}
-	}
+	VerifyPartitionColumnsKept(*this, *DuckLakeFieldData::DropColumn(*field_data, field_id.GetFieldIndex()));
 	// check if we are sorting on this column
 	if (sort_data) {
 		auto orders = DuckLakeCompactor::ParseSortOrders(*sort_data);
@@ -1233,6 +1246,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterColumnType(ClientContext &cont
                                                              optional_idx next_column_id_p) {
 	col.SetType(new_root_id->Type());
 	auto new_field_data = DuckLakeFieldData::ReplaceRootField(*field_data, col.Physical(), std::move(new_root_id));
+	VerifyPartitionColumnsKept(*this, *new_field_data);
 	auto result = make_uniq<DuckLakeTableEntry>(*this, info, LocalChangeType::CHANGE_COLUMN_TYPE);
 	result->changed_fields = std::move(change_info);
 	result->field_data = std::move(new_field_data);
@@ -1244,8 +1258,10 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterColumnType(ClientContext &cont
 		return std::move(result);
 	}
 	for (auto &field : partition->fields) {
-		auto &new_field = *result->GetFieldId(field.field_id);
-		DuckLakePartitionUtils::VerifyTransformSupportsType(context, field, new_field.Name(), new_field.Type());
+		auto new_field = result->GetFieldId(field.field_id);
+		if (new_field) {
+			DuckLakePartitionUtils::VerifyTransformSupportsType(context, field, new_field->Name(), new_field->Type());
+		}
 	}
 	if (BucketTypeChanged(*partition, *this, *result)) {
 		// files written before the change keep the buckets of the old type under the old spec
