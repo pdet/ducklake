@@ -79,6 +79,51 @@ SELECT count(*) FROM meta.ducklake_metadata WHERE key = 'parquet_compression'
 ----
 0
 
+# an IMPORT DATABASE is several statements too, it creates a view over such a call and does not run it
+statement ok
+ATTACH ':memory:' AS exported
+
+statement ok
+CREATE TABLE exported.n (i INTEGER)
+
+statement ok
+CREATE VIEW exported.merges AS FROM ducklake_merge_branch('lake', 'dev')
+
+statement ok
+CREATE VIEW exported.flushes AS FROM ducklake_flush_inlined_data('lake')
+
+statement ok
+EXPORT DATABASE exported TO '{TEST_DIR}/{BASE_TEST_NAME}_exported'
+
+statement ok
+ATTACH ':memory:' AS imported
+
+statement ok con1
+USE imported
+
+statement ok con1
+IMPORT DATABASE '{TEST_DIR}/{BASE_TEST_NAME}_exported'
+
+query I
+SELECT view_name FROM duckdb_views() WHERE database_name = 'imported' AND NOT internal ORDER BY view_name
+----
+flushes
+merges
+
+foreach view merges flushes
+
+statement error
+EXPLAIN PIVOT (SELECT 1 AS k FROM imported.{view}) ON k USING count(*)
+----
+Binder Error: This call cannot stand in a statement that the engine runs as several, name the values of a PIVOT in an IN list
+
+endloop
+
+query I
+SELECT count(*) = getvariable('snapshots') FROM meta.ducklake_snapshot
+----
+true
+
 # a dry run writes nothing, and a text of several statements runs each of them once
 query I
 PIVOT (SELECT 1 AS k FROM ducklake_merge_branch('lake', 'dev', dry_run => true)) ON k USING count(*)

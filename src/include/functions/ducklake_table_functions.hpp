@@ -47,7 +47,7 @@ public:
 	static BoundAtClause VersionAtClauseFromValue(const Value &input);
 	static void VerifyTransactionWritable(ClientContext &context, DuckLakeCatalog &catalog);
 	//! Maintenance may share a transaction with writes on another attach
-	static void VerifyMaintenanceWrite(ClientContext &context, DuckLakeCatalog &catalog);
+	static void VerifyMaintenanceWrite(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog);
 	//! Refuses a read only catalog and registers the modification of the statement
 	static void RegisterCatalogWrite(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
 	                                 DatabaseModificationType modification);

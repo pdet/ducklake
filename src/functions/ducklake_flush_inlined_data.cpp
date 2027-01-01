@@ -643,7 +643,7 @@ public:
 static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, TableFunctionBindInput &input,
                                                         TableIndex bind_index, vector<Identifier> &return_names) {
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(context, ducklake_catalog);
+	DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(context, input, ducklake_catalog);
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
 	// a flush shares no statement with a planned cherry pick or revert, also where the flush finds no inlined table
 	transaction.BindWithoutPick(context, "ducklake_flush_inlined_data");

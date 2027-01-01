@@ -925,7 +925,7 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 	return_names.push_back("files_created");
 
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(context, ducklake_catalog);
+	DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(context, input, ducklake_catalog);
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
 	// a compaction shares no statement with a planned cherry pick or revert, also where the compaction finds no file
 	transaction.BindWithoutPick(context, type == CompactionType::MERGE_ADJACENT_TABLES ? "ducklake_merge_adjacent_files"
