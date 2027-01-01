@@ -661,9 +661,12 @@ bool LocalTableChanges::HasLocalDeleteForFile(TableIndex table_id, const DuckLak
 	if (file_entry != table_changes->new_delete_files.end() && !file_entry->second.empty()) {
 		return true;
 	}
+	if (data_file.id.IsValid()) {
+		return false;
+	}
 	// local file deletes are stored with the file
 	for (auto &file : table_changes->new_data_files) {
-		if (!data_file.id.IsValid() && file.file_name == data_file.path) {
+		if (file.file_name == data_file.path) {
 			return !file.delete_files.empty();
 		}
 	}
@@ -4176,7 +4179,6 @@ void DuckLakeTransaction::VerifyLocalCopies(TableIndex table_id, const string &d
 
 void DuckLakeTransaction::TransactionLocalDelete(ClientContext &context, TableIndex table_id,
                                                  const string &data_file_path, DuckLakeDeleteFile delete_file) {
-	VerifyLocalCopies(table_id, data_file_path, false);
 	state->local_changes.TransactionLocalDelete(context, table_id, data_file_path, std::move(delete_file));
 }
 

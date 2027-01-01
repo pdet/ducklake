@@ -12,7 +12,7 @@
 #include "duckdb/common/optional_idx.hpp"
 #include "common/index.hpp"
 #include "duckdb/common/types/value.hpp"
-#include "duckdb/common/unordered_map.hpp"
+#include "duckdb/common/map.hpp"
 
 namespace duckdb {
 
@@ -71,27 +71,18 @@ struct DuckLakeDeleteFile {
 	}
 };
 
-//! Names a data file of a table, which can list one path under several ids, the files of a transaction have no id
+//! Names a data file by its path and its id, the files of a transaction have no id
 struct DuckLakeDataFileKey {
 	string path;
 	DataFileIndex id;
 
-	bool operator==(const DuckLakeDataFileKey &other) const {
-		return path == other.path && id == other.id;
-	}
 	bool operator<(const DuckLakeDataFileKey &other) const {
 		return path == other.path ? id < other.id : path < other.path;
 	}
 };
 
-struct DuckLakeDataFileKeyHash {
-	hash_t operator()(const DuckLakeDataFileKey &data_file) const {
-		return std::hash<string>()(data_file.path);
-	}
-};
-
 template <class T>
-using data_file_map_t = unordered_map<DuckLakeDataFileKey, T, DuckLakeDataFileKeyHash>;
+using data_file_map_t = map<DuckLakeDataFileKey, T>;
 
 //! An end another branch wrote on a row a flush moved, the deletion row of the written file at that branch
 struct DuckLakeRehomedDeletion {

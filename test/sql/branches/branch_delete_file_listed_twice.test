@@ -63,6 +63,14 @@ statement ok
 BEGIN
 
 statement ok
+DELETE FROM dev.t WHERE rowid = 7
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3, 3, 4, 4, 5, 5, 6, 6]
+
+statement ok
 DELETE FROM dev.t WHERE i = 2
 
 statement ok

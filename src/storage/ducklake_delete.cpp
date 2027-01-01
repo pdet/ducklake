@@ -490,7 +490,6 @@ bool DuckLakeDelete::TryDropFullyDeletedFile(ClientContext &context, DuckLakeTra
 		return false;
 	}
 	if (!delete_file.data_file_id.IsValid()) {
-		transaction.VerifyLocalCopies(table.GetTableId(), data_file_info.file.path, true);
 		auto drop_result =
 		    transaction.TryDropTransactionLocalFile(context, table.GetTableId(), data_file_info.file.path);
 		if (drop_result == LocalFileDropResult::NOT_FOUND) {
@@ -632,6 +631,9 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 	}
 	new_deletes.Finalize();
 	throw_on_duplicates(new_deletes.Count());
+	if (!data_file_info.file_id.IsValid()) {
+		transaction.VerifyLocalCopies(table.GetTableId(), filename, new_deletes.Count() == data_file_info.row_count);
+	}
 	global_state.total_deleted_count += new_deletes.Count();
 	DuckLakeDeleteFile delete_file;
 	delete_file.data_file_path = filename;
@@ -851,7 +853,8 @@ PhysicalOperator &DuckLakeDelete::PlanDelete(ClientContext &context, PhysicalPla
 			delete_map->AddExtendedFileInfo(std::move(file_entry));
 		}
 		delete_map->file_lists.push_back(bind_data.file_list);
-		if (EmitsColumn(delete_source, MultiFileReader::COLUMN_IDENTIFIER_FILE_INDEX)) {
+		if (EmitsColumn(delete_source, MultiFileReader::COLUMN_IDENTIFIER_FILE_INDEX) &&
+		    EmitsColumn(delete_source, MultiFileReader::COLUMN_IDENTIFIER_FILENAME)) {
 			// the rows to delete name their file by this index
 			reader.delete_map = delete_map;
 		}

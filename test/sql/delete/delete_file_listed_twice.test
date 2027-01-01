@@ -23,7 +23,7 @@ INSERT INTO dl.t SELECT range FROM range(1, 10)
 statement ok
 INSERT INTO dl.t SELECT range FROM range(1, 10)
 
-# the rows of the second and the third file name one file
+# the table lists one file twice
 statement ok
 UPDATE meta.ducklake_data_file SET path = (SELECT max(path) FROM meta.ducklake_data_file) WHERE data_file_id > 0
 
@@ -113,8 +113,8 @@ SELECT list(i ORDER BY i) FROM dl.t
 
 # the file index of another scan can name the other copy
 statement error
-DELETE FROM dl.t USING (SELECT sum(file_index + file_row_number) AS n FROM dl.t WHERE i > 0) s
-WHERE i % 10 = 7 AND n > 0
+DELETE FROM dl.t USING (SELECT max(filename) AS f, sum(file_index + file_row_number) AS n FROM dl.t WHERE i > 0) s
+WHERE i % 10 = 7 AND n > 0 AND f IS NOT NULL
 ----
 another scan of the statement reads file_index of the table, read rowid there instead
 
