@@ -8086,9 +8086,6 @@ static DuckLakeInlinedInsert InlinedDataInsert(ClientContext &context, DuckLakeT
 	}
 	auto statement = make_uniq<InsertStatement>();
 	statement->node->SetQualifiedName(catalog.MetadataDatabaseName(), catalog.MetadataSchemaName(), table_name);
-	for (auto &column : result.columns) {
-		statement->node->columns.push_back(column.first);
-	}
 	statement->node->select_statement = make_uniq<SelectStatement>();
 	statement->node->select_statement->node = std::move(select);
 	// describe the statement for query logs without its rows
