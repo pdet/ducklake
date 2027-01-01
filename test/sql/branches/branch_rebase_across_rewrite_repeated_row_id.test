@@ -62,7 +62,7 @@ endloop
 statement error
 CALL ducklake_rebase_branch('dl', 'dev_repeated')
 ----
-<REGEX>:.*Cannot read the row ids of the data file .*parquet, it stores the row id 2 twice.*
+<REGEX>:.*Cannot read the row ids of the data file .*parquet, it holds a second row with the row id 2.*
 
 foreach table healthy turned
 

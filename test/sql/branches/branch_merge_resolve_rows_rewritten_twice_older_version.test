@@ -1,0 +1,96 @@
+# name: test/sql/branches/branch_merge_resolve_rows_rewritten_twice_older_version.test
+# description: prefer_main keeps the newer version of a row whose older version stands deleted in a file main wrote
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (p INTEGER, i INTEGER, v INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO dl.t SELECT 2, range, 0 FROM range(20, 30)
+
+statement ok
+INSERT INTO dl.t SELECT 1, range, 0 FROM range(10)
+
+statement ok
+INSERT INTO dl.t SELECT 2, range, 0 FROM range(10, 20)
+
+statement ok
+DELETE FROM dl.t WHERE i IN (6, 7, 8, 9, 16, 17, 18, 19, 29)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the first rewrite takes two data files and writes one for each partition, the second one takes the first data file
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.3)
+----
+2	2
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+UPDATE dl.t SET v = 1 WHERE i IN (3, 4)
+
+statement ok
+DELETE FROM dl.t WHERE i = 4
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 10 AND 13 OR i BETWEEN 20 AND 25
+
+# the third rewrite takes the newer versions and the files of the second partition, the deleted older ones stay
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.4)
+----
+3	2
+
+# the file with the deleted older versions stands beside the newer one and the rows of the second partition
+query T
+SELECT list(record_count ORDER BY record_count)::VARCHAR FROM meta.ducklake_data_file WHERE data_file_id NOT IN (
+    SELECT data_file_id FROM meta.ducklake_file_visibility WHERE is_delete AND branch_id = 0)
+----
+[1, 5, 6]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (3, 5, 14, 26)
+
+statement ok
+DETACH dev
+
+query TT
+SELECT DISTINCT table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+t	[main, both]
+t	[main, prefer_main, prefer_branch]
+
+query T
+SELECT resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main'})
+----
+{prefer_main=[1]}
+
+query IIT
+SELECT p, sum(v), list(i ORDER BY i)::VARCHAR FROM dl.t GROUP BY p ORDER BY p
+----
+1	1	[0, 1, 2, 3]
+2	0	[15, 27, 28]

@@ -1,0 +1,102 @@
+# name: test/sql/branches/branch_merge_resolve_rows_reverted_deletion.test
+# description: prefer_main and prefer_branch find no newer version of a row that main brought back by a revert
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table deleted updated inserted
+
+statement ok
+CREATE TABLE dl.{table} (i INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.{table} SELECT range, 0 FROM range(10)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+DELETE FROM dl.deleted WHERE i = 1
+
+statement ok
+UPDATE dl.updated SET v = 1 WHERE i = 1
+
+statement ok
+DELETE FROM dl.updated WHERE i = 1
+
+statement ok
+UPDATE dl.inserted SET v = 1 WHERE i = 1
+
+statement ok
+INSERT INTO dl.inserted VALUES (10, 1)
+
+# a revert writes a deleted row again under another row id, the one of an insert writes no row
+foreach snapshot 8 10 12
+
+statement ok
+CALL ducklake_revert('dl', {snapshot})
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table deleted updated inserted
+
+statement ok
+UPDATE dev.{table} SET v = 5 WHERE i = 1
+
+endloop
+
+statement ok
+DETACH dev
+
+query TT
+SELECT DISTINCT table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+deleted	[main]
+inserted	[main, prefer_main, prefer_branch]
+updated	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch', 2: 'main', 3: 'prefer_branch'})
+----
+table 1 cannot take prefer_branch: snapshot 7 of the branch and snapshot 8 of main both deleted position 1 of data file 0, and the revert in snapshot 13 of main can have brought a row back under another row id
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'prefer_main', 3: 'prefer_branch'})
+----
+table 2 cannot take prefer_main: snapshot 8 of the branch and snapshot 9 of main both deleted position 1 of data file 1, and the revert in snapshot 14 of main can have brought a row back under another row id
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'prefer_branch'}) ORDER BY source_snapshot
+----
+7	16	NULL	{main=[1]}
+8	17	NULL	{main=[2]}
+9	18	NULL	{prefer_branch=[3]}
+
+query TIT
+SELECT 'deleted', count(*), list(v) FILTER (i = 1) FROM dl.deleted
+UNION ALL
+SELECT 'updated', count(*), list(v) FILTER (i = 1) FROM dl.updated
+UNION ALL
+SELECT 'inserted', count(*), list(v) FILTER (i = 1) FROM dl.inserted
+ORDER BY ALL
+----
+deleted	10	[0]
+inserted	10	[5]
+updated	10	[1]

@@ -68,7 +68,7 @@ foreach first,second prefer_main,main prefer_branch,main main,prefer_main main,p
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: '{first}', 2: '{second}', 3: 'prefer_branch'})
 ----
-<REGEX>:.*Cannot find the newer versions of row 1000000000000000000 of table [12], an update gives a row with a transaction local row id another one.*
+<REGEX>:.*Cannot find the newer versions of row 1000000000000000000 of table [12], an update can give a row with a transaction local row id another one.*
 
 endloop
 
