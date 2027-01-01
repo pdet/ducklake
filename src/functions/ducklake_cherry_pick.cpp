@@ -317,8 +317,8 @@ struct DuckLakeResolvedRows {
 
 	Catalog &catalog;
 	DuckLakePickAnswer answer;
-	//! Whether a revert can have brought a deleted row of the table back under another row id
-	bool rows_returned = false;
+	//! Whether a cherry pick or a revert can have given a row of the table another row id
+	bool rows_copied = false;
 	ColumnDataCollection row_ids;
 };
 
@@ -391,7 +391,7 @@ public:
 				continue;
 			}
 			// the new version of a row the attached branch does not hold is not written, it could stand there twice
-			bool removed = !row_updated && resolved && !resolved->rows_returned;
+			bool removed = !row_updated && resolved && !resolved->rows_copied;
 			if (resolved && (resolved->answer == DuckLakePickAnswer::PREFER_ATTACHED || row_held || removed)) {
 				gstate.answer_taken = true;
 				if (resolved->answer == DuckLakePickAnswer::PREFER_COMMIT && row_held) {
@@ -438,8 +438,9 @@ public:
 			auto removed = commit->revert ? "inserted" : "deletes";
 			string not_settled;
 			if (resolved) {
-				not_settled = gstate.refused_row_updated ? " and prefer_commit does not bring back"
-				                                         : ", a revert can have brought it back under another row id";
+				not_settled = gstate.refused_row_updated
+				                  ? " and prefer_commit does not bring back"
+				                  : ", a revert or a cherry pick can have given it another row id";
 			}
 			DuckLakeTransaction::ThrowCannotCherryPick(
 			    commit->At(gstate.refused_snapshot),
@@ -1414,19 +1415,6 @@ static bool SharesRowIds(ClientContext &context, DuckLakeTransaction &transactio
 	       shared_snapshot.IsValid() && transaction.HasRepeatedRowId(context, table_id, shared_snapshot.GetIndex());
 }
 
-//! The tables in which a revert can have given a row another row id since the two lineages of a pick part
-static set<TableIndex> ReturnedTables(DuckLakeTransaction &transaction, const DuckLakePickedCommit &commit) {
-	optional_idx shared_snapshot;
-	if (!DuckLakeBranchChain::SharedSnapshot(commit.chain, transaction.GetCatalog().AttachedChain(), shared_snapshot) ||
-	    !shared_snapshot.IsValid()) {
-		return {};
-	}
-	auto tables = transaction.GetReturnedTables(shared_snapshot.GetIndex());
-	tables.merge(transaction.GetMetadataManager().ReadReturnedTables(commit.chain, shared_snapshot.GetIndex(),
-	                                                                 commit.snapshot.snapshot_id - 1));
-	return tables;
-}
-
 //! Reads the bound commit, with an end its range, and plans the steps that write or undo the changes, or refuses it
 static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Binder &binder,
                                                     DuckLakeTransaction &transaction,
@@ -1491,9 +1479,9 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 			    StringUtil::Format("table %d can take no answer, rows of it share one row id", answer.first.index));
 		}
 	}
-	set<TableIndex> returned_tables;
+	set<TableIndex> copied_tables;
 	if (!commit->answers.empty()) {
-		returned_tables = ReturnedTables(transaction, *commit);
+		copied_tables = transaction.GetCopiedTables(*commit);
 	}
 	map<TableIndex, DuckLakeTableInserts> copies;
 	if (!commit->revert) {
@@ -1541,7 +1529,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		auto answer = commit->answers.find(table_id);
 		if (answer != commit->answers.end()) {
 			resolved = make_shared_ptr<DuckLakeResolvedRows>(context, table.catalog, answer->second);
-			resolved->rows_returned = returned_tables.count(table_id) > 0;
+			resolved->rows_copied = copied_tables.count(table_id) > 0;
 			// the rows that land are collected ahead of the look for a copy
 			plan_check();
 		}
