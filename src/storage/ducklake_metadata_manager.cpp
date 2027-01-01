@@ -2780,7 +2780,8 @@ UPDATE {METADATA_CATALOG}.ducklake_data_file SET partition_id = NULL
 WHERE mapping_id IS NULL AND data_file_id IN (
 	SELECT f.data_file_id
 	FROM {METADATA_CATALOG}.ducklake_data_file f
-	JOIN {METADATA_CATALOG}.ducklake_partition_column c ON c.partition_id = f.partition_id AND c.transform = 'identity'
+	JOIN {METADATA_CATALOG}.ducklake_partition_column c
+		ON c.partition_id = f.partition_id AND c.table_id = f.table_id AND c.transform = 'identity'
 	LEFT JOIN {METADATA_CATALOG}.ducklake_file_partition_value v
 		ON v.data_file_id = f.data_file_id AND v.partition_key_index = c.partition_key_index
 	LEFT JOIN {METADATA_CATALOG}.ducklake_file_column_stats s

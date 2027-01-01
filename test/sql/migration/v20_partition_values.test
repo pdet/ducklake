@@ -175,6 +175,36 @@ INSERT INTO dl.stopped VALUES (1, 1)
 statement ok
 UPDATE meta.ducklake_data_file SET partition_id = NULL WHERE data_file_id = (SELECT max(data_file_id) FROM meta.ducklake_data_file)
 
+# iceberg_to_ducklake numbers the specs on its own, so a spec of a later table can have the same id
+statement ok
+CREATE TABLE dl.converted (id INTEGER, k INTEGER)
+
+statement ok
+ALTER TABLE dl.converted SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.converted VALUES (1, 5)
+
+statement ok
+UPDATE meta.ducklake_data_file SET footer_size = NULL WHERE data_file_id = (SELECT max(data_file_id) FROM meta.ducklake_data_file)
+
+statement ok
+CREATE TABLE dl.later (a INTEGER, b INTEGER)
+
+statement ok
+ALTER TABLE dl.later SET PARTITIONED BY (a, b)
+
+statement ok
+INSERT INTO dl.later VALUES (1, 2)
+
+foreach table partition_info partition_column data_file
+
+statement ok
+UPDATE meta.ducklake_{table} SET partition_id = 1000
+WHERE table_id IN (SELECT table_id FROM meta.ducklake_table WHERE table_name IN ('converted', 'later'))
+
+endloop
+
 statement ok
 DETACH dl
 
@@ -222,6 +252,8 @@ iceberg	1000031	true	1	20089
 iceberg	1000032	false	0	NULL
 added	1000033	true	1	a%20b
 stopped	1000034	false	0	NULL
+converted	1000035	true	1	5
+later	1000036	true	2	1 2
 
 # the next file id is still above the limit of the lookup
 query IIII
