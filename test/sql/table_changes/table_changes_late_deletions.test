@@ -46,13 +46,13 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 11	inlined_delete:3
 
 statement ok
-CREATE MACRO changes(catalog, first, last) AS TABLE
-    SELECT 'whole' AS tbl, * FROM ducklake_table_changes(catalog, 'main', 'whole', first, last) UNION ALL
-    SELECT 'rest' AS tbl, * FROM ducklake_table_changes(catalog, 'main', 'rest', first, last) UNION ALL
-    SELECT 'moved' AS tbl, * FROM ducklake_table_changes(catalog, 'main', 'moved', first, last)
+CREATE MACRO changes(first, last) AS TABLE
+    SELECT 'whole' AS tbl, * FROM lake.table_changes('whole', first, last) UNION ALL
+    SELECT 'rest' AS tbl, * FROM lake.table_changes('rest', first, last) UNION ALL
+    SELECT 'moved' AS tbl, * FROM lake.table_changes('moved', first, last)
 
 # a flush moves the late deletions into delete files, a branch made behind them inherits these
-foreach state,name stored,lake flushed,lake migrated,lake inherited,qa
+foreach state stored flushed migrated inherited
 
 onlyif state=flushed
 statement ok
@@ -73,11 +73,11 @@ CALL ducklake_create_branch('lake', 'qa')
 
 onlyif state=inherited
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS qa (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
     OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', BRANCH 'qa')
 
 query ITTT
-SELECT snapshot_id, tbl, change_type, list(id ORDER BY id) FROM changes('{name}', 4, 11) GROUP BY ALL ORDER BY ALL
+SELECT snapshot_id, tbl, change_type, list(id ORDER BY id) FROM changes(4, 11) GROUP BY ALL ORDER BY ALL
 ----
 4	rest	delete	[0, 1]
 5	moved	delete	[0, 1]
@@ -86,9 +86,9 @@ SELECT snapshot_id, tbl, change_type, list(id ORDER BY id) FROM changes('{name}'
 
 query ITTT
 SELECT snapshot_id, tbl, change_type, list(id ORDER BY id) FROM (
-    FROM changes('{name}', 6, 6) UNION ALL FROM changes('{name}', 7, 7) UNION ALL
-    FROM changes('{name}', 8, 8) UNION ALL FROM changes('{name}', 9, 9) UNION ALL
-    FROM changes('{name}', 10, 10) UNION ALL FROM changes('{name}', 11, 11)) GROUP BY ALL ORDER BY ALL
+    FROM changes(6, 6) UNION ALL FROM changes(7, 7) UNION ALL
+    FROM changes(8, 8) UNION ALL FROM changes(9, 9) UNION ALL
+    FROM changes(10, 10) UNION ALL FROM changes(11, 11)) GROUP BY ALL ORDER BY ALL
 ----
 6	whole	delete	[0, 1, 2]
 8	rest	delete	[2, 3, 4, 5]
@@ -98,7 +98,7 @@ statement ok
 CALL enable_logging('FileSystem', storage => 'memory')
 
 query I
-SELECT count(*) FROM ducklake_table_deletions('{name}', 'main', 'whole', 7, 7)
+SELECT count(*) FROM lake.table_deletions('whole', 7, 7)
 ----
 0
 
@@ -111,6 +111,11 @@ SELECT count(*) FROM duckdb_logs WHERE message LIKE '%.parquet%' OR message LIKE
 0
 
 endloop
+
+# lake is main again
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta')
 
 # a branch made right before the data file of rest ended picks its end
 statement ok
