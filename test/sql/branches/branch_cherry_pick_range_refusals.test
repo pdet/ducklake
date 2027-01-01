@@ -552,7 +552,7 @@ ROLLBACK
 
 endloop
 
-# so is a rewrite at the end of a range, which is refused for the row that 5 inserted and 25 deletes
+# a rewrite at the end of a range is passed over too, 24 to 26 is refused for the row that 5 inserted and 25 deletes
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 24, end_snapshot => 26)
 ----

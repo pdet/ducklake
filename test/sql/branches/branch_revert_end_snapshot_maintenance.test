@@ -47,7 +47,7 @@ CALL ducklake_merge_branch('lake', 'dev', resolve_tables => MAP {1: 'main', 2: '
 statement ok
 UPDATE lake.t SET v = 'c' WHERE i > 2
 
-foreach call,name create_tag,keep create_branch,keep create_tag,gone create_branch,gone drop_tag,gone drop_branch,gone
+foreach call,name create_tag,v1 create_branch,keep create_tag,v2 create_branch,gone drop_tag,v2 drop_branch,gone
 
 statement ok
 CALL ducklake_{call}('lake', '{name}')
@@ -111,9 +111,9 @@ SELECT (SELECT list((i, v) ORDER BY i) FROM lake.t), (SELECT list((i, v) ORDER B
 query TTTT
 SELECT (SELECT list(tag_name) FROM ducklake_tags('lake')),
     (SELECT list(branch_name ORDER BY branch_name) FROM ducklake_branches('lake')),
-    (SELECT list((i, v) ORDER BY i) FROM lake.t AT (VERSION => 'keep')),
+    (SELECT list((i, v) ORDER BY i) FROM lake.t AT (VERSION => 'v1')),
     (SELECT list(i || v ORDER BY i) FROM keep.u)
 ----
-[keep]	[keep, main]	[(1, a), (2, a), (3, c), (4, c)]	[2a, 3a, 4b, 10d, 11d, 12d, 20d, 21d, 22d]
+[v1]	[keep, main]	[(1, a), (2, a), (3, c), (4, c)]	[2a, 3a, 4b, 10d, 11d, 12d, 20d, 21d, 22d]
 
 include test/template/branch_write_invariants.test_template
