@@ -34,7 +34,7 @@ UPDATE meta.ducklake_{table} SET table_id = NULL WHERE table_id = 2
 statement error
 CALL ducklake_expire_snapshots('dl', older_than => now())
 ----
-<REGEX>:.*Corrupt DuckLake - ducklake_(table|data_file|delete_file).table_id is NULL.*
+<REGEX>:.*Corrupt DuckLake - (ducklake_table.table_id|the table_id of a data or delete file) is NULL.*
 
 statement ok
 UPDATE meta.ducklake_{table} SET table_id = 2 WHERE table_id IS NULL

@@ -567,15 +567,6 @@ DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_info,
 	return columns;
 }
 
-static bool HasColumn(const vector<MultiFileColumnDefinition> &columns, const string &name) {
-	for (auto &column : columns) {
-		if (StringUtil::CIEquals(column.name.GetIdentifierName(), name)) {
-			return true;
-		}
-	}
-	return false;
-}
-
 shared_ptr<BaseFileReader> DuckLakeMultiFileReader::TryCreateInlinedDataReader(const OpenFileInfo &file) {
 	if (!file.extended_info || !file.extended_info->options.count("inlined_data")) {
 		return nullptr;
@@ -621,6 +612,15 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &
 	return MultiFileReader::CreateReader(context, file, options, file_options, interface);
 }
 // LCOV_EXCL_STOP
+
+static bool HasColumn(const vector<MultiFileColumnDefinition> &columns, const string &name) {
+	for (auto &column : columns) {
+		if (StringUtil::CIEquals(column.name.GetIdentifierName(), name)) {
+			return true;
+		}
+	}
+	return false;
+}
 
 static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, MultiFileReaderData &reader_data,
                                                     const vector<MultiFileColumnDefinition> &global_map,

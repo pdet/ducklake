@@ -4268,9 +4268,10 @@ vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetRegisteredInlinedTa
 	result->ThrowIfError("Failed to get inlined data tables from DuckLake: ");
 	vector<DuckLakeInlinedTableInfo> inlined_tables;
 	for (auto &row : *result) {
+		RequireValue(row.IsNull(1), "ducklake_inlined_data_tables.schema_version");
 		DuckLakeInlinedTableInfo inlined_table;
 		inlined_table.table_name = row.GetValue<Identifier>(0);
-		inlined_table.schema_version = RequiredIdx(row, 1, "ducklake_inlined_data_tables.schema_version");
+		inlined_table.schema_version = row.GetValue<idx_t>(1);
 		inlined_table.branch_id = row.GetValue<idx_t>(2);
 		VerifyInlinedTableName(inlined_table.table_name, table_id, inlined_table.branch_id,
 		                       inlined_table.schema_version);
@@ -12187,18 +12188,19 @@ AND NOT EXISTS (
 	result->ThrowIfError("Failed to list the tables for cleanup in DuckLake: ");
 	vector<TableIndex> cleanup_tables;
 	for (auto &row : *result) {
-		cleanup_tables.push_back(TableIndex(RequiredIdx(row, 0, "ducklake_table.table_id")));
+		RequireValue(row.IsNull(0), "ducklake_table.table_id");
+		cleanup_tables.push_back(TableIndex(row.GetValue<idx_t>(0)));
 	}
 	auto deleted_table_ids = GenerateIDList(cleanup_tables);
 
-	auto read_cleanup_files = [&](QueryResult &files, const char *table_id_name, vector<TableIndex> &file_tables) {
+	auto read_cleanup_files = [&](QueryResult &files, vector<TableIndex> &file_tables) {
 		files.ThrowIfError("Failed to list the files for cleanup in DuckLake: ");
 		vector<DuckLakeFileForCleanup> cleanup_files;
 		vector<DuckLakePath> file_paths;
 		for (auto &row : files) {
 			DuckLakeFileForCleanup info;
 			info.id = DataFileIndex(row.GetValue<idx_t>(0));
-			file_tables.push_back(TableIndex(RequiredIdx(row, 1, table_id_name)));
+			file_tables.push_back(TableIndex(RequiredIdx(row, 1, "the table_id of a data or delete file")));
 			file_paths.push_back(ReadPath(row, 2));
 			if (!row.IsNull(4)) {
 				info.file_size_bytes = row.GetValue<idx_t>(4);
@@ -12235,7 +12237,7 @@ AND NOT EXISTS (
 	result = Query(UnusedFilesQuery(DataFiles(), "data_file_id", table_id_filter, rewritten_files_filter,
 	                                FileVisibilityGuard("ducklake_file_visibility", "data_file_id"), snapshot_filter));
 	vector<TableIndex> data_file_tables;
-	auto cleanup_files = read_cleanup_files(*result, "ducklake_data_file.table_id", data_file_tables);
+	auto cleanup_files = read_cleanup_files(*result, data_file_tables);
 	expired_file_tables.insert(data_file_tables.begin(), data_file_tables.end());
 	auto deleted_file_ids = GenerateIDList(cleanup_files);
 	vector<string> tables_to_delete_from;
@@ -12266,7 +12268,7 @@ WHERE data_file_id IN (%s);
 	                                FileVisibilityGuard("ducklake_delete_file_visibility", "delete_file_id"),
 	                                snapshot_filter, file_id_filter));
 	vector<TableIndex> delete_file_tables;
-	auto cleanup_deletes = read_cleanup_files(*result, "ducklake_delete_file.table_id", delete_file_tables);
+	auto cleanup_deletes = read_cleanup_files(*result, delete_file_tables);
 	if (!cleanup_deletes.empty()) {
 		result = Execute(DeleteDeleteFilesSql(GenerateIDList(cleanup_deletes), file_events));
 		result->ThrowIfError("Failed to delete old delete file information in DuckLake: ");
@@ -12788,10 +12790,10 @@ WHERE path IS NOT NULL AND old_path <> %s
 			transaction.AddMovedFile(LoadPath(moved_path));
 		}
 		auto id_name = string(PATH_TABLES[table_index][0]) + "." + PATH_TABLES[table_index][1];
-		auto row_id = RequiredIdx(row, 1, id_name.c_str());
+		RequireValue(row.IsNull(1), id_name.c_str());
 		// ".." behind a link leads to another file when the link did not move
-		file_rows.push_back({table_index, StringUtil::Format("%llu, %s", row_id, SQLString(path)), std::move(new_paths),
-		                     StringUtil::Contains("/" + name, "/../"), row.GetValue<int64_t>(4)});
+		file_rows.push_back({table_index, StringUtil::Format("%llu, %s", row.GetValue<idx_t>(1), SQLString(path)),
+		                     std::move(new_paths), StringUtil::Contains("/" + name, "/../"), row.GetValue<int64_t>(4)});
 	}
 	if (file_rows.empty()) {
 		return;
