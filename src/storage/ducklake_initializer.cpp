@@ -166,7 +166,10 @@ void DuckLakeInitializer::Initialize() {
 		// if the user specified a snapshot try to load it to trigger an error if it does not exist
 		transaction.GetSnapshot();
 	}
-	if (transaction.MigratedCatalog() && catalog.OutdatedFileVersion()) {
+	auto file_version = catalog.OutdatedFileVersion();
+	// no write can raise a file with the old main header, whose new identifier would not fit the log
+	bool raises_main_header = file_version && file_version->old_main_header && !catalog.GetAttached().IsReadOnly();
+	if (raises_main_header || (file_version && transaction.MigratedCatalog())) {
 		// a later write of the transaction would be committed with the migration, ahead of the storage version
 		transaction.CommitMigration();
 		catalog.RaiseMetadataFileVersion(transaction);

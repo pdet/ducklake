@@ -110,7 +110,7 @@ DETACH lake
 
 endloop
 
-# a DuckLake that is in such a file already keeps the version, a new identifier would not fit its log
+# a DuckLake that is in such a file already raises it with its next ATTACH that can write
 statement ok
 ATTACH '{TEST_DIR}/attached.db' AS meta (STORAGE_VERSION 'v1.0.0')
 
@@ -124,10 +124,44 @@ statement ok
 DETACH lake
 
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/attached.db' AS lake
+SET VARIABLE file = (SELECT content FROM read_blob('{TEST_DIR}/attached.db'))
+
+foreach option READ_ONLY SNAPSHOT_VERSION
+
+query I
+ATTACH 'ducklake:{TEST_DIR}/attached.db' AS lake ({option} 1);
+FROM lake.t
+----
+1
+
+statement ok
+DETACH lake
+
+query I
+SELECT content = getvariable('file') FROM read_blob('{TEST_DIR}/attached.db')
+----
+true
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attached.db' AS lake (METADATA_CATALOG 'meta')
+
+include test/template/metadata_file_version.test_template
+
+query I
+SELECT getvariable('file_raised')
+----
+true
 
 statement ok
 INSERT INTO lake.t VALUES (2)
+
+statement ok
+CHECKPOINT meta
+
+statement ok
+INSERT INTO lake.t VALUES (3)
 
 statement ok
 COPY (SELECT content FROM read_blob('{TEST_DIR}/attached.db')) TO '{TEST_DIR}/attached_killed.db' (FORMAT blob)
@@ -145,6 +179,7 @@ FROM lake.t ORDER BY i
 ----
 1
 2
+3
 
 statement ok
 DETACH lake
