@@ -673,7 +673,8 @@ public:
 	static string GetInlinedTableNamesSql(TableIndex table_id, bool row_visibility, const DuckLakeBranchChain &chain);
 	static string GetInlinedTablesBeforeSchemaChangeSql(TableIndex table_id, bool row_visibility,
 	                                                    const DuckLakeBranchChain &chain);
-	//! The columns of each inlined data table at its schema version in its lineage, top-level or all with parents
+	//! The columns of each inlined data table at its schema version in its lineage, top-level or, with_fields, all with
+	//! parents and the snapshot of the next column change of a catalog without row visibility
 	static string GetInlinedTableColumnsSql(optional_idx table_id, bool row_visibility,
 	                                        const DuckLakeBranchChain &chain, bool lineage_columns,
 	                                        bool with_fields = false);
@@ -1494,7 +1495,7 @@ public:
 	bool HoldsV10StructLiterals(const LogicalType &type);
 	//! Rewrites the SQL literals of DuckLake 1.0 in the STRUCT columns of an inlined-data table to the text of v1.1
 	void RewriteV10StructLiterals(const Identifier &inlined_table, const vector<pair<Identifier, LogicalType>> &columns,
-	                              const string &row_filter, const string &step);
+	                              const string &row_filter);
 	//! Rewrites inlined tables whose columns were created with the storage types of an older DuckLake version
 	virtual void MigrateInlinedDataTypes() {
 	}

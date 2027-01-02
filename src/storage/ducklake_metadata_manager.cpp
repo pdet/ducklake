@@ -3784,18 +3784,36 @@ public:
 	}
 
 	bool Read(const LogicalType &type, Value &result) {
+		if (ReadStruct(type, result) && pos == text.size()) {
+			return true;
+		}
+		if (!TypeVisitor::Contains(type, LogicalTypeId::LIST)) {
+			return false;
+		}
+		// DuckLake 0.3 wrote all lists as literals too on Postgres
+		pos = 0;
+		read_old_syntax = false;
+		lost_text = false;
+		literal_lists = true;
 		return ReadStruct(type, result) && pos == text.size();
 	}
 
-	//! Whether the text holds a cast or a doubled quote, which newer writers never write
+	//! Whether the text holds a cast, a doubled quote or a single backslash, which newer writers never write
 	bool ReadOldSyntax() const {
 		return read_old_syntax;
+	}
+
+	//! Whether a number lost digits to the type of its field, as in a row that was inlined behind a type change
+	bool LostText() const {
+		return lost_text;
 	}
 
 private:
 	const string &text;
 	idx_t pos = 0;
 	bool read_old_syntax = false;
+	bool lost_text = false;
+	bool literal_lists = false;
 
 	bool Consume(const string &token) {
 		if (text.compare(pos, token.size(), token) != 0) {
@@ -3809,7 +3827,9 @@ private:
 		if (!StringUtil::TryParseQuotedString(text, pos, result, '\'')) {
 			return false;
 		}
-		read_old_syntax = read_old_syntax || StringUtil::Contains(result, "'");
+		// newer writers double a backslash in quotes
+		auto single = StringUtil::Replace(result, "\\\\", "");
+		read_old_syntax = read_old_syntax || StringUtil::Contains(result, "'") || StringUtil::Contains(single, "\\");
 		return true;
 	}
 
@@ -3823,11 +3843,22 @@ private:
 			if (quoted) {
 				if (c == '\\') {
 					pos++;
+					if (text[pos] != '\\' && text[pos] != '\'') {
+						// value text escapes each backslash in quotes, a literal does not
+						return false;
+					}
 				} else if (c == '\'') {
 					quoted = false;
+					if (text[pos + 1] == '\'' || text.compare(pos + 1, 2, "::") == 0) {
+						// value text escapes each quote and names no type, a literal does not
+						return false;
+					}
 				}
 			} else if (c == '\'') {
 				quoted = true;
+			} else if (c == '(' && depth > 0) {
+				// value text quotes a parenthesis, a literal calls chr(0)
+				return false;
 			} else if (c == '[' || c == '{' || c == '(') {
 				depth++;
 			} else if (c == ']' || c == '}' || c == ')') {
@@ -3843,8 +3874,9 @@ private:
 		return !quoted && depth == 0 && !result.empty();
 	}
 
-	//! Reads CAST('..' AS TYPE), which DuckDB 1.5.0 to 1.5.2 wrote as '..'::TYPE
-	bool ReadCast(string &content) {
+	//! Reads CAST('..' AS TYPE), which older releases of DuckDB 1.5 wrote as '..'::TYPE
+	bool ReadCast(const LogicalType &type, Value &result) {
+		string content;
 		string type_name;
 		bool has_keyword = Consume("CAST(");
 		if (!ReadQuoted(content) || !Consume(has_keyword ? " AS " : "::") || !ReadUntilField(type_name) ||
@@ -3852,7 +3884,25 @@ private:
 			return false;
 		}
 		read_old_syntax = true;
+		auto value = Value(content).DefaultTryCastAs(type);
+		// a type that the catalog stores as text names VARCHAR, FLOAT and DOUBLE share NaN and infinity
+		auto named_type = TransformStringToLogicalTypeId(type_name);
+		bool can_differ = named_type == LogicalTypeId::VARCHAR || type.IsFloating();
+		if (!value || (named_type != type.id() && (!can_differ || value->ToString() != content))) {
+			return false;
+		}
+		result = std::move(*value);
 		return true;
+	}
+
+	//! Whether a value has the whole text it was read from
+	static bool HasText(const Value &value, const string &content) {
+		auto text_type = TypeVisitor::VisitReplace(value.type(), [](const LogicalType &type) -> LogicalType {
+			// no number is wider than a DOUBLE, whose infinity DuckDB 1.4 wrote as 1e1000
+			return type.IsNested() || type.id() == LogicalTypeId::DOUBLE ? type : LogicalType(LogicalType::VARCHAR);
+		});
+		auto text = Value(content).DefaultTryCastAs(text_type);
+		return text && Value::NotDistinctFrom(*text, value.DefaultCastAs(text_type));
 	}
 
 	bool ReadStruct(const LogicalType &type, Value &result) {
@@ -3876,6 +3926,22 @@ private:
 			return false;
 		}
 		result = Value::STRUCT(type, std::move(children));
+		return true;
+	}
+
+	bool ReadLiteralList(const LogicalType &child_type, Value &result) {
+		if (!Consume("[")) {
+			return false;
+		}
+		vector<Value> children;
+		while (!Consume("]")) {
+			Value child;
+			if ((!children.empty() && !Consume(", ")) || !ReadValue(child_type, child)) {
+				return false;
+			}
+			children.push_back(std::move(child));
+		}
+		result = Value::LIST(child_type, std::move(children));
 		return true;
 	}
 
@@ -3909,19 +3975,22 @@ private:
 		case LogicalTypeId::BLOB:
 		case LogicalTypeId::GEOMETRY:
 		case LogicalTypeId::INTERVAL:
-			if (!ReadCast(content)) {
-				return false;
-			}
-			break;
+			return ReadCast(type, result);
 		case LogicalTypeId::FLOAT:
 		case LogicalTypeId::DOUBLE:
-			if (text[pos] == 'C' || text[pos] == '\'' ? !ReadCast(content) : !ReadUntilField(content)) {
+			if (text[pos] == 'C' || text[pos] == '\'') {
+				return ReadCast(type, result);
+			}
+			if (!ReadUntilField(content)) {
 				return false;
 			}
 			break;
 		case LogicalTypeId::LIST:
 		case LogicalTypeId::ARRAY:
 		case LogicalTypeId::MAP:
+			if (literal_lists && type.id() == LogicalTypeId::LIST) {
+				return ReadLiteralList(ListType::GetChildType(type), result);
+			}
 			if (!ReadUntilField(content)) {
 				return false;
 			}
@@ -3936,6 +4005,7 @@ private:
 		if (!value) {
 			return false;
 		}
+		lost_text = lost_text || !HasText(*value, content);
 		result = std::move(*value);
 		return true;
 	}
@@ -3946,6 +4016,10 @@ static optional<string> V10StructLiteralToText(const string &text, const Logical
 	Value value;
 	V10StructLiteralReader reader(text);
 	if (!reader.Read(type, value)) {
+		return nullopt;
+	}
+	// a number that lost digits is read only where the cast of the text reads it too, with the same loss
+	if (reader.LostText() && !Value(text).DefaultTryCastAs(type)) {
 		return nullopt;
 	}
 	// newer writers escape quotes and backslashes, so a text with a backslash and no older syntax is kept
@@ -3975,8 +4049,14 @@ void DuckLakeMetadataManager::MigrateInlinedStructValues() {
 	columns->ThrowIfError("Failed to read the columns of inlined-data tables while migrating to v1.1: ");
 	map<Identifier, vector<DuckLakeColumnInfo>> table_columns;
 	map<Identifier, unordered_map<idx_t, vector<idx_t>>> column_paths;
+	map<Identifier, string> row_filters;
+	auto begin_snapshot = DuckLakeInlinedColNames(true).begin_snapshot;
 	for (auto &row : *columns) {
 		auto table_name = row.GetValue<Identifier>(0);
+		if (!row.IsNull(5)) {
+			// rows behind a later column change can hold other types, so their literals stay for the readers
+			row_filters[table_name] = StringUtil::Format(" AND %s < %d", begin_snapshot, row.GetValue<idx_t>(5));
+		}
 		DuckLakeColumnInfo column_info;
 		column_info.name = row.GetValue<Identifier>(1);
 		column_info.type = row.GetValue<string>(2);
@@ -4000,7 +4080,7 @@ void DuckLakeMetadataManager::MigrateInlinedStructValues() {
 			}
 			struct_columns.emplace_back(column.name, DuckLakeTypes::FromColumnInfo(column));
 		}
-		RewriteV10StructLiterals(entry.first, struct_columns, string(), "while migrating to v1.1");
+		RewriteV10StructLiterals(entry.first, struct_columns, row_filters[entry.first]);
 	}
 }
 
@@ -4012,7 +4092,7 @@ bool DuckLakeMetadataManager::HoldsV10StructLiterals(const LogicalType &type) {
 
 void DuckLakeMetadataManager::RewriteV10StructLiterals(const Identifier &inlined_table,
                                                        const vector<pair<Identifier, LogicalType>> &columns,
-                                                       const string &row_filter, const string &step) {
+                                                       const string &row_filter) {
 	static constexpr idx_t VALUES_PER_UPDATE = 1000;
 	auto table_name = SQLIdentifier::ToString(inlined_table);
 	string updates;
@@ -4021,7 +4101,8 @@ void DuckLakeMetadataManager::RewriteV10StructLiterals(const Identifier &inlined
 		auto column_name = SQLIdentifier::ToString(column.first);
 		auto values = Query(StringUtil::Format("SELECT DISTINCT %s FROM {METADATA_CATALOG}.%s WHERE %s IS NOT NULL%s",
 		                                       column_name, table_name, column_name, row_filter));
-		values->ThrowIfError(StringUtil::Format("Failed to read inlined-data table %s %s: ", inlined_table, step));
+		values->ThrowIfError(
+		    StringUtil::Format("Failed to read inlined-data table %s while migrating to v1.1: ", inlined_table));
 		vector<pair<string, string>> candidates;
 		unordered_set<string> new_texts;
 		for (auto &row : *values) {
@@ -4056,8 +4137,8 @@ void DuckLakeMetadataManager::RewriteV10StructLiterals(const Identifier &inlined
 		return;
 	}
 	auto result = Execute(updates);
-	result->ThrowIfError(
-	    StringUtil::Format("Failed to rewrite the struct values of inlined-data table %s %s: ", inlined_table, step));
+	result->ThrowIfError(StringUtil::Format(
+	    "Failed to rewrite the struct values of inlined-data table %s while migrating to v1.1: ", inlined_table));
 }
 
 vector<DuckLakeTag> DuckLakeMetadataManager::LoadTags(const Value &tag_map) {
@@ -4481,7 +4562,19 @@ string DuckLakeMetadataManager::GetInlinedTableColumnsSql(optional_idx table_id,
 	if (row_visibility && lineage_columns) {
 		table_filter += (table_id.IsValid() ? " AND " : "\n\tWHERE ") + ChainConjunct(chain, "idt", "begin_snapshot");
 	}
-	auto parent_select = with_fields ? ", col.parent_column" : "";
+	string field_select;
+	if (with_fields) {
+		string next_change = "NULL";
+		if (!row_visibility) {
+			next_change = R"((
+	SELECT MIN(CASE WHEN c.begin_snapshot > inlined.snapshot_id THEN c.begin_snapshot ELSE c.end_snapshot END)
+	FROM {METADATA_CATALOG}.ducklake_column c
+	WHERE c.table_id = inlined.table_id
+		AND (c.begin_snapshot > inlined.snapshot_id OR c.end_snapshot > inlined.snapshot_id)
+))";
+		}
+		field_select = ", col.parent_column, " + next_change;
+	}
 	auto parent_filter = with_fields ? "" : " AND col.parent_column IS NULL";
 	auto order =
 	    with_fields ? "ORDER BY inlined.table_name ASC, col.parent_column ASC NULLS FIRST, col.column_order ASC" : "";
@@ -4502,7 +4595,7 @@ JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = inlined.table_id%s
 WHERE %s
 %s)",
 	    BirthChainFilter(row_visibility, chain, "t"), BirthChainFilter(row_visibility && lineage_columns, chain, "sv"),
-	    table_filter, parent_select, parent_filter, column_filter,
+	    table_filter, field_select, parent_filter, column_filter,
 	    LiveRowFilter(row_visibility, chain, "col", "column", "inlined.snapshot_id"), order);
 }
 
@@ -7704,7 +7797,8 @@ string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_tab
 	bool has_casts = false;
 	for (auto &col : table.GetColumns().Physical()) {
 		auto name = SQLIdentifier::ToString(col.Name());
-		auto typed_column = CastColumnToTarget(name, col.Type());
+		// the literals of DuckLake 1.0 stay text
+		auto typed_column = HoldsV10StructLiterals(col.Type()) ? name : CastColumnToTarget(name, col.Type());
 		if (typed_column != name) {
 			has_casts = true;
 			typed_column += " AS " + name;
@@ -9209,16 +9303,6 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadAllInlinedDataForFlush(Duck
                                                                             const vector<string> &columns_to_read) {
 	auto projection = GetProjection(columns_to_read);
 	auto col_names = InlinedColNames();
-	vector<pair<Identifier, LogicalType>> literal_columns;
-	for (auto &col : table.GetColumns().Physical()) {
-		if (HoldsV10StructLiterals(col.Type())) {
-			literal_columns.emplace_back(col.Name(), col.Type());
-		}
-	}
-	// the source casts the text of v1.1, so the literals of DuckLake 1.0 up to the snapshot of the flush are rewritten
-	RewriteV10StructLiterals(inlined_table_name, literal_columns,
-	                         StringUtil::Format(" AND %s <= %d", col_names.begin_snapshot, snapshot.snapshot_id),
-	                         "ahead of its flush");
 	auto order = InlinedFlushOrder(sort_order_sql);
 	// a flush moves the rows of the attached branch
 	auto source = InlinedFlushSource(inlined_table_name, table, transaction.GetCatalog().AttachedBranchId());
@@ -9226,13 +9310,34 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadAllInlinedDataForFlush(Duck
 		// a window ORDER BY binds the source columns, never the projection aliases
 		order = "ROW_NUMBER() OVER (ORDER BY " + order + ") ASC";
 	}
-	auto result = Query(snapshot, StringUtil::Format(R"(
+	vector<Identifier> names {col_names.row_id, col_names.begin_snapshot, col_names.end_snapshot};
+	vector<LogicalType> types(names.size(), LogicalType::BIGINT);
+	bool holds_literals = false;
+	for (auto &col : table.GetColumns().Physical()) {
+		names.push_back(col.Name());
+		types.push_back(col.Type());
+		holds_literals = holds_literals || HoldsV10StructLiterals(col.Type());
+	}
+	if (!holds_literals) {
+		return Query(snapshot, StringUtil::Format(R"(
 SELECT %s
 FROM %s inlined_data
 WHERE {SNAPSHOT_ID} >= %s
 ORDER BY %s;)",
-	                                                 projection, source, col_names.begin_snapshot, order));
-	return result;
+		                                          projection, source, col_names.begin_snapshot, order));
+	}
+	// the sort order needs the values of the literals, so they are read ahead of it
+	auto rows = Query(snapshot, StringUtil::Format("SELECT * FROM %s inlined_data WHERE {SNAPSHOT_ID} >= %s", source,
+	                                               col_names.begin_snapshot));
+	auto values = TransformInlinedData(*rows, types, inlined_table_name);
+	auto select = Parser::GetBuiltinParser().ParseSelectNode(
+	    StringUtil::Format("SELECT %s FROM inlined_data ORDER BY %s", projection, order));
+	auto &from_table = select->Cast<SelectNode>().from_table;
+	from_table = make_uniq<ColumnDataRef>(std::move(values->data), std::move(names));
+	from_table->alias = "inlined_data";
+	auto statement = make_uniq<SelectStatement>();
+	statement->node = std::move(select);
+	return transaction.GetConnection().Query(std::move(statement));
 }
 
 DuckLakeDeletedRowVersions DuckLakeMetadataManager::GetDeletedInlinedRowVersions(DuckLakeTableEntry &table,

@@ -98,11 +98,42 @@ SELECT s FROM __ducklake_metadata_lake.ducklake_inlined_data_6_8
 ----
 {'v': 'it''s a\b'}
 
+# DuckDB 1.4.4 writes all lists into a Postgres catalog as literals, also one that shows no older syntax itself
+statement ok
+CREATE TABLE lake.lists (id INTEGER, s STRUCT(d DATE, l VARCHAR[], k VARCHAR[]))
+
+statement ok
+INSERT INTO lake.lists SELECT unnest([1, 2]), {'d': NULL, 'l': NULL, 'k': NULL}
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_inlined_data_8_10
+SET s = CASE id WHEN 1 THEN $${'d': '2020-01-01'::DATE, 'l': ['it''s', 'a, b', '', NULL], 'k': NULL}$$
+    ELSE $${'d': '2020-01-01'::DATE, 'l': ['a\b', 'C:\'], 'k': ['\\x']}$$ END
+
+query III
+SELECT id, s.l = [['it''s', 'a, b', '', NULL], ['a\b', 'C:\']][id], s.k = ['\\x'] FROM lake.lists ORDER BY id
+----
+1	true	NULL
+2	true	true
+
+# a list with a NUL character is refused
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_inlined_data_8_10
+SET s = $${'d': '2020-01-01'::DATE, 'l': [chr(0)], 'k': NULL}$$
+
+statement error
+FROM lake.lists
+----
+invalid date field format
+
+statement ok
+DROP TABLE lake.lists
+
 # the flush of a sorted table orders its rows by the values
 statement ok
 ALTER TABLE lake.many SET SORTED BY (s DESC)
 
-# a flush that fails behind its rewrite leaves the literals as DuckDB 1.5.6 wrote them
+# a flush that fails leaves the literals as DuckDB 1.5.6 wrote them
 statement ok
 UPDATE __ducklake_metadata_lake.ducklake_inlined_data_3_3 SET s = '{''d'': no date}' WHERE id = 0
 

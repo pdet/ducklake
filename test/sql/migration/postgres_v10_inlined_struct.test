@@ -1,5 +1,5 @@
 # name: test/sql/migration/postgres_v10_inlined_struct.test
-# description: the v1.1 migration rewrites the STRUCT values that DuckDB 1.5.6 inlined into a Postgres catalog as SQL literals
+# description: the v1.1 migration rewrites the STRUCT values that DuckDB 1.4 and 1.5 inlined into a Postgres catalog as SQL literals
 # group: [migration]
 
 require ducklake
@@ -30,11 +30,22 @@ INSERT INTO lake.t VALUES (1, {'d': DATE '2020-01-01', 'v': 'it''s', 'b': '\x00\
     (3, {'d': DATE '2020-01-02', 'v': 'a\b', 'b': NULL, 'u': NULL, 'n': 1.5, 'i': NULL, 'l': NULL, 'inner_s': NULL})
 
 statement ok
+INSERT INTO lake.t SELECT unnest([4, 5]), s FROM lake.t WHERE id = 1
+
+statement ok
 DETACH lake
 
 # the text DuckDB 1.5.6 writes into a Postgres catalog for row 1
 statement ok
 CALL postgres_execute('pg', 'UPDATE public.ducklake_inlined_data_1_1 SET s = $$' || '{''d'': CAST(''2020-01-01'' AS VARCHAR), ''v'': ''it''''s'', ''b'': CAST(''\x00\xFF'' AS VARCHAR), ''u'': CAST(''00000000-0000-0000-0000-000000000001'' AS UUID), ''n'': CAST(''nan'' AS DOUBLE PRECISION), ''i'': CAST(''0 months 3 days 0 microseconds'' AS INTERVAL), ''l'': [2021-02-03], ''inner_s'': {''a'': CAST(''2022-03-04'' AS VARCHAR), ''q'': ''a''''b''}}' || '$$ WHERE id = 1')
+
+# the text DuckDB 1.5.2 writes for the same values in row 4
+statement ok
+CALL postgres_execute('pg', 'UPDATE public.ducklake_inlined_data_1_1 SET s = $$' || '{''d'': ''2020-01-01''::VARCHAR, ''v'': ''it''''s'', ''b'': ''\x00\xFF''::VARCHAR, ''u'': ''00000000-0000-0000-0000-000000000001''::UUID, ''n'': ''nan''::DOUBLE PRECISION, ''i'': ''0 months 3 days 0 microseconds''::INTERVAL, ''l'': [2021-02-03], ''inner_s'': {''a'': ''2022-03-04''::VARCHAR, ''q'': ''a''''b''}}' || '$$ WHERE id = 4')
+
+# the text DuckDB 1.4.4 writes for them in row 5, its lists hold literals too
+statement ok
+CALL postgres_execute('pg', 'UPDATE public.ducklake_inlined_data_1_1 SET s = $$' || '{''d'': ''2020-01-01''::DATE, ''v'': ''it''''s'', ''b'': ''\x00\xFF''::BLOB, ''u'': ''00000000-0000-0000-0000-000000000001''::UUID, ''n'': ''nan''::DOUBLE, ''i'': ''3 days''::INTERVAL, ''l'': [''2021-02-03''::DATE], ''inner_s'': {''a'': ''2022-03-04''::DATE, ''q'': ''a''''b''}}' || '$$ WHERE id = 5')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/postgres_v10_inlined_struct', DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION TRUE)
@@ -42,8 +53,11 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/postgres
 loop flushed 0 2
 
 query IIIIIIIII
-SELECT s.d, s.v = 'it''s', hex(s.b), s.u, isnan(s.n), s.i, s.l, s.inner_s.a, s.inner_s.q = 'a''b' FROM lake.t WHERE id = 1
+SELECT s.d, s.v = 'it''s', hex(s.b), s.u, isnan(s.n), s.i, s.l, s.inner_s.a, s.inner_s.q = 'a''b'
+FROM lake.t WHERE id IN (1, 4, 5)
 ----
+2020-01-01	true	00FF	00000000-0000-0000-0000-000000000001	true	3 days	[2021-02-03]	2022-03-04	true
+2020-01-01	true	00FF	00000000-0000-0000-0000-000000000001	true	3 days	[2021-02-03]	2022-03-04	true
 2020-01-01	true	00FF	00000000-0000-0000-0000-000000000001	true	3 days	[2021-02-03]	2022-03-04	true
 
 query I

@@ -1,0 +1,66 @@
+# name: test/sql/migration/v10_inlined_struct_v152_sqlite.test
+# description: the STRUCT literals that DuckDB 1.5.2 inlined into a SQLite catalog read as their values at v1.0 and v1.1
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+require icu
+
+# written by DuckDB 1.5.2, which wrote casts as '..'::TYPE, with only NULL fields in row 3 and a NULL struct in row 4
+unzip data/old_ducklake/inlined_struct_text_v152.sqlite.gz {TEST_DIR}/v10_inlined_struct_v152_1.0.sqlite
+
+unzip data/old_ducklake/inlined_struct_text_v152.sqlite.gz {TEST_DIR}/v10_inlined_struct_v152_1.1.sqlite
+
+statement ok
+SET TimeZone = 'UTC'
+
+foreach version 1.0 1.1
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/v10_inlined_struct_v152_{version}.sqlite' AS lake (DATA_PATH '{TEST_DIR}/v10_inlined_struct_v152_{version}_files/', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '{version}', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT id FROM lake.t WHERE s.d = DATE '2020-01-01'
+----
+1
+
+# an update of another column stores the struct again
+statement ok
+UPDATE lake.t SET id = 11 WHERE id = 1
+
+loop flushed 0 2
+
+query IIIIIII
+SELECT id, s.d, s.t, s.ts, s.tz, s.i, s.n FROM lake.t ORDER BY id
+----
+2	2020-01-02	00:00:00	1969-12-31 23:59:59	2020-06-30 06:30:00+00	1 month	-inf
+3	NULL	NULL	NULL	NULL	NULL	NULL
+4	NULL	NULL	NULL	NULL	NULL	NULL
+11	2020-01-01	10:11:12	2020-01-01 10:11:12.5	2020-01-01 10:11:12+00	3 days	nan
+
+query IIIIII
+SELECT id, s.u, hex(s.b), s.v, s.inner_s.a, s.inner_s.q FROM lake.t ORDER BY id
+----
+2	ffffffff-ffff-ffff-ffff-ffffffffffff	706C61696E	x, y	NULL	it's
+3	NULL	NULL	NULL	NULL	NULL
+4	NULL	NULL	NULL	NULL	NULL
+11	00000000-0000-0000-0000-000000000001	00275C6162	it's	2022-03-04	a'b
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+endloop
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 't')
+----
+1
+
+statement ok
+DETACH lake
+
+endloop
