@@ -12,10 +12,10 @@ namespace ducklake.rest
 /// A pick that fails although it is published, or can be, fails with an IO error as a commit does, see
 /// [Commit scheduling](#commit-scheduling).
 ///
-/// The server finishes a pick also when its client has gone or stopped waiting. A snapshot of the pick means that it
-/// landed. No snapshot can mean that the server is still at work, and a request that is sent again then can pick the
-/// commit twice. The client repeats it only when the server has ended the first request, which a stop of the server
-/// (`ducklake_rest_stop`) waits for.
+/// The server finishes a pick also when its client has gone or stopped waiting. The pick landed if a new snapshot has
+/// the message of the commit or, for a commit without one, its rows. No such snapshot can mean that the server is still
+/// at work, and a request that is sent again then can pick the commit twice. The client repeats it only when the server
+/// has ended the first request, which a stop of the server (`ducklake_rest_stop`) waits for.
 @http(method: "POST", uri: "/v1/cherry-picks")
 operation CherryPick {
     input := {
