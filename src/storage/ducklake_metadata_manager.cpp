@@ -11235,16 +11235,18 @@ WITH changes AS (
 	FROM {METADATA_CATALOG}.ducklake_snapshot_changes
 	WHERE branch_id = 0),
 snapshots AS (
-	SELECT snapshot_id, next_file_id, next_file_id - first_file_id - (
-		SELECT COUNT(*)
-		FROM (
-			SELECT data_file_id AS file_id FROM {METADATA_CATALOG}.ducklake_data_file
-			UNION ALL SELECT delete_file_id FROM {METADATA_CATALOG}.ducklake_delete_file) files
-		WHERE file_id >= first_file_id AND file_id < next_file_id) AS lost_files
+	SELECT snapshot_id, next_file_id, next_file_id - LAG(next_file_id, 1, 0) OVER (ORDER BY snapshot_id ASC)
+		- (kept_files - LAG(kept_files, 1, 0) OVER (ORDER BY snapshot_id ASC)) AS lost_files
 	FROM (
-		SELECT snapshot_id, next_file_id, LAG(next_file_id, 1, 0) OVER (ORDER BY snapshot_id ASC) AS first_file_id
-		FROM {METADATA_CATALOG}.ducklake_snapshot
-		WHERE branch_id = 0) file_ids),
+		SELECT snapshot_id, next_file_id, COUNT(file_id) OVER (ORDER BY next_file_id ASC) AS kept_files
+		FROM (
+			SELECT snapshot_id, next_file_id, NULL AS file_id
+			FROM {METADATA_CATALOG}.ducklake_snapshot
+			WHERE branch_id = 0
+			UNION ALL SELECT NULL, data_file_id + 1, data_file_id FROM {METADATA_CATALOG}.ducklake_data_file
+			UNION ALL SELECT NULL, delete_file_id + 1, delete_file_id FROM {METADATA_CATALOG}.ducklake_delete_file) ids
+		) file_ids
+	WHERE snapshot_id IS NOT NULL),
 data AS (
 	SELECT data_file_id, COALESCE(row_id_start, -1) AS row_id_start, begin_snapshot, end_snapshot
 	FROM %s data_files),
