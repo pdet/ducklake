@@ -1,0 +1,59 @@
+# name: test/sql/metadata/null_folder_path_flags.test
+# description: the path of a schema or table without its flag is read only when it is the name of a folder
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(100)
+
+# another writer stores the whole path
+foreach table,name,folder schema,main,main/ table,t,main/t/
+
+statement ok
+UPDATE meta.ducklake_{table} SET path = '{DATA_PATH}/{BASE_TEST_NAME}_files/{folder}', path_is_relative = NULL
+WHERE {table}_name = '{name}'
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement error
+FROM dl.t
+----
+Corrupt DuckLake - path_is_relative is NULL for the path
+
+statement error
+CHECKPOINT dl
+----
+Corrupt DuckLake - path_is_relative is NULL for the path
+
+statement ok
+UPDATE meta.ducklake_{table} SET path_is_relative = false WHERE path_is_relative IS NULL
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+endloop
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+300	14850

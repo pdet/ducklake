@@ -37,6 +37,10 @@ endloop
 statement ok
 CALL ducklake_add_data_files('lake', 'dropped', '{DATA_PATH}/added_old/scheduled/data_0.parquet')
 
+# a path of another writer that lacks its flag can be absolute
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_data_file SET path_is_relative = NULL WHERE path LIKE '%/nested/%'
+
 statement ok
 DETACH lake
 
@@ -75,6 +79,9 @@ added_new	2
 
 statement ok
 COMMIT
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_data_file SET path_is_relative = false WHERE path_is_relative IS NULL
 
 query I
 SELECT folder FROM lake.t ORDER BY folder

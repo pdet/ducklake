@@ -22,16 +22,20 @@ DETACH lake
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/absolute_folder_new', OVERRIDE_DATA_PATH true)
 
-# another writer can store such a path
+# another writer can store such a path, also without its flag
 foreach entry schema table
 
+foreach is_relative false NULL
+
 statement ok
-UPDATE __ducklake_metadata_lake.ducklake_{entry} SET path = '{DATA_PATH}/absolute_folder_old/own/', path_is_relative = false
+UPDATE __ducklake_metadata_lake.ducklake_{entry} SET path = '{DATA_PATH}/absolute_folder_old/own/', path_is_relative = {is_relative}
 
 statement error
 CALL lake.set_option('data_path', '{DATA_PATH}/absolute_folder_new')
 ----
 The data_path option cannot be set while a schema or table has an absolute path below the stored data path
+
+endloop
 
 statement ok
 UPDATE __ducklake_metadata_lake.ducklake_{entry} SET path = 'own/', path_is_relative = true
@@ -42,6 +46,24 @@ query I
 SELECT value LIKE '%/absolute_folder_old/' FROM lake.options() WHERE option_name = 'data_path'
 ----
 true
+
+statement ok
+CALL lake.set_option('data_path', '{DATA_PATH}/absolute_folder_new')
+
+# a folder of the working directory needs the flag, without it the name is a folder in the data path
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_metadata SET value = './' WHERE key = 'data_path'
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_schema SET path = 'main/', path_is_relative = false
+
+statement error
+CALL lake.set_option('data_path', '{DATA_PATH}/absolute_folder_new')
+----
+The data_path option cannot be set while a schema or table has an absolute path below the stored data path
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_schema SET path_is_relative = NULL
 
 statement ok
 CALL lake.set_option('data_path', '{DATA_PATH}/absolute_folder_new')

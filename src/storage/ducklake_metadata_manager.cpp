@@ -301,13 +301,25 @@ static DuckLakePath ReadPath(const QueryResultRow &row, idx_t col) {
 	return path;
 }
 
+//! Whether the path of a schema or table is the name of a folder, as DuckLake stores it
+static bool IsFolderName(const string &path) {
+	auto name_end = path.find_first_of("/\\");
+	return name_end == string::npos || name_end + 1 == path.size();
+}
+
 //! A schema or table without a stored path uses the path of its parent
 static string ReadPathOrParent(const QueryResultRow &row, idx_t col, const string &parent_path,
                                const string &separator) {
 	if (row.IsNull(col)) {
 		return parent_path;
 	}
-	return DuckLakeMetadataManager::FromRelativePath(ReadPath(row, col), parent_path, separator);
+	auto path = ReadPath(row, col);
+	if (row.IsNull(col + 1) && !IsFolderName(path.path)) {
+		// new files go to this folder, a guess could write them where the repaired flag does not find them
+		throw InvalidInputException(
+		    "Corrupt DuckLake - path_is_relative is NULL for the path \"%s\" of a schema or table", path.path);
+	}
+	return DuckLakeMetadataManager::FromRelativePath(path, parent_path, separator);
 }
 
 string DuckLakeMetadataManager::ListAggregation(const vector<pair<string, string>> &fields, const string &order) {
@@ -12725,8 +12737,9 @@ void DuckLakeMetadataManager::UpdateMovedFilePaths(bool as_spelled) {
 		// a folder has no size, and an older catalog does not store the size of a scheduled file
 		auto has_size = table_index >= FOLDER_PATH_TABLES &&
 		                (table_index != SCHEDULED_FILES_TABLE || transaction.GetCatalog().SchedulesFileSizes());
-		absolute_paths.push_back(StringUtil::Format("SELECT %llu AS table_index, %s AS row_id, path, %s AS file_size "
-		                                            "FROM {METADATA_CATALOG}.%s WHERE NOT path_is_relative",
+		absolute_paths.push_back(StringUtil::Format("SELECT %llu AS table_index, %s AS row_id, path, %s AS file_size, "
+		                                            "path_is_relative IS NULL AS no_flag FROM {METADATA_CATALOG}.%s "
+		                                            "WHERE NOT COALESCE(path_is_relative, FALSE)",
 		                                            table_index, table[1],
 		                                            has_size ? "COALESCE(file_size_bytes, -1)" : "-1", table[0]));
 	}
@@ -12734,7 +12747,7 @@ void DuckLakeMetadataManager::UpdateMovedFilePaths(bool as_spelled) {
 	// a server can compare text under another default collation
 	auto stored_path = DuckLakeUtil::WithBinaryCollation("if(suffix(value, '/'), value, value || '/')");
 	auto query = StringUtil::Format(R"(
-SELECT table_index, row_id, path, old_path, file_size FROM (%s) paths,
+SELECT table_index, row_id, path, old_path, file_size, no_flag FROM (%s) paths,
 (SELECT %s AS old_path FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'data_path' AND scope IS NULL) stored
 WHERE path IS NOT NULL AND old_path <> %s
 )",
@@ -12766,6 +12779,9 @@ WHERE path IS NOT NULL AND old_path <> %s
 			if (!as_spelled && (old_folder != old_path || new_folder != new_path)) {
 				UpdateMovedFilePaths(true);
 			}
+		}
+		if (table_index < FOLDER_PATH_TABLES && row.GetValue<bool>(5) && IsFolderName(path)) {
+			continue;
 		}
 		bool in_folder = StringUtil::StartsWith(path, old_folder);
 		auto name = in_folder ? path.substr(old_folder.size()) : path;
@@ -12842,7 +12858,8 @@ WHERE path IS NOT NULL AND old_path <> %s
 		updates += ChunkValuesStatements(entry.second, [&](const string &values) {
 			return StringUtil::Format("WITH moved_files(moved_id, old_path, moved_path) AS (VALUES %s) "
 			                          "UPDATE {METADATA_CATALOG}.%s SET path = moved_path FROM moved_files "
-			                          "WHERE %s = moved_id AND path = old_path AND NOT path_is_relative;\n",
+			                          "WHERE %s = moved_id AND path = old_path AND NOT COALESCE(path_is_relative, "
+			                          "FALSE);\n",
 			                          values, table[0], table[1]);
 		});
 	}
