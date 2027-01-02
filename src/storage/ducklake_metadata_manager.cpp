@@ -10704,16 +10704,11 @@ WHERE (changes_made LIKE '%%reverted_snapshot:%%' OR changes_made LIKE '%%insert
 	for (auto &row : *result) {
 		// the quoted names of the changes are parsed, so a table name cannot spoof a kind
 		auto changes = SnapshotChangeInformation::ParseChangesMade(row.GetValue<string>(0));
-		auto inserted_tables = changes.inserted_tables;
-		inserted_tables.insert(changes.tables_inserted_inlined.begin(), changes.tables_inserted_inlined.end());
-		for (auto &table_id : inserted_tables) {
-			bool copied = !changes.reverted_snapshots.empty();
-			for (auto &picked : changes.picked_snapshots) {
-				copied = copied || picked.second.count(table_id) > 0;
-			}
-			if (copied) {
-				tables.insert(table_id);
-			}
+		tables.insert(changes.tables_copied_into.begin(), changes.tables_copied_into.end());
+		if (!changes.reverted_snapshots.empty() && changes.picked_snapshots.empty()) {
+			// a revert of an earlier version names no table that it brought rows back to
+			tables.insert(changes.inserted_tables.begin(), changes.inserted_tables.end());
+			tables.insert(changes.tables_inserted_inlined.begin(), changes.tables_inserted_inlined.end());
 		}
 	}
 	return tables;

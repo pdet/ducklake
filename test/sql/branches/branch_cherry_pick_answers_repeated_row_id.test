@@ -20,22 +20,23 @@ CREATE SCHEMA lake.shop
 statement ok
 CREATE SCHEMA lake.shop.east
 
-foreach table shop.east.orders items
+# a column hides the row id under its name
+foreach table items shop.east.orders
 
 statement ok
-CREATE TABLE lake.{table} (id INTEGER, amount INTEGER)
+CREATE TABLE lake.{table} (id INTEGER, rowid INTEGER)
 
 statement ok
-INSERT INTO lake.{table} VALUES (1, 10), (2, 20), (3, 30)
+INSERT INTO lake.{table} VALUES (1, 10), (2, 20), (3, 10)
 
 statement ok
 INSERT INTO lake.{table} VALUES (11, 110), (12, 120), (13, 130)
 
 endloop
 
-# a merge of files of DuckDB 1.5 can give two rows one row id: here the second file of orders counts from 1, by hand
+# a merge of files of DuckDB 1.5 can give two rows one row id: here the second file of orders counts from 2, by hand
 statement ok
-UPDATE meta.ducklake_data_file SET row_id_start = 1 WHERE table_id = 3 AND row_id_start = 3
+UPDATE meta.ducklake_data_file SET row_id_start = 2 WHERE table_id = 4 AND row_id_start = 3
 
 statement ok
 UPDATE meta.ducklake_metadata SET value = 'DuckDB 069cc9f9b5' WHERE key = 'created_by'
@@ -52,29 +53,43 @@ CALL ducklake_create_branch('lake', 'early')
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS early (METADATA_CATALOG 'meta', BRANCH 'early', DATA_INLINING_ROW_LIMIT 0)
 
-# orders 2 and 11 share the row id 1
+# orders 3 and 11 share the row id 2
 query II
-SELECT rowid, id FROM early.shop.east.orders ORDER BY ALL
+SELECT rowid, id FROM early.shop.east.orders AS orders(id, amount) ORDER BY ALL
 ----
 0	1
 1	2
-1	11
 2	3
-2	12
-3	13
+2	11
+3	12
+4	13
 
-foreach table shop.east.orders items
+# one commit of early changes a row of both tables, the next one a row of items
+statement ok
+BEGIN
+
+foreach table items shop.east.orders
 
 statement ok
-UPDATE early.{table} SET amount = 21 WHERE id = 2
+UPDATE early.{table} SET rowid = 31 WHERE id = 3
 
 endloop
 
 statement ok
-DELETE FROM lake.shop.east.orders WHERE id = 2
+COMMIT
 
 statement ok
-UPDATE lake.items SET amount = 22 WHERE id = 2
+UPDATE early.items SET rowid = 21 WHERE id = 2
+
+# no row ids of orders repeat on main behind this delete
+statement ok
+DELETE FROM lake.shop.east.orders WHERE id = 3
+
+statement ok
+UPDATE lake.items SET rowid = 22 WHERE id IN (2, 3)
+
+statement ok
+ALTER TABLE lake.items RENAME TO wares
 
 # DuckDB 1.5 writes to version 1.0 of a later lake as well, where files count no row groups and bounds can be inexact
 foreach release,groups,exact 0123456789,NULL,true 0123456789,1,NULL 069cc9f9b5,1,true
@@ -86,7 +101,7 @@ statement ok
 UPDATE meta.ducklake_data_file SET row_group_count = {groups} WHERE data_file_id = 0
 
 statement ok
-UPDATE meta.ducklake_table_column_stats SET min_is_exact = {exact} WHERE table_id = 4
+UPDATE meta.ducklake_table_column_stats SET min_is_exact = {exact} WHERE table_id = 3
 
 statement ok
 DETACH lake
@@ -94,42 +109,44 @@ DETACH lake
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-# the answer would take order 11 of main for order 2
+# the answer would take order 11 of main for order 3
 foreach answer prefer_commit prefer_attached
 
 statement error
-CALL ducklake_cherry_pick('lake', 'early', 9, resolve_tables => MAP {3: '{answer}'})
+CALL ducklake_cherry_pick('lake', 'early', 9, resolve_tables => MAP {3: '{answer}', 4: '{answer}'})
 ----
-Cannot cherry pick snapshot 9 of branch "early": table 3 can take no answer, rows of it share one row id
+Cannot cherry pick snapshot 9 of branch "early": table 4 can take no answer, two rows of it shared a row id where the branches part
 
 endloop
 
 endloop
 
 statement error
-CALL ducklake_cherry_pick('early', 'main', 10, resolve_tables => MAP {3: 'prefer_commit'})
+CALL ducklake_cherry_pick('early', 'main', 10, resolve_tables => MAP {4: 'prefer_commit'})
 ----
-Cannot cherry pick snapshot 10 of branch "main": table 3 can take no answer, rows of it share one row id
+Cannot cherry pick snapshot 10 of branch "main": table 4 can take no answer, two rows of it shared a row id where the branches part
 
 # no rows of items share a row id
-statement ok
-CALL ducklake_cherry_pick('lake', 'early', 10, resolve_tables => MAP {4: 'prefer_commit'})
+query TTIII
+CALL ducklake_cherry_pick('lake', 'early', 10, resolve_tables => MAP {3: 'prefer_commit'})
+----
+main	wares	0	1	0
 
 query II
-SELECT id, amount FROM lake.shop.east.orders ORDER BY id
+SELECT id, amount FROM lake.shop.east.orders AS orders(id, amount) ORDER BY id
 ----
 1	10
-3	30
+2	20
 11	110
 12	120
 13	130
 
 query II
-SELECT id, amount FROM lake.items ORDER BY id
+SELECT id, amount FROM lake.wares AS wares(id, amount) ORDER BY id
 ----
 1	10
 2	21
-3	30
+3	22
 11	110
 12	120
 13	130

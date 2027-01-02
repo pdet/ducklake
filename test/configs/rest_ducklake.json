@@ -1649,6 +1649,7 @@
         "test/sql/branches/branch_cherry_pick_one_other_column_inlined.test",
         "test/sql/branches/branch_cherry_pick_other_columns.test",
         "test/sql/branches/branch_cherry_pick_other_columns_inlined.test",
+        "test/sql/branches/branch_cherry_pick_other_columns_old_release.test",
         "test/sql/branches/branch_cherry_pick_both_changes.test",
         "test/sql/branches/branch_cherry_pick_both_changes_inlined.test",
         "test/sql/branches/branch_cherry_pick_both_equal_values.test",
