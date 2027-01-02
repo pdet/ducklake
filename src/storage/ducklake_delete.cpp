@@ -469,6 +469,14 @@ FollowedRows::FollowedRows(ClientContext &context, const DuckLakeMergedRewrite &
 	for (const auto &contested : rewrite.contested_rows) {
 		contested_rows.emplace(contested.first, contested.second + offset);
 	}
+	auto add_inlined = [&](idx_t row_id, idx_t snapshot_id) {
+		if (!inlined_rows.emplace(row_id, snapshot_id).second) {
+			// each inlined deletion moves to a row of its own
+			throw InvalidInputException("Cannot read the row ids of the data files of table %d that main rewrote, "
+			                            "these files hold two rows with the row id %d",
+			                            rewrite.table_id.index, row_id);
+		}
+	};
 	for (const auto &entry : rewrite.sources) {
 		const auto &source = entry.second;
 		const auto &deletions = own_deletions[entry.first];
@@ -492,11 +500,8 @@ FollowedRows::FollowedRows(ClientContext &context, const DuckLakeMergedRewrite &
 				deleted_rows.emplace(row_id, deletion->second);
 				return;
 			}
-			if (inlined != source.inlined_deletions.end() && !inlined_rows.emplace(row_id, inlined->second).second) {
-				// each inlined deletion moves to a row of its own
-				throw InvalidInputException("Cannot read the row ids of the data files of table %d that main rewrote, "
-				                            "these files hold two rows with the row id %d",
-				                            rewrite.table_id.index, row_id);
+			if (inlined != source.inlined_deletions.end()) {
+				add_inlined(row_id, inlined->second);
 			}
 			if (ended) {
 				auto &taken_rows = source.contested_end ? contested_rows : ended_rows;
@@ -519,7 +524,7 @@ FollowedRows::FollowedRows(ClientContext &context, const DuckLakeMergedRewrite &
 			deleted_rows.emplace(row_id_start + deletion.first, deletion.second);
 		}
 		for (const auto &deletion : source.inlined_deletions) {
-			inlined_rows.emplace(row_id_start + deletion.first, deletion.second);
+			add_inlined(row_id_start + deletion.first, deletion.second);
 		}
 		if (source.end_snapshot.IsValid()) {
 			auto row_id_end = row_id_start + source.record_count;

@@ -1,0 +1,170 @@
+# name: test/sql/branches/branch_merge_resolve_rows_reverted_update.test
+# description: prefer_main and prefer_branch take a row that a revert of main left under its row id, as that of an update
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table updated replaced later mixed mixed_rows whole whole_replaced
+
+statement ok
+CREATE TABLE dl.{table} AS SELECT range AS i, 0 AS v FROM range(10)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# the revert of an update keeps the row id, a row that its commit deleted and inserted comes back under another one
+statement ok
+UPDATE dl.updated SET v = 1 WHERE i = 1
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.replaced WHERE i = 1
+
+statement ok
+INSERT INTO dl.replaced VALUES (1, 1)
+
+statement ok
+COMMIT
+
+foreach table mixed mixed_rows
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dl.{table} SET v = 1 WHERE i = 1
+
+statement ok
+DELETE FROM dl.{table} WHERE i = 2
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+UPDATE dl.whole SET v = 1
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.whole_replaced
+
+statement ok
+INSERT INTO dl.whole_replaced SELECT range, 1 FROM range(10)
+
+statement ok
+COMMIT
+
+# this revert leaves the newer version of the row that main updated before
+statement ok
+UPDATE dl.later SET v = 1 WHERE i = 1
+
+statement ok
+DELETE FROM dl.later WHERE i = 2
+
+foreach snapshot 9 10 11 12 13 14 16
+
+statement ok
+CALL ducklake_revert('dl', {snapshot})
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table updated replaced later mixed
+
+statement ok
+UPDATE dev.{table} SET v = 5 WHERE i = 1
+
+endloop
+
+statement ok
+UPDATE dev.mixed_rows SET v = 5 WHERE i IN (1, 2)
+
+foreach table whole whole_replaced
+
+statement ok
+UPDATE dev.{table} SET v = 5
+
+endloop
+
+statement ok
+DETACH dev
+
+query TT
+SELECT DISTINCT table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+later	[main, prefer_main, prefer_branch]
+mixed	[main, prefer_main, prefer_branch]
+mixed_rows	[main]
+replaced	[main]
+updated	[main, prefer_main, prefer_branch]
+whole	[main, prefer_main, prefer_branch]
+whole_replaced	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_main', 3: 'main',
+    4: 'main', 5: 'main', 6: 'main', 7: 'main'})
+----
+Cannot merge branch "dev", table 2 cannot take prefer_main: snapshot 9 of the branch and snapshot 10 of main both deleted position 1 of data file 1, and the revert in snapshot 18 of main can have brought a row back under another row id
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch', 2: 'main', 3: 'main', 4: 'main',
+    5: 'prefer_branch', 6: 'main', 7: 'main'})
+----
+Cannot merge branch "dev", table 5 cannot take prefer_branch: snapshot 12 of the branch and snapshot 12 of main both deleted position 2 of data file 4, and the revert in snapshot 20 of main can have brought a row back under another row id
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch', 2: 'main', 3: 'main', 4: 'main',
+    5: 'main', 6: 'main', 7: 'prefer_branch'})
+----
+Cannot merge branch "dev", table 7 cannot take prefer_branch: snapshot 14 of the branch and snapshot 14 of main both deleted position 0 of data file 6, and the revert in snapshot 22 of main can have brought a row back under another row id
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch', 2: 'main', 3: 'prefer_main',
+    4: 'prefer_branch', 5: 'main', 6: 'prefer_branch', 7: 'main'})
+
+query TIIT
+SELECT 'later', count(*), sum(v), list((rowid, i, v) ORDER BY i) FILTER (i IN (1, 2)) FROM dl.later
+UNION ALL
+SELECT 'mixed', count(*), sum(v), list((rowid, i, v) ORDER BY i) FILTER (i IN (1, 2)) FROM dl.mixed
+UNION ALL
+SELECT 'mixed_rows', count(*), sum(v), list((rowid, i, v) ORDER BY i) FILTER (i IN (1, 2)) FROM dl.mixed_rows
+UNION ALL
+SELECT 'replaced', count(*), sum(v), list((rowid, i, v) ORDER BY i) FILTER (i IN (1, 2)) FROM dl.replaced
+UNION ALL
+SELECT 'updated', count(*), sum(v), list((rowid, i, v) ORDER BY i) FILTER (i IN (1, 2)) FROM dl.updated
+UNION ALL
+SELECT 'whole', count(*), sum(v), list((rowid, i, v) ORDER BY i) FILTER (i IN (1, 2)) FROM dl.whole
+UNION ALL
+SELECT 'whole_replaced', count(*), sum(v), list((NULL, i, v) ORDER BY i) FILTER (i IN (1, 2)) FROM dl.whole_replaced
+ORDER BY ALL
+----
+later	10	1	[(1, 1, 1), (11, 2, 0)]
+mixed	10	5	[(1, 1, 5), (12, 2, 0)]
+mixed_rows	10	0	[(1, 1, 0), (12, 2, 0)]
+replaced	10	0	[(11, 1, 0), (2, 2, 0)]
+updated	10	5	[(1, 1, 5), (2, 2, 0)]
+whole	10	50	[(1, 1, 5), (2, 2, 5)]
+whole_replaced	10	0	[(NULL, 1, 0), (NULL, 2, 0)]
+
+statement ok
+DETACH dl

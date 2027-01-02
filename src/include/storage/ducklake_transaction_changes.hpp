@@ -124,7 +124,7 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t created_branches;
 	case_insensitive_set_t dropped_branches;
 	case_insensitive_set_t merged_branches;
-	//! The tables with an answer in a merge or a rebase, by answer, a later merge alone reads them
+	//! The tables with an answer in a merge or a rebase, by answer
 	set<TableIndex> tables_resolved_main;
 	set<TableIndex> tables_resolved_both;
 	set<TableIndex> tables_resolved_prefer_main;
@@ -135,6 +135,10 @@ struct SnapshotChangeInformation {
 	set<TableIndex> renamed_views;
 	//! The snapshots whose commits the reverts of the commit undid
 	set<idx_t> reverted_snapshots;
+	//! Whether the answers are those of a rebase, the snapshots it replayed change the rows and carry them too
+	bool AnswersRebase() const {
+		return merged_branches.empty() && !created_branches.empty();
+	}
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
 	//! Finds the first entry a pick or a revert does not take, a revert takes the inlined kinds with inlined_rows
 	static bool FindChangeNotPicked(const string &changes_made, bool inlined_rows, string &entry);

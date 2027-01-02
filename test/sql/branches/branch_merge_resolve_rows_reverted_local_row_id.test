@@ -1,0 +1,63 @@
+# name: test/sql/branches/branch_merge_resolve_rows_reverted_local_row_id.test
+# description: a revert that is refused for a merge names a row with a transaction local row id as any other row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i, 0 AS v FROM range(0, 4)
+
+statement ok
+INSERT INTO dl.t VALUES (4, 0)
+
+# older releases stored such row ids for rows that one transaction inserted and updated
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 1000000000000000000 WHERE data_file_id = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE dev.t SET v = 7 WHERE i = 0
+
+foreach i 1 4 0
+
+statement ok
+DELETE FROM dl.t WHERE i = {i}
+
+endloop
+
+query II
+SELECT source_snapshot, snapshot
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch'})
+----
+3	7
+
+statement error
+CALL ducklake_revert('dl', 5)
+----
+Cannot revert snapshot 5 of branch "main": it deleted row 1000000000000000000 of table "t", which the merge in snapshot 8 can have brought back
+
+statement error
+CALL ducklake_revert('dl', 4, end_snapshot => 5)
+----
+Cannot revert snapshot 4 of branch "main": its range to snapshot 5 deleted row 1 of table "t", which the merge in snapshot 8 can have brought back
+
+statement error
+CALL ducklake_revert('dl', 5, end_snapshot => 7)
+----
+Cannot revert snapshot 5 of branch "main": its range to snapshot 7 deleted row 1000000000000000000 of table "t", which the merge in snapshot 8 can have brought back

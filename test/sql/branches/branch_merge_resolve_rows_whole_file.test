@@ -210,7 +210,7 @@ query IT
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 13
 ORDER BY snapshot_id
 ----
-14	inserted_into_table:1,inserted_into_table:2,inserted_into_table:3,inserted_into_table:4,inserted_into_table:5,inserted_into_table:6,inserted_into_table:7,inserted_into_table:8,deleted_from_table:1,deleted_from_table:2,deleted_from_table:3,deleted_from_table:4,deleted_from_table:5,deleted_from_table:6,deleted_from_table:7,deleted_from_table:8
+14	inserted_into_table:1,inserted_into_table:2,inserted_into_table:3,inserted_into_table:4,inserted_into_table:5,inserted_into_table:6,inserted_into_table:7,inserted_into_table:8,deleted_from_table:1,deleted_from_table:2,deleted_from_table:3,deleted_from_table:4,deleted_from_table:5,deleted_from_table:6,deleted_from_table:7,deleted_from_table:8,resolved_prefer_branch:5,resolved_prefer_branch:6,resolved_prefer_branch:7,resolved_prefer_branch:8
 15	inserted_into_table:1,inserted_into_table:4,inserted_into_table:8,deleted_from_table:4,deleted_from_table:8
 16	merged_branch:"dev",resolved_prefer_main:1,resolved_prefer_main:2,resolved_prefer_main:3,resolved_prefer_main:4,resolved_prefer_branch:5,resolved_prefer_branch:6,resolved_prefer_branch:7,resolved_prefer_branch:8
 

@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_rows_kept_revert.test
-# description: a revert writes back no row that a merge with prefer_branch kept on main behind the reverted delete
+# description: no revert writes back a row that its commits deleted ahead of a merge with prefer_branch in the table
 # group: [branches]
 
 require ducklake
@@ -14,119 +14,176 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
-statement ok
-CREATE TABLE dl.t AS SELECT range AS i, 0 AS v FROM range(1, 7)
+foreach name t other two
 
 statement ok
-CALL ducklake_create_branch('dl', 'dev')
+CREATE TABLE dl.{name} AS SELECT range AS i, 0 AS v FROM range(1, 7)
 
-# 3 and 5 delete the rows 1 and 4 that the branch updates, 5 updates another row as well
-statement ok
-DELETE FROM dl.t WHERE i = 1
+endloop
 
-statement ok
-DELETE FROM dl.t WHERE i = 2
+foreach branch dev dev2
 
 statement ok
-BEGIN
+CALL ducklake_create_branch('dl', '{branch}')
 
 statement ok
-UPDATE dl.t SET v = 1 WHERE i = 3
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
 
 statement ok
-DELETE FROM dl.t WHERE i = 4
-
-statement ok
-COMMIT
-
-statement ok
-UPDATE dl.t SET v = 1 WHERE i = 5
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+DELETE FROM dev.t WHERE i = 4
 
 statement ok
 UPDATE dev.t SET v = 2 WHERE i = 1
 
 statement ok
-UPDATE dev.t SET v = 2 WHERE i = 4
+BEGIN
 
 statement ok
-DETACH dev
+UPDATE dev.two SET v = 2 WHERE i = 1
+
+statement ok
+DELETE FROM dev.two WHERE i = 2
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE dev2.two SET v = 3 WHERE i = 2
+
+# 6 and 7 only update a row in the end, 8 deletes the one that dev updates, 9 one that no branch changes
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (20, 0)
+
+statement ok
+UPDATE dl.t SET v = 1 WHERE i = 3
+
+statement ok
+COMMIT
+
+foreach i 20 1 2
+
+statement ok
+DELETE FROM dl.t WHERE i = {i}
+
+endloop
+
+statement ok
+UPDATE dl.two SET v = 1 WHERE i = 1
+
+foreach name other two
+
+statement ok
+DELETE FROM dl.{name} WHERE i = 1
+
+endloop
 
 query II
-SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch'})
+SELECT source_snapshot, snapshot
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch', 3: 'prefer_branch'})
 ----
-2	7
-3	8
-
-query III
-SELECT rowid, i, v FROM dl.t ORDER BY i
-----
-0	1	2
-2	3	1
-3	4	2
-4	5	1
-5	6	0
+4	13
+5	14
+6	15
 
 statement error
-CALL ducklake_revert('dl', 3)
+CALL ducklake_revert('dl', 8)
 ----
-Cannot revert snapshot 3 of branch "main": it deleted row 0 of table "t", which the attached branch holds again
+Cannot revert snapshot 8 of branch "main": it deleted row 0 of table "t", which the merge in snapshot 16 can have brought back
+
+# a range is refused as a whole, 10 updated the row that 12 deleted
+statement error
+CALL ducklake_revert('dl', 6, end_snapshot => 13)
+----
+Cannot revert snapshot 6 of branch "main": its range to snapshot 13 deleted row 0 of table "t", which the merge in snapshot 16 can have brought back
 
 statement error
-CALL ducklake_revert('dl', 5)
+CALL ducklake_revert('dl', 10, end_snapshot => 12)
 ----
-Cannot revert snapshot 5 of branch "main": it deleted row 3 of table "t", which the attached branch holds again
+Cannot revert snapshot 10 of branch "main": its range to snapshot 12 deleted row 0 of table "two", which the merge in snapshot 16 can have brought back
 
-# a range names the commit that deleted the row
+# the change lists do not tell which rows the merge brought back
 statement error
-CALL ducklake_revert('dl', 3, end_snapshot => 4)
+CALL ducklake_revert('dl', 9)
 ----
-Cannot revert snapshot 3 of branch "main": it deleted row 0 of table "t", which the attached branch holds again
+Cannot revert snapshot 9 of branch "main": it deleted row 1 of table "t", which the merge in snapshot 16 can have brought back
 
-statement error
-CALL ducklake_revert('dl', 4, end_snapshot => 6)
-----
-Cannot revert snapshot 5 of branch "main": it deleted row 3 of table "t", which the attached branch holds again
-
-# a commit whose rows the branch left alone is reverted
+# an updated row keeps its row id, and no row of other took an answer
 query TTIII
-CALL ducklake_revert('dl', 4)
-----
-main	t	1	0	0
-
-query TTIII
-CALL ducklake_revert('dl', 6)
+CALL ducklake_revert('dl', 6, end_snapshot => 7)
 ----
 main	t	0	1	0
 
-# behind a revert of the merge main holds neither row
 query TTIII
-CALL ducklake_revert('dl', 7, end_snapshot => 8)
+CALL ducklake_revert('dl', 11)
 ----
-main	t	0	0	2
+main	other	1	0	0
+
+# the merge of dev2 brings back a row that a commit of dev deleted
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {3: 'prefer_branch'})
+----
+5	19
+
+statement error
+CALL ducklake_revert('dl', 15)
+----
+Cannot revert snapshot 15 of branch "main": it deleted row 1 of table "two", which the merge in snapshot 20 can have brought back
+
+# an expiry forgets which snapshots the merge moved
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [19])
+
+statement error
+CALL ducklake_revert('dl', 15)
+----
+Cannot revert snapshot 15 of branch "main": it deleted row 1 of table "two", which the merge in snapshot 20 can have brought back
+
+# the commits that a merge moved can be reverted, and so can their revert and a delete behind them
+query TTIII
+CALL ducklake_revert('dl', 13, end_snapshot => 14)
+----
+main	t	1	0	1
+
+statement error
+CALL ducklake_revert('dl', 8)
+----
+Cannot revert snapshot 8 of branch "main": it deleted row 0 of table "t", which the merge in snapshot 16 can have brought back
 
 query TTIII
-CALL ducklake_revert('dl', 3)
+CALL ducklake_revert('dl', 22)
+----
+main	t	1	0	1
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+query TTIII
+CALL ducklake_revert('dl', 24)
 ----
 main	t	1	0	0
 
-query TTIII
-CALL ducklake_revert('dl', 5)
+query TII
+SELECT 't', i, v FROM dl.t
+UNION ALL
+SELECT 'two', i, v FROM dl.two
+ORDER BY ALL
 ----
-main	t	1	1	0
-
-query II
-SELECT i, v FROM dl.t ORDER BY i
-----
-1	0
-2	0
-3	0
-4	0
-5	0
-6	0
+t	1	2
+t	3	0
+t	5	0
+t	6	0
+two	1	2
+two	2	3
+two	3	0
+two	4	0
+two	5	0
+two	6	0
 
 statement ok
 DETACH dl
