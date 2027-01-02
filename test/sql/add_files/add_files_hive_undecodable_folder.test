@@ -1,5 +1,5 @@
 # name: test/sql/add_files/add_files_hive_undecodable_folder.test
-# description: A folder name that cannot be decoded, which DuckDB 1.4 and 1.5.0 added as it stands, is read as it stands
+# description: A folder name that has no value once it is decoded, which DuckDB 1.4 and 1.5.0 added as it stands, is read as it stands
 # group: [add_files]
 
 require ducklake
@@ -11,35 +11,36 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 0)
 
-# the folder rate=5%25FEE
+# the folders rate=5%25FEE and rate=Jos%25C3%25A9
 statement ok
-COPY (SELECT 3::INTEGER AS id, '5%FEE' AS rate) TO '{TEST_DIR}/{BASE_TEST_NAME}' (FORMAT parquet, PARTITION_BY (rate))
+COPY (SELECT 3::INTEGER AS id, unnest(['5%FEE', 'Jos%C3%A9']) AS rate) TO '{TEST_DIR}/{BASE_TEST_NAME}' (FORMAT parquet, PARTITION_BY (rate))
 
-foreach folder rate=plain rate=5%FEE
+foreach folder rate=plain rate=5%FEE rate=Jos%C3%A9
 
 statement ok
 COPY (SELECT range::INTEGER AS id FROM range(3)) TO '{TEST_DIR}/{BASE_TEST_NAME}/{folder}' (FORMAT parquet, PER_THREAD_OUTPUT true)
 
 endloop
 
-foreach type VARCHAR BLOB
+# a BLOB has no text beyond ASCII
+foreach table,type,name texts,VARCHAR,5%FEE blobs,BLOB,5%FEE decoded_blobs,BLOB,Jos%C3%A9
 
 statement ok
-CREATE TABLE ducklake.{type}_rates(id INTEGER, rate {type})
+CREATE TABLE ducklake.{table}(id INTEGER, rate {type})
 
 statement ok
-CALL ducklake_add_data_files('ducklake', '{type}_rates', '{TEST_DIR}/{BASE_TEST_NAME}/rate=plain/*.parquet', hive_partitioning => true)
+CALL ducklake_add_data_files('ducklake', '{table}', '{TEST_DIR}/{BASE_TEST_NAME}/rate=plain/*.parquet', hive_partitioning => true)
 
-endloop
-
-# the metadata that DuckDB 1.4 and 1.5.0 stored for the folder rate=5%FEE
+# the metadata that DuckDB 1.4 and 1.5.0 stored for the folder
 statement ok
-UPDATE ducklake_meta.ducklake_data_file SET path = replace(path, 'rate=plain', 'rate=5%FEE')
+UPDATE ducklake_meta.ducklake_data_file SET path = replace(path, 'rate=plain', 'rate={name}')
 
 foreach stats ducklake_file_column_stats ducklake_table_column_stats
 
 statement ok
-UPDATE ducklake_meta.{stats} SET min_value = '5%FEE', max_value = '5%FEE' WHERE min_value = 'plain'
+UPDATE ducklake_meta.{stats} SET min_value = '{name}', max_value = '{name}' WHERE min_value = 'plain'
+
+endloop
 
 endloop
 
@@ -49,46 +50,51 @@ DETACH ducklake
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
 
-foreach type VARCHAR BLOB
+foreach table,name,folder texts,5%FEE,5%25FEE blobs,5%FEE,5%25FEE decoded_blobs,Jos%C3%A9,Jos%25C3%25A9
 
 statement ok
-CALL ducklake_add_data_files('ducklake', '{type}_rates', '{TEST_DIR}/{BASE_TEST_NAME}/rate=5%25FEE/*.parquet', hive_partitioning => true)
+CALL ducklake_add_data_files('ducklake', '{table}', '{TEST_DIR}/{BASE_TEST_NAME}/rate={folder}/*.parquet', hive_partitioning => true)
 
 query II
-SELECT id, rate FROM ducklake.{type}_rates ORDER BY id
+SELECT id, rate = '{name}' FROM ducklake.{table} ORDER BY id
 ----
-0	5%FEE
-1	5%FEE
-2	5%FEE
-3	5%FEE
+0	true
+1	true
+2	true
+3	true
 
 query I
-SELECT sum(id) FROM ducklake.{type}_rates WHERE rate = '5%FEE'
+SELECT sum(id) FROM ducklake.{table} WHERE rate = '{name}'
 ----
 6
 
 statement ok
-DELETE FROM ducklake.{type}_rates WHERE id = 0
+DELETE FROM ducklake.{table} WHERE id = 0
 
 statement ok
-UPDATE ducklake.{type}_rates SET id = 10 WHERE id = 1
+UPDATE ducklake.{table} SET id = 10 WHERE id = 1
 
 query I
-SELECT files_created FROM ducklake_rewrite_data_files('ducklake', '{type}_rates', delete_threshold => 0)
+SELECT files_created FROM ducklake_rewrite_data_files('ducklake', '{table}', delete_threshold => 0)
 ----
 1
 
 query II
-SELECT id, rate FROM ducklake.{type}_rates ORDER BY id
+SELECT id, rate = '{name}' FROM ducklake.{table} ORDER BY id
 ----
-2	5%FEE
-3	5%FEE
-10	5%FEE
+2	true
+3	true
+10	true
 
 endloop
 
 # adding such a folder is refused
 statement error
-CALL ducklake_add_data_files('ducklake', 'VARCHAR_rates', '{TEST_DIR}/{BASE_TEST_NAME}/rate=5%FEE/*.parquet', hive_partitioning => true)
+CALL ducklake_add_data_files('ducklake', 'texts', '{TEST_DIR}/{BASE_TEST_NAME}/rate=5%FEE/*.parquet', hive_partitioning => true)
 ----
 Failed to decode string
+
+statement error
+CALL ducklake_add_data_files('ducklake', 'blobs', '{TEST_DIR}/{BASE_TEST_NAME}/rate=Jos%C3%A9/*.parquet', hive_partitioning => true)
+----
+Unable to cast

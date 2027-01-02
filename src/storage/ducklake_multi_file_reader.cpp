@@ -589,17 +589,13 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::TryCreateInlinedDataReader(c
 	return make_shared_ptr<DuckLakeInlinedDataReader>(read_info, file, Identifier(std::move(inlined_table_name)));
 }
 
-//! Parses the hive partitions of a path, a value that cannot be decoded stands for itself
-static map<string, string> ParseHivePartitions(const string &path) {
-	auto partitions = HivePartitioning::Parse(path);
-	for (auto &partition : partitions) {
-		try {
-			HivePartitioning::Unescape(partition.second);
-		} catch (InvalidInputException &) {
-			partition.second = HivePartitioning::EscapeValue(partition.second);
-		}
+//! Reads the value of a hive partition, a text that has no value once it is decoded stands for itself
+static Value ReadHiveValue(ClientContext &context, const string &name, const string &text, const LogicalType &type) {
+	try {
+		return HivePartitioning::GetValue(context, name, text, type);
+	} catch (InvalidInputException &) {
+		return HivePartitioning::GetValue(context, name, HivePartitioning::EscapeValue(text), type);
 	}
-	return partitions;
 }
 
 shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &context,
@@ -658,7 +654,7 @@ static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, Mult
 			result_col.identifier = Value("__ducklake_unknown_identifier");
 			// replace the default value with the actual partition value
 			if (partitions.empty()) {
-				partitions = ParseHivePartitions(reader_data.reader->file.path);
+				partitions = HivePartitioning::Parse(reader_data.reader->file.path);
 			}
 			auto entry = partitions.find(column_map->source_name);
 			if (entry == partitions.end()) {
@@ -667,8 +663,7 @@ static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, Mult
 				                            column_map->source_name, reader_data.reader->file.path);
 			}
 			// Use GetValue to handle NULL values (__HIVE_DEFAULT_PARTITION__) and type casting
-			Value partition_val =
-			    HivePartitioning::GetValue(context, column_map->source_name, entry->second, result_col.type);
+			auto partition_val = ReadHiveValue(context, column_map->source_name, entry->second, result_col.type);
 			result_col.default_expression = ConstantExpression::FromValue(partition_val);
 			continue;
 		}
