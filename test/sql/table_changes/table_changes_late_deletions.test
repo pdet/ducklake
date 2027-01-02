@@ -1,5 +1,5 @@
 # name: test/sql/table_changes/table_changes_late_deletions.test
-# description: the change feed leaves out a deletion that DuckDB 1.5.1 to 1.5.6 dated past the end of its data file
+# description: the change feed leaves out a deletion of DuckDB 1.5.1 to 1.5.6, not of 1.4, past the end of its data file
 # group: [table_changes]
 
 require ducklake
@@ -163,3 +163,27 @@ SELECT 'moved', list(id ORDER BY id) FROM lake.moved
 whole	[0, 1, 2]
 rest	[2, 3, 4, 5]
 moved	[2, 3]
+
+# a rewrite of DuckDB 1.4.4 ended both data files at 3, ahead of the delete file that the update of 4 left in the first
+unzip data/old_ducklake/rewrite_ends_ahead.db.gz {TEST_DIR}/{BASE_TEST_NAME}_rewrite.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rewrite.db' AS old (DATA_PATH 'data/old_ducklake/rewrite_ends_ahead',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'old_meta', AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CALL ducklake_create_branch('old', 'qa')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rewrite.db' AS old_qa (DATA_PATH 'data/old_ducklake/rewrite_ends_ahead',
+    OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'old_meta', BRANCH 'qa')
+
+foreach catalog old old_qa
+
+query TIII
+SELECT change_type, rowid, id, val FROM {catalog}.table_changes('t', 4, 4) ORDER BY ALL
+----
+update_postimage	0	0	1
+update_preimage	0	0	0
+
+endloop

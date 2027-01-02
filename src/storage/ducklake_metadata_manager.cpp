@@ -6358,9 +6358,8 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	bool on_branch = chain.OnBranch();
 	string insert_snapshot = "CASE WHEN data.partial_max IS NULL THEN data.begin_snapshot END";
 	string select_list = "data.data_file_id, " + GetDataFileSelectList("data") +
-	                     ", data.row_id_start, data.record_count, data.mapping_id, " + insert_snapshot +
-	                     ", data.end_snapshot, " + GetDeleteFileSelectList("current_delete") + ", " +
-	                     GetDeleteFileSelectList("previous_delete");
+	                     ", data.row_id_start, data.record_count, data.mapping_id, " + insert_snapshot + ", " +
+	                     GetDeleteFileSelectList("current_delete") + ", " + GetDeleteFileSelectList("previous_delete");
 	// the segments of the add events bound the dated deletes and the rows of inherited files
 	string segment_column = on_branch ? ", begin_segment" : "";
 	// on an equal back dated begin the file of the later segment is the later one
@@ -6455,9 +6454,12 @@ USING (data_file_id))",
 	};
 
 	// Main query: partial deletes from delete_file table and full file deletes
+	// a rewrite of DuckDB 1.4 ends a data file ahead of its delete file without dates, which that end does not bound
 	query +=
 	    StringUtil::Format(R"(
-SELECT %s, current_delete.begin_snapshot, false AS file_deleted%s FROM (
+SELECT %s, current_delete.begin_snapshot, false AS file_deleted,
+	CASE WHEN current_delete.partial_max IS NOT NULL OR current_delete.begin_snapshot <= data.end_snapshot
+		THEN data.end_snapshot END AS file_end%s FROM (
 	SELECT data_file_id, begin_snapshot%s, path, path_is_relative, file_size_bytes, footer_size, encryption_key, format,
 		partial_max{FILE_COUNTS}
 	FROM %s
@@ -6473,7 +6475,7 @@ WHERE %s
 
 UNION ALL
 
-SELECT %s, data.end_snapshot, true%s FROM (
+SELECT %s, data.end_snapshot, true, data.end_snapshot%s FROM (
 	SELECT *
 	FROM {DATA_FILES}
 	WHERE table_id = %d AND end_snapshot >= %d AND end_snapshot <= {SNAPSHOT_ID}%s
@@ -6513,10 +6515,10 @@ SELECT %s, data.end_snapshot, true%s FROM (
 		query += StringUtil::Format(R"(
 UNION ALL
 
-SELECT data.data_file_id, %s, data.row_id_start, data.record_count, data.mapping_id, %s, data.end_snapshot,
+SELECT data.data_file_id, %s, data.row_id_start, data.record_count, data.mapping_id, %s,
        %s,
        %s,
-       inlined_dels.min_snapshot, false%s
+       inlined_dels.min_snapshot, false, data.end_snapshot%s
 FROM {DATA_FILES} data
 JOIN inlined_dels ON data.data_file_id = inlined_dels.file_id
 WHERE data.table_id = %d
@@ -6569,11 +6571,11 @@ FROM main_results
 		entry.row_count = row.GetValue<idx_t>(col_idx++);
 		entry.mapping_id = ReadMappingId(row, col_idx);
 		entry.insert_snapshot = OptIdx(row, col_idx++);
-		auto file_end = OptIdx(row, col_idx++);
 		entry.delete_file = ReadDeleteFile(table, row, col_idx, IsEncrypted());
 		entry.previous_delete_file = ReadDeleteFile(table, row, col_idx, IsEncrypted());
 		entry.snapshot_id = row.GetValue<idx_t>(col_idx++);
 		entry.file_deleted = row.GetValue<bool>(col_idx++);
+		auto file_end = OptIdx(row, col_idx++);
 		// DuckDB 1.5.1 to 1.5.6 can date a deletion past the end of its data file, where it deletes nothing
 		auto last_deletion = end_snapshot.snapshot_id;
 		if (file_end.IsValid()) {
