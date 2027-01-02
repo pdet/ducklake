@@ -2622,6 +2622,9 @@ string DuckLakeMetadataManager::V2_0FileEventsSql(const V2_0FileRanges &ranges) 
 		bool data = table.name == "ducklake_data_file";
 		auto range_table = RangeTableName(table.name);
 		if (table.has_begin && table.has_end) {
+			if (data) {
+				query += V2_0ConvertedTablesSql();
+			}
 			query += VisibilityEventBackfillSql(data ? "ducklake_file_visibility" : "ducklake_delete_file_visibility",
 			                                    range_table, data ? "data_file_id" : "delete_file_id");
 		}
@@ -2891,6 +2894,58 @@ string DuckLakeMetadataManager::V2_0IdCounterSql(const V2_0IdCounter &id_counter
 	                    main_branch + " AND " + HeadSnapshotFilter(main_branch);
 	return PendingCounterTableSql(table_name, head_of_main,
 	                              head_of_main + " AND " + EmptyPendingCounterTable(table_name));
+}
+
+string DuckLakeMetadataManager::V2_0ConvertedTablesSql() {
+	string query = R"(
+UPDATE {METADATA_CATALOG}.ducklake_table SET path_is_relative = FALSE
+WHERE path_is_relative AND schema_id IN (SELECT schema_id FROM {METADATA_CATALOG}.ducklake_schema{WITHOUT_PATH});
+UPDATE {METADATA_CATALOG}.ducklake_data_file_ranges SET path_is_relative = FALSE
+WHERE path_is_relative AND {CONVERTED};
+UPDATE {METADATA_CATALOG}.ducklake_delete_file_ranges AS flushed
+SET path = SUBSTR(flushed.path, STRPOS(flushed.path, folder.path) + LENGTH(folder.path)), path_is_relative = TRUE
+FROM (
+	SELECT DISTINCT entry.table_id, '/' || parent.schema_uuid || '/' || entry.table_uuid || '/' AS path
+	FROM {METADATA_CATALOG}.ducklake_table entry
+	JOIN {METADATA_CATALOG}.ducklake_schema parent ON parent.schema_id = entry.schema_id
+	WHERE entry.path = '' AND NOT entry.path_is_relative
+) folder
+WHERE folder.table_id = flushed.table_id AND CONTAINS(flushed.path, folder.path);
+UPDATE {METADATA_CATALOG}.ducklake_delete_file_ranges SET path_is_relative = FALSE
+WHERE path_is_relative AND CONTAINS(path, '/') AND {CONVERTED};
+INSERT INTO {METADATA_CATALOG}.ducklake_table_stats (table_id, record_count, next_row_id, file_size_bytes)
+SELECT DISTINCT table_id, 0, 0, 0 FROM {METADATA_CATALOG}.ducklake_data_file_ranges
+WHERE {CONVERTED} AND table_id NOT IN (SELECT table_id FROM {METADATA_CATALOG}.ducklake_table_stats);
+UPDATE {METADATA_CATALOG}.ducklake_data_file_ranges AS data SET row_id_start = numbered.row_id_start
+FROM (
+	SELECT file.data_file_id, stats.next_row_id - file.record_count
+		+ SUM(file.record_count) OVER (PARTITION BY file.table_id ORDER BY file.data_file_id) AS row_id_start
+	FROM {METADATA_CATALOG}.ducklake_data_file_ranges file
+	JOIN {METADATA_CATALOG}.ducklake_table_stats stats ON stats.table_id = file.table_id
+	WHERE file.row_id_start IS NULL AND file.{CONVERTED}
+) numbered
+WHERE data.data_file_id = numbered.data_file_id;
+UPDATE {METADATA_CATALOG}.ducklake_table_stats AS stats
+SET next_row_id = GREATEST(stats.next_row_id, files.next_row_id), record_count = files.record_count,
+	file_size_bytes = files.file_size_bytes
+FROM (
+	SELECT table_id, MAX(row_id_start + record_count) AS next_row_id,
+		SUM(CASE WHEN end_snapshot IS NULL THEN record_count ELSE 0 END) AS record_count,
+		SUM(CASE WHEN end_snapshot IS NULL THEN file_size_bytes ELSE 0 END) AS file_size_bytes
+	FROM {METADATA_CATALOG}.ducklake_data_file_ranges WHERE {CONVERTED}
+	GROUP BY table_id
+) files
+WHERE stats.table_id = files.table_id;
+UPDATE {METADATA_CATALOG}.ducklake_table_column_stats
+SET contains_null = NULL, contains_nan = NULL, min_value = NULL, max_value = NULL, extra_stats = NULL,
+	min_is_exact = NULL, max_is_exact = NULL
+WHERE {CONVERTED};
+UPDATE {METADATA_CATALOG}.ducklake_schema SET path = schema_uuid || '/', path_is_relative = TRUE{WITHOUT_PATH};
+UPDATE {METADATA_CATALOG}.ducklake_table SET path = table_uuid || '/', path_is_relative = TRUE{WITHOUT_PATH};
+)";
+	query = StringUtil::Replace(query, "{CONVERTED}",
+	                            "table_id IN (SELECT table_id FROM {METADATA_CATALOG}.ducklake_table{WITHOUT_PATH})");
+	return StringUtil::Replace(query, "{WITHOUT_PATH}", " WHERE path = '' AND NOT path_is_relative");
 }
 
 DuckLakeMetadataManager::V2_0ColumnIdCounter DuckLakeMetadataManager::ProbeV2_0ColumnIdCounter() {

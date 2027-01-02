@@ -1,0 +1,302 @@
+# name: test/sql/migration/v20_converted_tables_migration.test
+# description: the migration to 2.0-dev1 gives the tables of iceberg_to_ducklake paths, row ids and unknown statistics
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.keep AS SELECT 42 AS id
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE TABLE lake.s.t (id INTEGER, amount INTEGER, note VARCHAR)
+
+statement ok
+INSERT INTO lake.s.t VALUES (1, 100000, 'a'), (2, 200000, 'b'), (3, NULL, NULL)
+
+statement ok
+INSERT INTO lake.s.t VALUES (4, 5, 'c'), (5, 7, 'd'), (6, 9, 'e')
+
+statement ok
+INSERT INTO lake.s.t VALUES (7, 11, 'f'), (8, 13, 'g')
+
+# one file ends, another one gets a delete file
+statement ok
+DELETE FROM lake.s.t WHERE id > 5
+
+statement ok
+CREATE TABLE lake.s.no_stats AS SELECT range::INTEGER AS id FROM range(2)
+
+statement ok
+INSERT INTO lake.s.no_stats VALUES (2)
+
+statement ok
+CREATE TABLE lake.s.mine AS SELECT range::INTEGER AS id FROM range(3)
+
+# iceberg_to_ducklake stores whole file paths, no path for a schema or table, no row ids, the count without the deleted
+# rows, and no statistics of a table without files behind its last ALTER
+foreach table data_file delete_file
+
+statement ok
+UPDATE meta.ducklake_{table} SET path_is_relative = false, path = '{DATA_PATH}/{BASE_TEST_NAME}_files/s/' || (
+    SELECT table_name FROM meta.ducklake_table t WHERE t.table_id = ducklake_{table}.table_id) || '/' || path
+WHERE table_id IN (SELECT table_id FROM meta.ducklake_table WHERE table_name IN ('t', 'no_stats'))
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = NULL
+WHERE table_id IN (SELECT table_id FROM meta.ducklake_table WHERE table_name IN ('t', 'no_stats'))
+
+statement ok
+UPDATE meta.ducklake_column SET column_order = column_order - 1
+WHERE table_id IN (SELECT table_id FROM meta.ducklake_table WHERE table_name IN ('t', 'no_stats'))
+
+statement ok
+UPDATE meta.ducklake_table SET path = '', path_is_relative = false WHERE table_name IN ('t', 'no_stats')
+
+statement ok
+UPDATE meta.ducklake_schema SET path = '', path_is_relative = false WHERE schema_name = 's'
+
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 5, next_row_id = 5
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 't')
+
+foreach table table_stats table_column_stats
+
+statement ok
+DELETE FROM meta.ducklake_{table}
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'no_stats')
+
+endloop
+
+# a table that an older version made in this schema has a path that counts from the empty one
+statement ok
+UPDATE meta.ducklake_table SET path = '{DATA_PATH}/{BASE_TEST_NAME}_files/s/' || path WHERE table_name = 'mine'
+
+# a table of a DuckLake 0.1 has an empty path too, relative to its schema
+statement ok
+UPDATE meta.ducklake_data_file SET path = 'keep/' || path
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'keep')
+
+statement ok
+UPDATE meta.ducklake_table SET path = '' WHERE table_name = 'keep'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 2)
+
+statement ok
+COPY (SELECT range::INTEGER AS id, (range + 6)::INTEGER AS amount, 'h' AS note FROM range(10, 15))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet', schema => 's')
+
+statement error
+DELETE FROM lake.s.t WHERE id > 11
+----
+DuckLake 1.1 does not support writing to table "t", which iceberg_to_ducklake converted
+
+# the migration wants inlined deletions flushed, so their flush has a folder, also behind an ALTER
+statement ok
+ALTER TABLE lake.s.t ADD COLUMN extra INTEGER
+
+statement ok
+ALTER TABLE lake.s.t DROP COLUMN extra
+
+statement ok
+DELETE FROM lake.s.t WHERE id > 12
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+DELETE FROM lake.s.t WHERE id = 10
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+ALTER TABLE lake.s.no_stats RENAME TO renamed
+
+query IIII
+SELECT count(*), sum(id), (SELECT count(*) FROM lake.s.mine), (SELECT count(*) FROM lake.s.renamed) FROM lake.s.t
+----
+7	38	3	3
+
+# an older version keeps the statistics of the files behind the last ALTER
+statement ok
+INSERT INTO meta.ducklake_table_column_stats (table_id, column_id, contains_null, min_value, max_value)
+SELECT table_id, column_id, false, '5', '9' FROM meta.ducklake_column
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 't')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 2)
+
+query III
+FROM lake.s.t ORDER BY id
+----
+1	100000	a
+2	200000	b
+3	NULL	NULL
+4	5	c
+5	7	d
+11	17	h
+12	18	h
+
+query III
+SELECT (SELECT count(*) FROM lake.s.mine), (SELECT count(*) FROM lake.s.renamed), (SELECT id FROM lake.keep)
+----
+3	3	42
+
+query III
+SELECT table_name, path_is_relative::BOOLEAN, path = table_uuid || '/' FROM meta.ducklake_table ORDER BY table_name
+----
+keep	true	false
+mine	false	false
+no_stats	true	true
+renamed	true	true
+t	true	true
+
+query II
+SELECT path_is_relative::BOOLEAN, path = schema_uuid || '/' FROM meta.ducklake_schema WHERE schema_name = 's'
+----
+true	true
+
+# the files of iceberg_to_ducklake and the added one keep their whole path, the flushed one follows the data path
+query IIII
+SELECT kind, path_is_relative::BOOLEAN, count(*), count(*) FILTER (WHERE contains(path, '/')) FROM (
+    SELECT 'data' AS kind, table_id, path_is_relative, path FROM meta.ducklake_data_file
+    UNION ALL SELECT 'delete', table_id, path_is_relative, path FROM meta.ducklake_delete_file
+) WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 't') GROUP BY ALL ORDER BY ALL
+----
+data	false	4	4
+delete	false	1	1
+delete	true	1	0
+
+# the row ids of the added file began behind the stored count
+query III
+SELECT t.table_name, f.row_id_start, f.record_count FROM meta.ducklake_data_file f JOIN meta.ducklake_table t
+USING (table_id) WHERE t.table_name IN ('t', 'renamed') ORDER BY t.table_name, f.data_file_id
+----
+renamed	0	2
+renamed	2	1
+t	10	3
+t	13	3
+t	16	2
+t	5	5
+
+query IIII
+SELECT t.table_name, s.record_count, s.next_row_id, s.file_size_bytes = (
+    SELECT sum(f.file_size_bytes) FROM meta.ducklake_data_file f WHERE f.table_id = s.table_id AND f.data_file_id NOT IN (
+        SELECT data_file_id FROM meta.ducklake_file_visibility WHERE is_delete::BOOLEAN))
+FROM meta.ducklake_table_stats s JOIN meta.ducklake_table t USING (table_id) WHERE t.table_name <> 'no_stats'
+ORDER BY t.table_name
+----
+keep	1	1	true
+mine	3	3	true
+renamed	3	3	true
+t	11	18	true
+
+# the other tables keep their statistics
+query III
+SELECT t.table_name, s.min_value, s.max_value FROM meta.ducklake_table_column_stats s JOIN meta.ducklake_table t
+USING (table_id) WHERE t.table_name IN ('keep', 'mine') ORDER BY t.table_name
+----
+keep	42	42
+mine	0	2
+
+# every statement finds its rows and its columns
+statement ok
+DELETE FROM lake.s.t WHERE id = 1
+
+statement ok
+UPDATE lake.s.t SET amount = 300000 WHERE amount > 10
+
+statement ok
+MERGE INTO lake.s.t USING (SELECT unnest([5, 13]) AS id) s ON t.id = s.id WHEN MATCHED THEN DELETE
+WHEN NOT MATCHED THEN INSERT VALUES (13, 1, 'i')
+
+statement ok
+ALTER TABLE lake.s.t RENAME COLUMN amount TO total
+
+statement ok
+INSERT INTO lake.s.t (id, total) VALUES (20, 400000)
+
+statement ok
+DELETE FROM lake.s.renamed WHERE id = 2
+
+statement ok
+INSERT INTO lake.s.renamed VALUES (7)
+
+statement ok
+CREATE TABLE lake.s.later AS SELECT 1 AS id
+
+statement ok
+CHECKPOINT lake
+
+query III
+FROM lake.s.t ORDER BY id
+----
+2	300000	b
+3	NULL	NULL
+4	5	c
+11	300000	h
+12	300000	h
+13	1	i
+20	400000	NULL
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM lake.s.t
+----
+7	7
+
+query III
+SELECT min(total), max(total), (SELECT count(*) FROM lake.s.t WHERE total IS NULL) FROM lake.s.t
+----
+1	400000	1
+
+query I
+SELECT id FROM lake.s.renamed ORDER BY id
+----
+0
+1
+7
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true, cleanup_all => true)
+----
+0
+
+# a later attach changes nothing
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+query III
+SELECT count(*), (SELECT count(*) FROM lake.s.mine), (SELECT count(*) FROM lake.s.later) FROM lake.s.t
+----
+7	3	1

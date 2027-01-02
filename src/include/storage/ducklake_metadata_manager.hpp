@@ -1439,6 +1439,8 @@ public:
 	V2_0SnapshotRemap ProbeV2_0SnapshotRemap();
 	//! Creates the record of the merged snapshots when the catalog lacks it
 	static string V2_0SnapshotRemapSql(const V2_0SnapshotRemap &remap);
+	//! Gives the schemas and tables of iceberg_to_ducklake a path and their files row ids, ahead of the file events
+	static string V2_0ConvertedTablesSql();
 	//! The shape of the catalog against the steps of 2.0, one probe of the metadata schema
 	struct V2_0Layout {
 		V2_0SnapshotAdditions additions;

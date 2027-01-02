@@ -514,6 +514,8 @@
         "test/sql/migration/schema_parent_column.test",
         "test/sql/migration/v10_row_group_count.test",
         "test/sql/migration/v11_stats_exactness.test",
+        "test/sql/migration/v20_converted_tables_migration.test",
+        "test/sql/migration/v20_converted_tables_resume.test",
         "test/sql/partitioning/bucket_partitioning.test",
         "test/sql/partitioning/bucket_pruning.test",
         "test/sql/partitioning/bucket_pruning_type_promotion.test",
