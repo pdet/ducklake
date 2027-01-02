@@ -1,0 +1,100 @@
+# name: test/sql/stats/incomplete_column_stats_geometry_fields.test
+# description: A file of DuckDB 1.5 holds values of a GEOMETRY field in a list that its counts do not show
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake.set_option('parquet_row_group_size', 2048)
+
+foreach table,values equal,2 more,1 unknown,2
+
+statement ok
+CREATE TABLE ducklake.{table}(id INTEGER, places STRUCT(point GEOMETRY)[])
+
+statement ok
+INSERT INTO ducklake.{table} SELECT n, [{'point': ('POINT(' || n || ' 1)')::GEOMETRY}] FROM range(100) t(n)
+
+# a file whose first row group holds the values and whose second one holds NULL elements
+statement ok
+INSERT INTO ducklake.{table}
+SELECT n, CASE WHEN n < 2148 THEN list_resize([{'point': p}], {values}, {'point': p}) ELSE [NULL, NULL] END
+FROM (SELECT n, ('POINT(' || n || ' 1)')::GEOMETRY AS p FROM range(100, 4196) t(n))
+
+endloop
+
+# the field of a STRUCT without a list, only NULL in the second file
+statement ok
+CREATE TABLE ducklake.healthy(id INTEGER, places STRUCT(point GEOMETRY))
+
+statement ok
+INSERT INTO ducklake.healthy SELECT n, {'point': ('POINT(' || n || ' 1)')::GEOMETRY} FROM range(100) t(n)
+
+statement ok
+INSERT INTO ducklake.healthy SELECT 100 + n, {'point': NULL} FROM range(100) t(n)
+
+# DuckDB 1.5 counted a NULL element twice: as many of them as values left a count of zero, more of them left no count
+statement ok
+UPDATE ducklake_meta.ducklake_file_column_stats
+SET value_count = CASE WHEN table_id <> 2 THEN 0 END, null_count = CASE WHEN table_id <> 2 THEN 8192 END
+WHERE column_id = 4 AND null_count > 0
+
+foreach version 1.0 2.0-dev1
+
+# the extent of the table misses the second file
+statement ok
+UPDATE ducklake_meta.ducklake_table_column_stats SET extra_stats = replace(extra_stats, '2147.0', '99.0') WHERE column_id = 4
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', AUTOMATIC_MIGRATION TRUE, DUCKLAKE_VERSION '{version}', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table equal more
+
+query I
+SELECT count(*) FROM ducklake.{table} WHERE vertex_extract(places[1].point, 'X') > 149
+----
+1998
+
+# the extent of the table is taken from the files again once one is dropped
+statement ok
+INSERT INTO ducklake.{table} VALUES (5000, [{'point': 'POINT(5000 1)'::GEOMETRY}])
+
+statement ok
+DELETE FROM ducklake.{table} WHERE id = 5000
+
+query I
+SELECT count(*) FROM ducklake.{table} WHERE vertex_extract(places[1].point, 'X') > 149
+----
+1998
+
+endloop
+
+# a file that holds only NULL leaves the extent of the table as it is
+query I
+SELECT contains(extra_stats, '"xmax":99.0') FROM ducklake_meta.ducklake_table_column_stats WHERE table_id = 4 AND column_id = 3
+----
+true
+
+endloop
+
+# a later file does not give the table its extent while another one holds values without one
+statement ok
+DELETE FROM ducklake.unknown WHERE id < 100
+
+statement ok
+INSERT INTO ducklake.unknown VALUES (5000, [{'point': 'POINT(5000 1)'::GEOMETRY}])
+
+query I
+SELECT count(*) FROM ducklake.unknown WHERE vertex_extract(places[1].point, 'X') < 5000
+----
+2048

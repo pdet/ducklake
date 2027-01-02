@@ -4892,12 +4892,12 @@ string DuckLakeMetadataManager::IncompleteColumnStatsSql(const string &data_file
 	// where an older release merged or rewrote such a file, the stats of the new one show what the table stats lack
 	// they can only lack a bound where the default lies outside, extra stats do not tell whether they hold the default
 	// DuckDB 1.5 left a file out of the bounds of a field of a list where the count of its values was not above zero
-	// a HUGEINT that became a DECIMAL is still found, the name of its older type is the higher one
+	// it wrote no bounds of a HUGEINT, and none where a row group held no value, then only the counts show such a file
 	// a row from before a column holds its default, the stats of its file can be those of a dropped one with the id
 	// no read uses the bounds of a BLOB or of JSON
 	return StringUtil::Format(R"(WITH files AS (
 	SELECT data_file_id, table_id, begin_snapshot, COALESCE(partial_max, begin_snapshot) AS last_insert, mapping_id,
-		row_id_start, %s AS is_live
+		row_id_start, record_count, %s AS is_live
 	FROM %s file
 	WHERE data_file_id >= %llu
 ), known AS (
@@ -4907,6 +4907,7 @@ string DuckLakeMetadataManager::IncompleteColumnStatsSql(const string &data_file
 		SELECT stats.table_id, stats.column_id, stats.contains_null, stats.min_value, stats.max_value,
 			MIN(col.begin_snapshot) AS first_snapshot, MIN(%s) AS initial_default,
 			MAX(col.column_type) AS column_type, MIN(col.parent_column) AS parent_column,
+			MAX(CASE WHEN col.column_type IN ('int128', 'uint128') THEN 1 ELSE 0 END) AS was_hugeint,
 			MAX(stats.extra_stats) AS extra_stats
 		FROM {METADATA_CATALOG}.ducklake_table_column_stats stats
 		LEFT JOIN {METADATA_CATALOG}.ducklake_column col
@@ -4962,8 +4963,10 @@ JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats
 JOIN files file ON file.data_file_id = stats.data_file_id
 WHERE (known.default_outside OR known.parent_column IS NOT NULL OR known.has_older_file)
 	AND ((file.is_live AND CASE WHEN stats.value_count > 0 THEN known.default_outside
-			ELSE known.parent_column IS NOT NULL AND (known.column_type IN ('int128', 'uint128')
-				OR COALESCE(stats.min_value, stats.max_value) IS NOT NULL) END AND (%s))
+			ELSE known.parent_column IS NOT NULL AND (known.was_hugeint = 1 OR stats.value_count IS NULL
+				OR stats.null_count > file.record_count
+				OR COALESCE(stats.min_value, stats.max_value) IS NOT NULL) END
+			AND (known.extra_stats IS NOT NULL OR %s))
 		OR (known.has_older_file AND file.last_insert < known.first_snapshot AND (%s)))
 UNION
 SELECT table_id, column_id
@@ -9903,6 +9906,7 @@ LEFT JOIN {METADATA_CATALOG}.ducklake_file_column_stats s
 WHERE f.table_id = %d AND f.end_snapshot IS NULL AND CASE
     WHEN s.data_file_id IS NULL THEN COALESCE(f.partial_max, f.begin_snapshot) >= c.values_from
     ELSE s.value_count IS NULL OR s.value_count > 0 OR s.min_value IS NOT NULL OR s.max_value IS NOT NULL
+        OR s.null_count > f.record_count
 END)",
 	                          StringUtil::Join(column_values, ", "),
 	                          DataFileSource(file_events, "{METADATA_CATALOG}", table_id.index), table_id.index,

@@ -41,9 +41,10 @@ statement ok
 ALTER TABLE ducklake.decimals ALTER COLUMN sums SET TYPE STRUCT(total DECIMAL(38))[]
 
 # as many NULL elements as values left a count of zero, more of them left no count
+# in lists of one element these NULLs are as many as the rows
 statement ok
 UPDATE ducklake_meta.ducklake_file_column_stats
-SET value_count = CASE WHEN table_id <> 2 THEN 0 END, null_count = CASE WHEN table_id <> 2 THEN 200 END
+SET value_count = CASE WHEN table_id <> 2 THEN 0 END, null_count = CASE table_id WHEN 1 THEN 100 WHEN 2 THEN NULL ELSE 200 END
 WHERE column_id > 3
 
 # DuckDB 1.5 stored no bounds of a HUGEINT in a file

@@ -1,0 +1,111 @@
+# name: test/sql/stats/incomplete_column_stats_fields_without_bounds.test
+# description: A file of DuckDB 1.5 without bounds of a field in a list holds values of it that its counts do not show
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake.set_option('parquet_row_group_size', 2048)
+
+foreach table equal more widened unknown
+
+statement ok
+CREATE TABLE ducklake.{table}(id INTEGER, sums STRUCT(total INTEGER)[])
+
+statement ok
+INSERT INTO ducklake.{table} SELECT n, [{'total': n}] FROM range(100) t(n)
+
+endloop
+
+statement ok
+ALTER TABLE ducklake.widened ALTER COLUMN sums SET TYPE STRUCT(total HUGEINT)[]
+
+# a file whose first row group holds the values and whose second one holds NULL elements
+foreach table,values,nulls equal,2,2 more,1,2 widened,1,1 unknown,2,2
+
+statement ok
+INSERT INTO ducklake.{table}
+SELECT n, CASE WHEN n < 2148 THEN [{'total': n}, {'total': n}][:{values}] ELSE [NULL, NULL][:{nulls}] END
+FROM range(100, 4196) t(n)
+
+endloop
+
+# the field of a STRUCT without a list, only NULL in the second file
+statement ok
+CREATE TABLE ducklake.healthy(id INTEGER, sums STRUCT(total INTEGER))
+
+statement ok
+INSERT INTO ducklake.healthy SELECT n, {'total': n} FROM range(100) t(n)
+
+statement ok
+INSERT INTO ducklake.healthy SELECT 100 + n, {'total': NULL} FROM range(100) t(n)
+
+# DuckDB 1.5 stored no bounds where a row group held no value, and counted a NULL element twice:
+# as many of them as values left a count of zero, more of them left no count
+statement ok
+UPDATE ducklake_meta.ducklake_file_column_stats
+SET min_value = NULL, max_value = NULL, value_count = CASE WHEN table_id <> 2 THEN 0 END,
+    null_count = CASE WHEN table_id = 3 THEN 4096 WHEN table_id <> 2 THEN 8192 END
+WHERE column_id = 4 AND min_value = '100'
+
+foreach version 1.0 2.0-dev1
+
+# the table bounds miss the second file
+statement ok
+UPDATE ducklake_meta.ducklake_table_column_stats SET min_value = '0', max_value = '99' WHERE column_id = 4
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', AUTOMATIC_MIGRATION TRUE, DUCKLAKE_VERSION '{version}', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table equal more widened
+
+query III
+SELECT count(*), (SELECT count(*) FROM ducklake.{table} WHERE id NOT IN (SELECT id FROM ducklake.{table} WHERE sums[1].total > 149)),
+       (SELECT count(*) FROM (SELECT sums[1].total AS total FROM ducklake.{table} GROUP BY total))
+FROM ducklake.{table} WHERE sums[1].total > 149
+----
+1998	2198	2149
+
+# the table bounds are taken from the files again once one is dropped
+statement ok
+INSERT INTO ducklake.{table} VALUES (5000, [{'total': 5000}])
+
+statement ok
+DELETE FROM ducklake.{table} WHERE id = 5000
+
+query I
+SELECT count(*) FROM ducklake.{table} WHERE sums[1].total > 149
+----
+1998
+
+endloop
+
+# a file that holds only NULL leaves the bounds of the table as they are
+query II
+SELECT min_value, max_value FROM ducklake_meta.ducklake_table_column_stats WHERE table_id = 5 AND column_id = 3
+----
+0	99
+
+endloop
+
+# a later file does not give the table its bounds while another one holds values without bounds
+statement ok
+DELETE FROM ducklake.unknown WHERE id < 100
+
+statement ok
+INSERT INTO ducklake.unknown VALUES (5000, [{'total': 5000}])
+
+query I
+SELECT count(*) FROM ducklake.unknown WHERE sums[1].total < 5000
+----
+2048

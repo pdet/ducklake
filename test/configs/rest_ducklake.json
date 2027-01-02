@@ -566,6 +566,8 @@
         "test/sql/stats/alter_type_stats_reseed.test",
         "test/sql/stats/float_to_double_retype_stats.test",
         "test/sql/stats/incomplete_column_stats.test",
+        "test/sql/stats/incomplete_column_stats_fields_without_bounds.test",
+        "test/sql/stats/incomplete_column_stats_geometry_fields.test",
         "test/sql/stats/incomplete_column_stats_inlined_fields.test",
         "test/sql/stats/incomplete_column_stats_list_fields.test",
         "test/sql/stats/incomplete_column_stats_merged.test",

@@ -1,0 +1,35 @@
+# name: test/sql/add_files/add_files_list_null_counts.test
+# description: test adding a file of DuckDB 1.5, which counted a NULL element of a list twice for the fields of its STRUCT
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.tbl(places STRUCT(name VARCHAR, point GEOMETRY)[])
+
+statement ok
+INSERT INTO ducklake.tbl VALUES ([{'name': 'a', 'point': 'POINT(1 1)'::GEOMETRY}])
+
+# each list holds a value and two NULL elements, the footer shows more NULLs than elements and no bounds
+query IIIII
+SELECT DISTINCT path_in_schema, row_group_num_rows, num_values, stats_null_count, stats_min_value
+FROM parquet_metadata('data/parquet/list_null_counts_v15.parquet') ORDER BY path_in_schema
+----
+places, list, element, name	2048	6144	8192	NULL
+places, list, element, point	2048	6144	8192	NULL
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'tbl', 'data/parquet/list_null_counts_v15.parquet')
+
+query II
+SELECT (SELECT count(*) FROM ducklake.tbl WHERE places[1].name > 'a'),
+       (SELECT count(*) FROM ducklake.tbl WHERE vertex_extract(places[1].point, 'x') > 1)
+----
+8192	8192
