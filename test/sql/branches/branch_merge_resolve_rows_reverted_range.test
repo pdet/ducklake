@@ -1,0 +1,145 @@
+# name: test/sql/branches/branch_merge_resolve_rows_reverted_range.test
+# description: reverts of main that bring a row back without naming its delete keep the answers from it, others do not
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name span rewritten ahead between pair
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT range AS i, 0 AS v FROM range(1, 7)
+
+endloop
+
+statement ok
+DELETE FROM dl.ahead WHERE i = 2
+
+# 8 and 10 bring row 0 of span and rewritten back as row 6, which the branch updates
+foreach name,snapshot span,7 rewritten,9
+
+statement ok
+DELETE FROM dl.{name} WHERE i = 1
+
+statement ok
+CALL ducklake_revert('dl', {snapshot})
+
+endloop
+
+statement ok
+DELETE FROM dl.span WHERE i = 1
+
+# 12 removes row 6 of rewritten and writes it again, 14 writes that of span without a word of its delete in 11
+statement ok
+CALL ducklake_revert('dl', 8, end_snapshot => 11)
+
+statement ok
+DELETE FROM dl.span WHERE i = 2
+
+statement ok
+BEGIN
+
+foreach snapshot 7 13
+
+statement ok
+CALL ducklake_revert('dl', {snapshot})
+
+endloop
+
+statement ok
+COMMIT
+
+# 15 brings another row back ahead of the delete of row 0, and 19 one that was deleted behind the fork
+statement ok
+CALL ducklake_revert('dl', 6)
+
+statement ok
+DELETE FROM dl.ahead WHERE i = 1
+
+# 22 brings both rows back
+foreach name,first,last between,17,17 pair,20,21
+
+foreach i 2 1
+
+statement ok
+DELETE FROM dl.{name} WHERE i = {i}
+
+endloop
+
+statement ok
+CALL ducklake_revert('dl', {first}, end_snapshot => {last})
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name span rewritten ahead between pair
+
+statement ok
+UPDATE dev.{name} SET v = 5 WHERE i = 1
+
+endloop
+
+statement ok
+DETACH dev
+
+query TT
+SELECT DISTINCT table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+ahead	[main, prefer_main, prefer_branch]
+between	[main, prefer_main, prefer_branch]
+pair	[main]
+rewritten	[main]
+span	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch', 2: 'main', 3: 'main', 4: 'main',
+    5: 'main'})
+----
+the revert in snapshot 14 of main can have brought a row back under another row id
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'prefer_branch', 3: 'main', 4: 'main',
+    5: 'main'})
+----
+the revert in snapshot 12 of main can have brought a row back under another row id
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'main', 2: 'main', 3: 'prefer_branch', 4: 'prefer_branch', 5: 'main'})
+
+query TII
+SELECT 'ahead', i, v FROM dl.ahead WHERE i < 3
+UNION ALL
+SELECT 'between', i, v FROM dl.between WHERE i < 3
+UNION ALL
+SELECT 'rewritten', i, v FROM dl.rewritten WHERE i < 3
+UNION ALL
+SELECT 'span', i, v FROM dl.span WHERE i < 3
+ORDER BY ALL
+----
+ahead	1	5
+ahead	2	0
+between	1	5
+between	2	0
+rewritten	1	0
+rewritten	2	0
+span	1	0
+span	2	0
+
+statement ok
+DETACH dl

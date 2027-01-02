@@ -27,9 +27,6 @@ DELETE FROM dl.{table} WHERE i = 0
 
 endloop
 
-statement ok
-CALL ducklake_create_branch('dl', 'dev')
-
 foreach table expired kept
 
 query II
@@ -60,19 +57,19 @@ SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 'ke
 1	1
 
 query IT
-SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 7 ORDER BY snapshot_id
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 6 ORDER BY snapshot_id
 ----
-8	rewrite_delete:1
-9	rewrite_delete:2
-10	inserted_into_table:1,deleted_from_table:1
-11	deleted_from_table:1
-12	deleted_from_table:2
-13	rewrite_delete:1
-14	rewrite_delete:2
+7	rewrite_delete:1
+8	rewrite_delete:2
+9	inserted_into_table:1,deleted_from_table:1
+10	deleted_from_table:1
+11	deleted_from_table:2
+12	rewrite_delete:1
+13	rewrite_delete:2
 
 # DuckDB 2.0.1 expires what main did to one table between its rewrites and names no snapshot, here by hand
 statement ok
-DELETE FROM meta.ducklake_snapshot WHERE snapshot_id IN (10, 11)
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id IN (9, 10)
 
 foreach table ducklake_data_file ducklake_file_visibility ducklake_file_column_stats
 
@@ -87,6 +84,10 @@ statement ok
 DELETE FROM meta.{table} WHERE delete_file_id IN (7, 8)
 
 endloop
+
+# a branch comes behind the migration to 2.0, this one continues from a snapshot ahead of it
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 6)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',

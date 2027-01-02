@@ -82,22 +82,11 @@ SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'd') ORDER
 1	[main, both]
 2	[main, both]
 
-# a cherry pick of such a snapshot inserts the rows that came back
-statement ok
-BEGIN
-
-query TTIII
-SELECT * FROM ducklake_cherry_pick('dl', 'a', 12)
+# a cherry pick of such a snapshot is refused, main had deleted the rows that came back
+statement error
+CALL ducklake_cherry_pick('dl', 'a', 12)
 ----
-main	f	2	0	0
-
-query T
-SELECT list(id || ' ' || v ORDER BY id) FROM dl.f
-----
-[1 a, 2 a, 3 fork, 4 fork]
-
-statement ok
-ROLLBACK
+Cannot cherry pick snapshot 12 of branch "a": it inserts row 0 of table "f", which a rebase can have brought back
 
 # c deletes the row 2 again, which main had deleted before the fork
 statement ok

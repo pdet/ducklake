@@ -1,0 +1,142 @@
+# name: test/sql/branches/branch_merge_resolve_rows_reverted_ahead.test
+# description: a revert of main that undoes a commit ahead of the fork keeps no answer from the rows of a table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name brought_back deleted_later insert_undone
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT range AS i, 0 AS v FROM range(1, 7)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'first')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'first', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE dev.brought_back SET v = 1 WHERE i = 1
+
+statement ok
+UPDATE dev.deleted_later SET v = 1 WHERE i = 6
+
+statement ok
+UPDATE dev.insert_undone SET v = 1 WHERE i = 6
+
+statement ok
+DETACH dev
+
+# 7 is undone behind the next branch
+statement ok
+DELETE FROM dl.brought_back WHERE i = 1
+
+statement ok
+DELETE FROM dl.deleted_later WHERE i = 6
+
+statement ok
+INSERT INTO dl.insert_undone VALUES (20, 0)
+
+statement ok
+DELETE FROM dl.insert_undone WHERE i = 6
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'first', resolve_tables => MAP {1: 'prefer_branch',
+    2: 'prefer_branch', 3: 'prefer_branch'})
+----
+4	9
+5	10
+6	11
+
+# and so is 13
+statement ok
+DELETE FROM dl.deleted_later WHERE i = 5
+
+statement ok
+INSERT INTO dl.brought_back VALUES (8, 0)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name brought_back deleted_later insert_undone
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 1
+
+statement ok
+DELETE FROM dl.{name} WHERE i = 1
+
+endloop
+
+statement ok
+DETACH dev
+
+foreach reverted 13 7
+
+statement ok
+CALL ducklake_revert('dl', {reverted})
+
+endloop
+
+query II
+SELECT DISTINCT table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+brought_back	[main, both]
+deleted_later	[main, both]
+insert_undone	[main, both]
+
+query I
+SELECT resolved FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both'})
+ORDER BY snapshot
+----
+{both=[1]}
+{both=[2]}
+{both=[3]}
+
+query II
+SELECT i, v FROM dl.brought_back ORDER BY i
+----
+2	0
+3	0
+4	0
+5	0
+6	0
+8	0
+
+query II
+SELECT i, v FROM dl.deleted_later ORDER BY i
+----
+2	0
+3	0
+4	0
+5	0
+6	1
+
+query II
+SELECT i, v FROM dl.insert_undone ORDER BY i
+----
+2	0
+3	0
+4	0
+5	0
+6	1
+
+statement ok
+DETACH dl
