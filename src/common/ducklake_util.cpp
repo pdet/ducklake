@@ -957,6 +957,14 @@ bool DuckLakeUtil::TryReadTextAs(const Value &text, const LogicalType &type, Val
 	return true;
 }
 
+bool DuckLakeUtil::IsValidJSON(const Value &text) {
+	if (text.IsNull()) {
+		return true;
+	}
+	auto &json = StringValue::Get(text);
+	return StringUtil::ValidateJSON(json.c_str(), json.size()).empty();
+}
+
 unique_ptr<ParsedExpression> DuckLakeUtil::LiteralDefaultExpression(const Value &text, const LogicalType &type) {
 	// keep the text when the column type would print it differently, as for a rounded value or a time zone
 	Value typed_value;

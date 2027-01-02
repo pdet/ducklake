@@ -1,0 +1,67 @@
+# name: test/sql/add_files/add_files_hive_json_text.test
+# description: A hive folder whose text is not JSON is refused for a JSON column
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}')
+
+statement ok
+CREATE TABLE lake.orders (id INTEGER, region JSON)
+
+statement ok
+COPY (FROM VALUES (1, 'north'), (2, 'NULL'), (3, '{"code": "s 1"}'), (4, NULL) t(id, region))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_src' (FORMAT parquet, PARTITION_BY (region))
+
+foreach text north NULL
+
+statement error
+CALL ducklake_add_data_files('lake', 'orders', '{DATA_PATH}/{BASE_TEST_NAME}_src/region={text}/*.parquet', hive_partitioning => true)
+----
+but this value cannot be cast to the column type "JSON"
+
+endloop
+
+foreach text %* __HIVE_DEFAULT_PARTITION__
+
+statement ok
+CALL ducklake_add_data_files('lake', 'orders', '{DATA_PATH}/{BASE_TEST_NAME}_src/region={text}/*.parquet', hive_partitioning => true)
+
+endloop
+
+query I
+SELECT id FROM lake.orders ORDER BY id
+----
+3
+4
+
+# files that hold the column themselves are merged, whatever their folder is called
+statement ok
+CREATE TABLE lake.copies (id INTEGER, region JSON)
+
+foreach id 5 6
+
+statement ok
+COPY (SELECT {id} AS id, '7'::JSON AS region) TO '{DATA_PATH}/{BASE_TEST_NAME}_src/region=north/own_{id}.parquet'
+
+endloop
+
+statement ok
+CALL ducklake_add_data_files('lake', 'copies', '{DATA_PATH}/{BASE_TEST_NAME}_src/region=north/own_*.parquet', hive_partitioning => false)
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake', 'copies')
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 'copies')
+----
+1

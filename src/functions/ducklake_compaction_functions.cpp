@@ -2,6 +2,8 @@
 #include "functions/ducklake_table_functions.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/hive_partitioning.hpp"
+#include "common/ducklake_util.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_schema_entry.hpp"
@@ -279,6 +281,43 @@ static bool TimestampRetypedInLatest(const vector<unique_ptr<DuckLakeFieldId>> &
 	return false;
 }
 
+//! The fields that the files of a schema version hold as text and that the version or the latest schema reads as JSON
+static unordered_set<idx_t> GetJSONTextFields(const vector<unique_ptr<DuckLakeFieldId>> &older_fields,
+                                              const DuckLakeFieldData &latest) {
+	unordered_set<idx_t> result;
+	for (auto &older_field : older_fields) {
+		auto &type = older_field->Type();
+		auto latest_field = latest.GetByFieldIndex(older_field->GetFieldIndex());
+		bool becomes_json = type.id() == LogicalTypeId::VARCHAR && latest_field && latest_field->Type().IsJSONType();
+		if (type.IsJSONType() || becomes_json) {
+			result.insert(older_field->GetFieldIndex().index);
+		}
+	}
+	return result;
+}
+
+//! Whether the hive folders of an added file give one of the fields a text that is not JSON
+static bool HoldsInvalidJSON(ClientContext &context, DuckLakeTransaction &transaction,
+                             const unordered_set<idx_t> &json_fields, const DuckLakeCompactionFileData &file) {
+	if (json_fields.empty()) {
+		return false;
+	}
+	auto name_map = transaction.GetMappingById(file.mapping_id);
+	auto partitions = HivePartitioning::Parse(file.data.path);
+	for (auto &column_map : name_map->column_maps) {
+		auto entry = partitions.find(column_map->source_name);
+		if (!column_map->hive_partition || entry == partitions.end() ||
+		    !json_fields.count(column_map->target_field_id.index)) {
+			continue;
+		}
+		auto value = HivePartitioning::GetValue(context, column_map->source_name, entry->second, LogicalType::JSON());
+		if (!DuckLakeUtil::IsValidJSON(value)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
                                             vector<unique_ptr<LogicalOperator>> &compactions) {
 	auto &metadata_manager = transaction.GetMetadataManager();
@@ -301,6 +340,7 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 	struct SchemaVersionChanges {
 		bool fields_preserved = false;
 		bool timestamps_retyped = false;
+		unordered_set<idx_t> json_text_fields;
 	};
 	unordered_map<idx_t, SchemaVersionChanges> version_changes;
 	auto get_version_changes = [&](idx_t schema_version) -> const SchemaVersionChanges & {
@@ -312,6 +352,7 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 				auto &field_ids = version_table->GetFieldData().GetFieldIds();
 				changes.fields_preserved = FieldsPreservedInLatest(field_ids, latest_field_data);
 				changes.timestamps_retyped = TimestampRetypedInLatest(field_ids, latest_field_data);
+				changes.json_text_fields = GetJSONTextFields(field_ids, latest_field_data);
 			}
 			entry = version_changes.emplace(schema_version, changes).first;
 		}
@@ -340,6 +381,14 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		return schema_version != latest_schema_version && get_version_changes(schema_version).timestamps_retyped;
 	};
 
+	const auto latest_json_fields = GetJSONTextFields(latest_field_data.GetFieldIds(), latest_field_data);
+	auto holds_invalid_json = [&](const DuckLakeCompactionFileEntry &candidate) -> bool {
+		auto &json_fields = candidate.schema_version == latest_schema_version
+		                        ? latest_json_fields
+		                        : get_version_changes(candidate.schema_version).json_text_fields;
+		return HoldsInvalidJSON(context, transaction, json_fields, candidate.file);
+	};
+
 	// iterate over the files and split into separate compaction groups
 	compaction_map_t<vector<idx_t>> candidates;
 	for (idx_t file_idx = 0; file_idx < files.size(); file_idx++) {
@@ -360,6 +409,10 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		}
 		// only added files have a name mapping
 		if (candidate.file.mapping_id.IsValid() && rounds_added_file(candidate.schema_version)) {
+			continue;
+		}
+		// no text is copied from a file without rows left
+		if (candidate.file.mapping_id.IsValid() && candidate.delete_ratio < 1 && holds_invalid_json(candidate)) {
 			continue;
 		}
 		// construct the compaction group for this file - i.e. the set of candidate files we can compact it with

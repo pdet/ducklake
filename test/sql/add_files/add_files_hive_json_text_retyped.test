@@ -1,0 +1,40 @@
+# name: test/sql/add_files/add_files_hive_json_text_retyped.test
+# description: Maintenance leaves a file alone whose hive folder gives a text that is not JSON to a column changed to JSON
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.orders (id INTEGER, region VARCHAR)
+
+statement ok
+COPY (FROM VALUES (1, 'north'), (2, 'south'), (3, '3'), (4, '4') t(id, region))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_src' (FORMAT parquet, PARTITION_BY (region))
+
+statement ok
+CALL ducklake_add_data_files('lake', 'orders', '{DATA_PATH}/{BASE_TEST_NAME}_src/*/*.parquet', hive_partitioning => true)
+
+statement ok
+ALTER TABLE lake.orders ALTER region TYPE JSON
+
+# the files of the two texts that are JSON are merged
+statement ok
+CALL ducklake_merge_adjacent_files('lake')
+
+query I
+SELECT regexp_extract(replace(data_file, '\', '/'), 'region=\w+') FROM ducklake_list_files('lake', 'orders') ORDER BY ALL
+----
+(empty)
+region=north
+region=south

@@ -1,0 +1,50 @@
+# name: test/sql/branches/branch_add_files_compaction_statements.test
+# description: a merge of files on a branch looks up the table of a schema version once for all files the branch added
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE lake.orders (id INTEGER)
+
+# the second table gives the DuckLake a later schema version than the files of orders have
+statement ok
+CREATE TABLE lake.customers (id INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (BRANCH 'dev', METADATA_CATALOG 'meta')
+
+foreach id 1 2 3
+
+statement ok
+COPY (SELECT {id} AS id) TO '{DATA_PATH}/{BASE_TEST_NAME}_{id}.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dev', 'orders', '{DATA_PATH}/{BASE_TEST_NAME}_{id}.parquet')
+
+endloop
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query IIII
+CALL ducklake_merge_adjacent_files('dev')
+----
+main	orders	3	1
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS precedence%'
+----
+1

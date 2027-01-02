@@ -460,6 +460,7 @@
         "test/sql/branches/branch_add_files.test",
         "test/sql/branches/branch_add_files_child.test",
         "test/sql/branches/branch_add_files_columns.test",
+        "test/sql/branches/branch_add_files_compaction_statements.test",
         "test/sql/branches/branch_add_files_concurrent.test",
         "test/sql/branches/branch_add_files_concurrent_read_committed_postgres.test",
         "test/sql/branches/branch_add_files_drop.test",

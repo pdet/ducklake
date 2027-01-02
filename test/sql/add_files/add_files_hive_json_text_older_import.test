@@ -1,0 +1,108 @@
+# name: test/sql/add_files/add_files_hive_json_text_older_import.test
+# description: Maintenance leaves a file alone whose hive folder gives a JSON column a text that is not JSON
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.counts (id INTEGER, region INTEGER)
+
+statement ok
+COPY (FROM VALUES (1, '007'), (2, '008') t(id, region))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_counts' (FORMAT parquet, PARTITION_BY (region))
+
+statement ok
+CALL ducklake_add_data_files('lake', 'counts', '{DATA_PATH}/{BASE_TEST_NAME}_counts/*/*.parquet', hive_partitioning => true)
+
+statement ok
+ALTER TABLE lake.counts ALTER region TYPE BIGINT
+
+statement ok
+CREATE TABLE lake.orders (id INTEGER, region VARCHAR)
+
+statement ok
+COPY (FROM VALUES (1, 'north'), (2, 'north'), (3, 'south'), (4, 'west') t(id, region))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_src' (FORMAT parquet, PARTITION_BY (region))
+
+statement ok
+CALL ducklake_add_data_files('lake', 'orders', '{DATA_PATH}/{BASE_TEST_NAME}_src/*/*.parquet', hive_partitioning => true)
+
+# an older version took the folders for a JSON column and changed a column of numbers to JSON
+statement ok
+UPDATE meta.ducklake_column SET column_type = 'json' WHERE column_name = 'region' AND column_type IN ('varchar', 'int64')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO lake.orders VALUES (5, '5')
+
+statement ok
+INSERT INTO lake.orders VALUES (6, '6')
+
+statement ok
+DELETE FROM lake.orders WHERE id = 1
+
+# the two files that the table wrote are merged
+foreach call ducklake_merge_adjacent_files('lake') ducklake_rewrite_data_files('lake',delete_threshold=>0)
+
+statement ok
+CALL {call}
+
+query II
+SELECT regexp_extract(replace(data_file, '\', '/'), 'region=\w+'), delete_file IS NOT NULL
+FROM ducklake_list_files('lake', 'orders') ORDER BY ALL
+----
+(empty)	false
+region=north	true
+region=south	false
+region=west	false
+
+endloop
+
+# a merge writes the folders of numbers as numbers
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 'counts')
+----
+1
+
+# a file without rows left is dropped, its text is not written again
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 'orders')
+
+statement ok
+DELETE FROM lake.orders WHERE id = 2
+
+statement ok
+CALL ducklake_rewrite_data_files('lake', delete_threshold => 0)
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 'orders') WHERE data_file LIKE '%region=north%'
+----
+0
+
+# a merge writes a dropped column of an older version too
+statement ok
+ALTER TABLE lake.orders DROP COLUMN region
+
+statement ok
+CHECKPOINT lake
+
+query II
+SELECT count(*), count(*) FILTER (WHERE data_file LIKE '%region=%') FROM ducklake_list_files('lake', 'orders')
+----
+3	2
