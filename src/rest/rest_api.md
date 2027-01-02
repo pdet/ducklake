@@ -175,8 +175,9 @@ path counts as another one. Behind the commit the prefix of the branch fails as 
 attaches again: it is stopped, and a rebased or a kept branch is attached and served again. A merge with the option
 `keep_branch` travels as `merge_and_keep_branch`. A merge into a branch other than `main` travels as
 `merge_into_branch`, which holds the id of that branch and fails with a `409` if that branch was reset by then. A merge
-with the option `resolve_tables` travels as `merge_with_answers`, which holds the answers that the plan took. The last
-two have a field `keep_branch` for that option. An older server refuses the three.
+with the option `resolve_tables` travels as `merge_with_answers`, which holds the answers that the plan took and the
+newest snapshot of the branch that its transaction read first. The last two have a field `keep_branch` for that option.
+An older server refuses the three.
 
 A client of a catalog at `main` lists the conflicts of a merge with `ducklake_merge_conflicts`. The server returns the
 ids of the tables (`POST /v1/branches/merge-conflicts`), the client finds their names in the catalog.

@@ -2833,7 +2833,7 @@ void DuckLakeTransaction::ReplayPlannedBranch(DuckLakeBranchMerge planned,
 	}
 	QueueReplay(merge.branch, planned.rebase, changes_made);
 	if (!planned.answers.empty()) {
-		// every attempt plans with the answers of the request, on the head that its plan read
+		// every attempt plans with the answers of the request, on the newest snapshot that it names
 		auto &call = state->merge_calls[branch_id];
 		call.answers = planned.answers;
 		call.head = planned.head;
@@ -3045,7 +3045,7 @@ DuckLakeBranchMerge DuckLakeTransaction::PlanReplay(const vector<DuckLakeBranchI
 		// every commit attempt plans the merge again with the answers that passed the checks of the call
 		auto &call = state->merge_calls[committed.branch_id];
 		call.answers = merge.answers;
-		// a commit of the branch behind the first call that read it holds changes that no answer saw
+		// the answers may not have seen what the branch committed behind the first call that read it
 		merge.head = first_read.first;
 		merge.head_time = first_read.second;
 		call.head = merge.head;
