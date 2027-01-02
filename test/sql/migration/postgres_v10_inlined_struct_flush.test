@@ -1,5 +1,5 @@
 # name: test/sql/migration/postgres_v10_inlined_struct_flush.test
-# description: a Postgres catalog at v1.0 reads and flushes the STRUCT values that DuckDB 1.5 inlined as SQL literals
+# description: a Postgres catalog at v1.0 reads and flushes the STRUCT values that DuckDB 1.4 and 1.5 inlined as SQL literals
 # group: [migration]
 
 require ducklake
@@ -30,7 +30,7 @@ INSERT INTO lake.t VALUES (1, {'d': DATE '2020-01-01', 'v': 'it''s', 'b': '\x00\
     (3, {'d': DATE '2020-01-02', 'v': 'a\b', 'b': NULL, 'u': NULL, 'n': 1.5, 'i': NULL, 'l': NULL, 'inner_s': NULL})
 
 statement ok
-INSERT INTO lake.t SELECT 4, s FROM lake.t WHERE id = 1
+INSERT INTO lake.t SELECT unnest([4, 5]), s FROM lake.t WHERE id = 1
 
 statement ok
 CREATE TABLE lake.kept (id INTEGER, s STRUCT(v VARCHAR))
@@ -49,6 +49,10 @@ CALL postgres_execute('pg', 'UPDATE public.ducklake_inlined_data_1_1 SET s = $$'
 statement ok
 CALL postgres_execute('pg', 'UPDATE public.ducklake_inlined_data_1_1 SET s = $$' || '{''d'': ''2020-01-01''::VARCHAR, ''v'': ''it''''s'', ''b'': ''\x00\xFF''::VARCHAR, ''u'': ''00000000-0000-0000-0000-000000000001''::UUID, ''n'': ''nan''::DOUBLE PRECISION, ''i'': ''0 months 3 days 0 microseconds''::INTERVAL, ''l'': [2021-02-03], ''inner_s'': {''a'': ''2022-03-04''::VARCHAR, ''q'': ''a''''b''}}' || '$$ WHERE id = 4')
 
+# the text DuckDB 1.4.4 writes for them in row 5, its lists hold literals too
+statement ok
+CALL postgres_execute('pg', 'UPDATE public.ducklake_inlined_data_1_1 SET s = $$' || '{''d'': ''2020-01-01''::DATE, ''v'': ''it''''s'', ''b'': ''\x00\xFF''::BLOB, ''u'': ''00000000-0000-0000-0000-000000000001''::UUID, ''n'': ''nan''::DOUBLE, ''i'': ''3 days''::INTERVAL, ''l'': [''2021-02-03''::DATE], ''inner_s'': {''a'': ''2022-03-04''::DATE, ''q'': ''a''''b''}}' || '$$ WHERE id = 5')
+
 statement ok
 CALL postgres_execute('pg', 'UPDATE public.ducklake_inlined_data_2_2 SET s = $$' || '{''v'': ''it''''s''}' || '$$')
 
@@ -57,7 +61,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/postgres
 
 statement ok
 CREATE MACRO t_values() AS TABLE
-SELECT id, s IS NULL, s.d, s.v = ['it''s', NULL, 'a\b', 'it''s'][id], hex(s.b), s.u, s.n::VARCHAR, s.i, s.l,
+SELECT id, s IS NULL, s.d, s.v = ['it''s', NULL, 'a\b', 'it''s', 'it''s'][id], hex(s.b), s.u, s.n::VARCHAR, s.i, s.l,
        s.inner_s.a, s.inner_s.q = 'a''b'
 FROM lake.t ORDER BY id
 
@@ -74,13 +78,14 @@ FROM t_values()
 2	true	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
 3	false	2020-01-02	true	NULL	NULL	1.5	NULL	NULL	NULL	NULL
 4	false	2020-01-01	true	00FF	00000000-0000-0000-0000-000000000001	nan	3 days	[2021-02-03]	2022-03-04	true
+5	false	2020-01-01	true	00FF	00000000-0000-0000-0000-000000000001	nan	3 days	[2021-02-03]	2022-03-04	true
 
 query I
 SELECT s FROM postgres_query('pg', 'SELECT s FROM public.ducklake_inlined_data_2_2')
 ----
 {'v': 'it''s'}
 
-# a flush that is rolled back leaves the literals as the two releases wrote them
+# a flush that is rolled back leaves the literals as the releases wrote them
 statement ok
 BEGIN
 
@@ -93,7 +98,7 @@ ROLLBACK
 query I
 SELECT count(*) FROM postgres_query('pg', 'SELECT 1 FROM public.ducklake_inlined_data_1_1 WHERE s ~ ''CAST|::UUID''')
 ----
-2
+3
 
 # a flush that names one table leaves the literals of the other alone
 statement ok
@@ -122,8 +127,9 @@ SET VARIABLE kept_file = (SELECT data_file FROM ducklake_list_files('lake', 'kep
 # the data files hold the values
 query IIIII
 SELECT s.d, s.v = 'it''s', hex(s.b), s.inner_s.a, s.inner_s.q = 'a''b'
-FROM read_parquet(getvariable('t_file')) WHERE id IN (1, 4)
+FROM read_parquet(getvariable('t_file')) WHERE id IN (1, 4, 5)
 ----
+2020-01-01	true	00FF	2022-03-04	true
 2020-01-01	true	00FF	2022-03-04	true
 2020-01-01	true	00FF	2022-03-04	true
 
@@ -147,6 +153,7 @@ FROM t_values()
 2	true	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
 3	false	2020-01-02	true	NULL	NULL	1.5	NULL	NULL	NULL	NULL
 4	false	2020-01-01	true	00FF	00000000-0000-0000-0000-000000000001	nan	3 days	[2021-02-03]	2022-03-04	true
+5	false	2020-01-01	true	00FF	00000000-0000-0000-0000-000000000001	nan	3 days	[2021-02-03]	2022-03-04	true
 
 statement ok
 DETACH lake

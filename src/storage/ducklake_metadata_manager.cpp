@@ -3823,11 +3823,18 @@ private:
 			if (quoted) {
 				if (c == '\\') {
 					pos++;
+					if (text[pos] != '\\' && text[pos] != '\'') {
+						// value text escapes each backslash in quotes, a literal does not
+						return false;
+					}
 				} else if (c == '\'') {
 					quoted = false;
 				}
 			} else if (c == '\'') {
 				quoted = true;
+			} else if (c == '(' && depth > 0) {
+				// value text quotes a parenthesis, a literal calls chr(0)
+				return false;
 			} else if (c == '[' || c == '{' || c == '(') {
 				depth++;
 			} else if (c == ']' || c == '}' || c == ')') {
@@ -3879,6 +3886,27 @@ private:
 		return true;
 	}
 
+	//! Reads a list of literals, which DuckLake 0.3 wrote on Postgres, a list without older syntax is read as text
+	bool ReadList(const LogicalType &child_type, Value &result) {
+		auto start = pos;
+		auto read_before = read_old_syntax;
+		read_old_syntax = false;
+		vector<Value> children;
+		bool is_list = Consume("[");
+		while (is_list && !Consume("]")) {
+			Value child;
+			is_list = (children.empty() || Consume(", ")) && ReadValue(child_type, child);
+			children.push_back(std::move(child));
+		}
+		if (!is_list || !read_old_syntax) {
+			pos = start;
+			read_old_syntax = read_before;
+			return false;
+		}
+		result = Value::LIST(child_type, std::move(children));
+		return true;
+	}
+
 	//! Accepts only the form DuckLake 1.0 wrote for the type
 	bool ReadValue(const LogicalType &type, Value &result) {
 		if (Consume("NULL")) {
@@ -3922,6 +3950,9 @@ private:
 		case LogicalTypeId::LIST:
 		case LogicalTypeId::ARRAY:
 		case LogicalTypeId::MAP:
+			if (type.id() == LogicalTypeId::LIST && ReadList(ListType::GetChildType(type), result)) {
+				return true;
+			}
 			if (!ReadUntilField(content)) {
 				return false;
 			}

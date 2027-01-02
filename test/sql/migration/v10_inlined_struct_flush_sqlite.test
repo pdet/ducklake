@@ -98,6 +98,39 @@ SELECT s FROM __ducklake_metadata_lake.ducklake_inlined_data_6_8
 ----
 {'v': 'it''s a\b'}
 
+# the lists that DuckDB 1.4.4 writes into a Postgres catalog hold literals
+statement ok
+CREATE TABLE lake.lists (id INTEGER, s STRUCT(d DATE, l VARCHAR[]))
+
+statement ok
+INSERT INTO lake.lists VALUES (1, {'d': NULL, 'l': NULL})
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_inlined_data_8_10
+SET s = $${'d': '2020-01-01'::DATE, 'l': ['it''s', 'a, b', '', NULL]}$$
+
+query I
+SELECT s.l = ['it''s', 'a, b', '', NULL] FROM lake.lists
+----
+true
+
+# a list whose only older syntax is a single backslash or a NUL character is refused
+foreach element 'a\b' chr(0)
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_inlined_data_8_10
+SET s = $${'d': '2020-01-01'::DATE, 'l': [{element}]}$$
+
+statement error
+FROM lake.lists
+----
+invalid date field format
+
+endloop
+
+statement ok
+DROP TABLE lake.lists
+
 # the flush of a sorted table orders its rows by the values
 statement ok
 ALTER TABLE lake.many SET SORTED BY (s DESC)
