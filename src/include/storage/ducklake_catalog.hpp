@@ -254,7 +254,7 @@ public:
 		return initialized;
 	}
 	//! The inlining limit writers apply, 0 for a REST client at a branch
-	idx_t DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
+	idx_t DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope);
 	//! Returns the inlining limit (0 if the table is not eligible)
 	idx_t GetInliningLimit(ClientContext &context, DuckLakeTableEntry &table);
 	//! Inlining limit for a table that does not exist yet (CTAS), given its scope and columns
@@ -580,6 +580,8 @@ public:
 
 private:
 	void DropSchema(ClientContext &context, DropInfo &info) override;
+	//! Whether the writes are those of a REST client at a branch, which cannot change inlined rows
+	bool WritesForBranchClient(ClientContext &context);
 	//! The inlining limit of the options and the setting
 	idx_t ConfiguredInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	unique_ptr<DuckLakeCatalogSet> LoadSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);

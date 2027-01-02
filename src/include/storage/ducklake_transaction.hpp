@@ -347,6 +347,9 @@ public:
 	void DeferNameMapCacheInvalidation(MappingIndex mapping_id);
 
 	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> collection);
+	//! Marks the transaction as the one of a request that a REST server runs for its client
+	void SetServesClient();
+	bool ServesClient() const;
 	void SetRequiresNewInlinedTable(bool requires_new);
 	bool GetRequiresNewInlinedTable() const;
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
@@ -746,6 +749,8 @@ private:
 	idx_t local_catalog_id;
 	//! Set when this transaction inlines into a table that does not yet have an inlined-data table
 	atomic<bool> requires_new_inlined_table {false};
+	//! Whether a REST server runs the transaction for its client
+	bool serves_client = false;
 	//! Schema cache entries referenced by this transaction's catalog entries. These pins keep transaction-local
 	//! parent references valid even if another transaction invalidates the global object-cache entry.
 	unique_ptr<DuckLakeSchemaPinState> schema_pins;

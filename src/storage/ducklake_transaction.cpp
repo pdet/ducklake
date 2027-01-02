@@ -4055,6 +4055,14 @@ void DuckLakeTransaction::AppendInlinedData(ClientContext &context, TableIndex t
 	state->local_changes.AppendInlinedData(context, table_id, std::move(new_data));
 }
 
+void DuckLakeTransaction::SetServesClient() {
+	serves_client = true;
+}
+
+bool DuckLakeTransaction::ServesClient() const {
+	return serves_client;
+}
+
 void DuckLakeTransaction::SetRequiresNewInlinedTable(bool requires_new) {
 	requires_new_inlined_table = requires_new;
 }

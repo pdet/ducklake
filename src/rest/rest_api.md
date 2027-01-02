@@ -117,11 +117,11 @@ deletion to a file. A commit fails with a `400` unless its `verify_catalog` name
 fork of the branch or from a snapshot of the branch and fails with a `400` when it names an older snapshot, and its
 conflicts are those with the later commits of the branch. A schema change, an option and the creation or the drop of a
 branch fail with a `501`, every other change fails the commit with a `409`, and `compact`, which a client at a branch
-does not send, fails with a `501`. A `cherry_pick` lands on the branch and fails with a `400` unless its `catalog_token`
-is the one of the catalog. A `revert` needs the same token and fails with a `501`. The files of a served branch are
-merged and rewritten and its inlined rows are flushed by running the maintenance functions on an attachment at the
-branch of the DuckLake that the server serves. A catalog at a branch that is attached read only fails every commit with
-a `400`: one at a snapshot, one with `READ_ONLY`, or one whose metadata catalog reads at READ COMMITTED.
+does not send, fails with a `501`. A `cherry_pick` lands on the branch, in files too, and fails with a `400` unless its
+`catalog_token` is that of the catalog. A `revert` needs the same token and fails with a `501`. The files of a served
+branch are merged and rewritten and its inlined rows are flushed by running the maintenance functions on an attachment
+at the branch of the DuckLake that the server serves. A catalog at a branch that is attached read only fails every
+commit with a `400`: one at a snapshot, one with `READ_ONLY`, or one whose metadata catalog reads at READ COMMITTED.
 `snapshots/latest` and `snapshots/at` return no statistics and `scan` answers no aggregate, as the statistics of the
 tables are those of `main`. The tables `files`, `insertions` and `deletions` end with the columns of the members that
 only a catalog at a branch sets (see [Arrow](#arrow)). The inlined rows of a `scan` and of `insertions` have no end
@@ -577,10 +577,10 @@ transaction of the request. A server whose catalog is on another server answers 
 A pick that fails although it is published, or can be, fails with an IO error as a commit does, see
 [Commit scheduling](#commit-scheduling).
 
-The server finishes a pick also when its client has gone or stopped waiting. A snapshot of the pick means that it
-landed. No snapshot can mean that the server is still at work, and a request that is sent again then can pick the
-commit twice. The client repeats it only when the server has ended the first request, which a stop of the server
-(`ducklake_rest_stop`) waits for.
+The server finishes a pick also when its client has gone or stopped waiting. The pick landed if a new snapshot has
+the message of the commit or, for a commit without one, its rows. No such snapshot can mean that the server is still
+at work, and a request that is sent again then can pick the commit twice. The client repeats it only when the server
+has ended the first request, which a stop of the server (`ducklake_rest_stop`) waits for.
 
 `POST /v1/cherry-picks`
 
@@ -630,8 +630,8 @@ Response:
 
 Reverts a commit of `main`, or a range of commits, on the server.
 
-The server runs `ducklake_revert` on the catalog that it serves, as `cherry_pick` runs a pick. A revert fails while an
-earlier revert of one of the commits stands, so a request that is sent again lands no second one.
+The server runs `ducklake_revert` on the catalog that it serves, as `cherry_pick` runs a pick. A revert fails while
+an earlier revert of one of the commits stands, so a request that is sent again lands no second one.
 
 `POST /v1/reverts`
 

@@ -1549,9 +1549,13 @@ idx_t DuckLakeCatalog::ConfiguredInliningRowLimit(ClientContext &context, const 
 	return row_limit;
 }
 
-idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const {
+bool DuckLakeCatalog::WritesForBranchClient(ClientContext &context) {
+	return OnBranch() && (IsREST() || DuckLakeTransaction::Get(context, *this).ServesClient());
+}
+
+idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) {
 	// a REST client at a branch writes rows and deletions to files
-	if (OnBranch() && IsREST()) {
+	if (WritesForBranchClient(context)) {
 		return 0;
 	}
 	return ConfiguredInliningRowLimit(context, scope);
@@ -1577,7 +1581,7 @@ idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, const Identifier
 		return 0;
 	}
 	string obstacle;
-	if (OnBranch() && IsREST()) {
+	if (WritesForBranchClient(context)) {
 		obstacle = "the DuckLake is attached at a branch through a REST server";
 	} else {
 		auto &transaction = DuckLakeTransaction::Get(context, *this);
