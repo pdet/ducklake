@@ -244,7 +244,6 @@ struct DuckLakeRetryConfig {
 class DuckLakeTransaction : public Transaction, public enable_shared_from_this<DuckLakeTransaction> {
 	friend class DuckLakeTransactionState;
 	friend class DuckLakeInitializer;
-	friend class RESTMetadataManager;
 
 public:
 	DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, TransactionManager &manager, Context &context,
@@ -468,6 +467,8 @@ public:
 	const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &GetNewSnapshotTags() const;
 	//! The committed tags this transaction drops, by their stored name
 	const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &GetDroppedSnapshotTags() const;
+	//! Forgets the snapshots of the versions that the catalog looks up as the name
+	void ForgetSnapshotName(const string &name);
 	//! The live snapshot tags, with the changes of this transaction
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags();
 	//! Creates a branch that continues from the snapshot of the attached branch
@@ -642,8 +643,6 @@ private:
 	vector<DuckLakeBranchInfo> LoadBranchesForNewBranch(const string &name);
 	//! The version as the catalog looks it up, where a string can be the name of a tag or a branch
 	Value GetLookupVersion(const Value &version) const;
-	//! Forgets the snapshots of the versions that the catalog looks up as the name
-	void ForgetSnapshotName(const string &name);
 	//! Whether the expiry of this transaction removes the snapshot
 	bool ExpiredInTransaction(idx_t snapshot_id);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
