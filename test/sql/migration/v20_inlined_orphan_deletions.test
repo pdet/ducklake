@@ -74,6 +74,11 @@ SELECT COUNT(*) FROM meta.ducklake_inlined_data_tables
 ----
 0
 
+statement error
+FROM meta.ducklake_inlined_data_9_2
+----
+does not exist
+
 query I
 SELECT count(*) FROM dl.t
 ----
