@@ -80,6 +80,31 @@ Snapshot tag "of_main" names snapshot 3 of main, which is newer than the snapsho
 statement ok
 ROLLBACK
 
+# an expiry of main removes the snapshot of an expired tag that the branch still reads, the client drops the tag
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_snapshot_tag
+    (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot, expires_at)
+VALUES ('past', 0, 0, 0, 2, '2001-01-01 00:00:00+00')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_drop_tag('dev', 'past')
+
+query I rest_db:rest_server_con
+SELECT snapshot_id FROM ducklake_expire_snapshots('rest_lake', versions => [0])
+----
+0
+
+statement ok
+COMMIT
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_tags('rest_lake_dev') WHERE tag_name = 'past'
+----
+0
+
 # a client that names no branch does not get the tags of the branch
 query II
 SELECT status, response->>'$.error.message' LIKE '%detach the catalog and attach it again'

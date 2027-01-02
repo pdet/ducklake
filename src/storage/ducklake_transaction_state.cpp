@@ -672,8 +672,8 @@ void DuckLakeTransactionState::CheckReadSnapshotTags(const DuckLakeCommitContext
 		});
 		if (tag == tags.end()) {
 			other_changes.dropped_snapshot_tags.insert(read_tag.name);
-		} else if (!read_tag.snapshot_time.IsNull() &&
-		           !Value::NotDistinctFrom(tag->snapshot_time, read_tag.snapshot_time)) {
+		} else if (!read_tag.snapshot_time.IsNull() && !tag->snapshot_time.IsNull() &&
+		           tag->snapshot_time != read_tag.snapshot_time) {
 			// a tag of a copy of the DuckLake can name another commit and have the same birth
 			auto conflict = StringUtil::Format("replaced snapshot %d since the call: call it again", tag->snapshot_id);
 			ThrowNameConflict(read_tag.name, "drop tag", conflict.c_str());
