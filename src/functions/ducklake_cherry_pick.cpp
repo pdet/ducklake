@@ -530,8 +530,8 @@ static TableFunction BindTableScan(ClientContext &context, DuckLakeTableEntry &t
 	return table.GetScanFunctionById(context, bind_data, lookup);
 }
 
-//! The estimate of the rows that a call removes from the attached branch, few beside those of the table
-static unique_ptr<NodeStatistics> EstimateRemovedRows(ClientContext &, const FunctionData *) {
+//! The estimate of the rows that a commit changed, few beside those of the table
+static unique_ptr<NodeStatistics> EstimateChangedRows(ClientContext &, const FunctionData *) {
 	return make_uniq<NodeStatistics>(1ULL);
 }
 
@@ -692,7 +692,7 @@ static unique_ptr<LogicalOperator> PlanPickedCheck(ClientContext &context, Binde
 	auto removed = ColumnRefs(*removed_rows);
 	if (removed_rows->type == LogicalOperatorType::LOGICAL_GET) {
 		// the feed of a commit is estimated as its whole table, unlike the net rows of a range
-		removed_rows->Cast<LogicalGet>().function.cardinality = EstimateRemovedRows;
+		removed_rows->Cast<LogicalGet>().function.cardinality = EstimateChangedRows;
 	}
 	auto attached_rows = ScanAttachedRows(context, binder, table, true, {COLUMN_IDENTIFIER_ROW_ID});
 	auto attached = ColumnRefs(*attached_rows);
@@ -704,6 +704,7 @@ static unique_ptr<LogicalOperator> PlanPickedCheck(ClientContext &context, Binde
 	if (writes_rows) {
 		auto written_rows = ScanPickedChanges(context, binder, transaction, *commit, table, WrittenScan(*commit), false,
 		                                      true, false, range);
+		written_rows->Cast<LogicalGet>().function.cardinality = EstimateChangedRows;
 		auto written = ColumnRefs(*written_rows);
 		rows = JoinRowIds(context, binder, JoinType::LEFT, std::move(rows), *removed[column_count],
 		                  std::move(written_rows), *written[0], range ? removed[column_count + 1].get() : nullptr,

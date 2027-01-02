@@ -12,7 +12,7 @@ test-env DATA_PATH {TEST_DIR}
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+    METADATA_CATALOG 'meta')
 
 statement ok
 CREATE TABLE lake.t AS SELECT i AS id, md5(i::VARCHAR) AS v FROM range(20000) r(i)
@@ -22,20 +22,20 @@ CALL ducklake_create_branch('lake', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev')
 
-# the snapshots 3 and 4 of main insert a row each, snapshot 5 updates a row, snapshot 2 of dev updates another
+# the snapshots 3 and 4 of main insert 20 rows each, snapshot 5 updates 20 rows, snapshot 2 of dev updates 20 others
 statement ok
-INSERT INTO lake.t VALUES (-1, 'inserted')
-
-statement ok
-INSERT INTO lake.t VALUES (-2, 'inserted')
+INSERT INTO lake.t SELECT -i, 'inserted' FROM range(1, 21) r(i)
 
 statement ok
-UPDATE lake.t SET v = 'updated on main' WHERE id = 777
+INSERT INTO lake.t SELECT -i, 'inserted' FROM range(21, 41) r(i)
 
 statement ok
-UPDATE dev.t SET v = 'updated on dev' WHERE id = 999
+UPDATE lake.t SET v = 'updated on main' WHERE id BETWEEN 700 AND 719
+
+statement ok
+UPDATE dev.t SET v = 'updated on dev' WHERE id BETWEEN 900 AND 919
 
 statement ok
 SET explain_output = 'physical_only'
@@ -50,7 +50,7 @@ physical_plan	<REGEX>:.*_CHECK".*"Join Type": "RIGHT".*"DUCKLAKE_DELETE".*
 
 endloop
 
-# the join behind it holds the row ids that tell whether a removed row was updated
+# the join behind it holds the row ids the commit wrote, also where the table at a branch has no row count
 foreach call ducklake_revert('lake',5) ducklake_cherry_pick('dev','main',5) ducklake_cherry_pick('lake','dev',2)
 
 query II
@@ -63,35 +63,32 @@ endloop
 query TTIII
 CALL ducklake_cherry_pick('dev', 'main', 5)
 ----
-main	t	0	1	0
+main	t	0	20	0
 
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 2)
 ----
-main	t	0	1	0
+main	t	0	20	0
 
 query TTIII
 CALL ducklake_revert('lake', 5)
 ----
-main	t	0	1	0
+main	t	0	20	0
 
 query TTIII
 CALL ducklake_revert('lake', 3, end_snapshot => 4)
 ----
-main	t	0	0	2
+main	t	0	0	40
 
-query II
-SELECT id, v FROM lake.t WHERE v <> md5(id::VARCHAR)
+query TII rowsort
+SELECT if(v = md5(id::VARCHAR), 'as created', v) AS state, min(id), count(*) FROM lake.t GROUP BY state
 ----
-999	updated on dev
+as created	0	19980
+updated on dev	900	20
 
-query II rowsort
-SELECT id, v FROM dev.t WHERE v <> md5(id::VARCHAR)
+query TII rowsort
+SELECT if(v = md5(id::VARCHAR), 'as created', v) AS state, min(id), count(*) FROM dev.t GROUP BY state
 ----
-777	updated on main
-999	updated on dev
-
-query II
-SELECT (SELECT count(*) FROM lake.t), (SELECT count(*) FROM dev.t)
-----
-20000	20000
+as created	0	19960
+updated on dev	900	20
+updated on main	700	20
