@@ -1,0 +1,97 @@
+# name: test/sql/branches/branch_revert_small_commit_plan.test
+# description: the check of a revert or a pick holds the rows that the call removes in memory, not those of the table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT i AS id, md5(i::VARCHAR) AS v FROM range(20000) r(i)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+# the snapshots 3 and 4 of main insert a row each, snapshot 5 updates a row, snapshot 2 of dev updates another
+statement ok
+INSERT INTO lake.t VALUES (-1, 'inserted')
+
+statement ok
+INSERT INTO lake.t VALUES (-2, 'inserted')
+
+statement ok
+UPDATE lake.t SET v = 'updated on main' WHERE id = 777
+
+statement ok
+UPDATE dev.t SET v = 'updated on dev' WHERE id = 999
+
+statement ok
+SET explain_output = 'physical_only'
+
+# a RIGHT join holds the removed rows in memory
+foreach call ducklake_revert('lake',3) ducklake_revert('lake',3,end_snapshot=>4)
+
+query II
+EXPLAIN (FORMAT JSON) CALL {call}
+----
+physical_plan	<REGEX>:.*_CHECK".*"Join Type": "RIGHT".*"DUCKLAKE_DELETE".*
+
+endloop
+
+# the join behind it holds the row ids that tell whether a removed row was updated
+foreach call ducklake_revert('lake',5) ducklake_cherry_pick('dev','main',5) ducklake_cherry_pick('lake','dev',2)
+
+query II
+EXPLAIN (FORMAT JSON) CALL {call}
+----
+physical_plan	<REGEX>:.*_CHECK".*"Join Type": "RIGHT".*"Join Type": "LEFT".*"DUCKLAKE_DELETE".*
+
+endloop
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 5)
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 2)
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_revert('lake', 5)
+----
+main	t	0	1	0
+
+query TTIII
+CALL ducklake_revert('lake', 3, end_snapshot => 4)
+----
+main	t	0	0	2
+
+query II
+SELECT id, v FROM lake.t WHERE v <> md5(id::VARCHAR)
+----
+999	updated on dev
+
+query II rowsort
+SELECT id, v FROM dev.t WHERE v <> md5(id::VARCHAR)
+----
+777	updated on main
+999	updated on dev
+
+query II
+SELECT (SELECT count(*) FROM lake.t), (SELECT count(*) FROM dev.t)
+----
+20000	20000

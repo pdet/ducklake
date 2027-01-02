@@ -525,6 +525,11 @@ static TableFunction BindTableScan(ClientContext &context, DuckLakeTableEntry &t
 	return table.GetScanFunctionById(context, bind_data, lookup);
 }
 
+//! The estimate of the rows that a call removes from the attached branch, few beside those of the table
+static unique_ptr<NodeStatistics> EstimateRemovedRows(ClientContext &, const FunctionData *) {
+	return make_uniq<NodeStatistics>(1ULL);
+}
+
 //! The feed of the commit that holds the rows its call removes from the attached branch
 static DuckLakeScanType RemovedScan(const DuckLakePickedCommit &commit) {
 	return commit.revert ? DuckLakeScanType::SCAN_INSERTIONS : DuckLakeScanType::SCAN_DELETIONS;
@@ -680,10 +685,15 @@ static unique_ptr<LogicalOperator> PlanPickedCheck(ClientContext &context, Binde
 	auto removed_rows = ScanPickedChanges(context, binder, transaction, *commit, table, RemovedScan(*commit), true,
 	                                      true, range && writes_rows, range);
 	auto removed = ColumnRefs(*removed_rows);
+	if (removed_rows->type == LogicalOperatorType::LOGICAL_GET) {
+		// the feed of a commit is estimated as its whole table, unlike the net rows of a range
+		removed_rows->Cast<LogicalGet>().function.cardinality = EstimateRemovedRows;
+	}
 	auto attached_rows = ScanAttachedRows(context, binder, table, true, {COLUMN_IDENTIFIER_ROW_ID});
 	auto attached = ColumnRefs(*attached_rows);
-	auto rows = JoinRowIds(context, binder, JoinType::LEFT, std::move(removed_rows), *removed[column_count],
-	                       std::move(attached_rows), *attached[column_count]);
+	// the join holds its right side in memory, here the removed rows and not those of the table
+	auto rows = JoinRowIds(context, binder, JoinType::RIGHT, std::move(attached_rows), *attached[column_count],
+	                       std::move(removed_rows), *removed[column_count]);
 	// a removed row whose row id stands among the written rows of its commit as well is a row that commit updated
 	unique_ptr<Expression> updated = make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
 	if (writes_rows) {
