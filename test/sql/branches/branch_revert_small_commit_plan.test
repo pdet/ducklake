@@ -60,10 +60,20 @@ physical_plan	<REGEX>:.*_CHECK".*"Join Type": "RIGHT".*"Join Type": "LEFT".*"DUC
 
 endloop
 
-query TTIII
-CALL ducklake_cherry_pick('dev', 'main', 5)
+# a statement around the call runs it ahead of its own scans, no matter how large the table is
+statement ok
+CREATE TABLE beside AS SELECT i FROM range(100) r(i)
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM beside, ducklake_revert('lake', 5)
 ----
-main	t	0	20	0
+physical_plan	<REGEX>:.*"CROSS_PRODUCT".*"SEQ_SCAN.*"DUCKLAKE_REVERT".*
+
+# on Quack the two attaches share a connection, which reads for one scan at a time
+query II
+SELECT rows_updated, count(*) FROM lake.t, ducklake_cherry_pick('dev', 'main', 5) GROUP BY ALL
+----
+20	20040
 
 query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 2)

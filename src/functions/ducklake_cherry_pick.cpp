@@ -242,6 +242,11 @@ public:
 	string GetName() const override {
 		return commit->revert ? "DUCKLAKE_REVERT" : "DUCKLAKE_CHERRY_PICK";
 	}
+
+	//! The answer has one row a table, so that a statement around the call runs it ahead of its own scans
+	idx_t EstimateCardinality(ClientContext &) override {
+		return 1;
+	}
 };
 
 class DuckLakeCherryPickCheckState : public GlobalSinkState {
