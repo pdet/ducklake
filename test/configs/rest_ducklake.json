@@ -617,6 +617,7 @@
         "test/sql/metadata/null_catalog_ids.test",
         "test/sql/metadata/null_catalog_ids_commit.test",
         "test/sql/metadata/null_catalog_ids_maintenance.test",
+        "test/sql/metadata/null_catalog_ids_sqlite.test",
         "test/sql/metadata/null_catalog_ids_v10.test",
         "test/sql/migration/inlined_column_rename_remigrate.test",
         "test/sql/migration/v10_renamed_field_defaults.test",

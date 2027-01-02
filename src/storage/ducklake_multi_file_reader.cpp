@@ -614,12 +614,15 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &
 // LCOV_EXCL_STOP
 
 static bool OnlyInFolder(const BaseFileReader &reader, const string &name) {
+	if (!HivePartitioning::Parse(reader.file.path).count(name)) {
+		return false;
+	}
 	for (auto &column : reader.columns) {
 		if (StringUtil::CIEquals(column.name.GetIdentifierName(), name)) {
 			return false;
 		}
 	}
-	return HivePartitioning::Parse(reader.file.path).count(name) > 0;
+	return true;
 }
 
 static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, MultiFileReaderData &reader_data,

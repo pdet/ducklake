@@ -1440,7 +1440,7 @@ A column of a name map: maps a column of a file to a field of the table.
 | `column_id` | `uint64` | The id of the entry in the name map. |
 | `source_name` | `string` | The name of the column in the file. |
 | `target_field_id` | `uint64` (optional) | The field of the table. |
-| `hive_partition` | `bool` (optional) | Whether the column is a hive partition of the file path, absent if unknown. |
+| `hive_partition` | `bool` (optional) | Whether the column is a hive partition of the file path, absent in an answer if unknown. A commit without it writes `false`. |
 | `parent_column` | `uint64` (optional) | The entry of the parent column, for nested columns. |
 
 ### `NullOrder`

@@ -79,6 +79,12 @@ void DuckLakeNameMapSet::Add(unique_ptr<DuckLakeNameMap> mapping) {
 	auto shared_mapping = shared_ptr<DuckLakeNameMap>(std::move(mapping));
 	auto &ref = *shared_mapping;
 	name_maps.emplace(mapping_id, std::move(shared_mapping));
+	for (auto &entry : ref.column_maps) {
+		if (entry->hive_partition_unknown) {
+			// a new file has its flags, so it does not share a name map without them
+			return;
+		}
+	}
 	name_map_compatibility_set.insert(ref);
 }
 

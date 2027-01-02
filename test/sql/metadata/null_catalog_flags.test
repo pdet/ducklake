@@ -45,7 +45,7 @@ statement ok
 CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/folders/*/*.parquet',
     hive_partitioning => true)
 
-# the same folder gives no column that a file holds itself, and none that the name map lacks
+# the same folder gives no column that a file holds itself
 statement ok
 COPY (SELECT 8 AS k, 9 AS "P") TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/folders/p=1/held.parquet'
 
@@ -59,6 +59,14 @@ COPY (SELECT 7 AS k) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/folders/p
 statement ok
 CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/folders/p=1/missing.parquet',
     hive_partitioning => false, allow_missing => true)
+
+# the column p of this file stands in no place
+statement ok
+COPY (SELECT 0 AS k) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/none.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/none.parquet',
+    allow_missing => true)
 
 # a nested field with the name of a folder
 statement ok
@@ -81,6 +89,15 @@ COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/outside.parquet'
 
 statement ok
 CALL ducklake_add_data_files('dl', 'outside', '{DATA_PATH}/{BASE_TEST_NAME}_files/outside.parquet')
+
+# only the file lacks its flag
+statement ok
+UPDATE meta.ducklake_data_file SET path_is_relative = NULL
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', dry_run => true, cleanup_all => true)
+----
+0
 
 foreach table,column column,nulls_allowed schema,path_is_relative table,path_is_relative data_file,path_is_relative delete_file,path_is_relative name_mapping,is_partition
 
@@ -106,11 +123,28 @@ INSERT INTO meta.ducklake_name_mapping
     SELECT mapping_id, 1, 'p', 2, NULL, false FROM meta.ducklake_data_file WHERE path LIKE '%missing.parquet'
 
 statement ok
+INSERT INTO meta.ducklake_name_mapping
+    SELECT mapping_id, 1, 'p', 2, NULL, NULL FROM meta.ducklake_data_file WHERE path LIKE '%none.parquet'
+
+statement ok
 DETACH dl
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 5)
+
+# a new file does not share the name map of a file without flags
+statement ok
+COPY (SELECT 0 AS k, 0 AS p) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/later.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/added/later.parquet')
+
+query I
+SELECT count(*) FROM meta.ducklake_name_mapping JOIN meta.ducklake_data_file USING (mapping_id)
+WHERE path LIKE '%later.parquet' AND is_partition IS NOT NULL
+----
+2
 
 query III
 SELECT count(*), sum(id), sum(s.a) FROM dl.t WHERE id < 50
@@ -120,7 +154,7 @@ SELECT count(*), sum(id), sum(s.a) FROM dl.t WHERE id < 50
 query IIII
 SELECT count(*), sum(k), count(p), sum(p) FROM dl.added
 ----
-21	1076	20	86
+23	1076	21	86
 
 query III
 SELECT s, a, b FROM dl.nested WHERE a = 1
@@ -157,9 +191,9 @@ SELECT count(*), count(id), sum(s.a) FROM dl.t
 query IIII
 SELECT count(*), sum(k), count(p), sum(p) FROM dl.added
 ----
-21	1076	20	86
+23	1076	21	86
 
-# a file that the cleanup of old files will remove is no orphan either
+# a scheduled file whose path lacks its flag is no orphan either
 statement ok
 COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/scheduled.parquet'
 
@@ -167,11 +201,26 @@ statement ok
 INSERT INTO meta.ducklake_files_scheduled_for_deletion (data_file_id, path)
 VALUES (100, '{DATA_PATH}/{BASE_TEST_NAME}_files/scheduled.parquet')
 
+# the cleanup of old files leaves a file that a row without its flag names
+statement ok
+INSERT INTO meta.ducklake_files_scheduled_for_deletion (data_file_id, path, path_is_relative)
+VALUES (101, '{DATA_PATH}/{BASE_TEST_NAME}_files/outside.parquet', false)
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', dry_run => true, cleanup_all => true)
+WHERE path LIKE '%outside.parquet'
+----
+0
+
 # the files below an absolute path stay too
-foreach table,name,folder table,t,main/t/ schema,main,main/
+foreach table,name,folder,other table,t,main/t/,schema schema,main,main/,table
 
 statement ok
-UPDATE meta.ducklake_{table} SET path = '{DATA_PATH}/{BASE_TEST_NAME}_files/{folder}' WHERE {table}_name = '{name}'
+UPDATE meta.ducklake_{other} SET path_is_relative = NOT starts_with(path, '{DATA_PATH}')
+
+statement ok
+UPDATE meta.ducklake_{table} SET path = '{DATA_PATH}/{BASE_TEST_NAME}_files/{folder}', path_is_relative = NULL
+WHERE {table}_name = '{name}'
 
 query I
 SELECT count(*) FROM ducklake_delete_orphaned_files('dl', dry_run => true, cleanup_all => true)

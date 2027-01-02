@@ -1,0 +1,43 @@
+# name: test/sql/metadata/null_catalog_ids_sqlite.test
+# description: a key column of the catalog can be NULL on SQLite, a flush names it
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(3)
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+statement ok
+UPDATE meta.ducklake_inlined_data_visibility SET row_id = NULL
+
+statement error
+CALL ducklake_flush_inlined_data('dl')
+----
+Corrupt DuckLake - ducklake_inlined_data_visibility.row_id is NULL
+
+# the DuckLake works again once the row is repaired
+statement ok
+UPDATE meta.ducklake_inlined_data_visibility SET row_id = 1
+
+query I
+SELECT count(*) FROM ducklake_flush_inlined_data('dl')
+----
+1
+
+query I
+SELECT sum(i) FROM dl.t
+----
+2

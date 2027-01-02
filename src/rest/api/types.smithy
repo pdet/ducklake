@@ -908,7 +908,8 @@ structure NameMapColumn {
     /// The field of the table.
     target_field_id: UInt64
 
-    /// Whether the column is a hive partition of the file path, absent if unknown.
+    /// Whether the column is a hive partition of the file path, absent in an answer if unknown. A commit without it writes
+    /// `false`.
     @nullMember("hive_partition_unknown")
     hive_partition: Boolean
 
