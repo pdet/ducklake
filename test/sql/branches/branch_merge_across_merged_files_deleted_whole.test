@@ -1,0 +1,95 @@
+# name: test/sql/branches/branch_merge_across_merged_files_deleted_whole.test
+# description: a merged file main ended by a delete of every row takes both for the files merged into it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two data files at snapshots 2 and 3, two for each partition of the table p at 6 and 7, the branch is created at 8
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CREATE TABLE dl.p (k INTEGER, i INTEGER)
+
+statement ok
+ALTER TABLE dl.p SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.p SELECT range % 2, range FROM range(100)
+
+statement ok
+INSERT INTO dl.p SELECT range % 2, range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the files of each table at 9 and 10
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 'p')
+----
+4	2
+
+# it deletes every row of a merged file, which ends the file, and leaves the merged file of the other partition
+statement ok
+DELETE FROM dl.t
+
+statement ok
+DELETE FROM dl.p WHERE k = 1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 30
+
+statement ok
+DELETE FROM dev.p WHERE i = 30
+
+statement ok
+DETACH dev
+
+# the end of a merged file is the deletion of each row it held, the oldest one main made there
+query TTIT
+SELECT unit, table_name, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
+----
+data file	p	12	[main, both]
+data file	t	11	[main, both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+its snapshot 9 meets snapshot 12 of main
+
+query IIT
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
+----
+8	13	NULL
+9	14	NULL
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.p)
+----
+0	99

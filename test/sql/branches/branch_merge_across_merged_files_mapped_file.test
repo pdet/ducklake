@@ -1,0 +1,79 @@
+# name: test/sql/branches/branch_merge_across_merged_files_mapped_file.test
+# description: a merge across a merge of files of a file added with a name mapping that stores row ids of another table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1000)
+
+# a flushed file of the sorted table s stores its row ids, which are not its positions
+statement ok
+CREATE TABLE dl.s (i INTEGER)
+
+statement ok
+INSERT INTO dl.s SELECT range FROM range(100)
+
+statement ok
+ALTER TABLE dl.s SET SORTED BY (i DESC)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the file of s is added to t by its name, t reads it through a name mapping and counts its row ids
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/s/*.parquet',
+    ignore_extra_columns => true)
+
+query I
+SELECT count(*) FROM meta.ducklake_data_file WHERE mapping_id IS NOT NULL
+----
+1
+
+# a second file of t, written by an insert above the row limit
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 2100)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 50
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+query I
+SELECT count(*) FILTER (conflict IS NOT NULL) FROM ducklake_merge_branch('dl', 'dev')
+----
+0
+
+# the row the branch deleted left main, the rows whose stored row ids stand beside its own are there
+query IIII
+SELECT count(*), count(*) FILTER (i = 50), count(*) FILTER (i = 49), count(*) FILTER (i = 51) FROM dl.t
+----
+2099	0	1	1

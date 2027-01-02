@@ -1,0 +1,89 @@
+# name: test/sql/branches/branch_merge_resolve_across_emptied_files_expired_commit.test
+# description: main expires its merge of files and the delete behind it between the call of a merge with both and its commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two data files at snapshots 2 and 3, the creation of the branch is snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the two files at 5, deletes every row at 6 and inserts at 7
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(5000, 5010)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 30
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(1000, 1050)
+
+statement ok
+DETACH dev
+
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+ORDER BY source_snapshot
+----
+4	8	NULL
+5	9	NULL
+
+query I con2
+SELECT count(*) FROM ducklake_expire_snapshots('dl', versions => [5, 6])
+----
+2
+
+query I con2
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
+
+statement error con1
+COMMIT
+----
+table 1 cannot take both any more: main holds the end of data file 0
+
+query II
+SELECT count(*), min(i) FROM dl.t
+----
+10	5000
+
+query TIIT
+SELECT unit, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY unit, data_file_id, main_snapshot
+----
+data file	0	5	[main]
+table	NULL	6	[main]
+table	NULL	7	[main]

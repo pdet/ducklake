@@ -1,0 +1,107 @@
+# name: test/sql/branches/branch_merge_across_merged_files_partitions.test
+# description: a deletion of main from one of the files that a merge of files wrote holds back every file it merged
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# each table has two data files in each of two partitions
+foreach tbl chained file_even file_odd inlined_even inlined_odd
+
+statement ok
+CREATE TABLE dl.{tbl} (p INTEGER, i INTEGER)
+
+statement ok
+ALTER TABLE dl.{tbl} SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO dl.{tbl} SELECT range % 2, range FROM range(100)
+
+statement ok
+INSERT INTO dl.{tbl} SELECT range % 2, range FROM range(100, 200)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the files of each partition of each table by one commit
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl')
+----
+20	10
+
+# it deletes a row of one partition, by a delete file on the merged file or inlined
+statement ok
+DELETE FROM dl.file_even WHERE i = 100
+
+statement ok
+DELETE FROM dl.file_odd WHERE i = 101
+
+foreach tbl,row inlined_even,100 inlined_odd,101
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{tbl}')
+
+statement ok
+DELETE FROM dl.{tbl} WHERE i = {row}
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => '{tbl}')
+
+endloop
+
+# the merged files of one table go on by two later commits, and main deletes from the file of the first of them
+statement ok
+INSERT INTO dl.chained VALUES (0, 200)
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 'chained')
+----
+2	1
+
+statement ok
+DELETE FROM dl.chained WHERE i = 100
+
+statement ok
+INSERT INTO dl.chained VALUES (1, 201)
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 'chained')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes a row of each partition
+foreach tbl chained file_even file_odd inlined_even inlined_odd
+
+statement ok
+DELETE FROM dev.{tbl} WHERE i IN (10, 11)
+
+endloop
+
+statement ok
+DETACH dev
+
+# both files of each table keep the conflict, the plan does not know which merged file holds a deleted row
+query TIT
+SELECT table_name, count(*), string_agg(DISTINCT answers::VARCHAR, ' ') FROM ducklake_merge_conflicts('dl', 'dev')
+WHERE unit = 'data file' GROUP BY table_name ORDER BY table_name
+----
+chained	2	[main, both]
+file_even	2	[main, both]
+file_odd	2	[main, both]
+inlined_even	2	[main, both]
+inlined_odd	2	[main, both]

@@ -1,0 +1,139 @@
+# name: test/sql/branches/branch_rebase_across_merged_files_deleted.test
+# description: a deletion of main from a file it merged is a conflict of a rebase that takes main or both
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# four tables with two data files each, 0 to 7
+foreach name deleted inlined rewritten clean
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(100, 200)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the files of each table at 14, deletes from three of the merged files and rewrites one of these at 18
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl')
+----
+8	4
+
+statement ok
+DELETE FROM dl.deleted WHERE i BETWEEN 110 AND 129
+
+statement ok
+DELETE FROM dl.inlined WHERE i = 110
+
+statement ok
+DELETE FROM dl.rewritten WHERE i BETWEEN 110 AND 129
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_delete_file), (SELECT count(*) FROM meta.ducklake_inlined_delete_2)
+----
+2	1
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'rewritten', delete_threshold => 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name deleted inlined rewritten clean
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 30
+
+endloop
+
+statement ok
+DETACH dev
+
+query TIIT
+SELECT unit, table_id, data_file_id, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
+----
+data file	1	0	[main, both]
+data file	2	2	[main, both]
+data file	3	4	[main, both]
+
+query III
+SELECT source_snapshot, snapshot, regexp_extract(conflict, 'file with index "(.*?)"', 1)
+FROM ducklake_rebase_branch('dl', 'dev', dry_run => true) ORDER BY source_snapshot
+----
+13	19	0
+14	20	2
+15	21	4
+16	22	NULL
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev')
+----
+<REGEX>:.*attempting to rebase branch "dev".*its snapshot 13 meets snapshot .* of main.*file with index "0".*
+
+# both for one table leaves the conflicts of the two others
+query IIT
+SELECT source_snapshot, rewritten_files, conflict IS NULL
+FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {2: 'both'}, dry_run => true) ORDER BY source_snapshot
+----
+13	0	false
+14	1	true
+15	0	false
+16	1	true
+
+query IIT
+SELECT source_snapshot, rewritten_files, conflict
+FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'both'}, dry_run => true)
+ORDER BY source_snapshot
+----
+13	1	NULL
+14	1	NULL
+15	1	NULL
+16	1	NULL
+
+# main for the three tables leaves their deletions out, the fourth follows its merge of files
+query IIITT
+SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved
+FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main', 3: 'main'})
+ORDER BY source_snapshot
+----
+13	19	0	NULL	{main=[1]}
+14	20	0	NULL	{main=[2]}
+15	21	0	NULL	{main=[3]}
+16	22	1	NULL	{}
+
+include test/template/branch_stored_files.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query IIII
+SELECT (SELECT count(*) FROM dev.deleted), (SELECT count(*) FROM dev.inlined), (SELECT count(*) FROM dev.rewritten),
+       (SELECT count(*) FROM dev.clean)
+----
+180	199	180	199
+
+query IIII
+SELECT (SELECT count(*) FROM dev.deleted WHERE i = 30), (SELECT count(*) FROM dev.inlined WHERE i = 30),
+       (SELECT count(*) FROM dev.rewritten WHERE i = 30), (SELECT count(*) FROM dev.clean WHERE i = 30)
+----
+1	1	1	0

@@ -1,0 +1,95 @@
+# name: test/sql/branches/branch_rebase_across_merged_files_inlined_both.test
+# description: a table takes both for another conflict beside inlined deletions that follow a merge of files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# three data files at the snapshots 2 to 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+foreach first,last 0,100 100,200 200,300
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range({first}, {last})
+
+endloop
+
+# two branches, one for each call, the creations are the snapshots 5 and 6, the rebase comes first and has the lower id
+foreach call rebase merge
+
+statement ok
+CALL ducklake_create_branch('dl', '{call}')
+
+endloop
+
+# main deletes a row of the third file inlined at 7 and merges the two others at 8
+statement ok
+DELETE FROM dl.t WHERE i = 250
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+# each branch deletes a row of each merged file inlined and inserts a hundred rows
+foreach call merge rebase
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {call} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{call}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM {call}.t WHERE i IN (50, 150)
+
+statement ok
+INSERT INTO {call}.t SELECT range FROM range(1000, 1100)
+
+statement ok
+DETACH {call}
+
+endloop
+
+# the rows of the branch beside the deletion of main are the one conflict
+query TITTT
+SELECT unit, table_id, regexp_extract(rule, 'has (.*)', 1), branch_change, answers
+FROM ducklake_merge_conflicts('dl', 'merge')
+----
+table	1	deleted inlined data from it	inserted_into_table	[main, both]
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved FROM ducklake_rebase_branch('dl', 'rebase',
+    resolve_tables => MAP {1: 'both'}) ORDER BY source_snapshot
+----
+5	9	NULL	{both=[1]}
+6	10	NULL	{both=[1]}
+
+query IITT
+SELECT source_snapshot, snapshot, conflict, resolved FROM ducklake_merge_branch('dl', 'merge',
+    resolve_tables => MAP {1: 'both'}) ORDER BY source_snapshot
+----
+6	10	NULL	{both=[1]}
+7	11	NULL	{both=[1]}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_rebased (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rebase', DATA_INLINING_ROW_LIMIT 10)
+
+foreach place dl at_rebased
+
+query III
+SELECT count(*), count(*) FILTER (i IN (50, 150, 250)), count(*) FILTER (i >= 1000) FROM {place}.t
+----
+397	0	100
+
+endloop

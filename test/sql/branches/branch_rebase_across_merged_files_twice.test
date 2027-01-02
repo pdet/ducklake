@@ -1,0 +1,115 @@
+# name: test/sql/branches/branch_rebase_across_merged_files_twice.test
+# description: a rebase with both for a table follows two merges of files of main with an insert between them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the data files 0 and 1 at snapshots 2 and 3, the creation of the branch is snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the two files at 5, adds a file at 6 and merges it with the merged file at 7
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(200, 300)
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+query I
+SELECT max(data_file_id) FROM meta.ducklake_data_file
+----
+4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (30, 150)
+
+statement ok
+DETACH dev
+
+# the merges of files are no conflict, the insert of main beside the deletion is the only one
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'dev', dry_run => true)
+----
+4	8	snapshot 6 of main - attempting to delete from table with index "1" - but another transaction has inserted into it
+
+query IIITT
+SELECT source_snapshot, snapshot, rewritten_files, conflict, resolved
+FROM ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+4	8	2	NULL	{both=[1]}
+
+include test/template/branch_stored_files.test_template
+
+# the two deletions stand in one delete file on the file the second merge of files wrote
+query IIIII
+SELECT f.data_file_id, f.delete_count, f.partial_max, v.branch_id, v.snapshot_id
+FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id)
+WHERE NOT v.is_delete ORDER BY ALL
+----
+4	2	NULL	2	8
+
+query II
+SELECT count(*), (SELECT count(*) FROM dl.t AT (VERSION => 7)) FROM dl.t
+----
+300	300
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query IIIII
+SELECT count(*), count(*) FILTER (i IN (30, 150)), count(*) FILTER (rowid = i), max(i),
+       (SELECT count(*) FROM dev.t AT (VERSION => 7))
+FROM dev.t
+----
+298	0	298	299	300
+
+query III
+SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dev', 'main', 't', 8, 8) ORDER BY rowid
+----
+30	8	30
+150	8	150
+
+statement ok
+DETACH dev
+
+# the branch met the insert in its rebase, so its merge meets nothing
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+8	9	NULL
+
+query II
+SELECT count(*), count(*) FILTER (i IN (30, 150)) FROM dl.t
+----
+298	0

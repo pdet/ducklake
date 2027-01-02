@@ -47,7 +47,7 @@ DELETE FROM dev.t WHERE i = 60
 statement ok
 DETACH dev
 
-# a flush of main at 6 moves its five inlined deletions into a delete file on the old file, which has no end
+# a flush of main at 6 moves its five inlined deletions into a delete file on the old file, the delete file has no end
 statement ok
 CALL ducklake_flush_inlined_data('dl')
 

@@ -1,0 +1,93 @@
+# name: test/sql/branches/branch_rebase_across_merged_files_inlined_no_row.test
+# description: an inlined deletion without a row of its own in the files that main merged ends the call and stays
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the data files 0 and 1 at snapshots 2 and 3, the creation of the branch is snapshot 4, main merges them at 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# the branch deletes two rows of the first file inlined at 4 and twenty of the second into a delete file at 5
+statement ok
+DELETE FROM dev.t WHERE i IN (5, 99)
+
+statement ok
+DELETE FROM dev.t WHERE i >= 180
+
+statement ok
+DETACH dev
+
+# the row id of a position behind the last row of the first file, set by hand, is the one of a row of the second
+statement ok
+UPDATE meta.ducklake_inlined_delete_1 SET row_id = 100 WHERE row_id = 99
+
+foreach call merge rebase
+
+statement error
+CALL ducklake_{call}_branch('dl', 'dev')
+----
+<REGEX>:.*Cannot read the row ids of the data file .*, it holds 100 rows and an inlined deletion of row 100.*
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_inlined_delete_1 SET row_id = 99 WHERE row_id = 100
+
+# with the first row id of the first file, set by hand, the second claims the row 99 for its delete file as well
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE data_file_id = 1
+
+foreach call merge rebase
+
+statement error
+CALL ducklake_{call}_branch('dl', 'dev')
+----
+<REGEX>:.*Cannot (merge|rebase) the deletions from the data files of table 1 .* hold two rows with the row id 99.*
+
+endloop
+
+query IIII
+SELECT file_id, row_id, begin_snapshot, branch_id FROM meta.ducklake_inlined_delete_1 ORDER BY row_id
+----
+0	5	4	1
+0	99	4	1
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 100 WHERE data_file_id = 1
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query III
+SELECT count(*), max(i), count(*) FILTER (i IN (5, 99)) FROM dl.t
+----
+178	179	0

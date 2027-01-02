@@ -1,0 +1,138 @@
+# name: test/sql/branches/branch_merge_across_merged_files_updated.test
+# description: an update of every row of a merged file on main keeps the conflict of a deletion from its sources
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two data files at snapshots 2 and 3, two of the table f at 5 and 6, the creation of the branch is snapshot 7
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CREATE TABLE dl.f (i INTEGER)
+
+statement ok
+INSERT INTO dl.f SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.f SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the files at 8 and updates every row at 9, which ends the merged file
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+UPDATE dl.t SET i = i + 1000
+
+# the updated rows keep their row ids in a file with a first row id of its own
+query III
+SELECT data_file_id, row_id_start, (SELECT max(snapshot_id) FROM meta.ducklake_file_visibility v
+    WHERE v.data_file_id = f.data_file_id AND v.is_delete = TRUE)
+FROM meta.ducklake_data_file f WHERE table_id = 1 ORDER BY data_file_id
+----
+0	0	8
+1	100	8
+4	0	9
+5	200	NULL
+
+query II
+SELECT min(rowid), max(rowid) FROM dl.t
+----
+0	199
+
+# the UPDATE of f at 11 is inlined, a flush dates the file of the updated rows back to it
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 'f')
+----
+2	1
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 1000, table_name => 'f')
+
+statement ok
+UPDATE dl.f SET i = i + 1000
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dl', table_name => 'f')
+----
+200
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'f')
+
+query III
+SELECT row_id_start, partial_max, (SELECT min(snapshot_id) FROM meta.ducklake_file_visibility v
+    WHERE v.data_file_id = f.data_file_id)
+FROM meta.ducklake_data_file f WHERE table_id = 2 AND data_file_id > 3 ORDER BY data_file_id
+----
+0	6	10
+0	11	11
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 30
+
+statement ok
+DELETE FROM dev.f WHERE i = 30
+
+statement ok
+DETACH dev
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id ASC, unit ASC
+----
+data file	1	0	9	[main, prefer_main, prefer_branch]
+table	1	NULL	9	[main, prefer_main, prefer_branch]
+data file	2	2	11	[main, prefer_main, prefer_branch]
+table	2	NULL	11	[main, prefer_main, prefer_branch]
+
+# both would delete a row main updated
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+Cannot merge branch "dev", table 1 cannot take both: snapshot 7 of the branch and snapshot 9 of main both deleted position 30 of data file 0, which a merge of files of main wrote to position 30 of data file 4, and snapshot 9 of main also inserted into the table
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+Cannot merge branch "dev", table 2 cannot take both: snapshot 8 of the branch and snapshot 11 of main both deleted position 30 of data file 2, which a merge of files of main wrote to position 30 of data file 6, and snapshot 11 of main also inserted into the table
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+Cannot rebase branch "dev", table 1 cannot take both: snapshot 7 of the branch and snapshot 9 of main both deleted position 30 of data file 0, which a merge of files of main wrote to position 30 of data file 4, and snapshot 9 of main also inserted into the table
+
+statement error
+CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+Cannot rebase branch "dev", table 2 cannot take both: snapshot 8 of the branch and snapshot 11 of main both deleted position 30 of data file 2, which a merge of files of main wrote to position 30 of data file 6, and snapshot 11 of main also inserted into the table
+
+query IIII
+SELECT (SELECT count(*) FROM dl.t), (SELECT min(i) FROM dl.t), (SELECT count(*) FROM dl.f), (SELECT min(i) FROM dl.f)
+----
+200	1000	200	1000

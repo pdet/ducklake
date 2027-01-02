@@ -77,12 +77,12 @@ CALL ducklake_merge_branch('dl', 'dev_stored')
 statement error
 CALL ducklake_merge_branch('dl', 'dev_above')
 ----
-<REGEX>:.*Cannot read the row ids of the data file .*parquet, another data file of table 6 holds the row id 2 as well. The answer 'main' .* to table 6.*
+another data file of table 6 holds the row id 2 as well. The answer 'main' of resolve_tables leaves out what the branch did to table 6
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev_below')
 ----
-<REGEX>:.*Cannot read the row ids of the data file .*parquet, another data file of table 7 holds the row id 10 as well. The answer 'main' .* to table 7.*
+another data file of table 7 holds the row id 10 as well. The answer 'main' of resolve_tables leaves out what the branch did to table 7
 
 # the list names none of these tables, the answer main leaves out what the branch did to one
 statement error

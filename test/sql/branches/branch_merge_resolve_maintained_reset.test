@@ -75,7 +75,7 @@ SELECT first_source_snapshot, main_snapshot, regexp_extract(rule, 'has (.*)', 1)
     left_out_data_files, left_out_delete_files, answers
 FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-3	5	inserted into it	6	2	1	[main, both]
+3	5	inserted into it	6	4	1	[main, both]
 
 query IITT
 SELECT source_snapshot, snapshot, changes, resolved

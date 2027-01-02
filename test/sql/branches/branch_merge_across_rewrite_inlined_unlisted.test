@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_across_rewrite_inlined_unlisted.test
-# description: the inlined deletions of a branch on a rewritten file are read for a branch whose lists name no table
+# description: inlined deletions follow a rewritten file where a delete file of the branch alone names the table
 # group: [branches]
 
 require ducklake

@@ -612,13 +612,15 @@ public:
 	                 const FilterPushdownInfo *filter_info = nullptr, bool include_local_changes = true,
 	                 optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
 	//! The change readers read the chain they are given, the attached chain when they are given none
+	//! The compaction snapshots of the range are looked up ahead of its files
 	virtual vector<DuckLakeFileListEntry>
 	GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
+	                   const set<idx_t> &compaction_snapshots,
 	                   optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
 	                   optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	virtual vector<DuckLakeDeleteScanEntry>
 	GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
-	                  bool include_local_changes = true,
+	                  const set<idx_t> &compaction_snapshots, bool include_local_changes = true,
 	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
 	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	//! A delete file of main that begins in the range follows the one before it, which lists the rows both hold
@@ -627,11 +629,13 @@ public:
 	void ReadEarlierDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
 	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &copied_entries,
 	                            const DuckLakeBranchChain &chain);
-	//! The snapshots of the range that rewrote data files of the table and still exist, memoized for the attached chain
-	set<idx_t> GetTableRewriteSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
-	                                    optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
-	//! Forgets the memoized rewrite snapshots, as an expiry of the transaction removes some of them
-	void ClearRewriteSnapshotsMemo();
+	//! The snapshots of the range that rewrote or merged data files of the table and still exist, memoized for the
+	//! attached chain
+	set<idx_t> GetTableCompactionSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot,
+	                                       DuckLakeSnapshot snapshot,
+	                                       optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
+	//! Forgets the memoized compaction snapshots that the transaction expired itself
+	void ForgetCompactionSnapshots(const set<idx_t> &expired_ids);
 	virtual vector<DuckLakeFileListExtendedEntry>
 	GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                         const FilterPushdownInfo *filter_info = nullptr,
@@ -909,15 +913,12 @@ public:
 	//! The column mappings with the ids
 	vector<DuckLakeColumnMappingInfo> GetColumnMappings(const set<idx_t> &mapping_ids);
 	static string WriteNewColumnMappings(const vector<DuckLakeColumnMappingInfo> &new_column_mappings);
-	//! Caller supplies one resolved path per compaction, in the same order.
+	//! Removes the merged files, the merge of a catalog without branches. Caller supplies one resolved path per
+	//! compaction, in the same order.
 	static string WriteMergeAdjacent(const vector<DuckLakeCompactedFileInfo> &compactions,
-	                                 const vector<DuckLakePath> &resolved_paths, bool file_events);
-	static string WriteDeleteRewrites(const vector<DuckLakeCompactedFileInfo> &compactions, bool file_events,
-	                                  const DuckLakeBranchChain &chain);
-	//! For MERGE_ADJACENT_TABLES, resolved_paths is one path per compaction; for REWRITE_DELETES it
-	//! is ignored.
-	static string WriteCompactions(const vector<DuckLakeCompactedFileInfo> &compactions, CompactionType type,
-	                               const vector<DuckLakePath> &resolved_paths, bool file_events,
+	                                 const vector<DuckLakePath> &resolved_paths);
+	//! Ends the compacted files and their delete files at the compaction snapshot, where the new files begin
+	static string WriteCompactions(const vector<DuckLakeCompactedFileInfo> &compactions, bool file_events,
 	                               const DuckLakeBranchChain &chain);
 	//! SQL templates with {METADATA_CATALOG} / {SNAPSHOT_ID} / {BRANCH_ID} placeholders, shared with the
 	//! server-side commit path.
@@ -975,6 +976,13 @@ public:
 	                                          idx_t newest_snapshot_id, const DuckLakeBranchChain &chain);
 	//! Fails for an AT clause that names no snapshot
 	[[noreturn]] static void ThrowSnapshotNotFound(const BoundAtClause &at_clause);
+	//! Fails when an expiry of this transaction, or one that its reads show, took the snapshot or a compaction
+	void VerifyReadSnapshot(const DuckLakeSnapshot &snapshot, optional_ptr<const DuckLakeBranchChain> read_chain,
+	                        const set<idx_t> &compaction_snapshots);
+	//! Fails when the catalog does not hold the snapshot or one of the compactions of a change feed any more
+	void VerifySnapshotStands(const DuckLakeSnapshot &snapshot,
+	                          optional_ptr<const DuckLakeBranchChain> read_chain = nullptr,
+	                          const set<idx_t> &compaction_snapshots = set<idx_t>());
 	//! The newest snapshot a chain reads, unset when it reads none
 	unique_ptr<DuckLakeSnapshot> GetHeadSnapshot(const DuckLakeBranchChain &chain);
 	//! Reads the commit a pick or a revert names by its branch and snapshot id, false when the branch holds none
@@ -1096,6 +1104,9 @@ public:
 	bool HasExpiredFileTables() const {
 		return !expired_file_tables.empty();
 	}
+	//! Takes out the merged files that a deletion of every row ended at a snapshot that stands
+	void KeepMergedFilesOfDeletions(vector<DuckLakeFileForCleanup> &files,
+	                                const map<idx_t, pair<idx_t, idx_t>> &merged_files);
 	//! Deletes the inlined deletions of unlisted files in the tables
 	void DeleteUnlistedFileDeletions(const set<TableIndex> &table_ids);
 	//! Deletes the ends of a kind whose version row is gone
@@ -1313,14 +1324,16 @@ public:
 	                                          idx_t after_snapshot);
 	//! The statements that move the inlined deletions a branch holds on rewritten data files to the written files
 	static string MoveInlinedDeletionsSql(const DuckLakeMergedRewrite &rewrite, idx_t branch_id);
-	//! The statement that reads the data files of a table that a snapshot of a branch ended or added
-	static string SnapshotDataFilesQuery(idx_t branch_id, TableIndex table_id, idx_t snapshot_id);
+	//! The data files of a table that a branch ended above a snapshot, and those it began there with older rows
+	static string RewrittenDataFilesQuery(idx_t branch_id, TableIndex table_id, idx_t after_snapshot);
+	//! The same by the snapshot that ended or wrote them
+	static map<idx_t, DuckLakeMergedRewrite> ReadRewriteFiles(QueryResult &result);
 	//! The statement that reads data files with rows both sides changed, and those of a side with a row born after a
 	//! snapshot, all or the live ones
 	static string ContestedDataFilesQuery(TableIndex table_id, const set<DataFileIndex> &sources,
 	                                      const DuckLakeBranchChain &rows, idx_t after_snapshot, bool live);
 	//! The data files whose rows a merge looks for, and the files that can hold these rows again
-	static DuckLakeMergedRewrite ReadRewriteFiles(QueryResult &result);
+	static DuckLakeMergedRewrite ReadContestedFiles(QueryResult &result);
 	//! The data files of others a branch ended after a snapshot that hold a row born after it, with the end
 	static string EndedLaterRowFilesQuery(const DuckLakeBranchChain &rows, idx_t after_snapshot);
 	//! The statement that reads the data files with inlined deletions of a branch above a snapshot, newest first
@@ -1391,8 +1404,8 @@ public:
 	//! Keeps the files a branch references through its events or, with the root caps, inherits from main
 	string FileVisibilityGuard(const string &visibility_table, const string &file_id_column, const string &alias = "f",
 	                           bool include_inherited = true);
-	//! Keeps the files a branch references through its events and, in a merge, through its deletions
-	string CompactionBranchGuard(CompactionType type, TableIndex table_id);
+	//! Keeps the files a branch references through its events out of a rewrite
+	string RewriteBranchGuard();
 	//! Whether the catalog already has every metadata table and column of v1.1
 	bool HasV1_1Additions();
 	//! Whether the catalog has the tables of 1.1 under their names in their shape, false once a migration to 2.0 began
@@ -1600,11 +1613,11 @@ protected:
 	string OwnSegmentFilter(const string &begin_segment) const;
 	//! The WHERE conditions of a snapshot filter, the latest snapshot is the head of the attached branch from 2.0 on
 	string SnapshotFilterSql(const DuckLakeSnapshotFilter &filter) const;
-	//! The snapshots of the range in the chain that recorded a rewrite of the table and still exist
-	virtual string GetRewriteSnapshotsQuery(TableIndex table_id, idx_t first_snapshot, idx_t last_snapshot,
-	                                        const DuckLakeBranchChain &chain) const;
-	//! Excludes the files a rewrite ended while the rewrite snapshot exists, the change feed reads its changes
-	string RewrittenFilesFilter();
+	//! The snapshots of the range in the chain that recorded a rewrite or a merge of the table and still exist
+	virtual string GetCompactionSnapshotsQuery(TableIndex table_id, idx_t first_snapshot, idx_t last_snapshot,
+	                                           const DuckLakeBranchChain &chain) const;
+	//! Excludes the files a rewrite or a merge ended while its snapshot exists, the change feed reads them
+	string CompactedFilesFilter();
 
 	virtual string GenerateFileColumnStatsCTEBody(const CTERequirement &req, TableIndex table_id,
 	                                              const string &metadata_table_prefix, const string &file_ids);
@@ -1806,10 +1819,10 @@ protected:
 	//! Whether the migration rebuilds the snapshot table, so no other transaction commits beside it
 	bool rebuilds_snapshots = false;
 	bool read_file_counts = false;
-	//! The rewrite snapshots of a (table, snapshot range), valid for the transaction as they are committed
-	map<pair<idx_t, pair<idx_t, idx_t>>, set<idx_t>> rewrite_snapshots_memo;
+	//! The compaction snapshots of a (table, snapshot range) that the change feeds of the transaction agree on
+	map<pair<idx_t, pair<idx_t, idx_t>>, set<idx_t>> compaction_snapshots_memo;
 	//! Guards the memo, held across a lookup
-	mutex rewrite_snapshots_memo_lock;
+	mutex compaction_snapshots_memo_lock;
 };
 
 } // namespace duckdb

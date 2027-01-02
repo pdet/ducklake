@@ -254,7 +254,7 @@ SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER 
 5	42	42
 6	4	4
 
-# main goes on: a flush, a rewrite, a merge of files, an expiry of two replayed snapshots and a cleanup
+# main goes on: a flush, a rewrite, a merge of files, an expiry of every snapshot but the newest and a cleanup
 statement ok
 CALL ducklake_flush_inlined_data('dl')
 
@@ -269,10 +269,9 @@ SELECT count(*) > 0 FROM ducklake_merge_adjacent_files('dl')
 true
 
 query I
-SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [21, 22]) ORDER BY snapshot_id
+SELECT count(*) > 20 FROM ducklake_expire_snapshots('dl', older_than => now())
 ----
-21
-22
+true
 
 query I
 SELECT count(*) > 0 FROM ducklake_cleanup_old_files('dl', cleanup_all => true)

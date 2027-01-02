@@ -471,6 +471,8 @@ struct DuckLakeRewriteFile {
 	bool row_ids_optional = false;
 	//! Whether the merged branch holds a delete file on it, whose successor takes in what the merge deletes from it
 	bool branch_deletes = false;
+	//! Whether a merge of files wrote the file, told of a written file alone
+	bool merged = false;
 };
 
 //! The rows of a data file that stores their row ids, by position
@@ -503,14 +505,6 @@ struct DuckLakeRewriteSource {
 	bool contested_end = false;
 };
 
-//! An inlined deletion of a merged branch at the place its row has in a file a rewrite of the target wrote
-struct DuckLakeMovedInlinedDeletion {
-	DataFileIndex data_file_id;
-	idx_t position = 0;
-	//! The snapshot of the deletion on the branch
-	idx_t snapshot_id = 0;
-};
-
 //! What the side that wrote a data file has deleted from it since
 struct DuckLakeWrittenFileDeletions {
 	//! The rows it deleted inlined by position, each with its snapshot
@@ -522,11 +516,13 @@ struct DuckLakeWrittenFileDeletions {
 	bool path_is_relative = false;
 };
 
-//! A data file a rewrite of the target wrote that the target deleted from and rewrote again
+//! A data file a rewrite or a merge of files of the target wrote, which the target deleted from and ended again
 struct DuckLakeRewrittenAgainFile {
 	DuckLakeRewriteFile file;
-	//! The positions the target deleted from it, whose versions of the rows the later rewrite left out
+	//! The positions the target deleted from it, whose versions no later file holds, not told where it is emptied
 	set<idx_t> deleted_positions;
+	//! Whether a deletion of the target ended it, which took every row it still held
+	bool emptied = false;
 };
 
 //! The files written since the fork that hold rows of older files again, and what a merge deletes from them
@@ -534,8 +530,11 @@ struct DuckLakeMergedRewrite {
 	TableIndex table_id;
 	//! The schema of the table, its options are asked with both
 	SchemaIndex schema_id;
-	//! The files such rows can stand in, those the target wrote and has not ended or those of the branch
+	//! The files such rows can stand in: those the target wrote, in the plan of a merge the live ones, or those of the
+	//! branch
 	vector<DuckLakeRewriteFile> outputs;
+	//! Whether the commit was a merge of files that kept its sources in the catalog, not told in a plan
+	bool merged = false;
 	map<DataFileIndex, DuckLakeRewriteSource> sources;
 	//! The files between the sources and those files that the target deleted from
 	map<DataFileIndex, DuckLakeRewrittenAgainFile> rewritten_again;
@@ -547,8 +546,8 @@ struct DuckLakeMergedRewrite {
 	set<DataFileIndex> replaced_outputs;
 	//! The written files no row is left of, each with the snapshot that ends it on the target
 	map<DataFileIndex, idx_t> ended_outputs;
-	//! The inlined deletions of the branch on the sources, each where a written file holds its row
-	vector<DuckLakeMovedInlinedDeletion> moved_inlined_deletions;
+	//! The deletions that stay inlined, by written file and position, each with the snapshot of the branch
+	map<DataFileIndex, map<idx_t, idx_t>> inlined_deletions;
 	//! The inlined deletions of the branch on rows the target deleted from a written file as well, which go
 	idx_t dropped_inlined_deletions = 0;
 	//! Whether a rebase follows the rewrite, the texts of its refusals name the call
@@ -1010,7 +1009,7 @@ struct DuckLakeFileListEntry {
 	optional_idx snapshot_filter_max;
 	//! Lower bound filter, we only include rows where _ducklake_internal_snapshot_id >= snapshot_filter_min
 	optional_idx snapshot_filter_min;
-	//! We skip the rows whose _ducklake_internal_snapshot_id is one of these rewrite snapshots
+	//! We skip the rows whose _ducklake_internal_snapshot_id is one of these compaction snapshots
 	vector<idx_t> snapshot_filter_excluded;
 	//! Upper bound for the dated deletes of an inherited delete file on a branch
 	optional_idx delete_snapshot_filter_max;

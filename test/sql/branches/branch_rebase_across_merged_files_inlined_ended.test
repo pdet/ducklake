@@ -1,0 +1,167 @@
+# name: test/sql/branches/branch_rebase_across_merged_files_inlined_ended.test
+# description: files the branch deleted from inlined and then removed follow a merge of files of main with both
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t, u and v with two data files each at the snapshots 4 to 9
+foreach name t u v
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name,first,last t,0,100 t,100,200 u,0,100 u,100,200 v,0,12 v,100,200
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range({first}, {last})
+
+endloop
+
+# two branches, one for each call, the creations are the snapshots 10 and 11, main merges the files at 12
+foreach call merge rebase
+
+statement ok
+CALL ducklake_create_branch('dl', '{call}')
+
+endloop
+
+query TII
+SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_files('dl') ORDER BY table_name
+----
+t	2	1
+u	2	1
+v	2	1
+
+foreach call merge rebase
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {call} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{call}', DATA_INLINING_ROW_LIMIT 10)
+
+# each branch deletes two rows of the first file of t inlined and removes the file, all rows of u go the same way
+statement ok
+DELETE FROM {call}.t WHERE i IN (5, 50)
+
+statement ok
+SET VARIABLE removed = (SELECT filename FROM {call}.t WHERE i = 51)
+
+statement ok
+CALL ducklake_remove_data_files('{call}', 't', getvariable('removed'))
+
+statement ok
+DELETE FROM {call}.u WHERE i IN (5, 150)
+
+foreach row 51 151
+
+statement ok
+SET VARIABLE removed = (SELECT filename FROM {call}.u WHERE i = {row})
+
+statement ok
+CALL ducklake_remove_data_files('{call}', 'u', getvariable('removed'))
+
+endloop
+
+# no row of the first file of v is left when it is removed
+statement ok
+SET VARIABLE removed = (SELECT filename FROM {call}.v WHERE i = 11)
+
+foreach filter i<10 i<12
+
+statement ok
+DELETE FROM {call}.v WHERE {filter}
+
+endloop
+
+statement ok
+CALL ducklake_remove_data_files('{call}', 'v', getvariable('removed'))
+
+statement ok
+DETACH {call}
+
+endloop
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_rebase_branch('dl', 'rebase') ORDER BY source_snapshot
+----
+11	13	NULL
+12	14	NULL
+13	15	NULL
+14	16	NULL
+15	17	NULL
+16	18	NULL
+17	19	NULL
+18	20	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'merge') ORDER BY source_snapshot
+----
+10	14	NULL
+11	15	NULL
+12	16	NULL
+13	17	NULL
+14	18	NULL
+15	19	NULL
+16	20	NULL
+17	21	NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_rebased (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'rebase', DATA_INLINING_ROW_LIMIT 10)
+
+foreach place dl at_rebased
+
+query IIII
+SELECT count(*), min(i), (SELECT count(*) FROM {place}.u), (SELECT min(i) FROM {place}.v) FROM {place}.t
+----
+100	100	0	100
+
+endloop
+
+# the merged file of u ends for each side with the last removal, those of t and v keep the rows of the second file
+query III
+SELECT branch_id, table_id, snapshot_id FROM meta.ducklake_file_visibility
+WHERE CAST(is_delete AS BOOLEAN) AND snapshot_id > 12 ORDER BY ALL
+----
+0	2	18
+3	2	17
+
+# the merged file of v holds inlined deletions alone
+query II
+SELECT table_id, count(*) FROM meta.ducklake_delete_file GROUP BY ALL ORDER BY ALL
+----
+1	2
+2	2
+
+query III
+SELECT snapshot_id, count(*), min(rowid) FROM ducklake_table_deletions('dl', 'main', 't', 14, 21)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+14	2	5
+15	98	0
+
+query III
+SELECT snapshot_id, count(*), min(rowid) FROM ducklake_table_deletions('dl', 'main', 'u', 14, 21)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+16	2	5
+17	99	0
+18	99	100
+
+query III
+SELECT snapshot_id, count(*), min(rowid) FROM ducklake_table_deletions('dl', 'main', 'v', 14, 21)
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+19	10	0
+20	2	10

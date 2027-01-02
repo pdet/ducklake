@@ -1,0 +1,90 @@
+# name: test/sql/branches/branch_merge_across_merged_files_later_merge.test
+# description: a merge of a branch across two merges of files of main that each took other files of the table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two partitions with a data file each at snapshots 3 and 4, the creation of the branch is snapshot 5
+statement ok
+CREATE TABLE dl.t (p INTEGER, i INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO dl.t SELECT range % 2, range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range % 2, range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the two files of one partition at 6 and those of the other at 7
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 't', max_compacted_files => 1)
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 't', max_compacted_files => 1)
+----
+1
+
+query II
+SELECT snapshot_id, count(*) FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND CAST(is_delete AS BOOLEAN) GROUP BY snapshot_id ORDER BY snapshot_id
+----
+6	2
+7	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes a row of each of the four files at 5
+statement ok
+DELETE FROM dev.t WHERE i IN (10, 11, 110, 111)
+
+statement ok
+DETACH dev
+
+# the later merge of files took no file of the first, so each old file follows its own
+query I
+SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')
+----
+0
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+5	8	NULL
+
+query III
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 5)), (SELECT count(*) FROM dl.t AT (VERSION => 7)),
+       (SELECT count(*) FROM dl.t AT (VERSION => 8))
+----
+200	200	196
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 8, 8) ORDER BY i
+----
+8	10
+8	11
+8	110
+8	111
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('dl', 't')
+----
+2	2

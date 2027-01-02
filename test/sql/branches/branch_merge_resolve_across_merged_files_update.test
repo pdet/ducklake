@@ -1,0 +1,68 @@
+# name: test/sql/branches/branch_merge_resolve_across_merged_files_update.test
+# description: an update of main on a merged file refuses both for the row a branch deleted and names the merge of files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two data files at snapshots 2 and 3, the creation of the branch is snapshot 4, main merges the files at 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+# main updates a row of the merged file at 6, the branch deletes that row from the old file at 4
+statement ok
+UPDATE dl.t SET i = 1010 WHERE i = 10
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+statement ok
+DETACH dev
+
+query TIIT
+SELECT unit, table_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY unit
+----
+data file	1	6	[main, prefer_main, prefer_branch]
+table	1	6	[main, prefer_main, prefer_branch]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+Cannot merge branch "dev", table 1 cannot take both: snapshot 4 of the branch and snapshot 6 of main both deleted position 10 of data file 0, which a merge of files of main wrote to position 10 of data file 2, and snapshot 6 of main also inserted into the table
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+4	7	NULL
+
+query III
+SELECT count(*), count(*) FILTER (i = 10), count(*) FILTER (i = 1010) FROM dl.t
+----
+200	0	1

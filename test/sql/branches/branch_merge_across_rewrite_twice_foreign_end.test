@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_across_rewrite_twice_foreign_end.test
-# description: a file whose end between two rewrites of main names another table ends the chain, no other file
+# description: a chain of rewrites of main follows a file by the snapshot of its end, whichever table that end names
 # group: [branches]
 
 require ducklake
@@ -77,40 +77,33 @@ SELECT table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_mer
 ----
 1	0	9	[main, both]
 
-# by hand the end of the file between the two rewrites names the other table, so no chain leads from the first file
+# by hand the end of the file between the two rewrites names the other table
 statement ok
 UPDATE meta.ducklake_file_visibility SET table_id = 2 WHERE data_file_id = 4 AND is_delete::INTEGER = 1
 
 query IIIT
 SELECT table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'two')
 ----
-1	0	8	[main]
+1	0	9	[main, both]
 
-statement error
-CALL ducklake_merge_branch('dl', 'two', resolve_tables => MAP {1: 'both'})
-----
-Cannot merge branch "two" yet, table 1 cannot take both: main holds the end of data file 0 since snapshot 6, which snapshot 7 of the branch deleted from
-
-# the second file follows its own rewrite all the same
-query IIIT
-SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'one')
-----
-6	12	1	NULL
-
-statement ok
-UPDATE meta.ducklake_file_visibility SET table_id = 1 WHERE data_file_id = 4 AND is_delete::INTEGER = 1
-
-# with the row as it was the chain is followed, the row main deleted between its rewrites keeps the date of main
 query IIIT
 SELECT source_snapshot, snapshot, rewritten_files, conflict
 FROM ducklake_merge_branch('dl', 'two', resolve_tables => MAP {1: 'both'})
 ----
-7	14	1	NULL
+7	12	1	NULL
+
+# the second file follows its own rewrite
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'one')
+----
+6	14	1	NULL
+
+# the row main deleted between its rewrites keeps the date of main
 
 query III
 SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dl', 'main', 't', 9, 15) WHERE i IN (60, 90, 150)
 ORDER BY ALL
 ----
 60	9	60
-90	14	90
-150	12	150
+90	12	90
+150	14	150

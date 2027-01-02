@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_across_rewrite_inlined.test
-# description: a rebase leaves main's inlined deletions with a rewritten file, one of the branch keeps the conflict
+# description: a rebase leaves main's inlined deletions with a rewritten file, one of the branch follows its row
 # group: [branches]
 
 require ducklake

@@ -1,0 +1,92 @@
+# name: test/sql/branches/postgres_branch_merge_resolve_across_emptied_files_expired_read.test
+# description: a merge with both across a merge of files that main expires between two reads of the commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/gate_wait.test_template
+
+# main expires its merge of files and the delete that emptied the merged file
+statement ok
+SET VARIABLE between = 'CALL ducklake_expire_snapshots(''dl'', versions => [5, 7]);
+    CALL ducklake_cleanup_old_files(''dl'', cleanup_all => true)'
+
+set variable between <variable:between>
+
+# the gated statement stands between the read of the changes of main and the read of the files it ended
+set variable gated ducklake_delete_file
+
+# the text the scanner sends for that statement, an underscore of the pattern stands for any character
+set variable held_statement %"delete_file_id",_"partial_max",_"data_file_id",_"table_id"_FROM_%ducklake_delete_file"%
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_across_emptied_expired_rr CASCADE')
+
+# the catalog at the isolation level of its attach, which is repeatable read: the next attempt meets the expiry
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_merge_across_emptied_expired_rr', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema branch_merge_across_emptied_expired_rr
+
+include test/template/branch_merge_resolve_across_merged_files_setup.test_template
+
+# main empties the merged file at 7 and inserts at 8
+statement ok
+DELETE FROM dl.t WHERE i < 200
+
+statement ok
+INSERT INTO dl.t VALUES (500)
+
+include test/template/branch_read_gate_statement.test_template
+
+include test/template/branch_merge_resolve_across_emptied_files_expired_read.test_template
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_across_emptied_expired_rr CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_across_emptied_expired_rc CASCADE')
+
+# at READ COMMITTED the attempt reads on behind the expiry
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_read_committed_files',
+    METADATA_SCHEMA 'branch_merge_across_emptied_expired_rc', META_ISOLATION_LEVEL 'READ COMMITTED',
+    DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema branch_merge_across_emptied_expired_rc
+
+include test/template/branch_merge_resolve_across_merged_files_setup.test_template
+
+# main empties the merged file at 7 and inserts at 8
+statement ok
+DELETE FROM dl.t WHERE i < 200
+
+statement ok
+INSERT INTO dl.t VALUES (500)
+
+include test/template/branch_read_gate_statement.test_template
+
+include test/template/branch_merge_resolve_across_emptied_files_expired_read.test_template
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_across_emptied_expired_rc CASCADE')

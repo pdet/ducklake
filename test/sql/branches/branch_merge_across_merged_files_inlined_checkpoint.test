@@ -1,0 +1,136 @@
+# name: test/sql/branches/branch_merge_across_merged_files_inlined_checkpoint.test
+# description: a checkpoint of main that also flushes inlined rows holds up no inlined deletion of a branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# t and u each hold a hundred rows in a data file and two inlined rows of main
+foreach tbl t u
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+statement ok
+INSERT INTO dl.{tbl} SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (1000), (1001)
+
+endloop
+
+# the creations are the snapshots 7 and 8
+foreach name dev late
+
+statement ok
+CALL ducklake_create_branch('dl', '{name}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+# dev deletes three rows of t inlined at 7 and 8
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+statement ok
+DELETE FROM dev.t WHERE i IN (7, 8)
+
+# late deletes a row of u inlined at 8 and flushes it at 9
+statement ok
+DELETE FROM late.u WHERE i = 9
+
+statement ok
+CALL ducklake_flush_inlined_data('late')
+
+foreach name dev late
+
+statement ok
+DETACH {name}
+
+endloop
+
+# main flushes the inlined rows and merges the files of both tables
+statement ok
+CHECKPOINT dl
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 8
+ORDER BY snapshot_id
+----
+9	inline_flush:1,inline_flush:2
+10	merge_adjacent:1,merge_adjacent:2
+
+query II
+SELECT (SELECT count(*) FROM ducklake_merge_conflicts('dl', 'dev')),
+       (SELECT count(*) FROM ducklake_merge_conflicts('dl', 'late'))
+----
+0	0
+
+# the rebase moves the flushed deletion of late onto the merged file
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_rebase_branch('dl', 'late')
+ORDER BY source_snapshot
+----
+8	11	1	NULL
+9	12	0	NULL
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+ORDER BY source_snapshot
+----
+7	12	0	NULL
+8	13	0	NULL
+
+# the deletions of dev stay inlined and name the file that the merge of files wrote for t
+query III
+SELECT branch_id, begin_snapshot, count(*) FROM meta.ducklake_inlined_delete_1
+WHERE file_id IN (SELECT data_file_id FROM meta.ducklake_file_visibility
+                  WHERE branch_id = 0 AND table_id = 1 AND is_delete = false AND snapshot_id = 10)
+GROUP BY ALL ORDER BY ALL
+----
+0	12	1
+0	13	2
+
+query IIIII
+SELECT count(*), count(*) FILTER (i IN (5, 7, 8)), count(*) FILTER (i >= 1000), count(DISTINCT rowid),
+       (SELECT count(*) FROM dl.t AT (VERSION => 13)) FROM dl.t
+----
+99	0	2	99	99
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 10)
+
+query III
+SELECT count(*), count(*) FILTER (i = 9), count(*) FILTER (i >= 1000) FROM late.u
+----
+101	0	2
+
+# main still reads u as before, late merges behind its rebase
+query III
+SELECT count(*), count(*) FILTER (i = 9), count(*) FILTER (i >= 1000) FROM dl.u
+----
+102	1	2
+
+statement ok
+DETACH late
+
+statement ok
+CALL ducklake_merge_branch('dl', 'late')
+
+query III
+SELECT count(*), count(*) FILTER (i = 9), count(*) FILTER (i >= 1000) FROM dl.u
+----
+101	0	2
