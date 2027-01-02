@@ -1,0 +1,43 @@
+# name: test/sql/quack/branch_cherry_pick_beside_scan.test
+# description: on Quack a cherry pick beside a scan of another attach with the same metadata catalog runs ahead of it
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE lake.t AS SELECT i, 'as created' AS v FROM range(20000) r(i)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+# snapshot 3 of main
+statement ok
+UPDATE lake.t SET v = 'updated on main' WHERE i BETWEEN 700 AND 719
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the two attaches share a connection, which reads for one scan at a time
+query II
+SELECT rows_updated, count(*) FROM lake.t, ducklake_cherry_pick('dev', 'main', 3) GROUP BY ALL
+----
+20	20000
+
+query TI rowsort
+SELECT v, count(*) FROM dev.t GROUP BY v
+----
+as created	19980
+updated on main	20
