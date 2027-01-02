@@ -3915,7 +3915,8 @@ static bool CanHideValues(const LogicalType &type, bool is_root) {
 static DuckLakeColumnStats ReadFileColumnStats(const QueryResultRow &row, const LogicalType &type, bool has_exactness) {
 	DuckLakeColumnStats col_stats(type);
 	if (!row.IsNull(4) && !row.IsNull(5)) {
-		col_stats.has_num_values = true;
+		// only a field of a list or map has more NULLs than rows, DuckDB 1.5 counted some of them twice
+		col_stats.has_num_values = AsIdx(row, 5) <= AsIdx(row, 1);
 		col_stats.num_values = AsIdx(row, 4) + AsIdx(row, 5);
 		col_stats.has_null_count = true;
 		col_stats.null_count = AsIdx(row, 5);

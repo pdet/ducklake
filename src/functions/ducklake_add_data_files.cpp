@@ -264,7 +264,8 @@ SELECT
         stats_min := COALESCE(x.stats_min, x.stats_min_value),
         stats_max := COALESCE(x.stats_max, x.stats_max_value),
         stats_null_count := x.stats_null_count,
-		stats_num_values := x.num_values,
+        -- only a field of a list or map has more NULLs than rows, DuckDB 1.5 counted some of them twice
+		stats_num_values := CASE WHEN x.stats_null_count > x.row_group_num_rows THEN NULL ELSE x.num_values END,
         total_compressed_size := x.total_compressed_size,
         geo_bbox := x.geo_bbox,
         geo_types := x.geo_types,
