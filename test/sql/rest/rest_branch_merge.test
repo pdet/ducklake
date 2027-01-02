@@ -379,6 +379,27 @@ FROM ducklake_snapshots('rest_lake')
 ----
 18	[2, 10]	[4, 6]
 
+# another branch took the name since the dry run of a rebase found it
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_rebase_branch('lake', 'dev', dry_run => true)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'dev')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev', version => 18)
+
+statement error
+CALL ducklake_merge_branch('lake', 'dev')
+----
+branch with name dev - but another transaction has dropped
+
+statement ok
+ROLLBACK
+
 # a branch with an inlined row is rebased and lands through a client
 statement ok rest_db:rest_server_con
 CALL rest_lake.set_option('data_inlining_row_limit', 10)
