@@ -113,6 +113,14 @@ SELECT snapshot_id, tbl, change_type, list(id ORDER BY id) FROM (
 6	whole	delete	[0, 1, 2]
 8	rest	delete	[2, 3, 4, 5]
 
+# the later delete file of merged does not stand for the older one, also where a branch takes one of them
+query ITT
+SELECT snapshot_id, change_type, list(id ORDER BY id) FROM lake.table_changes('merged', 12, 18) GROUP BY ALL ORDER BY ALL
+----
+12	insert	[0, 1, 2]
+13	insert	[3, 4, 5]
+15	delete	[0, 1]
+
 # the snapshot of a late deletion alone opens no file
 statement ok
 CALL enable_logging('FileSystem', storage => 'memory')

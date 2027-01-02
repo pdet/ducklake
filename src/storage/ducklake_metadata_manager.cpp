@@ -6421,6 +6421,10 @@ main_results AS (
 	auto current_filter = StringUtil::Format("table_id = %d AND begin_snapshot <= {SNAPSHOT_ID}", table_id.index);
 	string current_delete_files;
 	if (on_branch) {
+		// a delete file with dates that began past the end of its data file is never the chosen one
+		current_filter += " AND NOT EXISTS (SELECT 1 FROM {DATA_FILES} data WHERE data.data_file_id = "
+		                  "del_src.data_file_id AND data.end_snapshot < del_src.begin_snapshot AND "
+		                  "del_src.partial_max IS NOT NULL)";
 		current_delete_files =
 		    StringUtil::Format("(%s) chosen", ChosenDeleteFiles(chain, DeleteFiles(table_id, chain), current_filter));
 	} else {
