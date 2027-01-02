@@ -1,0 +1,33 @@
+# name: benchmark/micro/write/revert_one_row_update.benchmark
+# description: Update one row of TPC-H lineitem SF0.5 and revert that commit
+# group: [write]
+
+name Revert One Row Update
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+require tpch
+
+argument lake dml
+
+argument work revert_one_row_work
+
+include benchmark/micro/fixtures/tpch05.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+UPDATE lake.lineitem SET l_comment = 'updated' WHERE l_orderkey = 1 AND l_linenumber = 1;
+CALL ducklake_revert('lake', 2);
+
+# The table holds the rows of the source again and the two commits each made a snapshot
+result_query III
+SELECT rows_updated, (SELECT count(*) FROM lake.snapshots()),
+(SELECT sum(hash(*COLUMNS(*))) FROM lake.lineitem) = (SELECT sum(hash(*COLUMNS(*))) FROM src.lineitem)
+FROM __answer
+----
+1	4	true
