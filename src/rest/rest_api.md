@@ -1620,7 +1620,7 @@ A conflict of a merge, a row of `ducklake_merge_conflicts`.
 | `first_source_snapshot` | `uint64` | The first snapshot of the branch that has the conflict. |
 | `main_snapshot` | `uint64` | The first snapshot of `main` that it conflicts with. |
 | `snapshots` | `uint64` | The number of snapshots of the branch that have the conflict. |
-| `answers` | list of `string` (default `[]`) | The answers that the table can take. |
+| `answers` | list of `string` (default `[]`) | The answers that the table can take, `main` or `both`. |
 | `tables_in_same_snapshots` | list of `uint64` (default `[]`) | The other tables in the same snapshots of the branch. The table takes `main` only together with them. |
 | `left_out_snapshots` | `uint64` (default `0`) | The number of snapshots of the branch that changed the table or one of those. |
 | `left_out_data_files` | `uint64` (default `0`) | The number of data files that the branch added to them. |

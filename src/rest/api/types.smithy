@@ -1091,7 +1091,7 @@ structure MergeConflict {
     @required
     snapshots: UInt64
 
-    /// The answers that the table can take.
+    /// The answers that the table can take, `main` or `both`.
     answers: StringList = []
 
     /// The other tables in the same snapshots of the branch. The table takes `main` only together with them.
