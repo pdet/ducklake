@@ -1489,11 +1489,13 @@ public:
 	void MigrateRenamedFieldDefaults();
 	//! Clears the bounds that older versions may have stored in the type of a file or of an earlier column type
 	void MigrateRetypedBounds();
-	//! Rewrites the inlined STRUCT values that DuckLake 1.0 stored as SQL literals in text catalogs
+	//! Rewrites the inlined STRUCT and list values that older versions stored as SQL literals in text catalogs
 	void MigrateInlinedStructValues();
-	//! Whether an inlined column of the type can hold literals of DuckLake 1.0, a STRUCT of a text catalog below 2.0
+	//! Whether older versions inlined values of the type as SQL literals, which newer ones write in another way
+	virtual bool InlinedAsV10Literals(const LogicalType &type) const;
+	//! Whether an inlined column of the type can hold literals of older versions, in a text catalog below 2.0
 	bool HoldsV10StructLiterals(const LogicalType &type);
-	//! Rewrites the SQL literals of DuckLake 1.0 in the STRUCT columns of an inlined-data table to the text of v1.1
+	//! Rewrites the SQL literals of older versions in the columns of an inlined-data table to the text of v1.1
 	void RewriteV10StructLiterals(const Identifier &inlined_table, const vector<pair<Identifier, LogicalType>> &columns,
 	                              const string &row_filter);
 	//! Rewrites inlined tables whose columns were created with the storage types of an older DuckLake version

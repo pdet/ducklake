@@ -303,6 +303,18 @@ bool PostgresMetadataManager::TypeIsNativelySupported(const LogicalType &type) {
 	}
 }
 
+bool PostgresMetadataManager::InlinedAsV10Literals(const LogicalType &type) const {
+	if (type.id() != LogicalTypeId::LIST) {
+		return DuckLakeMetadataManager::InlinedAsV10Literals(type);
+	}
+	// a list of integers, decimals or booleans has one form in every version
+	return TypeVisitor::Contains(type, [](const LogicalType &child) {
+		return child.id() == LogicalTypeId::STRUCT ||
+		       (!child.IsNested() && !child.IsIntegral() && child.id() != LogicalTypeId::DECIMAL &&
+		        child.id() != LogicalTypeId::BOOLEAN);
+	});
+}
+
 static bool ContainsNulByte(Vector &vector, idx_t offset, idx_t count) {
 	vector.Flatten();
 	auto &validity = FlatVector::Validity(vector);

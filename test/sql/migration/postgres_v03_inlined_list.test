@@ -1,0 +1,169 @@
+# name: test/sql/migration/postgres_v03_inlined_list.test
+# description: the lists that DuckDB 1.4.4 and 1.4.5 inlined into a Postgres catalog are read, deleted, flushed and migrated
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/postgres_v03_inlined_list', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.words (id INTEGER, v VARCHAR[])
+
+statement ok
+CREATE TABLE lake.types (d DATE[], u UUID[], ts TIMESTAMP[], b BLOB[], n DOUBLE[], i INTERVAL[])
+
+statement ok
+CREATE TABLE lake.nested (s STRUCT("it's" VARCHAR, "back\slash" DATE, l VARCHAR[])[], vv VARCHAR[][], m MAP(VARCHAR, INTEGER)[], q STRUCT("it's" INTEGER)[], p STRUCT("back\slash" INTEGER)[])
+
+# rows 5 to 8 keep the text of this version
+statement ok
+INSERT INTO lake.words VALUES (1, ['it''s', 'a, b', 'C:\dir', '', 'null', NULL]), (2, ['a\\b', 'it''s']), (3, ['C:\dir']),
+    (4, ['a\\b', 'two words']), (5, ['it''s', 'a\\b', 'x']), (6, ['a\b', '(x)']), (7, []), (8, NULL)
+
+statement ok
+INSERT INTO lake.types VALUES ([], [], [], [], [], [])
+
+statement ok
+INSERT INTO lake.nested VALUES ([], [], [], [], [])
+
+# the text that DuckDB 1.4.4 writes
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_inlined_data_1_1 SET v = $$['it''s', 'a, b', 'C:\dir', '', 'null', NULL]$$ WHERE id = 1
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_inlined_data_1_1 SET v = $$['a\\b', 'it''s']$$ WHERE id = 2
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_inlined_data_1_1 SET v = $$['C:\dir']$$ WHERE id = 3
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_inlined_data_1_1 SET v = $$['a\\b', 'two words']$$ WHERE id = 4
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_inlined_data_2_2
+SET d = $$['2020-01-01'::DATE, NULL]$$, u = $$['00000000-0000-0000-0000-000000000001'::UUID]$$,
+    ts = $$['2020-01-01 10:11:12'::TIMESTAMP]$$, b = $$['\x00\xFF'::BLOB]$$,
+    n = $$['nan'::DOUBLE, 1e1000, -1e1000, 1.5]$$, i = $$['3 days'::INTERVAL]$$
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_inlined_data_3_3
+SET s = $$[{'it's': 'a''b', 'back\slash': '2020-01-01'::DATE, 'l': ['it''s', 'a\\b']}, NULL]$$,
+    vv = $$[['a\\b', 'x'], ['it''s'], [], NULL]$$, m = $$[{'it\'s'=1}]$$, q = $$[{'it's': 1}]$$, p = $$[{'back\slash': 2}]$$
+
+statement ok
+CREATE MACRO word_values() AS TABLE
+SELECT id, v = [['it''s', 'a, b', 'C:\dir', '', 'null', NULL], ['a\\b', 'it''s'], ['C:\dir'], ['a\\b', 'two words'],
+    ['it''s', 'a\\b', 'x'], ['a\b', '(x)'], []][id]
+FROM lake.words ORDER BY id
+
+statement ok
+CREATE MACRO type_values() AS TABLE SELECT d, u, ts, hex(b[1]), n::VARCHAR, i FROM lake.types
+
+statement ok
+CREATE MACRO nested_values() AS TABLE
+SELECT s = [{'it''s': 'a''b', 'back\slash': DATE '2020-01-01', 'l': ['it''s', 'a\\b']}, NULL],
+       vv = [['a\\b', 'x'], ['it''s'], [], NULL], m = [MAP {'it''s': 1}], q[1]."it's", p[1]."back\slash"
+FROM lake.nested
+
+# a delete finds the rows by the values of their lists
+statement ok
+BEGIN
+
+query I
+DELETE FROM lake.words WHERE list_contains(v, 'it''s')
+----
+3
+
+query I
+SELECT id FROM lake.words ORDER BY id
+----
+3
+4
+6
+7
+8
+
+statement ok
+ROLLBACK
+
+statement ok
+ALTER TABLE lake.words SET SORTED BY (v ASC)
+
+# the lists read the same at v1.0 and behind the migration to v1.1, before and behind a flush
+foreach version 1.0 1.1
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/postgres_v03_inlined_list', DUCKLAKE_VERSION '{version}', AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+BEGIN
+
+loop flushed 0 2
+
+onlyif flushed=1
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+# the flush sorts by the values of the lists
+onlyif flushed=1
+query I
+SELECT list(id) FROM lake.words
+----
+[7, 3, 2, 4, 6, 1, 5, 8]
+
+query II
+FROM word_values()
+----
+1	true
+2	true
+3	true
+4	true
+5	true
+6	true
+7	true
+8	NULL
+
+query IIIIII
+FROM type_values()
+----
+[2020-01-01, NULL]	[00000000-0000-0000-0000-000000000001]	['2020-01-01 10:11:12']	00FF	[nan, inf, -inf, 1.5]	[3 days]
+
+query IIIII
+FROM nested_values()
+----
+true	true	true	1	2
+
+endloop
+
+statement ok
+ROLLBACK
+
+endloop
+
+# the migration rewrites the literals to the text of v1.1
+query I
+SELECT v FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1 WHERE id <= 6 ORDER BY id
+----
+['it\'s', 'a, b', 'C:\\dir', '', 'null', NULL]
+['a\\\\b', 'it\'s']
+['C:\\dir']
+['a\\\\b', two words]
+['it\'s', 'a\\\\b', x]
+['a\\b', '(x)']
+
+statement ok
+DETACH lake

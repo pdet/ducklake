@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_inlined_struct_text_postgres.test
-# description: A REST client reads, deletes and updates the STRUCT literals that DuckLake 1.0 inlined into a Postgres catalog
+# description: A REST client reads, deletes and updates the STRUCT and list literals that older versions inlined into a Postgres catalog
 # group: [rest]
 
 require ducklake
@@ -40,6 +40,17 @@ statement ok
 CALL postgres_execute('pg', 'UPDATE rest_inlined_struct_text.ducklake_inlined_data_1_1 SET s = $$' || '{''name'': ''it''''s'', ''day'': ''2020-01-01''::DATE, ''tags'': [''it''''s'']}' || '$$ WHERE id = 3')
 
 statement ok
+CREATE TABLE lake.lists (id INTEGER, v VARCHAR[], d DATE[])
+
+statement ok
+INSERT INTO lake.lists VALUES (1, ['it''s', 'C:\dir'], [DATE '2020-01-01', NULL]), (2, ['its'], [DATE '2020-01-01', NULL]), (3, ['it''s'], [DATE '2020-01-03'])
+
+# the text DuckDB 1.4.4 writes for rows 1 and 2
+statement ok
+UPDATE __ducklake_metadata_lake.rest_inlined_struct_text.ducklake_inlined_data_2_2
+SET v = [$$['it''s', 'C:\dir']$$, $$['its']$$][id], d = $$['2020-01-01'::DATE, NULL]$$ WHERE id < 3
+
+statement ok
 SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
 
 statement ok
@@ -66,6 +77,27 @@ SELECT id, s.name, s.day, s.tags = ['it''s'] FROM lake.t ORDER BY id
 ----
 11	it's	2020-01-01	NULL
 13	it's	2020-01-01	true
+
+query III
+SELECT id, v = [['it''s', 'C:\dir'], ['its'], ['it''s']][id], d FROM dl.lists ORDER BY id
+----
+1	true	[2020-01-01, NULL]
+2	true	[2020-01-01, NULL]
+3	true	[2020-01-03]
+
+query I
+DELETE FROM dl.lists WHERE v[1] = 'its'
+----
+1
+
+statement ok
+UPDATE dl.lists SET id = id + 10
+
+query III
+SELECT id, v = CASE id WHEN 11 THEN ['it''s', 'C:\dir'] ELSE ['it''s'] END, d FROM lake.lists ORDER BY id
+----
+11	true	[2020-01-01, NULL]
+13	true	[2020-01-03]
 
 statement ok
 DETACH dl

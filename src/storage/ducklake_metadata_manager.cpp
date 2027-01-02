@@ -35,6 +35,7 @@
 #include "duckdb/parser/tableref/column_data_ref.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/sql_identifier.hpp"
+#include "duckdb/function/cast/vector_cast_helpers.hpp"
 #include "duckdb/planner/filter/constant_filter_combiner.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
@@ -3778,12 +3779,18 @@ static bool AddColumnInfo(vector<DuckLakeColumnInfo> &columns, unordered_map<idx
 }
 
 //! Reads the STRUCT values that DuckLake 1.0 wrote as SQL literals, with list and map fields written as their text
+//! DuckLake 0.3 wrote list columns as literals too, but only on Postgres
 class V10StructLiteralReader {
 public:
-	explicit V10StructLiteralReader(const string &text_p) : text(text_p) {
+	V10StructLiteralReader(const string &text_p, bool has_backslash_p) : text(text_p), has_backslash(has_backslash_p) {
 	}
 
 	bool Read(const LogicalType &type, Value &result) {
+		if (type.id() == LogicalTypeId::LIST) {
+			// keep value text unless the list shows older syntax
+			literal_lists = true;
+			return ReadLiteralList(ListType::GetChildType(type), result) && read_old_syntax && pos == text.size();
+		}
 		if (ReadStruct(type, result) && pos == text.size()) {
 			return true;
 		}
@@ -3798,7 +3805,7 @@ public:
 		return ReadStruct(type, result) && pos == text.size();
 	}
 
-	//! Whether the text holds a cast, a doubled quote or a single backslash, which newer writers never write
+	//! Whether the text holds a cast, a doubled quote, a single backslash or needless quotes, as no newer writer does
 	bool ReadOldSyntax() const {
 		return read_old_syntax;
 	}
@@ -3810,6 +3817,8 @@ public:
 
 private:
 	const string &text;
+	//! Whether the text or the struct around it holds a backslash
+	const bool has_backslash;
 	idx_t pos = 0;
 	bool read_old_syntax = false;
 	bool lost_text = false;
@@ -3831,6 +3840,25 @@ private:
 		auto single = StringUtil::Replace(result, "\\\\", "");
 		read_old_syntax = read_old_syntax || StringUtil::Contains(result, "'") || StringUtil::Contains(single, "\\");
 		return true;
+	}
+
+	//! Whether value text writes the string in quotes
+	static bool NeedsQuotes(const string &value) {
+		bool needs_quotes = false;
+		VectorCastHelpers::CalculateEscapedStringLength<false>(value, needs_quotes);
+		return needs_quotes;
+	}
+
+	//! Reads the name of a field, in which DuckDB 1.4 did not double a quote
+	bool ReadName(const Identifier &name) {
+		auto &name_text = name.GetIdentifierName();
+		if (Consume("'" + name_text + "': ")) {
+			// newer writers escape a quote and a backslash
+			read_old_syntax = read_old_syntax || name_text.find_first_of("'\\") != string::npos;
+			return true;
+		}
+		string written_name;
+		return ReadQuoted(written_name) && written_name == name && Consume(": ");
 	}
 
 	//! The text up to the next field of the struct, with the nested brackets and quotes of value text
@@ -3912,8 +3940,7 @@ private:
 		auto &child_types = StructType::GetChildTypes(type);
 		vector<Value> children;
 		for (idx_t i = 0; i < child_types.size(); i++) {
-			string name;
-			if ((i > 0 && !Consume(", ")) || !ReadQuoted(name) || name != child_types[i].first || !Consume(": ")) {
+			if ((i > 0 && !Consume(", ")) || !ReadName(child_types[i].first)) {
 				return false;
 			}
 			Value child;
@@ -3960,6 +3987,8 @@ private:
 			if (!ReadQuoted(content)) {
 				return false;
 			}
+			// without a backslash the needless quotes change no value
+			read_old_syntax = read_old_syntax || (has_backslash && !NeedsQuotes(content));
 			break;
 		case LogicalTypeId::UUID:
 		case LogicalTypeId::DATE:
@@ -3994,6 +4023,11 @@ private:
 			if (!ReadUntilField(content)) {
 				return false;
 			}
+			if (has_backslash && type.id() == LogicalTypeId::LIST &&
+			    V10StructLiteralReader(content, has_backslash).Read(type, result)) {
+				// a list with older syntax, then all lists are literals
+				return false;
+			}
 			break;
 		default:
 			if (type.IsNested() || !ReadUntilField(content)) {
@@ -4013,8 +4047,11 @@ private:
 
 //! The text DuckLake 1.1 writes for a STRUCT value that DuckLake 1.0 wrote as a literal, or nothing when it is kept
 static optional<string> V10StructLiteralToText(const string &text, const LogicalType &type) {
+	if (!StringUtil::Contains(text, "'")) {
+		return nullopt;
+	}
 	Value value;
-	V10StructLiteralReader reader(text);
+	V10StructLiteralReader reader(text, StringUtil::Contains(text, "\\"));
 	if (!reader.Read(type, value)) {
 		return nullopt;
 	}
@@ -4035,6 +4072,10 @@ static optional<string> V10StructLiteralToText(const string &text, const Logical
 		return nullopt;
 	}
 	return new_text;
+}
+
+bool DuckLakeMetadataManager::InlinedAsV10Literals(const LogicalType &type) const {
+	return type.id() == LogicalTypeId::STRUCT;
 }
 
 void DuckLakeMetadataManager::MigrateInlinedStructValues() {
@@ -4075,10 +4116,13 @@ void DuckLakeMetadataManager::MigrateInlinedStructValues() {
 	for (auto &entry : table_columns) {
 		vector<pair<Identifier, LogicalType>> struct_columns;
 		for (auto &column : entry.second) {
-			if (column.children.empty() || !StringUtil::CIEquals(column.type, "struct")) {
+			if (column.children.empty()) {
 				continue;
 			}
-			struct_columns.emplace_back(column.name, DuckLakeTypes::FromColumnInfo(column));
+			auto type = DuckLakeTypes::FromColumnInfo(column);
+			if (InlinedAsV10Literals(type)) {
+				struct_columns.emplace_back(column.name, std::move(type));
+			}
 		}
 		RewriteV10StructLiterals(entry.first, struct_columns, row_filters[entry.first]);
 	}
@@ -4086,7 +4130,7 @@ void DuckLakeMetadataManager::MigrateInlinedStructValues() {
 
 bool DuckLakeMetadataManager::HoldsV10StructLiterals(const LogicalType &type) {
 	// older builds migrated to 1.1 with the literals in place, DuckLake 1.0 inlined no VARIANT into a text catalog
-	return type.id() == LogicalTypeId::STRUCT && !transaction.GetCatalog().SupportsRowVisibility() &&
+	return InlinedAsV10Literals(type) && !transaction.GetCatalog().SupportsRowVisibility() &&
 	       !TypeIsNativelySupported(type) && DuckLakeUtil::GetInlinedStorageType(*this, type) == type;
 }
 
@@ -9168,16 +9212,18 @@ shared_ptr<DuckLakeInlinedData> DuckLakeMetadataManager::TransformInlinedData(Qu
 				values.data[col].Reference(chunk->data[col]);
 				continue;
 			}
+			Vector texts(result_types[col], chunk->size());
 			for (idx_t row = 0; row < chunk->size(); row++) {
 				// a literal of DuckLake 1.0 reads as the migration rewrites it, any other text as the cast reads it
 				auto value = chunk->GetValue(col, row);
 				bool is_text = !value.IsNull() && value.type().id() == LogicalTypeId::VARCHAR;
 				auto literal = is_text ? V10StructLiteralToText(StringValue::Get(value), type) : optional<string>();
-				try {
-					values.data[col].Append((literal ? Value(*literal) : value).CastAs(context, type));
-				} catch (std::exception &ex) {
-					ErrorData(ex).Throw("Failed to read inlined data from DuckLake: ");
-				}
+				texts.Append(literal ? Value(*literal) : value);
+			}
+			try {
+				VectorOperations::Cast(context, texts, values.data[col], chunk->size());
+			} catch (std::exception &ex) {
+				ErrorData(ex).Throw("Failed to read inlined data from DuckLake: ");
 			}
 		}
 		values.SetChildCardinality(chunk->size());
