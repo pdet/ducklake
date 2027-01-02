@@ -1,0 +1,104 @@
+# name: test/sql/branches/branch_cherry_pick_other_columns_old_release.test
+# description: an answer leaves a column out of inserted rows where DuckDB 1.5 or older can have changed the row ids
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.orders (id INTEGER, amount INTEGER)
+
+statement ok
+INSERT INTO lake.orders VALUES (1, 10), (2, 20), (3, 30)
+
+statement ok
+INSERT INTO lake.orders VALUES (11, 110), (12, 120), (13, 130)
+
+# a merge of files of DuckDB 1.5 can give two rows one row id: here the second file counts from 2, by hand
+statement ok
+UPDATE meta.ducklake_data_file SET row_group_count = NULL, row_id_start = CASE row_id_start WHEN 3 THEN 2 ELSE 0 END
+
+statement ok
+UPDATE meta.ducklake_metadata SET value = 'DuckDB 069cc9f9b5' WHERE key = 'created_by'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# early starts ahead of the second file and late behind it
+foreach branch,version,id early,2,21 late,3,31
+
+statement ok
+CALL ducklake_create_branch('lake', '{branch}', version => {version})
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (METADATA_CATALOG 'meta', BRANCH '{branch}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE {branch}.orders ADD COLUMN note VARCHAR
+
+statement ok
+INSERT INTO {branch}.orders VALUES ({id}, 0, 'new')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO {branch}.orders VALUES (40, 0, 'new')
+
+statement ok
+UPDATE {branch}.orders SET note = 'seen' WHERE id = 1
+
+statement ok
+COMMIT
+
+endloop
+
+foreach branch,snapshot,answer early,4,prefer_attached late,5,prefer_commit
+
+statement error
+CALL ducklake_cherry_pick('lake', '{branch}', {snapshot})
+----
+it writes column "note" of table "orders", which the attached branch does not have
+
+query TTIII
+CALL ducklake_cherry_pick('lake', '{branch}', {snapshot}, resolve_tables => MAP {1: '{answer}'})
+----
+main	orders	1	0	0
+
+endloop
+
+# the commits behind them update a row too, which an answer finds by its row id
+statement error
+CALL ducklake_cherry_pick('lake', 'early', 5, resolve_tables => MAP {1: 'prefer_commit'})
+----
+table 1 can take no answer, DuckDB 1.5 or older can have given its rows other row ids
+
+statement error
+CALL ducklake_cherry_pick('lake', 'late', 6, resolve_tables => MAP {1: 'prefer_commit'})
+----
+table 1 can take no answer, two rows of it shared a row id where the branches part
+
+query II
+SELECT id, amount FROM lake.orders ORDER BY id
+----
+1	10
+2	20
+3	30
+11	110
+12	120
+13	130
+21	0
+31	0

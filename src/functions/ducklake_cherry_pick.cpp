@@ -1835,7 +1835,9 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	// an answer finds a row of the attached branch by its row id
 	bool has_other_row_ids = !commit->answers.empty() && transaction.GetMetadataManager().CanHaveOtherRowIds(*commit);
 	for (auto &answer : commit->answers) {
-		if (has_other_row_ids || SharesRowIds(context, transaction, *commit, answer.first)) {
+		// for rows that the commit only inserts an answer names the columns alone
+		bool finds_rows = deleted_tables.count(answer.first) > 0;
+		if (finds_rows && (has_other_row_ids || SharesRowIds(context, transaction, *commit, answer.first))) {
 			auto reason = has_other_row_ids ? "DuckDB 1.5 or older can have given its rows other row ids"
 			                                : "two rows of it shared a row id where the branches part";
 			DuckLakeTransaction::ThrowCannotCherryPick(

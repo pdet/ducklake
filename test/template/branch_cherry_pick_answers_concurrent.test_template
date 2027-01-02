@@ -310,10 +310,10 @@ statement ok con1
 SELECT id FROM lake.current_snapshot()
 
 statement ok con2
-CALL ducklake_revert('lake', 21)
+CALL ducklake_revert('lake', 25)
 
 query TTIII con1
-CALL ducklake_cherry_pick('lake', 'side', 20, resolve_tables => MAP {3: 'prefer_commit'})
+CALL ducklake_cherry_pick('lake', 'side', 24, resolve_tables => MAP {3: 'prefer_commit'})
 ----
 main	w	0	0	1
 
@@ -323,7 +323,7 @@ COMMIT
 attempting to delete from table with index "3" - but another transaction has inserted into it
 
 statement error
-CALL ducklake_cherry_pick('lake', 'side', 20, resolve_tables => MAP {3: 'prefer_commit'})
+CALL ducklake_cherry_pick('lake', 'side', 24, resolve_tables => MAP {3: 'prefer_commit'})
 ----
 it deletes row 1 of table "w", which the attached branch does not hold, a revert or a cherry pick can have given it another row id
 
