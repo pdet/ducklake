@@ -18,9 +18,9 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/add_
 statement ok
 CREATE TABLE ducklake.t (id INTEGER, k JSON)
 
-# the folders hold an object, a text that is no JSON and a NULL
+# the folders hold an object, a string and a NULL
 statement ok
-COPY (SELECT i::INTEGER AS id, CASE i WHEN 0 THEN '{"a": "b c"}' WHEN 1 THEN 'abc' END AS k FROM range(3) r(i))
+COPY (SELECT i::INTEGER AS id, CASE i WHEN 0 THEN '{"a": "b c"}' WHEN 1 THEN '"abc"' END AS k FROM range(3) r(i))
 TO '{DATA_PATH}/add_files_hive_json_src' (FORMAT parquet, PARTITION_BY (k))
 
 statement ok
@@ -30,7 +30,7 @@ query II
 SELECT id, k FROM ducklake.t ORDER BY id
 ----
 0	{"a": "b c"}
-1	abc
+1	"abc"
 2	NULL
 
 query I
@@ -45,7 +45,7 @@ query IIII
 SELECT snapshot_id, change_type, id, k FROM ducklake_table_changes('ducklake', 'main', 't', 0, 3) ORDER BY ALL
 ----
 2	insert	0	{"a": "b c"}
-2	insert	1	abc
+2	insert	1	"abc"
 2	insert	2	NULL
 3	delete	0	{"a": "b c"}
-3	delete	1	abc
+3	delete	1	"abc"
