@@ -2401,7 +2401,8 @@ string DuckLakeMetadataManager::BothAlteredRowsQuery(const set<TableIndex> &tabl
 	    {"tag", "object_id", "NULL, NULL, NULL, r.key, NULL, NULL, r.value, NULL, NULL, NULL", ""},
 	    {"partition", "table_id",
 	     "r.partition_id, k.column_id, k.partition_key_index, k.transform, NULL, NULL, NULL, NULL, NULL, NULL",
-	     "LEFT JOIN {METADATA_CATALOG}.ducklake_partition_column k ON k.partition_id = r.partition_id"},
+	     "LEFT JOIN {METADATA_CATALOG}.ducklake_partition_column k ON k.partition_id = r.partition_id "
+	     "AND k.table_id = r.table_id"},
 	    {"sort", "table_id",
 	     "r.sort_id, NULL, k.sort_key_index, k.expression, k.sort_direction, k.null_order, NULL, NULL, NULL, NULL",
 	     "LEFT JOIN {METADATA_CATALOG}.ducklake_sort_expression k ON k.sort_id = r.sort_id AND k.dialect = 'duckdb'"}};
@@ -11310,7 +11311,8 @@ SELECT snapshot_id, COALESCE(changes_made, ''), previous_id
 FROM (SELECT snapshot_id, changes_made, LAG(snapshot_id) OVER (ORDER BY snapshot_id) AS previous_id
 	FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id <= %llu%s) lineage_changes
 WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIKE '%%reverted_snapshot:%%'
-	OR changes_made LIKE '%%compacted_table:%%' OR changes_made LIKE '%%resolved_prefer_branch:%%';)",
+	OR changes_made LIKE '%%compacted_table:%%' OR changes_made LIKE '%%resolved_prefer_branch:%%'
+	OR changes_made LIKE '%%merged_branch:%%';)",
 	                                       last_snapshot_id, BranchLineageFilter(commit.chain), snapshot_id));
 	result->ThrowIfError("Failed to read the reverts and the compactions from DuckLake: ");
 	map<idx_t, SnapshotChangeInformation> changes;
@@ -11328,6 +11330,53 @@ WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIK
 		changes.emplace(other_id, SnapshotChangeInformation::ParseChangesMade(row.GetValue<string>(1)));
 	}
 	return changes;
+}
+
+set<TableIndex> DuckLakeMetadataManager::ReadCopiedTables(const DuckLakePickedCommit &commit) {
+	auto &attached_chain = transaction.GetCatalog().AttachedChain();
+	// up to the snapshot where they part both histories hold the same rows
+	optional_idx shared_snapshot;
+	DuckLakeBranchChain::SharedSnapshot(commit.chain, attached_chain, shared_snapshot);
+	auto result = Query(StringUtil::Format(R"(
+SELECT changes_made FROM {METADATA_CATALOG}.ducklake_snapshot_changes
+WHERE changes_made LIKE '%%reverted_snapshot:%%' AND snapshot_id > %llu
+	AND ((snapshot_id <= %llu%s) OR (snapshot_id < %llu%s));)",
+	                                       shared_snapshot.IsValid() ? shared_snapshot.GetIndex() : 0,
+	                                       transaction.GetSnapshot().snapshot_id, BranchLineageFilter(attached_chain),
+	                                       commit.snapshot.snapshot_id, BranchLineageFilter(commit.chain)));
+	result->ThrowIfError("Failed to read the reverts from DuckLake: ");
+	set<TableIndex> tables;
+	for (auto &row : *result) {
+		// the quoted names of the changes are parsed, so a table name cannot spoof a kind
+		auto changes = SnapshotChangeInformation::ParseChangesMade(row.GetValue<string>(0));
+		if (!changes.reverted_snapshots.empty()) {
+			tables.insert(changes.inserted_tables.begin(), changes.inserted_tables.end());
+			tables.insert(changes.tables_inserted_inlined.begin(), changes.tables_inserted_inlined.end());
+		}
+	}
+	return tables;
+}
+
+idx_t DuckLakeMetadataManager::FirstMovedSnapshot(idx_t merge_snapshot_id) {
+	auto result = Query(StringUtil::Format(R"(
+SELECT COALESCE(MIN(new_snapshot_id), %llu) FROM {METADATA_CATALOG}.ducklake_snapshot_remap
+WHERE merge_snapshot_id = %llu;)",
+	                                       merge_snapshot_id, merge_snapshot_id));
+	result->ThrowIfError("Failed to read the snapshots that a merge moved from DuckLake: ");
+	return result->Fetch()->GetValue(0, 0).GetValue<idx_t>();
+}
+
+bool DuckLakeMetadataManager::StoodAtVersion10() {
+	if (!stood_at_version_10.has_value()) {
+		// version 1.0 counts no row groups and leaves open whether a bound is exact, and a merge keeps the bounds
+		auto result = Query(R"(
+SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file WHERE row_group_count IS NULL)
+	OR EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_table_column_stats
+		WHERE min_value IS NOT NULL AND min_is_exact IS NULL);)");
+		result->ThrowIfError("Failed to look for traces of version 1.0 in DuckLake: ");
+		stood_at_version_10 = result->Fetch()->GetValue(0, 0).GetValue<bool>();
+	}
+	return *stood_at_version_10;
 }
 
 bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id, bool listed) {
@@ -11369,12 +11418,11 @@ UNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_delete_file
 bool DuckLakeMetadataManager::CanRepeatRowIds() {
 	// a rewrite and a MERGE INTO of DuckDB 1.4 and a merge of files of DuckDB 1.5 can count the row ids of a file anew
 	auto &catalog = transaction.GetCatalog();
-	return CreatedByOldRelease(catalog) || CreatedByRelease15(catalog);
+	return CreatedByOldRelease(catalog) || CreatedByRelease15(catalog) || StoodAtVersion10();
 }
 
 idx_t DuckLakeMetadataManager::FirstLaterReleaseSnapshot() {
-	auto &catalog = transaction.GetCatalog();
-	if (!CreatedByOldRelease(catalog) && !CreatedByRelease15(catalog)) {
+	if (!CanRepeatRowIds()) {
 		return 0;
 	}
 	// DuckDB 1.5 and older list no such change and count no row groups, the migration keeps no inlined data table

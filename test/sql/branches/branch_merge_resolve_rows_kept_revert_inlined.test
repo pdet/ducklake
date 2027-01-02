@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_rows_kept_revert_inlined.test
-# description: a revert writes back no inlined row that a merge with prefer_branch kept on main
+# description: no revert writes back an inlined row that it deleted ahead of a merge with prefer_branch in the table
 # group: [branches]
 
 require ducklake
@@ -20,14 +20,6 @@ CREATE TABLE dl.t AS SELECT range AS i, 0 AS v FROM range(1, 4)
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
-# 3 deletes the row that the branch updates, 4 one that it leaves alone
-foreach i 1 2
-
-statement ok
-DELETE FROM dl.t WHERE i = {i}
-
-endloop
-
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
@@ -38,16 +30,25 @@ UPDATE dev.t SET v = 2 WHERE i = 1
 statement ok
 DETACH dev
 
+# 3 lies ahead of the merge, 6 behind it
 statement ok
-CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch'})
+DELETE FROM dl.t WHERE i = 1
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch'})
+----
+2	4
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
 
 statement error
 CALL ducklake_revert('dl', 3)
 ----
-Cannot revert snapshot 3 of branch "main": it deleted row 0 of table "t", which the attached branch holds again
+Cannot revert snapshot 3 of branch "main": it deleted row 0 of table "t", which the merge in snapshot 5 can have brought back
 
 query TTIII
-CALL ducklake_revert('dl', 4)
+CALL ducklake_revert('dl', 6)
 ----
 main	t	1	0	0
 
