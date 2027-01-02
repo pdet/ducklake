@@ -642,14 +642,29 @@ Cannot cherry pick snapshot 11 of branch "main": it holds the change altered_tab
 
 # an inlined insert of main refuses the range, behind its flush the columns of the table it wrote are told
 statement error
-CALL ducklake_cherry_pick('tgt', 'main', 14, end_snapshot => 16)
-----
-Cannot cherry pick snapshot 14 of branch "main": it holds the change inlined_insert:2, only inserts
-
-statement error
 CALL ducklake_cherry_pick('tgt', 'main', 15, end_snapshot => 16)
 ----
 <REGEX>:.*snapshot 15 of branch "main": the columns of table "u".*are not the columns it had at that snapshot\n
+
+# an inlined insert ahead of that flush is taken, on Quack it is the first commit of the range that is not
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('lake'))
+
+foreach catalog <variable:catalog_type>
+
+skipif catalog=quack
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 14, end_snapshot => 16)
+----
+<REGEX>:.*snapshot 14 of branch "main": the columns of table "u".*are not the columns it had at that snapshot\n
+
+onlyif catalog=quack
+statement error
+CALL ducklake_cherry_pick('tgt', 'main', 14, end_snapshot => 16)
+----
+snapshot 14 of branch "main": it holds the change inlined_insert:2, a commit with inlined rows is not picked on this
+
+endloop
 
 # a commit whose list is empty or NULL is passed over, a range that holds no row beside it changed no rows
 statement error
