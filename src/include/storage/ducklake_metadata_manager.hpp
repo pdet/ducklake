@@ -983,6 +983,8 @@ public:
 	//! The reverts and old compactions of a chain, fails where an old lake lost a change list behind the commit
 	map<idx_t, SnapshotChangeInformation> ReadRevertsAndCompactions(const DuckLakePickedCommit &commit,
 	                                                                idx_t last_snapshot_id);
+	//! The first snapshot that a merge moved of those no expiry removed, the merge itself where none is left
+	idx_t FirstMovedSnapshot(idx_t merge_snapshot_id);
 	//! Whether the lake shows that it stood at version 1.0, where DuckDB 1.5.2 to 1.5.6 can have written to it
 	bool StoodAtVersion10();
 	//! Whether DuckDB 1.4 or older can have flushed inlined rows of a table that a commit changed, listed or not

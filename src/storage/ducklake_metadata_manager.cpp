@@ -10696,6 +10696,15 @@ WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIK
 	return changes;
 }
 
+idx_t DuckLakeMetadataManager::FirstMovedSnapshot(idx_t merge_snapshot_id) {
+	auto result = Query(StringUtil::Format(R"(
+SELECT COALESCE(MIN(new_snapshot_id), %llu) FROM {METADATA_CATALOG}.ducklake_snapshot_remap
+WHERE merge_snapshot_id = %llu;)",
+	                                       merge_snapshot_id, merge_snapshot_id));
+	result->ThrowIfError("Failed to read the snapshots that a merge moved from DuckLake: ");
+	return result->Fetch()->GetValue(0, 0).GetValue<idx_t>();
+}
+
 bool DuckLakeMetadataManager::StoodAtVersion10() {
 	if (!stood_at_version_10.has_value()) {
 		// version 1.0 counts no row groups and leaves open whether a bound is exact, and a merge keeps the bounds
