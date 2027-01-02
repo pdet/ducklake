@@ -71,6 +71,12 @@ t	1
 statement ok
 CHECKPOINT dl
 
+# the flush and the compaction log it too
+query II
+SELECT count(*) >= 6, count(DISTINCT message) FROM duckdb_logs WHERE message LIKE 'DuckLake does not sort the rows%'
+----
+true	1
+
 # the table t keeps the order of its files, the other table is sorted
 query II
 SELECT id, x FROM dl.t ORDER BY file_row_number
