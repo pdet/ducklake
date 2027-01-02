@@ -117,8 +117,8 @@ deletion to a file. A commit fails with a `400` unless its `verify_catalog` name
 fork of the branch or from a snapshot of the branch and fails with a `400` when it names an older snapshot, and its
 conflicts are those with the later commits of the branch. A schema change, an option and the creation or the drop of a
 branch fail with a `501`, every other change fails the commit with a `409`, and `compact`, which a client at a branch
-does not send, fails with a `501`. A `cherry_pick` lands on the branch and fails with a `400` unless its `catalog_token`
-is the one of the catalog. The files of a served branch are merged and rewritten and its inlined rows are
+does not send, fails with a `501`. A `cherry_pick` lands on the branch, in files too, and fails with a `400` unless its
+`catalog_token` is that of the catalog. The files of a served branch are merged and rewritten and its inlined rows are
 flushed by running the maintenance functions on an attachment at the branch of the DuckLake that the server serves. A
 catalog at a branch that is attached read only fails every commit with a `400`: one at a snapshot, one with `READ_ONLY`,
 or one whose metadata catalog reads at READ COMMITTED. `snapshots/latest` and `snapshots/at` return no statistics and

@@ -145,6 +145,7 @@ DuckLakeRESTRequest::DuckLakeRESTRequest(DatabaseInstance &db, const string &cat
 		                              catalog->GetName().GetIdentifierName());
 	}
 	transaction = &DuckLakeTransaction::Get(context, *catalog);
+	transaction->SetServesClient();
 	GetMetadataManager();
 }
 

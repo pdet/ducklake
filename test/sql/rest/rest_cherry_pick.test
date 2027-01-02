@@ -261,6 +261,50 @@ SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t), (SELECT list(i ORDER BY
 ----
 [1, 3, 4, 5, 6, 6]	[1, 3, 4, 5, 6, 6, 6, 6, 6, 6]
 
+# the server writes the pick of a client at a branch to files, as the client changes no inlined rows
+statement ok rest_db:rest_server_con
+BEGIN;
+DELETE FROM rest_lake.t WHERE i = 1;
+INSERT INTO rest_lake.t VALUES (7, 'main');
+COMMIT;
+
+statement ok
+SET VARIABLE small_commit = (SELECT id FROM ducklake_current_snapshot('dl'))
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS inlining_dev (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'dev')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('inlining_dev', port := regexp_extract('{rest_server}', ':(\d+)/', 1)::INTEGER)
+
+statement ok
+ATTACH 'ducklake:rest:' || regexp_replace('{rest_server}', '[^/]*$', 'inlining_dev') AS dl_inlining (BRANCH 'dev')
+
+query TTIII
+CALL ducklake_cherry_pick('dl_inlining', 'main', getvariable('small_commit'))
+----
+main	t	1	0	1
+
+query I
+UPDATE dl_inlining.t SET s = 'own' WHERE i = 7
+----
+1
+
+query I
+DELETE FROM dl_inlining.t WHERE i IN (3, 7)
+----
+2
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_tables() WHERE database_name = '__ducklake_metadata_rest_lake'
+AND regexp_matches(table_name, '^ducklake_inlined_(data|delete)_\d')
+----
+0
+
 # a server refuses the pick at a DuckLake that is on another server
 statement ok relay_db:relay_con
 ATTACH 'ducklake:rest:{rest_server}' AS relay
