@@ -1,0 +1,163 @@
+# name: test/sql/branches/branch_merge_resolve_across_emptied_files_expired_by_release.test
+# description: main alone where DuckDB 2.0.1 expired an update ahead of the delete that emptied a rewritten file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two data files at snapshots 2 and 4, the rows of the first one that main keeps are 10 to 99
+statement ok
+CREATE TABLE dl.t (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range, 0 FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE i < 10
+
+statement ok
+INSERT INTO dl.t SELECT range, 0 FROM range(100, 200)
+
+# main rewrites the first file at 5, updates a row of the new file at 6 and deletes its other rows at 7
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+UPDATE dl.t SET j = 1 WHERE i = 30
+
+statement ok
+DELETE FROM dl.t WHERE i < 100 AND j = 0
+
+# what an expiry of snapshot 6 by DuckDB 2.0.1 leaves: its list of changes stands, its delete file is gone
+statement ok
+SET VARIABLE gone = (SELECT delete_file_id FROM meta.ducklake_delete_file ORDER BY delete_file_id DESC LIMIT 1)
+
+statement ok
+DELETE FROM meta.ducklake_delete_file WHERE delete_file_id = getvariable('gone')
+
+statement ok
+DELETE FROM meta.ducklake_delete_file_visibility WHERE delete_file_id = getvariable('gone')
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 6
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes at 5 the row that main updated
+statement ok
+DELETE FROM dev.t WHERE i = 30
+
+statement ok
+DETACH dev
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY unit ASC, data_file_id ASC
+----
+data file	1	0	5	[main]
+table	1	NULL	6	[main]
+
+foreach function ducklake_merge_branch ducklake_rebase_branch
+
+statement error
+CALL {function}('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+table 1 cannot take both: main holds the end of data file 0
+
+endloop
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+
+query III
+SELECT rowid, i, j FROM dl.t WHERE i < 100
+----
+30	30	1
+
+# an inlined deletion of main behind the update tells of its own row alone, here main removes the merged file at the end
+statement ok
+CREATE TABLE dl.u (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.u SELECT range, 0 FROM range(100)
+
+statement ok
+INSERT INTO dl.u SELECT range, 0 FROM range(100, 200)
+
+statement ok
+SET VARIABLE fork = (SELECT max(snapshot_id) FROM dl.snapshots())
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'u')
+
+statement ok
+SET VARIABLE merged_file = (SELECT data_file FROM ducklake_list_files('dl', 'u'))
+
+statement ok
+UPDATE dl.u SET j = 1 WHERE i = 30
+
+statement ok
+SET VARIABLE updated = (SELECT max(snapshot_id) FROM dl.snapshots())
+
+statement ok
+SET VARIABLE gone = (SELECT max(delete_file_id) FROM meta.ducklake_delete_file)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'u')
+
+statement ok
+DELETE FROM dl.u WHERE i = 40
+
+statement ok
+CALL ducklake_remove_data_files('dl', 'u', [getvariable('merged_file')])
+
+statement ok
+DELETE FROM meta.ducklake_delete_file WHERE delete_file_id = getvariable('gone')
+
+statement ok
+DELETE FROM meta.ducklake_delete_file_visibility WHERE delete_file_id = getvariable('gone')
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('updated')
+
+statement ok
+CALL ducklake_create_branch('dl', 'late', version => getvariable('fork'))
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM late.u WHERE i = 30
+
+statement ok
+DETACH late
+
+query TT
+SELECT unit, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'late') ORDER BY unit ASC
+----
+data file	[main]
+table	[main]
+
+foreach function ducklake_merge_branch ducklake_rebase_branch
+
+statement error
+CALL {function}('dl', 'late', resolve_tables => MAP {2: 'both'})
+----
+table 2 cannot take both: main holds the end of data file
+
+endloop

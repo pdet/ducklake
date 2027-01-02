@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_resolve_across_rewrite_twice_no_output.test
-# description: a second rewrite of main that wrote no file, behind deletions of every row, keeps main alone
+# description: a second rewrite of main that wrote no file, behind deletions of every row, takes both
 # group: [branches]
 
 require ducklake
@@ -72,19 +72,14 @@ WHERE branch_id = 0 AND CAST(is_delete AS BOOLEAN) ORDER BY data_file_id
 0	5
 2	8
 
-# no file holds the rows of the old file any more
+# no file holds the rows of the old file any more, main deleted each of them
 query TIIIT
 SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
 ----
-data file	1	0	5	[main]
-
-statement error
-CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
-----
-<REGEX>:.*table 1 cannot take both: main holds the end of data file 0 since snapshot 3, which snapshot 4 of the branch deleted from.*
+data file	1	0	6	[main, both]
 
 query IIT
-SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
 4	9	NULL
 
@@ -92,3 +87,10 @@ query I
 SELECT count(*) FROM dl.t
 ----
 0
+
+# each row keeps the date at which main deleted it
+query II
+SELECT snapshot_id, count(*) FROM ducklake_table_deletions('dl', 'main', 't', 4, 9) GROUP BY ALL ORDER BY ALL
+----
+6	70
+7	10

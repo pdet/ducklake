@@ -64,6 +64,42 @@ CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 statement ok
 UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE data_file_id = 0
 
+# a file stands in for the one the second rewrite wrote, by hand: the first one held the row 70 it lacks
+query II
+SELECT data_file_id, record_count FROM meta.ducklake_data_file ORDER BY data_file_id ASC
+----
+0	100
+2	80
+4	60
+
+statement ok
+SET VARIABLE written_path = (SELECT path FROM meta.ducklake_data_file WHERE data_file_id = 4)
+
+statement ok
+SET VARIABLE written_size = (SELECT file_size_bytes FROM meta.ducklake_data_file WHERE data_file_id = 4)
+
+statement ok
+COPY (SELECT range::INTEGER AS i, CASE WHEN range = 70 THEN 5 ELSE range END AS _ducklake_internal_row_id
+    FROM range(20, 100) WHERE range NOT BETWEEN 40 AND 59)
+TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/lacking.parquet'
+(FIELD_IDS {i: 1, _ducklake_internal_row_id: 2147483540})
+
+statement ok
+SET VARIABLE crafted_size = (SELECT size FROM read_blob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/lacking.parquet'))
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = 'lacking.parquet', file_size_bytes = getvariable('crafted_size')
+WHERE data_file_id = 4
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+<REGEX>:.*none of the 1 files it wrote holds a row with the row id 70.*
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = getvariable('written_path'), file_size_bytes = getvariable('written_size')
+WHERE data_file_id = 4
+
 # the row main deleted between its rewrites is no missing row
 query IIIT
 SELECT source_snapshot, snapshot, rewritten_files, conflict

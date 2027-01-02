@@ -479,11 +479,13 @@ struct DuckLakeWrittenFileDeletions {
 	bool path_is_relative = false;
 };
 
-//! A data file a rewrite of the target wrote that the target deleted from and rewrote again
+//! A data file a rewrite or a merge of files of the target wrote, which the target deleted from and ended again
 struct DuckLakeRewrittenAgainFile {
 	DuckLakeRewriteFile file;
-	//! The positions the target deleted from it, whose versions of the rows the later rewrite left out
+	//! The positions the target deleted from it, whose versions no later file holds, not told where it is emptied
 	set<idx_t> deleted_positions;
+	//! Whether a deletion of the target ended it, which took every row it still held
+	bool emptied = false;
 };
 
 //! What a merged branch did to the data files of a table that rewrites and merges of files of the target ended

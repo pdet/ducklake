@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_merge_across_merged_files_deleted_whole.test
-# description: a merged file main ended by a delete of every row keeps main alone for the files merged into it
+# description: a merged file main ended by a delete of every row takes both for the files merged into it
 # group: [branches]
 
 require ducklake
@@ -70,21 +70,21 @@ DELETE FROM dev.p WHERE i = 30
 statement ok
 DETACH dev
 
-# the end of a merged file is no link: where its rows went is not told, the old files take main alone
+# the end of a merged file is the deletion of each row it held, the oldest one main made there
 query TTIT
 SELECT unit, table_name, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL ASC
 ----
-data file	p	10	[main]
-data file	t	9	[main]
+data file	p	12	[main, both]
+data file	t	11	[main, both]
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
 ----
-<REGEX>:.*table 1 cannot take both: main holds the end of data file 0 since snapshot 7.*
+its snapshot 9 meets snapshot 12 of main
 
 query IIT
 SELECT source_snapshot, snapshot, conflict
-FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'both'})
 ----
 8	13	NULL
 9	14	NULL
@@ -92,4 +92,4 @@ FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'ma
 query II
 SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.p)
 ----
-0	100
+0	99

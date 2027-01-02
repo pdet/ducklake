@@ -1,0 +1,89 @@
+# name: test/sql/branches/branch_merge_resolve_across_emptied_files_second_file.test
+# description: both where main emptied a merged file beside a data file it left alone
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# three data files at snapshots 2 to 4, a row of the third deleted at 5, the creation of the branch is snapshot 6
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(200, 300)
+
+statement ok
+DELETE FROM dl.t WHERE i = 200
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the two files without a deletion at 7 and deletes every row of the merged file at 8
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+DELETE FROM dl.t WHERE i < 200
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes a row of the first file and a row of the third at 6 and inserts fifty rows at 7
+statement ok
+DELETE FROM dev.t WHERE i IN (30, 250)
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(1000, 1050)
+
+statement ok
+DETACH dev
+
+# the third file is no conflict, main did nothing to it behind the fork
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY unit, data_file_id, first_source_snapshot
+----
+data file	1	0	8	[main, both]
+table	1	NULL	8	[main, both]
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+ORDER BY source_snapshot
+----
+6	9	NULL
+7	10	NULL
+
+# the deletion on the third file lands
+query III
+SELECT count(*), count(*) FILTER (i >= 1000), count(*) FILTER (i IN (30, 250)) FROM dl.t
+----
+148	50	0
+
+query II
+SELECT snapshot_id, count(*) FROM ducklake_table_deletions('dl', 'main', 't', 8, 10) GROUP BY ALL ORDER BY ALL
+----
+8	200
+9	1
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('dl', 't')
+----
+2	1

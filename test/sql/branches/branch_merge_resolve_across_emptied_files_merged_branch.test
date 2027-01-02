@@ -1,0 +1,101 @@
+# name: test/sql/branches/branch_merge_resolve_across_emptied_files_merged_branch.test
+# description: the merge of one branch empties the file that main merged, both for the branch behind it
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two data files at snapshots 2 and 3, the branches are created at 4 and 5
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+foreach branch dev purge
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+# main merges the two files at 6
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+DELETE FROM purge.t WHERE i < 10
+
+statement ok
+DELETE FROM purge.t
+
+statement ok
+DETACH purge
+
+# the second commit of purge ends the merged file
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'purge') ORDER BY source_snapshot ASC
+----
+5	7	NULL
+6	8	NULL
+
+query II
+SELECT data_file_id, snapshot_id FROM meta.ducklake_file_visibility
+WHERE branch_id = 0 AND CAST(is_delete AS BOOLEAN) ORDER BY data_file_id
+----
+0	6
+1	6
+2	8
+
+statement ok
+DELETE FROM dev.t WHERE i < 20
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(1000, 1050)
+
+statement ok
+DETACH dev
+
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY unit ASC
+----
+data file	1	0	7	[main, both]
+table	1	NULL	7	[main, both]
+
+query IIT
+SELECT source_snapshot, snapshot, conflict
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'}) ORDER BY source_snapshot ASC
+----
+4	10	NULL
+5	11	NULL
+
+query II
+SELECT count(*), min(i) FROM dl.t
+----
+50	1000
+
+# each row keeps the date that the first merge gave its deletion
+query II
+SELECT snapshot_id, count(*) FROM ducklake_table_deletions('dl', 'main', 't', 4, 11) GROUP BY ALL ORDER BY ALL
+----
+7	10
+8	190

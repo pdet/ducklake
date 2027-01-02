@@ -106,31 +106,31 @@ query TIIIT
 SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
 ORDER BY table_id ASC, unit ASC
 ----
-data file	1	0	8	[main]
+data file	1	0	9	[main]
 table	1	NULL	9	[main]
-data file	2	2	10	[main]
+data file	2	2	11	[main]
 table	2	NULL	11	[main]
 
 # both would delete a row main updated
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
 ----
-<REGEX>:.*Cannot merge branch "dev" yet, table 1 cannot take both: main holds the end of data file 0.*
+Cannot merge branch "dev", table 1 cannot take both: snapshot 7 of the branch and snapshot 9 of main both deleted position 30 of data file 0, which a merge of files of main wrote to position 30 of data file 4, and snapshot 9 of main also inserted into the table
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both'})
 ----
-<REGEX>:.*Cannot merge branch "dev" yet, table 2 cannot take both: main holds the end of data file 2.*
+Cannot merge branch "dev", table 2 cannot take both: snapshot 8 of the branch and snapshot 11 of main both deleted position 30 of data file 2, which a merge of files of main wrote to position 30 of data file 6, and snapshot 11 of main also inserted into the table
 
 statement error
 CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
 ----
-<REGEX>:.*Cannot rebase branch "dev" yet, table 1 cannot take both: main holds the end of data file 0.*
+Cannot rebase branch "dev", table 1 cannot take both: snapshot 7 of the branch and snapshot 9 of main both deleted position 30 of data file 0, which a merge of files of main wrote to position 30 of data file 4, and snapshot 9 of main also inserted into the table
 
 statement error
 CALL ducklake_rebase_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both'})
 ----
-<REGEX>:.*Cannot rebase branch "dev" yet, table 2 cannot take both: main holds the end of data file 2.*
+Cannot rebase branch "dev", table 2 cannot take both: snapshot 8 of the branch and snapshot 11 of main both deleted position 30 of data file 2, which a merge of files of main wrote to position 30 of data file 6, and snapshot 11 of main also inserted into the table
 
 query IIII
 SELECT (SELECT count(*) FROM dl.t), (SELECT min(i) FROM dl.t), (SELECT count(*) FROM dl.f), (SELECT min(i) FROM dl.f)

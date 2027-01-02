@@ -1,0 +1,127 @@
+# name: test/sql/branches/branch_merge_resolve_across_emptied_files_listed.test
+# description: a written file main ended keeps main alone without a listed deletion or with one beside a rewrite
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two data files of t at snapshots 2 and 3, one of f at 5, the creation of the branch is snapshot 6
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CREATE TABLE dl.f (i INTEGER)
+
+statement ok
+INSERT INTO dl.f SELECT range FROM range(100)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the two files of t at 7, deletes every row of t at 8 and every row of f at 9
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+DELETE FROM dl.f
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 30
+
+statement ok
+DELETE FROM dev.f WHERE i = 30
+
+statement ok
+DETACH dev
+
+query IIT
+SELECT data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+WHERE unit = 'data file' ORDER BY data_file_id ASC
+----
+0	8	[main, both]
+2	9	[main, both]
+
+# by hand: a commit without a list
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = NULL WHERE branch_id = 0 AND snapshot_id = 8
+
+query IIT
+SELECT data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+WHERE unit = 'data file' ORDER BY data_file_id ASC
+----
+0	7	[main]
+2	9	[main, both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+table 1 cannot take both: main holds the end of data file 0 since snapshot 5, which snapshot 6 of the branch deleted from
+
+# by hand: rewrites that wrote no file, without a deletion that tells where the rows went and with one beside them
+foreach listed rewrite_delete:# deleted_from_table:#,rewrite_delete:#
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes
+SET changes_made = replace('{listed}', '#', CASE snapshot_id WHEN 8 THEN '1' ELSE '2' END)
+WHERE branch_id = 0 AND snapshot_id IN (8, 9)
+
+query IIT
+SELECT data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+WHERE unit = 'data file' ORDER BY data_file_id ASC
+----
+0	7	[main]
+2	9	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'main'})
+----
+table 1 cannot take both: main holds the end of data file 0 since snapshot 5, which snapshot 6 of the branch deleted from
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'both'})
+----
+table 2 cannot take both: main holds the end of data file 2 since snapshot 5, which snapshot 7 of the branch deleted from
+
+endloop
+
+# the lists main wrote
+statement ok
+UPDATE meta.ducklake_snapshot_changes
+SET changes_made = CASE snapshot_id WHEN 8 THEN 'deleted_from_table:1' ELSE 'deleted_from_table:2' END
+WHERE branch_id = 0 AND snapshot_id IN (8, 9)
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'both', 2: 'both'}) ORDER BY source_snapshot ASC
+----
+6	10	NULL
+7	11	NULL
+
+query II
+SELECT (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dl.f)
+----
+0	0

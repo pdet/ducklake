@@ -1,0 +1,82 @@
+# name: test/sql/branches/branch_merge_resolve_across_emptied_files_update.test
+# description: an update of every row of a merged file keeps main alone for a row the branch deleted
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two data files at snapshots 2 and 3, the creation of the branch is snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the two files at 5, updates every row at 6, which ends the merged file, and deletes a new row at 7
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+UPDATE dl.t SET i = i + 5000
+
+statement ok
+DELETE FROM dl.t WHERE i = 5000
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes a row of the first file at 4
+statement ok
+DELETE FROM dev.t WHERE i = 30
+
+statement ok
+DETACH dev
+
+# the commit that ended the merged file also inserted: whether it deleted the row or wrote it again is not told
+query TIIIT
+SELECT unit, table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY unit, data_file_id, first_source_snapshot
+----
+data file	1	0	6	[main]
+table	1	NULL	6	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+<REGEX>:.*table 1 cannot take both: snapshot 4 of the branch and snapshot 6 of main both deleted position 30 of data file 0, which a merge of files of main wrote to position 30 of data file 2, and snapshot 6 of main also inserted into the table.*
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+ORDER BY source_snapshot
+----
+4	8	NULL
+
+query II
+SELECT count(*), count(*) FILTER (i = 5030) FROM dl.t
+----
+199	1
+
+# the replayed snapshots list nothing: no change of the branch to the table landed
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id IN (8)
+ORDER BY snapshot_id
+----
+8	NULL

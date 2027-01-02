@@ -1,0 +1,74 @@
+# name: test/sql/branches/branch_merge_resolve_across_emptied_files_encrypted.test
+# description: both reads the row ids of a file that main emptied with the key of that file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, ENCRYPTED)
+
+# two data files at snapshots 2 and 3, the creation of the branch is snapshot 4
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the two files at 5, deletes a row at 6 and updates every other one at 7, which ends the merged file
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl', 't')
+----
+2	1
+
+statement ok
+DELETE FROM dl.t WHERE i = 30
+
+statement ok
+UPDATE dl.t SET i = i + 5000
+
+query II
+SELECT count(*), count(encryption_key) FROM meta.ducklake_data_file
+----
+4	4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch deletes at 4 the row main deleted at 6
+statement ok
+DELETE FROM dev.t WHERE i = 30
+
+statement ok
+DETACH dev
+
+query IIT
+SELECT data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+WHERE unit = 'data file'
+----
+0	6	[main, both]
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+4	8	NULL
+
+query III
+SELECT count(*), count(*) FILTER (i IN (30, 5030)), min(i) FROM dl.t
+----
+199	0	5000

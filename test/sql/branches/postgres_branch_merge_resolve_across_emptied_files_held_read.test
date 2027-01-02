@@ -1,0 +1,202 @@
+# name: test/sql/branches/postgres_branch_merge_resolve_across_emptied_files_held_read.test
+# description: a merge with both across a merge of files whose written file main empties between two reads
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+include test/template/gate_wait.test_template
+
+# main deletes every row of the file it wrote between the two reads, which ends that file
+statement ok
+SET VARIABLE between = 'DELETE FROM dl.t WHERE i < 200'
+
+set variable between <variable:between>
+
+# the gated statement stands between the read of the changes of main and the read of the files it ended
+set variable gated ducklake_delete_file
+
+# the text the scanner sends for that statement, an underscore of the pattern stands for any character
+set variable held_statement %"delete_file_id",_"partial_max",_"data_file_id",_"table_id"_FROM_%ducklake_delete_file"%
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_across_emptied_held_read_rr CASCADE')
+
+# the catalog at the isolation level of its attach, which is repeatable read: the attempt reads one state
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_merge_across_emptied_held_read_rr', DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema branch_merge_across_emptied_held_read_rr
+
+set variable batches 2
+
+set variable call_snapshot 7
+
+include test/template/branch_merge_resolve_across_merged_files_setup.test_template
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+
+include test/template/branch_read_gate_statement.test_template
+
+include test/template/branch_merge_resolve_across_rewrite_held_read.test_template
+
+# the merge landed above the delete of main: the row both sides deleted keeps the date of main, nothing lands at 8
+query IIII
+SELECT count(*), count(*) FILTER (snapshot_id = 7), count(*) FILTER (snapshot_id = 8), count(*) FILTER (i = 30)
+FROM ducklake_table_deletions('dl', 'main', 't', 7, 8)
+----
+200	200	0	1
+
+query III
+SELECT count(*), count(DISTINCT data_file), count(DISTINCT delete_file) FROM ducklake_list_files('dl', 't')
+----
+1	1	0
+
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t),
+    (SELECT count(*) FROM ducklake_branches('dl'))
+----
+9	100	1
+
+# no new file stands and none is gone: an attempt that failed left none, the merge wrote none
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')))
+----
+0	0
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_across_emptied_held_read_rr CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_across_emptied_held_read_rc CASCADE')
+
+# the written file has an end no change of main names, the attempt is tried again
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_read_committed_files',
+    METADATA_SCHEMA 'branch_merge_across_emptied_held_read_rc', META_ISOLATION_LEVEL 'READ COMMITTED',
+    DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema branch_merge_across_emptied_held_read_rc
+
+set variable batches 1
+
+set variable call_snapshot 7
+
+include test/template/branch_merge_resolve_across_merged_files_setup.test_template
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_read_committed_files/**')
+
+include test/template/branch_read_gate_statement.test_template
+
+include test/template/branch_merge_resolve_across_rewrite_held_read.test_template
+
+# the merge landed above the delete of main: the row both sides deleted keeps the date of main, nothing lands at 8
+query IIII
+SELECT count(*), count(*) FILTER (snapshot_id = 7), count(*) FILTER (snapshot_id = 8), count(*) FILTER (i = 30)
+FROM ducklake_table_deletions('dl', 'main', 't', 7, 8)
+----
+200	200	0	1
+
+query III
+SELECT count(*), count(DISTINCT data_file), count(DISTINCT delete_file) FROM ducklake_list_files('dl', 't')
+----
+1	1	0
+
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t),
+    (SELECT count(*) FROM ducklake_branches('dl'))
+----
+9	100	1
+
+# no new file stands and none is gone: an attempt that failed left none, the merge wrote none
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_read_committed_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_read_committed_files/**')))
+----
+0	0
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_across_emptied_held_read_rc CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_merge_across_emptied_held_read_nr CASCADE')
+
+# at READ COMMITTED without a retry: the attempt that met the delete of main is the last one
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_no_retry_files',
+    METADATA_SCHEMA 'branch_merge_across_emptied_held_read_nr', META_ISOLATION_LEVEL 'READ COMMITTED',
+    DATA_INLINING_ROW_LIMIT 0)
+
+set variable schema branch_merge_across_emptied_held_read_nr
+
+set variable call_snapshot 7
+
+include test/template/branch_merge_resolve_across_merged_files_setup.test_template
+
+statement ok
+CREATE OR REPLACE TEMP TABLE files_before AS SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_no_retry_files/**')
+
+include test/template/branch_read_gate_statement.test_template
+
+include test/template/branch_merge_resolve_across_rewrite_no_retry.test_template
+
+# nothing of the merge landed: main stands at its delete and reads the rows of its third file
+query III
+SELECT (SELECT id FROM dl.current_snapshot()), (SELECT count(*) FROM dl.t),
+    (SELECT count(*) FROM ducklake_branches('dl'))
+----
+7	100	2
+
+# dev stands as it stood: it reads its rows without the row it deleted
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (METADATA_SCHEMA '{schema}', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT count(*), count(*) FILTER (i = 30) FROM at_dev.t
+----
+199	0
+
+statement ok
+DETACH at_dev
+
+# no new file stands and none is gone: an attempt that failed left none, the merge wrote none
+query II
+SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_no_retry_files/**')
+        EXCEPT SELECT file FROM files_before)),
+    (SELECT count(*) FROM (SELECT file FROM files_before
+        EXCEPT SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_no_retry_files/**')))
+----
+0	0
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_merge_across_emptied_held_read_nr CASCADE')
