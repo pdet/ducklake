@@ -15,11 +15,10 @@ ParquetFileScanner::ParquetFileScanner(ClientContext &context, const DuckLakeFil
 	auto &parquet_scan_entry = loader.GetTableFunction("parquet_scan");
 	parquet_scan = *parquet_scan_entry.functions.functions[0];
 
-	// Prepare the inputs for the bind
-	vector<Value> children;
+	// Prepare the inputs for the bind, a path that is not in a struct is expanded as a glob
+	child_list_t<Value> file_entry;
+	file_entry.emplace_back(MultiFileReader::FILE_PATH_FIELD, Value(file.path));
 	if (use_file_metadata) {
-		child_list_t<Value> file_entry;
-		file_entry.emplace_back(MultiFileReader::FILE_PATH_FIELD, Value(file.path));
 		// remote readers such as Azure trust the size hint, an unknown size is looked up instead
 		if (file.file_size_bytes > 0) {
 			file_entry.emplace_back("file_size", Value::UBIGINT(file.file_size_bytes));
@@ -31,10 +30,9 @@ ParquetFileScanner::ParquetFileScanner(ClientContext &context, const DuckLakeFil
 		if (!file.encryption_key.empty()) {
 			file_entry.emplace_back("encryption_key", Value::BLOB_RAW(file.encryption_key));
 		}
-		children.push_back(Value::STRUCT(std::move(file_entry)));
-	} else {
-		children.push_back(Value(file.path));
 	}
+	vector<Value> children;
+	children.push_back(Value::STRUCT(std::move(file_entry)));
 	named_argument_map_t named_params;
 	vector<LogicalType> input_types;
 	vector<Identifier> input_names;
