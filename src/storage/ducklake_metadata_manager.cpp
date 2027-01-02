@@ -6585,7 +6585,7 @@ FROM main_results
 		if (file_end.IsValid()) {
 			last_deletion = MinValue(last_deletion, file_end.GetIndex());
 		}
-		if (entry.snapshot_id.GetIndex() > last_deletion) {
+		if (MaxValue(entry.snapshot_id.GetIndex(), start_snapshot.snapshot_id) > last_deletion) {
 			continue;
 		}
 		// store the snapshot range for filtering embedded snapshot IDs

@@ -121,14 +121,15 @@ SELECT snapshot_id, change_type, list(id ORDER BY id) FROM lake.table_changes('m
 13	insert	[3, 4, 5]
 15	delete	[0, 1]
 
-# the snapshot of a late deletion alone opens no file
+# the snapshot of a late deletion alone opens no file, nor does one behind the end of the data file
 statement ok
 CALL enable_logging('FileSystem', storage => 'memory')
 
-query I
-SELECT count(*) FROM lake.table_deletions('whole', 7, 7)
+query II
+SELECT (SELECT count(*) FROM lake.table_deletions('whole', 7, 7)),
+    (SELECT count(*) FROM lake.table_deletions('merged', 19, 19))
 ----
-0
+0	0
 
 statement ok
 CALL disable_logging()
