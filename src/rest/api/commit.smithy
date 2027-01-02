@@ -334,7 +334,7 @@ structure CreateTagRequest {
 ///
 /// The commit fails with a `409` if the name no longer names the tag that `tags` returned.
 structure DropTagRequest {
-    /// The name of the tag.
+    /// The name of the tag, as `tags` returned it.
     @required
     tag_name: String
 

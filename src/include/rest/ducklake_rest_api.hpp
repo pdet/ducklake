@@ -1573,7 +1573,7 @@ struct RESTDropTagRequest : public RESTCommitRequest {
 	RESTDropTagRequest() : RESTCommitRequest(TYPE) {
 	}
 
-	//! The name of the tag.
+	//! The name of the tag, as `tags` returned it.
 	string tag_name;
 	//! The `created_snapshot_id` of the tag.
 	idx_t created_snapshot_id = 0;

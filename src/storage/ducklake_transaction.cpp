@@ -1904,6 +1904,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.get_snapshot_time = [&](idx_t branch_id, idx_t snapshot_id) {
 		return metadata_manager->GetSnapshotTime(branch_id, snapshot_id);
 	};
+	context.get_snapshot_tags = [&]() {
+		return metadata_manager->GetSnapshotTags();
+	};
 	context.get_snapshot = [&]() {
 		return GetSnapshot();
 	};
@@ -2567,19 +2570,9 @@ void DuckLakeTransaction::SetSnapshotTagExpiry(const string &name, const Value &
 
 void DuckLakeTransaction::DropSnapshotTag(const DuckLakeSnapshotTagInfo &read_tag) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	auto tags = GetMetadataManager().GetSnapshotTags();
-	auto committed = FindCommittedSnapshotTag(read_tag.name, tags);
-	if (!committed || committed->created_snapshot_id != read_tag.created_snapshot_id ||
-	    committed->created_branch_id != read_tag.created_branch_id) {
-		state->missing_snapshot_tags.insert(read_tag.name);
-		committed = read_tag;
-	} else if (!read_tag.snapshot_time.IsNull() && committed->snapshot_time != read_tag.snapshot_time) {
-		// a tag of a copy of the DuckLake can name another commit and have the same birth
-		auto conflict =
-		    StringUtil::Format("replaced snapshot %d since the call: call it again", committed->snapshot_id);
-		DuckLakeTransactionState::ThrowNameConflict(read_tag.name, "drop tag", conflict.c_str());
+	if (!state->dropped_snapshot_tags.emplace(read_tag.name, read_tag).second) {
+		throw InvalidInputException("A snapshot tag with the name \"%s\" does not exist", read_tag.name);
 	}
-	state->dropped_snapshot_tags[committed->name] = *committed;
 }
 
 void DuckLakeTransaction::DropSnapshotTag(const string &name) {

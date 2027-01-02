@@ -657,6 +657,35 @@ void DuckLakeTransactionState::CheckTaggedSnapshotsExist(const DuckLakeCommitCon
 	}
 }
 
+void DuckLakeTransactionState::CheckReadSnapshotTags(const DuckLakeCommitContext &context,
+                                                     SnapshotChangeInformation &other_changes) const {
+	if (!verify_ducklake || (new_snapshot_tags.empty() && dropped_snapshot_tags.empty())) {
+		return;
+	}
+	// a copy of the DuckLake can hold other tags without a commit since the snapshot of the client
+	auto tags = context.get_snapshot_tags();
+	for (auto &dropped : dropped_snapshot_tags) {
+		auto &read_tag = dropped.second;
+		auto tag = std::find_if(tags.begin(), tags.end(), [&](const DuckLakeSnapshotTagInfo &tag) {
+			return tag.name == read_tag.name && tag.created_snapshot_id == read_tag.created_snapshot_id &&
+			       tag.created_branch_id == read_tag.created_branch_id;
+		});
+		if (tag == tags.end()) {
+			other_changes.dropped_snapshot_tags.insert(read_tag.name);
+		} else if (!read_tag.snapshot_time.IsNull() &&
+		           !Value::NotDistinctFrom(tag->snapshot_time, read_tag.snapshot_time)) {
+			// a tag of a copy of the DuckLake can name another commit and have the same birth
+			auto conflict = StringUtil::Format("replaced snapshot %d since the call: call it again", tag->snapshot_id);
+			ThrowNameConflict(read_tag.name, "drop tag", conflict.c_str());
+		}
+	}
+	for (auto &tag : tags) {
+		if (dropped_snapshot_tags.find(tag.name) == dropped_snapshot_tags.end()) {
+			other_changes.created_snapshot_tags.insert(tag.name);
+		}
+	}
+}
+
 vector<pair<idx_t, idx_t>> DuckLakeTransactionState::PickedSnapshots(const DuckLakePickedCommit &commit) {
 	vector<pair<idx_t, idx_t>> snapshots;
 	snapshots.emplace_back(commit.snapshot.branch_id, commit.snapshot.snapshot_id);
@@ -6221,8 +6250,7 @@ SnapshotAndStats DuckLakeTransactionState::CheckForConflicts(const TransactionCh
 	    context.SupportsFileVisibilityEvents(), context.commit_chain);
 	// parse changes made by other transactions
 	auto other_changes = SnapshotChangeInformation::ParseChangesMade(changes_made.changes_made);
-	// the tags that a REST client read and lost conflict also where no commit since its snapshot dropped them
-	other_changes.dropped_snapshot_tags.insert(missing_snapshot_tags.begin(), missing_snapshot_tags.end());
+	CheckReadSnapshotTags(context, other_changes);
 
 	// now check for conflicts
 	CheckForConflicts(changes, other_changes, context);

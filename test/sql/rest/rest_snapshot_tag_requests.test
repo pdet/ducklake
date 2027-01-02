@@ -68,7 +68,7 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/tags', '')
 ----
 true
 
-# a drop by another birth than that of the tag of now does not take it, alone and ahead of a creation of its name
+# a drop by another birth than that of the tag of now does not take it, alone, ahead of a creation and ahead of a drop
 foreach born "created_snapshot_id":3,"created_branch_id":0 "created_snapshot_id":4,"created_branch_id":1
 
 query II
@@ -86,7 +86,24 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
 ----
 409	true
 
+query II
+SELECT status, response->>'$.error.message' LIKE '%A snapshot tag with the name "v1" does not exist'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"drop_tag": {"tag_name": "v1", {born}, "ducklake": {ducklake}}},
+    {"drop_tag": {"tag_name": "v1", "created_snapshot_id": 4, "created_branch_id": 0, "ducklake": {ducklake}}}]}')
+----
+400	true
+
 endloop
+
+# a drop names the tag as it was created, in the same letter case
+query II
+SELECT status, response->>'$.error.message' LIKE '%attempting to drop tag with name V1 - but another transaction has dropped it already'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"drop_tag": {"tag_name": "V1", "created_snapshot_id": 4, "created_branch_id": 0,
+    "ducklake": {ducklake}}}]}')
+----
+409	true
 
 # a creation for a snapshot that is gone, and one of a name that another transaction took since the snapshot of the commit
 query II

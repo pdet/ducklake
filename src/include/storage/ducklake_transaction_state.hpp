@@ -47,6 +47,8 @@ struct DuckLakeCommitContext {
 	std::function<DuckLakeSnapshot()> get_snapshot;
 	//! When a snapshot of a branch was committed
 	std::function<timestamp_tz_t(idx_t, idx_t)> get_snapshot_time;
+	//! The live snapshot tags of the catalog, without the changes of the transaction
+	std::function<vector<DuckLakeSnapshotTagInfo>()> get_snapshot_tags;
 	//! What the expiries of the transaction delete in the commit attempt, read after the latest snapshot
 	std::function<DuckLakeExpiry(idx_t, idx_t)> get_expired_snapshots = [](idx_t, idx_t) {
 		return DuckLakeExpiry();
@@ -330,6 +332,8 @@ public:
 	                                 const set<TableIndex> &renamed_by_others);
 	//! Fails when a snapshot tagged by this transaction is gone or holds another commit than a REST client read
 	void CheckTaggedSnapshotsExist(const DuckLakeCommitContext &context) const;
+	//! Fails when a dropped tag names another commit than a REST client read, adds the tags that are gone or taken
+	void CheckReadSnapshotTags(const DuckLakeCommitContext &context, SnapshotChangeInformation &other_changes) const;
 	//! The snapshot of a picked commit, the one before it if it has one and those of its range, each with its branch
 	static vector<pair<idx_t, idx_t>> PickedSnapshots(const DuckLakePickedCommit &commit);
 	//! Adds the snapshot rows a picked call rests on, the pairs of one commit or the stretch of a range over its chain
@@ -616,8 +620,6 @@ public:
 	case_insensitive_map_t<DuckLakeSnapshotTagInfo> new_snapshot_tags;
 	//! The committed snapshot tags this transaction drops, by their stored name
 	case_insensitive_map_t<DuckLakeSnapshotTagInfo> dropped_snapshot_tags;
-	//! The dropped tags that a REST client read and that are gone or replaced since
-	case_insensitive_set_t missing_snapshot_tags;
 	//! The committed snapshot tags past their expiry time that an expiry in the statements of this transaction drops
 	case_insensitive_map_t<DuckLakeSnapshotTagInfo> expired_snapshot_tags;
 	//! The branches this transaction creates in the order of their creation, each without an id until the commit

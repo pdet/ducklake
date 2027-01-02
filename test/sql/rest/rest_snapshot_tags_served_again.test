@@ -41,6 +41,14 @@ CALL ducklake_create_tag('{name}', 'late')
 
 endloop
 
+# each holds a tag that the other never had, of a commit that both have
+foreach name lake copied
+
+statement ok
+CALL ducklake_create_tag('{name}', 'only_{name}', version => 1)
+
+endloop
+
 statement ok
 SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
 
@@ -156,20 +164,65 @@ endloop
 statement ok holder
 ROLLBACK
 
+# copied takes the name lake in the same way
+foreach name lake copied
+
+statement ok
+DETACH {name}
+
+endloop
+
+foreach call drop_tag('client','late') drop_tag('client','only_lake') create_tag('client','only_copied',version=>1)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS lake
+
+statement ok
+SELECT * FROM ducklake_rest_serve('lake', port := getvariable('rest_port'))
+
+statement ok holder
+BEGIN
+
+statement ok holder
+ALTER TABLE __ducklake_metadata_lake.ducklake_snapshot ADD COLUMN held INTEGER
+
+concurrentloop i 0 2
+
+onlyif i=0
+statement error
+CALL ducklake_{call}
+----
+<REGEX>:.*tag with name (late - but another transaction has replaced snapshot 3 since the call: call it again|only_lake - but another transaction has dropped it already|only_copied - but another transaction has created a tag with this name already).*
+
+onlyif i=1
+statement ok
+SELECT sleep_ms(1000)
+
+onlyif i=1
 statement ok
 DETACH lake
 
-foreach name lake other
+onlyif i=1
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_copied.db' AS lake
+
+endloop
+
+statement ok holder
+ROLLBACK
 
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{name}.db' AS {name}
+DETACH lake
 
 endloop
 
 foreach name lake other copied
 
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{name}.db' AS {name}
+
 query III
-SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('{name}')
+SELECT tag_name, snapshot_id, created_snapshot_id FROM ducklake_tags('{name}') WHERE tag_name NOT LIKE 'only%'
 ----
 v1	1	2
 late	3	4
