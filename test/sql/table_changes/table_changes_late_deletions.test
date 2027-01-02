@@ -220,18 +220,37 @@ CALL ducklake_revert('lake', {snapshot})
 
 endloop
 
+# an update to equal values beside the rewrite of 29 left two rows twice under their row ids, 31 deletes one of the two
+query ITT
+SELECT snapshot_id, change_type, list(id ORDER BY id) FROM lake.table_changes('same', 30, 31) GROUP BY ALL ORDER BY ALL
+----
+30	insert	[3, 4]
+31	delete	[3, 3]
+
+statement error
+CALL ducklake_revert('lake', 30)
+----
+several rows of table "same" have the row id 4
+
+statement error
+CALL ducklake_revert('lake', 30, end_snapshot => 31)
+----
+several rows of table "same" have the row id 3
+
 query TT
 SELECT 'whole', list(id ORDER BY id) FROM lake.whole UNION ALL
 SELECT 'rest', list(id ORDER BY id) FROM lake.rest UNION ALL
 SELECT 'moved', list(id ORDER BY id) FROM lake.moved UNION ALL
 SELECT 'merged', list(id ORDER BY id) FROM lake.merged UNION ALL
-SELECT 'single', list(id ORDER BY id) FROM lake.single
+SELECT 'single', list(id ORDER BY id) FROM lake.single UNION ALL
+SELECT 'same', list(id ORDER BY id) FROM lake.same
 ----
 whole	[0, 1, 2]
 rest	[2, 3, 4, 5]
 moved	[2, 3]
 merged	[2, 3, 4, 5]
 single	[3, 4, 5]
+same	[4, 4]
 
 # a rewrite of DuckDB 1.4.4 ended both data files at 3, ahead of the delete file that the update of 4 left in the first
 unzip data/old_ducklake/rewrite_ends_ahead.db.gz {TEST_DIR}/{BASE_TEST_NAME}_rewrite.db
