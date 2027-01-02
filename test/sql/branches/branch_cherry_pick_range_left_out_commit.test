@@ -42,7 +42,16 @@ statement ok
 INSERT INTO dev.u VALUES (10)
 
 statement ok
+BEGIN
+
+statement ok
 UPDATE dev.t SET v = 'dev' WHERE i = 1
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'ann', 'correct v of t')
+
+statement ok
+COMMIT
 
 statement ok
 INSERT INTO dev.u VALUES (11), (12)
@@ -103,6 +112,13 @@ query TTIII
 CALL ducklake_cherry_pick('tgt', 'main', 8, end_snapshot => 9)
 ----
 main	u	2	0	0
+
+# the message of a commit without changes stays with it
+query ITT
+SELECT snapshot_id, author, commit_message FROM ducklake_snapshots('tgt') WHERE snapshot_id > 3 ORDER BY snapshot_id
+----
+4	NULL	NULL
+5	NULL	NULL
 
 query IT
 SELECT i, v FROM tgt.t ORDER BY i
