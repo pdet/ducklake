@@ -186,6 +186,35 @@ FROM raw_commit('{rest_server}', [reset('x', 2, 3, head := 3)])
 ----
 409	Transaction conflict - attempting to reset branch with name x - but another transaction has replaced its newest snapshot 3 since the call: call it again
 
+# a second reset leaves another branch without a name, a lookup by the id tells them apart
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_x (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'x')
+
+foreach i 20 21
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake_x.t VALUES ({i})
+
+endloop
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake_x
+
+statement ok rest_db:rest_server_con
+CALL ducklake_reset_branch('rest_lake', 'x', version => 5)
+
+foreach server {rest_server} {relay_server}
+
+query II
+SELECT * FROM (FROM lookup('{server}', '1/snapshot') UNION ALL FROM lookup('{server}', '2/snapshot'))
+ORDER BY ALL
+----
+200	{"branch_name":"","head_snapshot_id":4,"snapshot_id":4}
+200	{"branch_name":"","head_snapshot_id":6,"snapshot_id":6}
+
+endloop
+
 statement ok relay_db:relay_con
 SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
 

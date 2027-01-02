@@ -753,6 +753,15 @@ vector<DuckLakeBranchInfo> RESTMetadataManager::LoadBranches() {
 DuckLakeBranchSnapshot RESTMetadataManager::GetBranchSnapshot(const DuckLakeBranchInfo &branch,
                                                               optional_ptr<const BoundAtClause> at_clause,
                                                               DuckLakeBranchSnapshot &head) {
+	if (!branch.name.empty()) {
+		lock_guard<mutex> guard(cache_lock);
+		auto listed = listed_branches.find(branch.name);
+		if (listed != listed_branches.end() && listed->second.branch_id != branch.branch_id) {
+			// another branch took the name since the transaction first listed it
+			DuckLakeTransactionState::ThrowNameConflict(branch.name, "use branch",
+			                                            "dropped, merged, rebased or reset it already");
+		}
+	}
 	RESTGetBranchSnapshotRequest request;
 	request.branch_id = branch.branch_id;
 	if (at_clause) {

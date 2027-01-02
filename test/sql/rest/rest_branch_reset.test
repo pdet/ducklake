@@ -216,6 +216,31 @@ Not implemented Error: A DuckLake REST catalog does not read branch "true" by it
 statement ok
 ROLLBACK
 
+# a branch that took the name since the transaction listed it is neither reset nor branched from
+foreach call reset_branch('dl','idle',version=>1) create_branch('dl','x',from_branch=>'idle')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_branches('dl')
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'idle')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'idle')
+
+statement error con1
+CALL ducklake_{call}
+----
+Transaction conflict - attempting to use branch with name idle - but another transaction has dropped
+
+statement ok con1
+ROLLBACK
+
+endloop
+
 foreach lake dl_dev native_dev dl
 
 statement ok
