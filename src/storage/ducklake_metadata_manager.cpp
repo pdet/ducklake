@@ -4852,21 +4852,20 @@ static string HoldsDroppedColumnSql() {
 	       HoldsOnlyDefaultSql("stats", "added.default_bound") + ") IS NOT TRUE";
 }
 
-//! Clears the table stats of the columns for which one of these files has the stats of a dropped one
-static string ClearDroppedColumnStatsSql(const string &data_file_ids) {
+//! Counts a row too many where one of these files has the stats of a dropped column, the table bounds stay inexact
+static string KeepBoundsInexactSql(const string &data_file_ids) {
 	static constexpr const char *FILES = "{METADATA_CATALOG}.ducklake_data_file data";
 	auto table_ids =
 	    StringUtil::Format("SELECT data.table_id FROM %s WHERE data.data_file_id IN (%s)", FILES, data_file_ids);
 	return StringUtil::Format(R"(
-UPDATE {METADATA_CATALOG}.ducklake_table_column_stats AS stored
-SET contains_null = NULL, contains_nan = NULL, min_value = NULL, max_value = NULL, extra_stats = NULL
+UPDATE {METADATA_CATALOG}.ducklake_table_stats AS stored
+SET record_count = record_count + 1
 WHERE EXISTS (
 	SELECT 1
 	FROM %s
 	JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats ON stats.data_file_id = data.data_file_id
 	JOIN (%s) added ON added.table_id = stats.table_id AND added.column_id = stats.column_id
-	WHERE data.data_file_id IN (%s) AND %s
-		AND stats.table_id = stored.table_id AND stats.column_id = stored.column_id);
+	WHERE data.data_file_id IN (%s) AND %s AND data.table_id = stored.table_id);
 )",
 	                          FILES, AddedColumnsSql(table_ids), data_file_ids, HoldsDroppedColumnSql());
 }
@@ -11734,7 +11733,7 @@ WHERE delete_file_id IN (SELECT delete_file_id FROM {METADATA_CATALOG}.ducklake_
 		                                  deleted_file_ids);
 	} else {
 		// no read finds the stats of a dropped column once its file is gone
-		batch_query += ClearDroppedColumnStatsSql(deleted_file_ids);
+		batch_query += KeepBoundsInexactSql(deleted_file_ids);
 	}
 	for (auto &delete_from_tbl : tables_to_delete_from) {
 		batch_query += StringUtil::Format(R"(
