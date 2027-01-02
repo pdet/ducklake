@@ -844,7 +844,8 @@ structure DeleteScanEntry {
     /// The delete file at the end of the range.
     delete_file: FileData
 
-    /// The delete file at the start of the range.
+    /// The delete file at the start of the range. For a deleted data file its deletes that are dated past
+    /// `end_snapshot` do not count.
     previous_delete_file: FileData
 
     /// The number of rows of the data file.
@@ -870,7 +871,9 @@ structure DeleteScanEntry {
     /// The first snapshot of the range.
     start_snapshot: UInt64
 
-    /// The last snapshot of the range.
+    /// The last snapshot of the range, or the end of the data file where that comes first. The end of the data file
+    /// does not count for a delete file without snapshots that was added after it, as a rewrite of DuckDB 1.4 leaves
+    /// one.
     end_snapshot: UInt64
 
     /// Only the deletes of the previous delete file that are dated up to this snapshot were made before the range.

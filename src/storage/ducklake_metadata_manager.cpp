@@ -6421,6 +6421,12 @@ main_results AS (
 	auto current_filter = StringUtil::Format("table_id = %d AND begin_snapshot <= {SNAPSHOT_ID}", table_id.index);
 	string current_delete_files;
 	if (on_branch) {
+		// a delete file with dates that began past the end of its data file is never the chosen one
+		current_filter += StringUtil::Format(
+		    " AND NOT EXISTS (SELECT 1 FROM (%s) data WHERE data.table_id = %d AND data.data_file_id = "
+		    "del_src.data_file_id AND data.end_snapshot < del_src.begin_snapshot AND del_src.partial_max IS NOT NULL)",
+		    VisibilityEventRanges("ducklake_file_visibility", "data_file_id", chain, "{METADATA_CATALOG}"),
+		    table_id.index);
 		current_delete_files =
 		    StringUtil::Format("(%s) chosen", ChosenDeleteFiles(chain, DeleteFiles(table_id, chain), current_filter));
 	} else {
@@ -6454,9 +6460,12 @@ USING (data_file_id))",
 	};
 
 	// Main query: partial deletes from delete_file table and full file deletes
+	// a rewrite of DuckDB 1.4 ends a data file ahead of its delete file without dates, which that end does not bound
 	query +=
 	    StringUtil::Format(R"(
-SELECT %s, current_delete.begin_snapshot, false AS file_deleted%s FROM (
+SELECT %s, current_delete.begin_snapshot, false AS file_deleted,
+	CASE WHEN current_delete.partial_max IS NOT NULL OR current_delete.begin_snapshot <= data.end_snapshot
+		THEN data.end_snapshot END AS file_end%s FROM (
 	SELECT data_file_id, begin_snapshot%s, path, path_is_relative, file_size_bytes, footer_size, encryption_key, format,
 		partial_max{FILE_COUNTS}
 	FROM %s
@@ -6472,7 +6481,7 @@ WHERE %s
 
 UNION ALL
 
-SELECT %s, data.end_snapshot, true%s FROM (
+SELECT %s, data.end_snapshot, true, data.end_snapshot%s FROM (
 	SELECT *
 	FROM {DATA_FILES}
 	WHERE table_id = %d AND end_snapshot >= %d AND end_snapshot <= {SNAPSHOT_ID}%s
@@ -6515,7 +6524,7 @@ UNION ALL
 SELECT data.data_file_id, %s, data.row_id_start, data.record_count, data.mapping_id, %s,
        %s,
        %s,
-       inlined_dels.min_snapshot, false%s
+       inlined_dels.min_snapshot, false, data.end_snapshot%s
 FROM {DATA_FILES} data
 JOIN inlined_dels ON data.data_file_id = inlined_dels.file_id
 WHERE data.table_id = %d
@@ -6572,9 +6581,18 @@ FROM main_results
 		entry.previous_delete_file = ReadDeleteFile(table, row, col_idx, IsEncrypted());
 		entry.snapshot_id = row.GetValue<idx_t>(col_idx++);
 		entry.file_deleted = row.GetValue<bool>(col_idx++);
+		auto file_end = OptIdx(row, col_idx++);
+		// DuckDB 1.5.1 to 1.5.6 can date a deletion past the end of its data file, where it deletes nothing
+		auto last_deletion = end_snapshot.snapshot_id;
+		if (file_end.IsValid()) {
+			last_deletion = MinValue(last_deletion, file_end.GetIndex());
+		}
+		if (MaxValue(entry.snapshot_id.GetIndex(), start_snapshot.snapshot_id) > last_deletion) {
+			continue;
+		}
 		// store the snapshot range for filtering embedded snapshot IDs
 		entry.start_snapshot = start_snapshot.snapshot_id;
-		entry.end_snapshot = end_snapshot.snapshot_id;
+		entry.end_snapshot = last_deletion;
 		entry.dated_by_earlier_files = dates_copied_rows && entry.snapshot_id.GetIndex() >= start_snapshot.snapshot_id;
 		if (on_branch) {
 			// the embedded ids of an inherited file apply up to the cap of the segment that wrote it
@@ -6582,7 +6600,7 @@ FROM main_results
 			auto previous_segment = OptIdx(row, col_idx++);
 			auto data_segment = OptIdx(row, col_idx++);
 			auto partial_max = OptIdx(row, col_idx++);
-			entry.end_snapshot = chain.SnapshotBound(current_segment, end_snapshot.snapshot_id);
+			entry.end_snapshot = chain.SnapshotBound(current_segment, last_deletion);
 			if (previous_segment.IsValid()) {
 				entry.previous_delete_snapshot_max = chain.SegmentCap(previous_segment.GetIndex());
 				if (entry.dated_by_earlier_files && !entry.file_deleted) {
@@ -6611,7 +6629,9 @@ FROM main_results
 				auto &struct_children = StructValue::GetChildren(child);
 				auto row_id = struct_children[0].GetValue<idx_t>();
 				auto snapshot_id = struct_children[1].GetValue<idx_t>();
-				entry.inlined_file_deletions[row_id] = snapshot_id;
+				if (snapshot_id <= last_deletion) {
+					entry.inlined_file_deletions[row_id] = snapshot_id;
+				}
 			}
 		}
 
