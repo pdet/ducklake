@@ -1151,7 +1151,7 @@ A data file whose rows were deleted between two snapshots.
 |-------|------|-------------|
 | `file` | [`FileData`](#filedata) | The data file. |
 | `delete_file` | [`FileData`](#filedata) (optional) | The delete file at the end of the range. |
-| `previous_delete_file` | [`FileData`](#filedata) (optional) | The delete file at the start of the range. |
+| `previous_delete_file` | [`FileData`](#filedata) (optional) | The delete file at the start of the range. For a deleted data file its deletes that are dated past `end_snapshot` do not count. |
 | `record_count` | `uint64` | The number of rows of the data file. |
 | `row_id_start` | `uint64` (optional) | The row id of the first row. |
 | `mapping_id` | `uint64` (optional) | The name map of the file. |
@@ -1159,7 +1159,7 @@ A data file whose rows were deleted between two snapshots.
 | `insert_snapshot` | `uint64` (optional) | The snapshot that inserted every row of the data file, unset when its rows carry their own. |
 | `file_deleted` | `bool` (default `false`) | Whether the data file was deleted entirely. |
 | `start_snapshot` | `uint64` (optional) | The first snapshot of the range. |
-| `end_snapshot` | `uint64` (optional) | The last snapshot of the range, or the end of the data file where that comes first. |
+| `end_snapshot` | `uint64` (optional) | The last snapshot of the range, or the end of the data file where that comes first. The end of the data file does not count for a delete file without snapshots that was added after it, as a rewrite of DuckDB 1.4 leaves one. |
 | `previous_delete_snapshot_max` | `uint64` (optional) | Only the deletes of the previous delete file that are dated up to this snapshot were made before the range. Set for a catalog at a branch when a branch that it continues from wrote the previous delete file. |
 | `row_snapshot_max` | `uint64` (optional) | Only the rows of the data file that were inserted up to this snapshot are rows of the served branch. Set for a catalog at a branch, for a data file of a branch that it continues from whose rows carry their own snapshots. |
 | `earlier_delete_files` | list of [`EarlierDeleteFile`](#earlierdeletefile) (optional) | The earlier delete files of the data file. They date the deleted rows that the delete file copied from them. Set for a catalog at a branch when the delete file carries no snapshots and was added in the range. |
