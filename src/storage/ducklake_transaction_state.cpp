@@ -4961,14 +4961,22 @@ string DuckLakeTransactionState::RestoreTableStats(optional_ptr<DuckLakeStats> d
 			attempt_dropped_file_stats.erase(table_id);
 		}
 		stats.next_row_id = entry.second;
+		bool widened_bounds = false;
 		for (auto column = stats.column_stats.begin(); column != stats.column_stats.end();) {
 			if (is_known && stats.record_count == 0) {
 				// the new rows set the bounds of an empty table
 				column->second.any_valid = false;
+			} else if (count_rows && column->second.WidenUnknownBounds()) {
+				// DuckDB 1.5.4 and 1.5.5 take a column without bounds for one of only NULL values
+				widened_bounds = true;
 			}
 			// a first insert writes no stats of a container either
 			bool is_nested = DuckLakeTypes::IsNested(column->second.type);
 			column = is_nested ? stats.column_stats.erase(column) : std::next(column);
+		}
+		if (widened_bounds) {
+			// a count above the rows marks the bounds as not exact
+			stats.record_count++;
 		}
 		batch_query += DeleteTableColumnStatsSql(table_id);
 		batch_query += WriteGlobalTableStatsSql(table_id, new_globals, false, context);

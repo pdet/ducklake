@@ -232,6 +232,26 @@ bool DuckLakeColumnStats::BoundsSurviveTypePromotion(const LogicalType &source, 
 	return source.id() == LogicalTypeId::DECIMAL && target.id() == LogicalTypeId::DECIMAL;
 }
 
+bool DuckLakeColumnStats::WidenUnknownBounds() {
+	if ((!bounds_unknown && !AnyValid()) || !StatsFromBounds(type)) {
+		return false;
+	}
+	bool widened = false;
+	bool is_string = type.id() == LogicalTypeId::VARCHAR;
+	if (!has_min) {
+		min = is_string ? string() : Value::MinimumValue(type).ToString();
+		has_min = widened = true;
+		min_is_exact = false;
+	}
+	// no string is the highest one
+	if (!has_max && !is_string) {
+		max = Value::MaximumValue(type).ToString();
+		has_max = widened = true;
+		max_is_exact = false;
+	}
+	return widened;
+}
+
 optional<Value> TryCastStatsBound(const string &bound, const LogicalType &type) {
 	if (StatsBoundsRequireOffset(type)) {
 		timestamp_t result;
@@ -392,7 +412,8 @@ unique_ptr<BaseStatistics> DuckLakeColumnStats::CreateNumericStats() const {
 	}
 	// a missing bound leaves its side of the range unknown
 	auto stats = NumericStats::CreateUnknown(type);
-	if (has_min) {
+	// -infinity is not the lowest value of a date or a timestamp
+	if (has_min && min != "-infinity") {
 		auto min_value = TryCastStatsBound(min, type);
 		if (!min_value) {
 			return nullptr;

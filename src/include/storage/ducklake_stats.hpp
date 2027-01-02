@@ -111,6 +111,8 @@ public:
 	void CopyMinFrom(const DuckLakeColumnStats &other);
 	void CopyMaxFrom(const DuckLakeColumnStats &other);
 	static bool BoundsSurviveTypePromotion(const LogicalType &source, const LogicalType &target);
+	//! Sets unknown bounds to the lowest and the highest value of the type, returns whether it set any
+	bool WidenUnknownBounds();
 	//! Whether the stored min and max of a type are the bounds of its values, which older versions broke for JSON
 	static bool BoundsAreTrusted(const LogicalType &type);
 	//! Whether the statistics of a type are built from its min, max and NaN flag

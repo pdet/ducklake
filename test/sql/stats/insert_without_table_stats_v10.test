@@ -17,31 +17,31 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 include test/sql/stats/insert_without_table_stats.test_template
 
 # DuckDB 1.5 reads every version with these statistics and takes a table without a row count for an empty one
-# where the live files leave rows out they hold the number of the stored rows and no bounds
+# where the live files leave rows out they have the widest bounds, and one row more marks these as not exact
 query III
 SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
 ----
 1	220	220
 2	202	202
 3	201	200
-4	101	201
-5	101	201
-6	1	201
-7	201	201
+4	102	201
+5	102	201
+6	2	201
+7	202	201
 8	201	1125899906842625
-9	102	1125899906842625
+9	103	1125899906842625
 11	201	201
 12	201	1125899906842625
-13	141	1125899906842625
-14	201	201
+13	142	1125899906842625
+14	202	201
 15	101	101
-16	101	101
+16	102	101
 17	101	101
 18	12	12
-19	11	11
+19	12	11
 20	130	130
-21	11	111
-22	11	11
+21	12	111
+22	12	11
 23	111	1125899906842625
 
 query IIIII
@@ -54,44 +54,44 @@ ORDER BY table_id, column_id
 2	2	false	a0	n
 3	1	false	0	900
 3	2	false	a0	b99
-4	1	NULL	NULL	NULL
-4	2	NULL	NULL	NULL
-5	1	NULL	NULL	NULL
-5	2	NULL	NULL	NULL
-6	1	NULL	NULL	NULL
-6	2	NULL	NULL	NULL
-7	1	NULL	NULL	NULL
-7	2	NULL	NULL	NULL
+4	1	NULL	-2147483648	2147483647
+4	2	NULL	(empty)	NULL
+5	1	NULL	-2147483648	2147483647
+5	2	NULL	(empty)	NULL
+6	1	NULL	-2147483648	2147483647
+6	2	NULL	(empty)	NULL
+7	1	NULL	-2147483648	2147483647
+7	2	NULL	(empty)	NULL
 8	1	false	0	900
 8	2	false	a0	n
-9	1	NULL	NULL	NULL
-9	2	NULL	NULL	NULL
+9	1	NULL	-2147483648	2147483647
+9	2	NULL	(empty)	NULL
 11	1	false	0	900
 11	2	false	a0	n
 12	1	false	0	900
 12	2	false	a0	n
-13	1	NULL	NULL	NULL
-13	2	NULL	NULL	NULL
-14	1	NULL	NULL	NULL
-14	2	NULL	NULL	NULL
+13	1	NULL	-2147483648	2147483647
+13	2	NULL	(empty)	NULL
+14	1	NULL	-2147483648	2147483647
+14	2	NULL	(empty)	NULL
 15	1	false	0	900
 15	3	false	0	900
 15	5	false	0	900
-16	1	NULL	NULL	NULL
+16	1	NULL	-2147483648	2147483647
 16	2	NULL	NULL	NULL
 17	1	false	0	900
 17	2	false	NULL	NULL
 18	1	false	0	901
 18	2	false	a0	n
-19	1	NULL	NULL	NULL
-19	2	NULL	NULL	NULL
+19	1	NULL	-2147483648	2147483647
+19	2	NULL	(empty)	NULL
 20	1	false	0	919
 20	2	false	a0	n
-21	1	NULL	NULL	NULL
-21	2	NULL	NULL	NULL
-22	1	NULL	NULL	NULL
-22	2	NULL	NULL	NULL
-22	3	NULL	NULL	NULL
+21	1	NULL	-2147483648	2147483647
+21	2	NULL	(empty)	NULL
+22	1	NULL	-2147483648	2147483647
+22	2	NULL	(empty)	NULL
+22	3	NULL	-2147483648	2147483647
 23	1	false	0	900
 23	2	false	a0	n
 
@@ -103,14 +103,15 @@ SELECT count(*) FROM dl.dropped_and_flushed
 ----
 0
 
-# the older rows of the first table are gone with their versions, the second one has a file without a row count
+# the older rows of the first table are gone with their versions, the second one has a file without a row count,
+# a column of only NULLs stays without bounds
 foreach name expired uncounted
 
 statement ok
-CREATE TABLE dl.{name} AS SELECT range AS k FROM range(100)
+CREATE TABLE dl.{name} AS SELECT range AS k, NULL::INTEGER AS n FROM range(100)
 
 statement ok
-INSERT INTO dl.{name} SELECT 100 + range FROM range(100)
+INSERT INTO dl.{name} SELECT 100 + range, NULL FROM range(100)
 
 endloop
 
@@ -127,29 +128,102 @@ statement ok
 DELETE FROM meta.ducklake_table_column_stats WHERE table_id >= 24
 
 statement ok
-INSERT INTO dl.expired VALUES (900)
+INSERT INTO dl.expired VALUES (900, NULL)
 
 query III
 SELECT record_count, min_value, max_value
 FROM meta.ducklake_table_stats JOIN meta.ducklake_table_column_stats USING (table_id)
-WHERE table_id = 24
+WHERE table_id = 24 ORDER BY column_id
 ----
 101	100	900
+101	NULL	NULL
 
 statement ok
 UPDATE meta.ducklake_data_file SET record_count = NULL WHERE table_id = 25 AND row_id_start = 0
 
 statement ok
-INSERT INTO dl.uncounted SELECT 900 + range FROM range(20)
+INSERT INTO dl.uncounted SELECT 900 + range, NULL FROM range(20)
 
 # it still holds rows when the counted ones are gone
 statement ok
 DELETE FROM dl.uncounted WHERE k >= 100
 
 statement ok
-INSERT INTO dl.uncounted VALUES (950)
+INSERT INTO dl.uncounted VALUES (950, NULL)
 
 query I
 SELECT count(*) FROM dl.uncounted WHERE k < 10
 ----
 10
+
+# each type has its own lowest and highest value, a text has no highest one
+statement ok
+CREATE TABLE dl.typed (k BIGINT, c1 BOOLEAN, c2 TINYINT, c3 SMALLINT, c4 UTINYINT, c5 USMALLINT, c6 UINTEGER, c7 UBIGINT,
+    c8 DECIMAL(4, 1), c9 DECIMAL(38, 10), c10 FLOAT, c11 DOUBLE, c12 DATE, c13 TIME, c14 TIMESTAMP, c15 TIMESTAMP_S,
+    c16 TIMESTAMP_MS, c17 TIMESTAMP_NS, c18 TIMESTAMPTZ, c19 UUID, c20 VARCHAR, c21 BLOB, c22 INTERVAL)
+
+foreach first 0 100
+
+statement ok
+INSERT INTO dl.typed (k) SELECT {first} + range FROM range(100)
+
+endloop
+
+# one date and one timestamp are below -infinity
+statement ok
+INSERT INTO dl.typed (k, c12, c14) VALUES (200, '5877642-06-23 (BC)', make_timestamp(-9223372036854775808))
+
+statement ok
+DELETE FROM dl.typed WHERE k < 100
+
+statement ok
+DELETE FROM meta.ducklake_table_stats WHERE table_id = 26
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats WHERE table_id = 26
+
+statement ok
+INSERT INTO dl.typed (k) VALUES (900)
+
+query III
+SELECT column_type, stats.min_value, stats.max_value
+FROM meta.ducklake_table_column_stats stats JOIN meta.ducklake_column USING (table_id, column_id)
+WHERE table_id = 26 ORDER BY column_id
+----
+int64	-9223372036854775808	9223372036854775807
+boolean	false	true
+int8	-128	127
+int16	-32768	32767
+uint8	0	255
+uint16	0	65535
+uint32	0	4294967295
+uint64	0	18446744073709551615
+decimal(4,1)	-999.9	999.9
+decimal(38,10)	-9999999999999999999999999999.9999999999	9999999999999999999999999999.9999999999
+float32	-inf	inf
+float64	-inf	inf
+date	-infinity	infinity
+time	00:00:00	24:00:00
+timestamp	-infinity	infinity
+timestamp_s	-infinity	infinity
+timestamp_ms	-infinity	infinity
+timestamp_ns	-infinity	infinity
+timestamptz	-infinity	infinity
+uuid	00000000-0000-0000-0000-000000000000	ffffffff-ffff-ffff-ffff-ffffffffffff
+varchar	(empty)	NULL
+blob	NULL	NULL
+interval	NULL	NULL
+
+query II
+SELECT min(k), max(k) FROM dl.typed
+----
+100	900
+
+foreach condition c12<'-infinity' c14<'-infinity'
+
+query I
+SELECT k FROM dl.typed WHERE {condition}
+----
+200
+
+endloop
