@@ -3335,6 +3335,10 @@ void DuckLakeTransaction::AddPickedCommit(const DuckLakePickedCommit &commit) {
 		if (state->commit_info.is_commit_info_set) {
 			return;
 		}
+		if (commit.At(snapshot_id).changes_made.empty()) {
+			// a commit without changes names no author of the picked rows
+			continue;
+		}
 		// the info counts as set by the user when the picked commit holds an author or a message
 		auto commit_info = commit.At(snapshot_id).commit_info;
 		commit_info.is_commit_info_set = !commit_info.author.IsNull() || !commit_info.commit_message.IsNull();
