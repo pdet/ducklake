@@ -2238,7 +2238,8 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		}
 	}
 	// an answer finds a row of the attached branch by its row id
-	bool has_other_row_ids = !commit->answers.empty() && transaction.GetMetadataManager().CanHaveOtherRowIds(*commit);
+	bool has_other_row_ids = (commit->lists_conflicts || !commit->answers.empty()) &&
+	                         transaction.GetMetadataManager().CanHaveOtherRowIds(*commit);
 	for (auto &answer : commit->answers) {
 		// for rows that the commit only inserts an answer names the columns alone
 		bool finds_rows = deleted_tables.count(answer.first) > 0;
@@ -2264,7 +2265,6 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	// the steps of a table run one after the other, as the members of an ordered union
 	vector<unique_ptr<LogicalOperator>> steps;
 	if (commit->lists_conflicts) {
-		bool has_other_row_ids = transaction.GetMetadataManager().CanHaveOtherRowIds(*commit);
 		commit->copied_tables = transaction.GetCopiedTables(*commit);
 		for (auto &entry : entries) {
 			auto table_id = entry.table.GetTableId();
@@ -2283,7 +2283,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 			auto table_id = entry.table.GetTableId();
 			bool removes_rows = removed_tables.count(table_id) > 0;
 			if (removes_rows || !entry.lacking_fields.empty()) {
-				if (has_other_row_ids || SharesRowIds(context, transaction, *commit, table_id)) {
+				if (removes_rows && (has_other_row_ids || SharesRowIds(context, transaction, *commit, table_id))) {
 					commit->unanswered_tables.insert(table_id);
 				}
 				steps.push_back(PlanPickedConflicts(context, binder, transaction, commit, entry,

@@ -55,7 +55,10 @@ SELECT rowid, table_name, attached_row, answers FROM ducklake_cherry_pick_confli
 0	removed	missing	[prefer_commit, prefer_attached, both, both_prefer_commit, both_prefer_attached]
 0	returned	missing	[prefer_commit, prefer_attached, both, both_prefer_commit, both_prefer_attached]
 
-# the revert brings row 0 of the first table back as row 4
+# the revert brings row 0 of the first table back as row 4, in its own transaction too
+statement ok
+BEGIN
+
 statement ok
 CALL ducklake_revert('lake', 5)
 
@@ -64,6 +67,25 @@ SELECT rowid, table_name, commit_change, answers FROM ducklake_cherry_pick_confl
 ----
 0	removed	delete	[prefer_commit, prefer_attached, both, both_prefer_commit, both_prefer_attached]
 0	returned	delete	[prefer_attached, both_prefer_attached]
+
+statement ok
+COMMIT
+
+query ITTT
+SELECT rowid, table_name, commit_change, answers FROM ducklake_cherry_pick_conflicts('lake', 'dev', 4) ORDER BY ALL
+----
+0	removed	delete	[prefer_commit, prefer_attached, both, both_prefer_commit, both_prefer_attached]
+0	returned	delete	[prefer_attached, both_prefer_attached]
+
+# an attach that reads main as of the snapshot ahead of it knows nothing of the revert
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS before (METADATA_CATALOG 'meta', SNAPSHOT_VERSION 6)
+
+query ITTT
+SELECT rowid, table_name, commit_change, answers FROM ducklake_cherry_pick_conflicts('before', 'dev', 4) ORDER BY ALL
+----
+0	removed	delete	[prefer_commit, prefer_attached, both, both_prefer_commit, both_prefer_attached]
+0	returned	delete	[prefer_commit, prefer_attached, both, both_prefer_commit, both_prefer_attached]
 
 statement error
 CALL ducklake_cherry_pick('lake', 'dev', 4, resolve_tables => MAP {1: 'both_prefer_commit', 2: 'both_prefer_commit'})

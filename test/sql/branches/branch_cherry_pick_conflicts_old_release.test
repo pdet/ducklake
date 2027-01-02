@@ -57,7 +57,19 @@ FROM ducklake_cherry_pick_conflicts('early', 'main', 4)
 statement error
 CALL ducklake_cherry_pick('early', 'main', 4, resolve_tables => MAP {2: 'prefer_commit'})
 ----
-Cannot cherry pick snapshot 4 of branch "main": no table can take an answer, DuckDB 1.5 or older can have given its rows other row ids
+Cannot cherry pick snapshot 4 of branch "main": table 2 can take no answer, DuckDB 1.5 or older can have given its rows other row ids
+
+# a row that a commit only inserts is found by no row id
+statement ok
+ALTER TABLE early.k ADD COLUMN note VARCHAR
+
+statement ok
+INSERT INTO early.k VALUES (40, 40, 'new')
+
+query TTTT
+SELECT table_name, commit_change, conflicting_columns, answers FROM ducklake_cherry_pick_conflicts('lake', 'early', 6)
+----
+k	insert	[note]	[prefer_commit, prefer_attached, both_prefer_commit, both_prefer_attached]
 
 # a branch that starts at the newest snapshot holds every commit of DuckDB 1.4
 statement ok
