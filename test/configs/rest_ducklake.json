@@ -1983,6 +1983,8 @@
         "test/sql/branches/branch_rebase_resolve_rows_deleted_again.test",
         "test/sql/branches/branch_rebase_resolve_rows_inlined.test",
         "test/sql/branches/branch_rebase_resolve_rows_kept_reverted.test",
+        "test/sql/branches/branch_rebase_resolve_rows_kept_returned.test",
+        "test/sql/branches/branch_rebase_resolve_rows_kept_reverts.test",
         "test/sql/branches/branch_rebase_resolve_rows_left_out.test",
         "test/sql/branches/branch_rebase_resolve_rows_maintained.test",
         "test/sql/branches/branch_rebase_resolve_files_formats.test",

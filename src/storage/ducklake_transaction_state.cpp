@@ -1660,7 +1660,8 @@ optional_ptr<const MergeSideSnapshot> FindReturningSnapshot(const vector<MergeSi
                                                             TableIndex table_id) {
 	for (auto &snapshot : side) {
 		auto &resolved = snapshot.changes.tables_resolved_prefer_branch;
-		if (snapshot.snapshot_id > after_snapshot && resolved.find(table_id) != resolved.end()) {
+		if (snapshot.snapshot_id > after_snapshot && resolved.find(table_id) != resolved.end() &&
+		    !snapshot.changes.AnswersRebase()) {
 			return &snapshot;
 		}
 	}
@@ -3961,8 +3962,12 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		};
 		// a row that main deleted by the fork lives on in the branch alone, a revert of main writes it once more
 		if (auto kept = FindReturningSnapshot(own, fork, table_id)) {
+			// behind the fork main can have deleted such a row only once an answer had brought it back there as well
+			auto returned = FindReturningSnapshot(others, fork, table_id);
 			for (const auto &other : others) {
-				if (!CanReturnRows(other, table_id) || *other.changes.reverted_snapshots.begin() > fork) {
+				bool after_return = returned && returned->snapshot_id < other.snapshot_id;
+				if (!CanReturnRows(other, table_id) ||
+				    (*other.changes.reverted_snapshots.begin() > fork && !after_return)) {
 					continue;
 				}
 				obstacle.kind = MergeBothObstacle::Kind::RETURNED_ROW;

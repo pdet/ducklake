@@ -134,6 +134,10 @@ struct SnapshotChangeInformation {
 	set<idx_t> expired_snapshots;
 	//! The snapshots whose commits the reverts of the commit undid
 	set<idx_t> reverted_snapshots;
+	//! Whether the answers are those of a rebase, the snapshots it replayed change the rows and carry them too
+	bool AnswersRebase() const {
+		return merged_branches.empty() && !created_branches.empty();
+	}
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
 	//! Finds the first entry a pick or a revert does not take, a revert takes the inlined kinds with inlined_rows
 	static bool FindChangeNotPicked(const string &changes_made, bool inlined_rows, string &entry);
