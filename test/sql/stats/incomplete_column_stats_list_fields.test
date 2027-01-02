@@ -1,0 +1,197 @@
+# name: test/sql/stats/incomplete_column_stats_list_fields.test
+# description: DuckDB 1.5 counted a NULL STRUCT in a list twice and left such files out of the table bounds of its fields
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table equal more unknown
+
+statement ok
+CREATE TABLE ducklake.{table}(id INTEGER, address STRUCT(zip INTEGER, city VARCHAR)[])
+
+foreach first 0 100
+
+statement ok
+INSERT INTO ducklake.{table}
+SELECT {first} + n, [{'zip': 10000 + {first} + n, 'city': 'C' || (10000 + {first} + n)}, NULL, NULL] FROM range(100) t(n)
+
+endloop
+
+endloop
+
+foreach table sums decimals
+
+statement ok
+CREATE TABLE ducklake.{table}(id INTEGER, sums STRUCT(total HUGEINT)[])
+
+statement ok
+INSERT INTO ducklake.{table} SELECT n, [{'total': n}, NULL] FROM range(100) t(n)
+
+endloop
+
+# a HUGEINT can become a DECIMAL
+statement ok
+ALTER TABLE ducklake.decimals ALTER COLUMN sums SET TYPE STRUCT(total DECIMAL(38))[]
+
+# as many NULL elements as values left a count of zero, more of them left no count
+statement ok
+UPDATE ducklake_meta.ducklake_file_column_stats
+SET value_count = CASE WHEN table_id <> 2 THEN 0 END, null_count = CASE WHEN table_id <> 2 THEN 200 END
+WHERE column_id > 3
+
+# DuckDB 1.5 stored no bounds of a HUGEINT in a file
+statement ok
+UPDATE ducklake_meta.ducklake_file_column_stats SET min_value = NULL, max_value = NULL WHERE table_id > 3 AND column_id = 4
+
+# DuckDB 1.5 stored no bounds where the first file held only NULL
+statement ok
+UPDATE ducklake_meta.ducklake_table_column_stats SET min_value = NULL, max_value = NULL WHERE table_id = 3 AND column_id > 3
+
+foreach version 1.0 2.0-dev1
+
+# the table bounds miss those of the second file
+statement ok
+UPDATE ducklake_meta.ducklake_table_column_stats
+SET max_value = CASE WHEN column_id = 4 THEN '10099' ELSE 'C10099' END
+WHERE column_id > 3 AND table_id < 3
+
+# and those of a later inlined row alone for the table
+statement ok
+UPDATE ducklake_meta.ducklake_table_column_stats SET min_value = '200', max_value = '200' WHERE table_id > 3 AND column_id = 4
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', AUTOMATIC_MIGRATION TRUE, DUCKLAKE_VERSION '{version}', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table sums decimals
+
+query I
+SELECT count(*) FROM ducklake.{table} WHERE sums[1].total < 50
+----
+50
+
+endloop
+
+foreach table equal more
+
+query IIII
+SELECT count(*) FILTER (address[1].zip > 10149), (SELECT count(*) FROM ducklake.{table} WHERE address[1].zip > 10149),
+       (SELECT count(*) FROM ducklake.{table} WHERE address[1].city = 'C10180'),
+       (SELECT count(*) FROM ducklake.{table} WHERE id NOT IN (SELECT id FROM ducklake.{table} WHERE address[1].zip > 10149))
+FROM ducklake.{table}
+----
+50	50	1	150
+
+# a later file has bounds of its own
+statement ok
+INSERT INTO ducklake.{table} VALUES (200, [{'zip': 10200, 'city': 'C10200'}])
+
+query III
+SELECT count(*), (SELECT count(*) FROM ducklake.{table} WHERE address[1].zip < 10200),
+       (SELECT count(*) FROM ducklake.{table} WHERE address[1].city = 'C10000')
+FROM ducklake.{table} WHERE address[1].zip > 10149
+----
+51	200	1
+
+# the table bounds are taken from the files again once one is dropped
+statement ok
+DELETE FROM ducklake.{table} WHERE id = 200
+
+query III
+SELECT count(*), (SELECT count(*) FROM ducklake.{table} WHERE address[1].zip < 10200),
+       (SELECT count(*) FROM (SELECT address[1].zip AS zip, count(*) FROM ducklake.{table} GROUP BY zip))
+FROM ducklake.{table} WHERE address[1].zip > 10149
+----
+50	200	200
+
+endloop
+
+endloop
+
+# such files hold values, so the bounds of a later file are not those of the table
+statement ok
+INSERT INTO ducklake.unknown VALUES (200, [{'zip': 10200, 'city': 'C10200'}])
+
+query II
+SELECT count(*), (SELECT count(*) FROM ducklake.unknown WHERE address[1].city = 'C10000') FROM ducklake.unknown WHERE address[1].zip < 10200
+----
+200	1
+
+foreach table sums decimals
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 10, table_name => '{table}')
+
+statement ok
+INSERT INTO ducklake.{table} VALUES (200, [{'total': 200}])
+
+query I
+SELECT count(*) FROM ducklake.{table} WHERE sums[1].total < 50
+----
+50
+
+# a rewrite takes the table bounds from the files again
+statement ok
+INSERT INTO ducklake.{table} VALUES (201, [{'total': 201}])
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => '{table}')
+
+statement ok
+DELETE FROM ducklake.{table} WHERE id = 201
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('ducklake', '{table}', delete_threshold => 0)
+----
+1	1
+
+query I
+SELECT count(*) FROM ducklake.{table} WHERE sums[1].total < 50
+----
+50
+
+endloop
+
+# a branch adds such a file with finer times than its column shows, and main takes the finer type
+statement ok
+CREATE TABLE ducklake.times(list STRUCT(x TIMESTAMP_S)[])
+
+statement ok
+CALL ducklake_create_branch('ducklake', 'dev')
+
+statement ok
+ALTER TABLE ducklake.times ALTER COLUMN list SET TYPE STRUCT(x TIMESTAMP)[]
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'ducklake_meta', BRANCH 'dev')
+
+statement ok
+COPY (SELECT [{'x': TIMESTAMP '2020-01-01 00:00:00.4'}, NULL] AS list) TO '{TEST_DIR}/{BASE_TEST_NAME}_finer.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dev', 'times', '{TEST_DIR}/{BASE_TEST_NAME}_finer.parquet')
+
+statement ok
+DETACH dev
+
+statement ok
+UPDATE ducklake_meta.ducklake_file_column_stats SET value_count = 0, null_count = 2 WHERE table_id = 6
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('ducklake', 'dev', resolve_tables => MAP {6: 'both'}) WHERE conflict IS NULL
+----
+1
+
+query I
+SELECT count(*) FROM ducklake.times WHERE list[1].x > TIMESTAMP '2020-01-01 00:00:00'
+----
+1

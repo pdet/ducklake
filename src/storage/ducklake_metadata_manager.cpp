@@ -4884,6 +4884,8 @@ string DuckLakeMetadataManager::IncompleteColumnStatsSql(const string &data_file
 	// a file lacks a column that its name map leaves out, or that its commit added behind the write of the file
 	// where an older release merged or rewrote such a file, the stats of the new one show what the table stats lack
 	// they can only lack a bound where the default lies outside, extra stats do not tell whether they hold the default
+	// DuckDB 1.5 left a file out of the bounds of a field of a list where the count of its values was not above zero
+	// a HUGEINT that became a DECIMAL is still found, the name of its older type is the higher one
 	// a row from before a column holds its default, the stats of its file can be those of a dropped one with the id
 	// no read uses the bounds of a BLOB or of JSON
 	return StringUtil::Format(R"(WITH files AS (
@@ -4944,8 +4946,11 @@ FROM known
 JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats
 	ON stats.table_id = known.table_id AND stats.column_id = known.column_id
 JOIN files file ON file.data_file_id = stats.data_file_id
-WHERE (known.default_outside AND file.is_live AND stats.value_count > 0 AND (%s))
-	OR (known.has_older_file AND file.last_insert < known.first_snapshot AND (%s) IS NOT TRUE)
+WHERE (known.default_outside OR known.parent_column IS NOT NULL OR known.has_older_file)
+	AND ((file.is_live AND CASE WHEN stats.value_count > 0 THEN known.default_outside
+			ELSE known.parent_column IS NOT NULL AND (known.column_type IN ('int128', 'uint128')
+				OR COALESCE(stats.min_value, stats.max_value) IS NOT NULL) END AND (%s))
+		OR (known.has_older_file AND file.last_insert < known.first_snapshot AND (%s) IS NOT TRUE))
 UNION
 SELECT table_id, column_id
 FROM known
@@ -9882,7 +9887,7 @@ LEFT JOIN {METADATA_CATALOG}.ducklake_file_column_stats s
     ON s.data_file_id = f.data_file_id AND s.table_id = %d AND s.column_id = c.column_id
 WHERE f.table_id = %d AND f.end_snapshot IS NULL AND CASE
     WHEN s.data_file_id IS NULL THEN COALESCE(f.partial_max, f.begin_snapshot) >= c.values_from
-    ELSE s.value_count IS NULL OR s.value_count > 0
+    ELSE s.value_count IS NULL OR s.value_count > 0 OR s.min_value IS NOT NULL OR s.max_value IS NOT NULL
 END)",
 	                          StringUtil::Join(column_values, ", "),
 	                          DataFileSource(file_events, "{METADATA_CATALOG}", table_id.index), table_id.index,
@@ -9891,7 +9896,7 @@ END)",
 
 string DuckLakeMetadataManager::GetColumnDefaultsSql(TableIndex table_id, const set<FieldIndex> &column_ids) {
 	return StringUtil::Format(R"(
-SELECT column_id, begin_snapshot, initial_default IS NULL, parent_column IS NULL
+SELECT column_id, begin_snapshot, initial_default IS NULL, parent_column IS NULL, column_type
 FROM {METADATA_CATALOG}.ducklake_column
 WHERE table_id = %d AND column_id IN (%s))",
 	                          table_id.index, GenerateIDList(column_ids));

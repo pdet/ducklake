@@ -75,7 +75,8 @@ struct DuckLakeColumnStats {
 	bool max_is_exact = false;
 
 	bool AnyValid() const {
-		if (has_num_values && has_null_count) {
+		// a bound shows a value, the counts of DuckDB 1.5 for a field of a list can miss it
+		if (has_num_values && has_null_count && !has_min && !has_max) {
 			return num_values > null_count;
 		}
 		return any_valid;
