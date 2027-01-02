@@ -530,7 +530,7 @@ static TableFunction BindTableScan(ClientContext &context, DuckLakeTableEntry &t
 	return table.GetScanFunctionById(context, bind_data, lookup);
 }
 
-//! The estimate of the rows that a commit changed, few beside those of the table
+//! Estimates one row for any commit, so that the joins of the check are built on the rows it changed
 static unique_ptr<NodeStatistics> EstimateChangedRows(ClientContext &, const FunctionData *) {
 	return make_uniq<NodeStatistics>(1ULL);
 }
