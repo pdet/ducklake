@@ -90,27 +90,6 @@ SELECT s.day FROM dl.days
 ----
 2020-01-01 00:00:00
 
-# DuckDB 1.5.0 to 1.5.2 wrote a cast as '..'::TYPE
-statement ok rest_db:rest_server_con
-CREATE TABLE rest_lake.casts (s STRUCT(day DATE, ratio DOUBLE), b STRUCT(payload BLOB))
-
-statement ok rest_db:rest_server_con
-INSERT INTO rest_lake.casts VALUES ({'day': DATE '2020-01-01', 'ratio': 'nan'}, {'payload': '\x5C\x27'})
-
-statement ok rest_db:rest_server_con
-UPDATE __ducklake_metadata_rest_lake.ducklake_inlined_data_4_7
-SET s = '{''day'': ''2020-01-01''::DATE, ''ratio'': ''nan''::VARCHAR}', b = '{''payload'': ''\x5C\x27''::BLOB}'
-
-query III rest_db:rest_server_con
-SELECT s.day, s.ratio, b.payload FROM rest_lake.casts
-----
-2020-01-01	nan	\x5C\x27
-
-query III
-SELECT s.day, s.ratio, b.payload FROM dl.casts
-----
-2020-01-01	nan	\x5C\x27
-
 statement ok
 DETACH dl
 

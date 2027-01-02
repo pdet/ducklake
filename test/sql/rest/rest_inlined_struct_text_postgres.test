@@ -25,14 +25,19 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
 (DATA_PATH '{DATA_PATH}/rest_inlined_struct_text', METADATA_SCHEMA 'rest_inlined_struct_text', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
-CREATE TABLE lake.t (id INTEGER, s STRUCT(name VARCHAR, day DATE))
+CREATE TABLE lake.t (id INTEGER, s STRUCT(name VARCHAR, day DATE, tags VARCHAR[]))
 
 statement ok
-INSERT INTO lake.t VALUES (1, {'name': 'it''s', 'day': DATE '2020-01-01'}), (2, {'name': 'b', 'day': NULL})
+INSERT INTO lake.t VALUES (1, {'name': 'it''s', 'day': DATE '2020-01-01', 'tags': NULL}), (2, {'name': 'b', 'day': NULL, 'tags': NULL}),
+    (3, {'name': 'it''s', 'day': DATE '2020-01-01', 'tags': ['it''s']})
 
 # the text DuckDB 1.5.6 writes into a Postgres catalog for row 1
 statement ok
-CALL postgres_execute('pg', 'UPDATE rest_inlined_struct_text.ducklake_inlined_data_1_1 SET s = $$' || '{''name'': ''it''''s'', ''day'': CAST(''2020-01-01'' AS VARCHAR)}' || '$$ WHERE id = 1')
+CALL postgres_execute('pg', 'UPDATE rest_inlined_struct_text.ducklake_inlined_data_1_1 SET s = $$' || '{''name'': ''it''''s'', ''day'': CAST(''2020-01-01'' AS VARCHAR), ''tags'': NULL}' || '$$ WHERE id = 1')
+
+# the text DuckDB 1.4.4 writes for row 3, its list is a literal too
+statement ok
+CALL postgres_execute('pg', 'UPDATE rest_inlined_struct_text.ducklake_inlined_data_1_1 SET s = $$' || '{''name'': ''it''''s'', ''day'': ''2020-01-01''::DATE, ''tags'': [''it''''s'']}' || '$$ WHERE id = 3')
 
 statement ok
 SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
@@ -40,11 +45,12 @@ SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
 statement ok
 ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS dl
 
-query III
-SELECT id, s.name, s.day FROM dl.t ORDER BY id
+query IIII
+SELECT id, s.name, s.day, s.tags = ['it''s'] FROM dl.t ORDER BY id
 ----
-1	it's	2020-01-01
-2	b	NULL
+1	it's	2020-01-01	NULL
+2	b	NULL	NULL
+3	it's	2020-01-01	true
 
 query I
 DELETE FROM dl.t WHERE s.name <> 'it''s'
@@ -53,12 +59,13 @@ DELETE FROM dl.t WHERE s.name <> 'it''s'
 
 # an update of another column keeps the value of the struct
 statement ok
-UPDATE dl.t SET id = 10
+UPDATE dl.t SET id = id + 10
 
-query III
-SELECT id, s.name, s.day FROM lake.t
+query IIII
+SELECT id, s.name, s.day, s.tags = ['it''s'] FROM lake.t ORDER BY id
 ----
-10	it's	2020-01-01
+11	it's	2020-01-01	NULL
+13	it's	2020-01-01	true
 
 statement ok
 DETACH dl
