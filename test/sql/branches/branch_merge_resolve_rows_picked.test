@@ -1,0 +1,211 @@
+# name: test/sql/branches/branch_merge_resolve_rows_picked.test
+# description: a cherry pick of a commit that a merge moved is refused where its branch holds a row the commit brings back
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name held copied shared
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT range AS i, 0 AS v FROM range(0, 4)
+
+endloop
+
+# 5 and 8 bring a row back under another row id, the second one inlined, old is created between them
+statement ok
+DELETE FROM dl.shared WHERE i = 3
+
+statement ok
+CALL ducklake_revert('dl', 4)
+
+statement ok
+CALL ducklake_create_branch('dl', 'old')
+
+statement ok
+DELETE FROM dl.copied WHERE i = 0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_inlined (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL ducklake_revert('dl_inlined', 7)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.held VALUES (4, 7)
+
+statement ok
+UPDATE dev.held SET v = 7 WHERE i IN (0, 1)
+
+statement ok
+UPDATE dev.copied SET v = 7 WHERE i = 0
+
+statement ok
+UPDATE dev.shared SET v = 7 WHERE i = 0
+
+statement ok
+DELETE FROM dev.shared WHERE i = 1
+
+statement ok
+UPDATE dl.shared SET v = 3 WHERE i = 1
+
+foreach name copied shared
+
+statement ok
+DELETE FROM dl.{name} WHERE i = 0
+
+endloop
+
+statement ok
+UPDATE dl.held SET v = 3 WHERE i = 1
+
+statement ok
+DELETE FROM dl.held WHERE i = 0
+
+query II
+SELECT source_snapshot, snapshot
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_branch',
+    3: 'prefer_branch'})
+----
+10	16
+11	17
+12	18
+13	19
+14	20
+
+# a moved commit that changed a row in doubt first lists the answer as well
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id > 15 ORDER BY snapshot_id
+----
+16	inserted_into_table:1
+17	inserted_into_table:1,deleted_from_table:1,resolved_prefer_branch:1
+18	inserted_into_table:2,deleted_from_table:2,resolved_prefer_branch:2
+19	inserted_into_table:3,deleted_from_table:3,resolved_prefer_branch:3
+20	deleted_from_table:3,resolved_prefer_branch:3
+21	merged_branch:"dev",resolved_prefer_branch:1,resolved_prefer_branch:2,resolved_prefer_branch:3
+
+statement ok
+CALL ducklake_create_branch('dl', 'late', version => 15)
+
+foreach name,limit old,10 late,0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{name}', DATA_INLINING_ROW_LIMIT {limit})
+
+endloop
+
+# late lost the row with main
+query TTIII
+CALL ducklake_cherry_pick('late', 'main', 17)
+----
+main	held	1	1	0
+
+query II
+SELECT i, v FROM late.held ORDER BY ALL
+----
+0	7
+1	7
+2	0
+3	0
+
+# old holds it
+statement error
+CALL ducklake_cherry_pick('old', 'main', 17)
+----
+Cannot cherry pick snapshot 17 of branch "main": it inserts row 0 of table "held", which the attached branch holds already
+
+statement error
+CALL ducklake_cherry_pick('old', 'main', 16, end_snapshot => 17)
+----
+Cannot cherry pick snapshot 16 of branch "main": its range to snapshot 17 inserts row 0 of table "held", which the attached branch holds already
+
+# with the delete in the range the row is an updated one
+query TTIII
+CALL ducklake_cherry_pick('old', 'main', 14, end_snapshot => 17)
+----
+main	held	1	2	0
+
+query II
+SELECT i, v FROM old.held ORDER BY ALL
+----
+0	7
+1	7
+2	0
+3	0
+4	7
+
+# another version of the row is in the way as well, until old deletes it
+statement ok
+UPDATE old.shared SET v = 1 WHERE i = 0
+
+statement error
+CALL ducklake_cherry_pick('old', 'main', 19)
+----
+Cannot cherry pick snapshot 19 of branch "main": it inserts row 0 of table "shared", which the attached branch holds already
+
+statement ok
+DELETE FROM old.shared WHERE i = 0
+
+query TTIII
+CALL ducklake_cherry_pick('old', 'main', 19)
+----
+main	shared	1	0	0
+
+# the row that 8 copied stands on old under the row id it had
+statement error
+CALL ducklake_cherry_pick('old', 'main', 18)
+----
+Cannot cherry pick snapshot 18 of branch "main": it inserts row 4 of table "copied", which a revert can have brought back under another row id
+
+query II
+SELECT i, v FROM old.copied ORDER BY ALL
+----
+0	0
+1	0
+2	0
+3	0
+
+# a revert takes what the moved commits did back
+foreach snapshot,name,inserted,updated,deleted 17,held,0,1,1 20,shared,1,0,0
+
+query I
+SELECT (schema_name, table_name, rows_inserted, rows_updated, rows_deleted)
+    = ('main', '{name}', {inserted}, {updated}, {deleted}) FROM ducklake_revert('dl', {snapshot})
+----
+true
+
+endloop
+
+query TII
+SELECT 'held', i, v FROM dl.held UNION ALL SELECT 'shared', i, v FROM dl.shared ORDER BY ALL
+----
+held	1	3
+held	2	0
+held	3	0
+held	4	7
+shared	0	7
+shared	1	3
+shared	2	0
+shared	3	0

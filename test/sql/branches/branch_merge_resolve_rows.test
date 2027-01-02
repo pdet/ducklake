@@ -107,8 +107,8 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true,
 9	19	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	1	{prefer_main=[1]}
 10	20	{tables_deleted_from=[1]}	NULL	0	{prefer_main=[1]}
 11	21	{tables_inserted_into=[1]}	NULL	0	{prefer_main=[1]}
-12	22	{tables_inserted_into=[2], tables_deleted_from=[2]}	NULL	1	{prefer_branch=[2]}
-13	23	{tables_deleted_from=[2]}	NULL	0	{prefer_branch=[2]}
+12	22	{tables_inserted_into=[2], tables_deleted_from=[2], tables_resolved_prefer_branch=[2]}	NULL	1	{prefer_branch=[2]}
+13	23	{tables_deleted_from=[2], tables_resolved_prefer_branch=[2]}	NULL	0	{prefer_branch=[2]}
 14	24	{tables_inserted_into=[2], tables_deleted_from=[2]}	NULL	1	{prefer_branch=[2]}
 15	25	{tables_deleted_from=[2]}	NULL	0	{prefer_branch=[2]}
 16	26	{tables_inserted_into=[2]}	NULL	0	{prefer_branch=[2]}
@@ -123,8 +123,8 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev',
 9	19	{tables_inserted_into=[1], tables_deleted_from=[1]}	NULL	1	{prefer_main=[1]}
 10	20	{tables_deleted_from=[1]}	NULL	0	{prefer_main=[1]}
 11	21	{tables_inserted_into=[1]}	NULL	0	{prefer_main=[1]}
-12	22	{tables_inserted_into=[2], tables_deleted_from=[2]}	NULL	1	{prefer_branch=[2]}
-13	23	{tables_deleted_from=[2]}	NULL	0	{prefer_branch=[2]}
+12	22	{tables_inserted_into=[2], tables_deleted_from=[2], tables_resolved_prefer_branch=[2]}	NULL	1	{prefer_branch=[2]}
+13	23	{tables_deleted_from=[2], tables_resolved_prefer_branch=[2]}	NULL	0	{prefer_branch=[2]}
 14	24	{tables_inserted_into=[2], tables_deleted_from=[2]}	NULL	1	{prefer_branch=[2]}
 15	25	{tables_deleted_from=[2]}	NULL	0	{prefer_branch=[2]}
 16	26	{tables_inserted_into=[2]}	NULL	0	{prefer_branch=[2]}
@@ -230,8 +230,8 @@ ORDER BY snapshot_id
 19	inserted_into_table:1,deleted_from_table:1
 20	deleted_from_table:1
 21	inserted_into_table:1
-22	inserted_into_table:2,deleted_from_table:2
-23	deleted_from_table:2
+22	inserted_into_table:2,deleted_from_table:2,resolved_prefer_branch:2
+23	deleted_from_table:2,resolved_prefer_branch:2
 24	inserted_into_table:2,deleted_from_table:2
 25	deleted_from_table:2
 26	inserted_into_table:2

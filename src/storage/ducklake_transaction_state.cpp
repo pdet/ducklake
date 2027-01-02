@@ -1747,9 +1747,14 @@ string SharedDeletionDoubt(const vector<MergeSideSnapshot> &side, idx_t snapshot
 			                          in_delete_file ? "" : "inlined ");
 		}
 		auto later = FindReturningSnapshot(side, snapshot_id, table_id);
-		return !later ? string()
-		              : StringUtil::Format("snapshot %d of %s merged rows of a branch in place of its own",
-		                                   later->snapshot_id, owner);
+		if (!later) {
+			return string();
+		}
+		if (later->changes.merged_branches.empty()) {
+			return StringUtil::Format("snapshot %d of %s can have brought the row back", later->snapshot_id, owner);
+		}
+		return StringUtil::Format("snapshot %d of %s merged rows of a branch in place of its own", later->snapshot_id,
+		                          owner);
 	}
 	return StringUtil::Format("%s holds no change list of snapshot %d", owner, snapshot_id);
 }
@@ -4711,6 +4716,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				if (!followed.newer_inlined_rows.empty() && !changes.tables_deleted_inlined.count(table_id)) {
 					added_changes[snapshot_id].insert(StringUtil::Format("inlined_delete:%d", table_id.index));
 				}
+				// a pick of this snapshot asks whether its branch still holds a row that main had deleted
+				added_changes[snapshot_id].insert(StringUtil::Format("resolved_prefer_branch:%d", table_id.index));
 			}
 		}
 		return obstacle;

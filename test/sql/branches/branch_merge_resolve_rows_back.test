@@ -106,12 +106,12 @@ SELECT DISTINCT table_id, answers FROM ducklake_merge_conflicts('dl', 'dev2') OR
 statement error
 CALL ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {1: 'both', 2: 'both', 3: 'prefer_main', 4: 'prefer_main'})
 ----
-Cannot merge branch "dev2", table 1 cannot take both: snapshot 10 of the branch and snapshot 11 of main both deleted position 0 of data file 0, and snapshot 19 of main merged rows of a branch in place of its own
+Cannot merge branch "dev2", table 1 cannot take both: snapshot 10 of the branch and snapshot 11 of main both deleted position 0 of data file 0, and snapshot 15 of main can have brought the row back
 
 statement error
 CALL ducklake_merge_branch('dl', 'dev2', resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_main', 3: 'both', 4: 'both'})
 ----
-Cannot merge branch "dev2", table 3 cannot take both: snapshot 14 of the branch and snapshot 13 of main both deleted the inlined row with the id 0, and snapshot 19 of main merged rows of a branch in place of its own
+Cannot merge branch "dev2", table 3 cannot take both: snapshot 14 of the branch and snapshot 13 of main both deleted the inlined row with the id 0, and snapshot 17 of main can have brought the row back
 
 query IIT
 SELECT source_snapshot, snapshot, resolved

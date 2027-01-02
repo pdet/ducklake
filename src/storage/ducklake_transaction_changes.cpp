@@ -189,6 +189,7 @@ bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, 
 		if (!StringUtil::StartsWith(entry, "inserted_into_table:") &&
 		    !StringUtil::StartsWith(entry, "deleted_from_table:") &&
 		    !StringUtil::StartsWith(entry, "delete_attempted_on_table:") &&
+		    !StringUtil::StartsWith(entry, "resolved_prefer_branch:") &&
 		    !StringUtil::StartsWith(entry, "reverted_snapshot:") &&
 		    !(inlined_rows &&
 		      (StringUtil::StartsWith(entry, "inlined_insert:") || StringUtil::StartsWith(entry, "inlined_delete:")))) {
