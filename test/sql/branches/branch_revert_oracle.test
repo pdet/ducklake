@@ -142,7 +142,7 @@ main	ti	0	0	2
 main	tm	1	1	2
 main	tu	0	2	0
 
-# the rows of the four tables with their row ids, the feed of a commit by kind and value with the row ids it kept
+# the rows of the four tables with their row ids, the feed of a commit by kind and value with the row ids both keep
 foreach l lake twin
 
 statement ok
