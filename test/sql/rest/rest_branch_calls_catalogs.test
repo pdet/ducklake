@@ -1,0 +1,69 @@
+# name: test/sql/rest/rest_branch_calls_catalogs.test
+# description: A client at a branch creates, resets and drops branches on the metadata catalog that the tests run with
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake_dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake_dev'))
+
+set variable rest_server <variable:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client (BRANCH 'dev')
+
+statement ok
+INSERT INTO client.t VALUES (2)
+
+# a continues from the snapshot of dev that the client committed
+statement ok
+CALL ducklake_create_branch('client', 'a')
+
+statement ok
+CALL ducklake_create_branch('client', 'b', from_branch => 'main')
+
+query IIII
+FROM ducklake_branches('client')
+----
+0	main	NULL	NULL
+1	dev	0	1
+2	a	1	2
+3	b	0	3
+
+statement ok
+CALL ducklake_reset_branch('client', 'a', version => 1)
+
+statement ok
+CALL ducklake_drop_branch('client', 'b')
+
+query IIII
+FROM ducklake_branches('client')
+----
+0	main	NULL	NULL
+1	dev	0	1
+4	a	0	1
+
+statement ok
+DETACH client
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))

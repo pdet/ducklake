@@ -100,6 +100,27 @@ FROM ducklake_branches('{lake}_dev')
 
 endloop
 
+# a branch that took the name since the transaction listed the branches is not branched from
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM ducklake_branches('dl_dev')
+
+statement ok con2
+CALL ducklake_drop_branch('dl', 'x')
+
+statement ok con2
+CALL ducklake_create_branch('dl', 'x')
+
+statement error con1
+CALL ducklake_create_branch('dl_dev', 'y', from_branch => 'x')
+----
+Transaction conflict - attempting to use branch with name x - but another transaction has dropped
+
+statement ok con1
+ROLLBACK
+
 # the snapshot of dev that the new branch continues from expires
 statement ok
 INSERT INTO dl_dev.t VALUES (10)
