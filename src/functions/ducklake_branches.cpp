@@ -308,8 +308,9 @@ static unique_ptr<FunctionData> MergeConflictsBind(ClientContext &context, Table
                                                    vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = BindMergedBranch(context, input);
 	// only a branch that continues from main has a list
-	DuckLakeTableFunctionUtil::RefuseBranchAttach(result->catalog, "merging branches",
-	                                              "merge branches on an attach of main");
+	DuckLakeTableFunctionUtil::RefuseBranchAttach(
+	    result->catalog, "listing the conflicts of a merge",
+	    "list those of a branch that continues from main on an attach of main");
 	result->into_branch = BranchFromOption(input, "into_branch");
 	auto add_column = [&](const char *name, const LogicalType &type) {
 		names.emplace_back(name);

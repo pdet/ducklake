@@ -92,11 +92,11 @@ DELETE FROM dev.k WHERE i = 1
 statement ok
 DELETE FROM dev.f WHERE i IN (1, 4)
 
-# the list is read on an attach of main, as a merge is called there
+# the list is read on an attach of main
 statement error
 SELECT * FROM ducklake_merge_conflicts('dev', 'dev')
 ----
-A DuckLake attached at a branch does not support merging branches yet: merge branches on an attach of main
+does not support listing the conflicts of a merge yet: list those of a branch that continues from main on an attach of main
 
 statement ok
 DETACH dev
