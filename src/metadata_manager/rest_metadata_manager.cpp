@@ -757,7 +757,7 @@ DuckLakeBranchSnapshot RESTMetadataManager::GetBranchSnapshot(const DuckLakeBran
 		lock_guard<mutex> guard(cache_lock);
 		auto listed = listed_branches.find(branch.name);
 		if (listed != listed_branches.end() && listed->second.branch_id != branch.branch_id) {
-			// another branch took the name since the transaction first listed it
+			// another branch took the name since the transaction first found it
 			DuckLakeTransactionState::ThrowNameConflict(branch.name, "use branch",
 			                                            "dropped, merged, rebased or reset it already");
 		}

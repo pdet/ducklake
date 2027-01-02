@@ -299,7 +299,7 @@ operation GetBranchSnapshot {
         @httpQuery("unit")
         unit: AtUnit
 
-        /// The snapshot id (for `version`), or the timestamp (for `timestamp`).
+        /// The snapshot id (for `version`), or the timestamp (for `timestamp`), given together with `unit`.
         @httpQuery("value")
         value: String
     }

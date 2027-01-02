@@ -94,7 +94,7 @@ statement ok con_reset
 BEGIN
 
 statement ok con_reset
-CALL ducklake_create_branch('{caller}', 'backup_{caller}', from_branch => 'dev', version => 2)
+CALL ducklake_create_branch('{caller}', 'backup', from_branch => 'dev', version => 2)
 
 statement ok
 CALL ducklake_drop_branch('lake', 'dev')

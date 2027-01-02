@@ -392,7 +392,7 @@ Parameters in the URL (the other fields of the request are the JSON body):
 |-----------|----|------|-------------|
 | `branch_id` | path | `uint64` | The id of the branch, as `branches` returns it. |
 | `unit` | query | [`AtUnit`](#atunit) | The unit of the value of the `AT` clause, absent for the newest snapshot of the branch. |
-| `value` | query | `string` | The snapshot id (for `version`), or the timestamp (for `timestamp`). |
+| `value` | query | `string` | The snapshot id (for `version`), or the timestamp (for `timestamp`), given together with `unit`. |
 
 Request: no body.
 

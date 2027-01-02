@@ -216,14 +216,16 @@ Not implemented Error: A DuckLake REST catalog does not read branch "true" by it
 statement ok
 ROLLBACK
 
-# a branch that took the name since the transaction listed it is neither reset nor branched from
-foreach call reset_branch('dl','idle',version=>1) create_branch('dl','x',from_branch=>'idle')
+# a branch that took the name since the transaction first found it is neither reset nor branched from
+foreach read branches('dl') merge_branch('dl','idle',dry_run=>true) rebase_branch('dl','idle',dry_run=>true)
+
+foreach call create_branch('dl','x',from_branch=>'idle') reset_branch('dl','idle',version=>1)
 
 statement ok con1
 BEGIN
 
 statement ok con1
-FROM ducklake_branches('dl')
+FROM ducklake_{read}
 
 statement ok con2
 CALL ducklake_drop_branch('dl', 'idle')
@@ -238,6 +240,8 @@ Transaction conflict - attempting to use branch with name idle - but another tra
 
 statement ok con1
 ROLLBACK
+
+endloop
 
 endloop
 
