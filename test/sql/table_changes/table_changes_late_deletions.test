@@ -163,7 +163,7 @@ SELECT count(*) FROM dev.rest
 ----
 0
 
-# a late deletion changed no row, neither alone nor in a range with the end of its data file
+# a late deletion of DuckDB 1.5.6 changed no row, neither alone nor in a range with the end of its data file
 foreach snapshot 7 9 11
 
 statement error
