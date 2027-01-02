@@ -730,6 +730,9 @@ RESTGetBranchSnapshotResponse DuckLakeRESTEndpoints::GetBranchSnapshot(DuckLakeR
 	// a client of main has no token, the prefix can serve a branch of the same DuckLake by now
 	request.VerifyCatalogToken(string());
 	VerifySupportsBranches(request);
+	if (parameters.unit.empty() && !parameters.value.empty()) {
+		throw InvalidInputException("DuckLake REST: missing required field \"unit\"");
+	}
 	unique_ptr<BoundAtClause> at_clause;
 	if (!parameters.unit.empty()) {
 		auto type = parameters.unit == "timestamp" ? LogicalType::TIMESTAMP_TZ : LogicalType::UBIGINT;

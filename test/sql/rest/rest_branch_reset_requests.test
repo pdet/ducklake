@@ -46,12 +46,14 @@ query II
 SELECT * FROM (FROM lookup('{server}', '1/snapshot') UNION ALL FROM lookup('{server}', '1/snapshot?unit=version&value=1')
     UNION ALL FROM lookup('{server}', '1/snapshot?unit=version&value=5')
     UNION ALL FROM lookup('{server}', '1/snapshot?unit=version&value=main')
+    UNION ALL FROM lookup('{server}', '1/snapshot?value=1')
     UNION ALL FROM lookup('{server}', '9/snapshot'))
 ORDER BY ALL
 ----
 200	{"branch_name":"dev","head_snapshot_id":4,"snapshot_id":1}
 200	{"branch_name":"dev","head_snapshot_id":4,"snapshot_id":4}
 400	A branch with the id 9 does not exist
+400	DuckLake REST: missing required field "unit"
 400	Failed to cast value: Could not convert string 'main' to UINT64
 400	No snapshot found at version 5 of branch "dev"
 
