@@ -3792,10 +3792,16 @@ public:
 		return read_old_syntax;
 	}
 
+	//! Whether a number lost digits to the type of its field, as in a row that was inlined behind a type change
+	bool LostText() const {
+		return lost_text;
+	}
+
 private:
 	const string &text;
 	idx_t pos = 0;
 	bool read_old_syntax = false;
+	bool lost_text = false;
 
 	bool Consume(const string &token) {
 		if (text.compare(pos, token.size(), token) != 0) {
@@ -3851,7 +3857,8 @@ private:
 	}
 
 	//! Reads CAST('..' AS TYPE), which older releases of DuckDB 1.5 wrote as '..'::TYPE
-	bool ReadCast(string &content) {
+	bool ReadCast(const LogicalType &type, Value &result) {
+		string content;
 		string type_name;
 		bool has_keyword = Consume("CAST(");
 		if (!ReadQuoted(content) || !Consume(has_keyword ? " AS " : "::") || !ReadUntilField(type_name) ||
@@ -3859,7 +3866,25 @@ private:
 			return false;
 		}
 		read_old_syntax = true;
+		auto value = Value(content).DefaultTryCastAs(type);
+		// a type that the catalog stores as text names VARCHAR, FLOAT and DOUBLE share NaN and infinity
+		auto named_type = TransformStringToLogicalTypeId(type_name);
+		bool can_differ = named_type == LogicalTypeId::VARCHAR || type.IsFloating();
+		if (!value || (named_type != type.id() && (!can_differ || value->ToString() != content))) {
+			return false;
+		}
+		result = std::move(*value);
 		return true;
+	}
+
+	//! Whether a value has the whole text it was read from
+	static bool HasText(const Value &value, const string &content) {
+		auto text_type = TypeVisitor::VisitReplace(value.type(), [](const LogicalType &type) -> LogicalType {
+			// no number is wider than a DOUBLE, whose infinity DuckDB 1.4 wrote as 1e1000
+			return type.IsNested() || type.id() == LogicalTypeId::DOUBLE ? type : LogicalType(LogicalType::VARCHAR);
+		});
+		auto text = Value(content).DefaultTryCastAs(text_type);
+		return text && Value::NotDistinctFrom(*text, value.DefaultCastAs(text_type));
 	}
 
 	bool ReadStruct(const LogicalType &type, Value &result) {
@@ -3937,13 +3962,13 @@ private:
 		case LogicalTypeId::BLOB:
 		case LogicalTypeId::GEOMETRY:
 		case LogicalTypeId::INTERVAL:
-			if (!ReadCast(content)) {
-				return false;
-			}
-			break;
+			return ReadCast(type, result);
 		case LogicalTypeId::FLOAT:
 		case LogicalTypeId::DOUBLE:
-			if (text[pos] == 'C' || text[pos] == '\'' ? !ReadCast(content) : !ReadUntilField(content)) {
+			if (text[pos] == 'C' || text[pos] == '\'') {
+				return ReadCast(type, result);
+			}
+			if (!ReadUntilField(content)) {
 				return false;
 			}
 			break;
@@ -3967,6 +3992,7 @@ private:
 		if (!value) {
 			return false;
 		}
+		lost_text = lost_text || !HasText(*value, content);
 		result = std::move(*value);
 		return true;
 	}
@@ -3977,6 +4003,10 @@ static optional<string> V10StructLiteralToText(const string &text, const Logical
 	Value value;
 	V10StructLiteralReader reader(text);
 	if (!reader.Read(type, value)) {
+		return nullopt;
+	}
+	// a number that lost digits is read only where the cast of the text reads it too, with the same loss
+	if (reader.LostText() && !Value(text).DefaultTryCastAs(type)) {
 		return nullopt;
 	}
 	// newer writers escape quotes and backslashes, so a text with a backslash and no older syntax is kept
