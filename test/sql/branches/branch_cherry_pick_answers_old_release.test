@@ -105,14 +105,14 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_I
 statement error
 CALL ducklake_cherry_pick('lake', 'early', 3, resolve_tables => MAP {1: 'prefer_commit'})
 ----
-Cannot cherry pick snapshot 3 of branch "early": no table can take an answer, DuckDB 1.5 or older can have given its rows other row ids
+Cannot cherry pick snapshot 3 of branch "early": table 1 can take no answer, DuckDB 1.5 or older can have given its rows other row ids
 
 endloop
 
 statement error
 CALL ducklake_cherry_pick('early', 'main', 3, resolve_tables => MAP {1: 'prefer_attached'})
 ----
-Cannot cherry pick snapshot 3 of branch "main": no table can take an answer, DuckDB 1.5 or older can have given its rows other row ids
+Cannot cherry pick snapshot 3 of branch "main": table 1 can take no answer, DuckDB 1.5 or older can have given its rows other row ids
 
 # both branches start ahead of that commit
 statement ok
@@ -169,7 +169,7 @@ CALL ducklake_expire_snapshots('lake', versions => [3])
 statement error
 CALL ducklake_cherry_pick('lake', 'early', 3, resolve_tables => MAP {1: 'prefer_commit'})
 ----
-no table can take an answer, DuckDB 1.5 or older can have given its rows other row ids
+table 1 can take no answer, DuckDB 1.5 or older can have given its rows other row ids
 
 # an expiry of DuckDB 1.4 removed the changes of the snapshot too
 statement ok
@@ -178,7 +178,7 @@ DELETE FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id =
 statement error
 CALL ducklake_cherry_pick('lake', 'early', 3, resolve_tables => MAP {1: 'prefer_commit'})
 ----
-no table can take an answer, DuckDB 1.5 or older can have given its rows other row ids
+table 1 can take no answer, DuckDB 1.5 or older can have given its rows other row ids
 
 # a later release created the lake
 statement ok
@@ -205,7 +205,7 @@ UPDATE meta.ducklake_table_column_stats SET min_is_exact = {exact}
 statement error
 CALL ducklake_cherry_pick('lake', 'early', 4, resolve_tables => MAP {1: 'prefer_commit'})
 ----
-no table can take an answer, DuckDB 1.5 or older can have given its rows other row ids
+table 1 can take no answer, DuckDB 1.5 or older can have given its rows other row ids
 
 endloop
 

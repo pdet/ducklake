@@ -206,11 +206,11 @@ another transaction has dropped an inlined data table of table "t", call it agai
 statement ok con1
 COMMIT
 
-# a refused pick lands in a new transaction, one that landed is not picked twice
+# a refused pick lands in a new transaction, behind one that landed the row is missing, and other picks wrote rows of t
 statement maybe con1
 CALL ducklake_cherry_pick('lake', 'late', 3, resolve_tables => MAP {1: 'prefer_commit'})
 ----
-the attached branch holds it already by snapshot
+it deletes row 2 of table "t", which the attached branch does not hold, a revert or a cherry pick can have given it another row id
 
 query II
 SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT list(id ORDER BY id) FROM lake.u)
@@ -219,6 +219,62 @@ SELECT (SELECT list(id ORDER BY id) FROM lake.t), (SELECT list(id ORDER BY id) F
 
 statement ok
 DETACH late
+
+statement ok
+DETACH lake
+
+# a revert since the snapshot of a pick ends its commit, called again the pick finds the row it brought back
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.w AS SELECT i AS id FROM range(3) r(i)
+
+statement ok
+CALL ducklake_create_branch('lake', 'side')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS side (METADATA_CATALOG 'meta', BRANCH 'side', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM side.w WHERE id < 2
+
+statement ok
+DELETE FROM lake.w WHERE id = 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT id FROM lake.current_snapshot()
+
+statement ok con2
+CALL ducklake_revert('lake', 21)
+
+query TTIII con1
+CALL ducklake_cherry_pick('lake', 'side', 20, resolve_tables => MAP {3: 'prefer_commit'})
+----
+main	w	0	0	1
+
+statement error con1
+COMMIT
+----
+attempting to delete from table with index "3" - but another transaction has inserted into it
+
+statement error
+CALL ducklake_cherry_pick('lake', 'side', 20, resolve_tables => MAP {3: 'prefer_commit'})
+----
+it deletes row 1 of table "w", which the attached branch does not hold, a revert or a cherry pick can have given it another row id
+
+query I
+SELECT id FROM lake.w ORDER BY id
+----
+0
+1
+2
+
+statement ok
+DETACH side
 
 statement ok
 DETACH lake

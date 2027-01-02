@@ -128,6 +128,8 @@ struct SnapshotChangeInformation {
 	set<idx_t> expired_snapshots;
 	//! The tables a commit names with a cherry picked snapshot, by branch and id, or with a reverted one behind a minus
 	map<string, set<TableIndex>> picked_snapshots;
+	//! The tables named so behind an insert, the commit can have given a row of them another row id
+	set<TableIndex> tables_copied_into;
 	//! The tables a cherry pick had an answer for, which no conflict check reads
 	set<TableIndex> tables_resolved_prefer_commit;
 	set<TableIndex> tables_resolved_prefer_attached;
