@@ -29,7 +29,7 @@ statement ok
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
     OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta')
 
-# 6, 8 and 10 end the data files of whole, rest and moved, the commit behind each deletes a row of the file
+# 6, 8, 10 and 16 end the data files of whole, rest, moved and merged, the commit behind each deletes a row of the file
 query II
 SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 0 ORDER BY snapshot_id
 ----
@@ -44,6 +44,26 @@ SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snaps
 9	inlined_delete:2
 10	rewrite_delete:3
 11	inlined_delete:3
+12	created_table:"main"."merged",inserted_into_table:4
+13	inserted_into_table:4
+14	merge_adjacent:4
+15	deleted_from_table:4
+16	rewrite_delete:4
+17	inlined_delete:4
+18	deleted_from_table:4
+19	created_table:"main"."single",inserted_into_table:5
+20	inserted_into_table:5
+21	merge_adjacent:5
+22	deleted_from_table:5
+23	inlined_delete:5
+24	inlined_delete:5
+25	rewrite_delete:5
+26	deleted_from_table:5
+27	created_table:"main"."same",inserted_into_table:6
+28	deleted_from_table:6
+29	rewrite_delete:6
+30	inlined_insert:6,inlined_delete:6
+31	inlined_delete:6
 
 statement ok
 CREATE MACRO changes(first, last) AS TABLE
@@ -155,14 +175,55 @@ CALL ducklake_revert('lake', 8)
 ----
 main	rest	4	0	0
 
+# one client wrote single, 18 and 26 flushed the small deletions into a delete file that lacks the rows of 15 or 22
+query ITT
+SELECT snapshot_id, change_type, list(id ORDER BY id) FROM lake.table_changes('single', 19, 26) GROUP BY ALL ORDER BY ALL
+----
+19	insert	[0, 1, 2]
+20	insert	[3, 4, 5]
+22	delete	[0, 1]
+23	delete	[2]
+24	delete	[3]
+
+# a range that begins behind the later delete file
+query ITT
+SELECT snapshot_id, change_type, list(id ORDER BY id) FROM lake.table_changes('single', 24, 26) GROUP BY ALL ORDER BY ALL
+----
+24	delete	[3]
+
+query TTIII
+CALL ducklake_revert('lake', 24)
+----
+main	single	1	0	0
+
+# a deletion of this version behind such a delete file
+foreach table,snapshot merged,38 single,40
+
+statement ok
+DELETE FROM lake.{table} WHERE id = 5
+
+query TI
+SELECT change_type, id FROM lake.table_changes('{table}', {snapshot}, {snapshot})
+----
+delete	5
+
+statement ok
+CALL ducklake_revert('lake', {snapshot})
+
+endloop
+
 query TT
 SELECT 'whole', list(id ORDER BY id) FROM lake.whole UNION ALL
 SELECT 'rest', list(id ORDER BY id) FROM lake.rest UNION ALL
-SELECT 'moved', list(id ORDER BY id) FROM lake.moved
+SELECT 'moved', list(id ORDER BY id) FROM lake.moved UNION ALL
+SELECT 'merged', list(id ORDER BY id) FROM lake.merged UNION ALL
+SELECT 'single', list(id ORDER BY id) FROM lake.single
 ----
 whole	[0, 1, 2]
 rest	[2, 3, 4, 5]
 moved	[2, 3]
+merged	[2, 3, 4, 5]
+single	[3, 4, 5]
 
 # a rewrite of DuckDB 1.4.4 ended both data files at 3, ahead of the delete file that the update of 4 left in the first
 unzip data/old_ducklake/rewrite_ends_ahead.db.gz {TEST_DIR}/{BASE_TEST_NAME}_rewrite.db

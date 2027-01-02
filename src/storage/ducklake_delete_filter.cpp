@@ -380,6 +380,10 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDele
 			}
 			bool has_snapshot = i < current_deletes.snapshot_ids.size();
 			auto delete_snapshot = has_snapshot ? current_deletes.snapshot_ids[i] : delete_scan.snapshot_id.GetIndex();
+			if (delete_scan.start_snapshot.IsValid() && delete_snapshot < delete_scan.start_snapshot.GetIndex()) {
+				// a delete file without snapshots that began before the range holds no delete of the range
+				continue;
+			}
 			if (delete_scan.insert_snapshot.IsValid() && delete_snapshot == delete_scan.insert_snapshot.GetIndex()) {
 				// a row deleted in the snapshot that inserted it was never visible
 				continue;
