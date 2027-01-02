@@ -131,6 +131,7 @@
         "test/sql/migration/postgres_v11_inlined_struct.test",
         "test/sql/retry/postgres_localized_conflict_retry.test",
         "test/sql/retry/postgres_commit_connection_loss.test",
+        "test/sql/rest/rest_inlined_struct_text_postgres.test",
         "test/sql/retry/postgres_commit_outcome.test",
         "test/sql/rest/rest_commit_outcome_postgres.test",
         "test/sql/concurrent/postgres_concurrent_attach_new.test",

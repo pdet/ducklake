@@ -3843,10 +3843,12 @@ private:
 		return !quoted && depth == 0 && !result.empty();
 	}
 
+	//! Reads CAST('..' AS TYPE), which DuckDB 1.5.0 to 1.5.2 wrote as '..'::TYPE
 	bool ReadCast(string &content) {
 		string type_name;
-		if (!Consume("CAST(") || !ReadQuoted(content) || !Consume(" AS ") || !ReadUntilField(type_name) ||
-		    !Consume(")")) {
+		bool has_keyword = Consume("CAST(");
+		if (!ReadQuoted(content) || !Consume(has_keyword ? " AS " : "::") || !ReadUntilField(type_name) ||
+		    (has_keyword && !Consume(")"))) {
 			return false;
 		}
 		read_old_syntax = true;
@@ -3913,7 +3915,7 @@ private:
 			break;
 		case LogicalTypeId::FLOAT:
 		case LogicalTypeId::DOUBLE:
-			if (text.compare(pos, 5, "CAST(") == 0 ? !ReadCast(content) : !ReadUntilField(content)) {
+			if (text[pos] == 'C' || text[pos] == '\'' ? !ReadCast(content) : !ReadUntilField(content)) {
 				return false;
 			}
 			break;

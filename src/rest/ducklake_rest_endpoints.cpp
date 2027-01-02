@@ -16,6 +16,9 @@
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/parsed_data/drop_info.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/parser/tableref/column_data_ref.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
@@ -348,6 +351,33 @@ static string EvolveFieldExpression(const string &expression, const DuckLakeFiel
 	return StringUtil::Format("CAST(%s AS %s)", expression, field.Type().ToString());
 }
 
+//! Turns the STRUCT columns that were read as text, which can hold literals of DuckLake 1.0, into those of the snapshot
+static unique_ptr<QueryResult>
+ReadStructTexts(DuckLakeRESTRequest &request, QueryResult &rows, const Identifier &inlined_table_name,
+                const unordered_map<idx_t, reference<const DuckLakeFieldId>> &written_structs,
+                const vector<reference<const DuckLakeFieldId>> &fields) {
+	auto types = rows.GetTypes();
+	vector<string> projections;
+	for (idx_t i = 0; i < types.size(); i++) {
+		auto projection = "col" + to_string(i + 1);
+		auto written = written_structs.find(i);
+		if (written != written_structs.end()) {
+			auto &field = fields[i - DuckLakeInlinedColNames::COLUMN_COUNT].get();
+			types[i] = written->second.get().Type();
+			projection = EvolveFieldExpression(projection, written->second.get(), field, 0);
+		}
+		projections.push_back(std::move(projection));
+	}
+	auto values = request.GetMetadataManager().TransformInlinedData(rows, types, inlined_table_name);
+	auto select = make_uniq<SelectNode>();
+	select->select_list = Parser::GetBuiltinParser().ParseExpressionList(StringUtil::Join(projections, ", "));
+	select->from_table = make_uniq<ColumnDataRef>(std::move(values->data));
+	select->from_table->alias = "inlined_data";
+	auto statement = make_uniq<SelectStatement>();
+	statement->node = std::move(select);
+	return request.transaction->GetConnection().Query(std::move(statement));
+}
+
 //! Sets the fields of a struct that the client does not read to NULL, in the struct and in the structs it holds
 static void RemoveUnreadFields(Vector &column, idx_t count, const DuckLakeFieldId &field,
                                const RESTColumnIdentifier &identifier) {
@@ -421,6 +451,8 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 		if (!table_at_version) {
 			continue; // LCOV_EXCL_LINE: every schema version of an inlined table has its table
 		}
+		//! The columns that are read as the text of a STRUCT, with their field as it was written
+		unordered_map<idx_t, reference<const DuckLakeFieldId>> written_structs;
 		vector<string> columns;
 		for (idx_t i = 0; i < DuckLakeInlinedColNames::COLUMN_COUNT; i++) {
 			columns.push_back(SQLIdentifier::ToString(names[i]));
@@ -435,11 +467,21 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 				columns.push_back(MissingFieldExpression(field.get()));
 				continue;
 			}
-			auto read = metadata_manager.CastColumnToTarget(SQLIdentifier::ToString(written->Name()), written->Type());
-			columns.push_back(EvolveFieldExpression(read, *written, field.get(), 0));
+			auto column = SQLIdentifier::ToString(written->Name());
+			if (metadata_manager.HoldsV10StructLiterals(written->Type())) {
+				written_structs.emplace(columns.size(), *written);
+				columns.push_back(std::move(column));
+			} else {
+				auto read = metadata_manager.CastColumnToTarget(column, written->Type());
+				columns.push_back(EvolveFieldExpression(read, *written, field.get(), 0));
+			}
 		}
 		auto query_result = read_rows(inlined_table.table_name, columns);
 		query_result->ThrowIfError("Failed to read inlined data: ");
+		if (!written_structs.empty()) {
+			query_result = ReadStructTexts(request, *query_result, inlined_table.table_name, written_structs, fields);
+			query_result->ThrowIfError("Failed to read inlined data: ");
+		}
 		if (!collection) {
 			for (idx_t col_idx = 0; col_idx < query_result->ColumnCount(); col_idx++) {
 				RESTResultColumn column;

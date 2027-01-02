@@ -1,0 +1,117 @@
+# name: test/sql/rest/rest_inlined_struct_text_sqlite.test
+# description: A REST client reads, deletes and updates the STRUCT literals that DuckLake 1.0 inlined into a SQLite catalog
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# DuckDB 1.5.6 wrote rows 1 and 2 of t and the row of days at v1.0, DuckDB 2.0.1 migrated the catalog and wrote the rest
+unzip data/old_ducklake/inlined_struct_text_v11.sqlite.gz {TEST_DIR}/{BASE_TEST_NAME}.sqlite
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.sqlite' AS rest_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files/', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query II
+SELECT id, s.name FROM dl.t ORDER BY id
+----
+1	it's
+2	O'Neil, 5' 11
+3	it's
+4	a''b
+5	CAST(5 AS INTEGER)
+6	(empty)
+7	NULL
+8	NULL
+
+query II
+SELECT s.l = ['it''s', 'a, b'], s.i.name FROM dl.nested
+----
+true	O'Neil, 5' 11
+
+query I
+SELECT s.day FROM dl.days
+----
+2020-01-01
+
+query III
+SELECT rowid, id, s.name FROM ducklake_table_insertions('dl', 'main', 't', 0, 2) ORDER BY rowid
+----
+0	1	it's
+1	2	O'Neil, 5' 11
+
+query I
+DELETE FROM dl.t WHERE s.name <> 'it''s'
+----
+4
+
+query II
+SELECT rowid, s.name FROM ducklake_table_deletions('dl', 'main', 't', 0, 8) ORDER BY rowid
+----
+1	O'Neil, 5' 11
+3	a''b
+4	CAST(5 AS INTEGER)
+5	(empty)
+
+# an update of another column keeps the value of the struct
+statement ok
+UPDATE dl.t SET id = 10 WHERE id = 1
+
+# the rows are read in the schema that the table has now
+statement ok
+ALTER TABLE dl.t ADD COLUMN s.size INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE dl.t RENAME s.name TO title
+
+statement ok
+ALTER TABLE dl.days ALTER s TYPE STRUCT(day TIMESTAMP)
+
+query III
+SELECT id, s.title, s.size FROM dl.t ORDER BY id
+----
+3	it's	7
+7	NULL	NULL
+8	NULL	7
+10	it's	7
+
+query I
+SELECT s.day FROM dl.days
+----
+2020-01-01 00:00:00
+
+# DuckDB 1.5.0 to 1.5.2 wrote a cast as '..'::TYPE
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.casts (s STRUCT(day DATE, ratio DOUBLE), b STRUCT(payload BLOB))
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.casts VALUES ({'day': DATE '2020-01-01', 'ratio': 'nan'}, {'payload': '\x5C\x27'})
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_inlined_data_4_7
+SET s = '{''day'': ''2020-01-01''::DATE, ''ratio'': ''nan''::VARCHAR}', b = '{''payload'': ''\x5C\x27''::BLOB}'
+
+query III rest_db:rest_server_con
+SELECT s.day, s.ratio, b.payload FROM rest_lake.casts
+----
+2020-01-01	nan	\x5C\x27
+
+query III
+SELECT s.day, s.ratio, b.payload FROM dl.casts
+----
+2020-01-01	nan	\x5C\x27
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template
