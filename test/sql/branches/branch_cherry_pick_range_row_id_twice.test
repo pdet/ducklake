@@ -1,0 +1,214 @@
+# name: test/sql/branches/branch_cherry_pick_range_row_id_twice.test
+# description: a range is refused where its net change mixes up rows that have one row id
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (0), (1), (2)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+# 5 deletes the row of 2 with the row id 0, which 4 gave to another row
+statement ok
+INSERT INTO lake.t VALUES (40), (41)
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE row_id_start = 3
+
+statement ok
+DELETE FROM lake.t WHERE i = 0
+
+# 8 deletes one of the equal rows that 6 and 7 wrote under the row id 5
+loop row 0 2
+
+statement ok
+INSERT INTO lake.t VALUES (60)
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 5 WHERE row_id_start = 6
+
+statement ok
+DELETE FROM lake.t WHERE snapshot_id = 6
+
+# 11 deletes the row of 9 and the one that 10 wrote under its row id 7
+statement ok
+INSERT INTO lake.t VALUES (90)
+
+statement ok
+INSERT INTO lake.t VALUES (90), (91)
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 7 WHERE row_id_start = 8
+
+statement ok
+DELETE FROM lake.t WHERE i = 90
+
+# 14 deletes both rows that 12 and 13 wrote under the row id 10
+loop row 0 2
+
+statement ok
+INSERT INTO lake.t VALUES (120)
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 10 WHERE row_id_start = 11
+
+statement ok
+DELETE FROM lake.t WHERE i = 120
+
+# 15 writes a row under the row id 0 and 16 deletes the row of 2 with the row id 1
+statement ok
+INSERT INTO lake.t VALUES (150)
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE row_id_start = 12
+
+statement ok
+DELETE FROM lake.t WHERE i = 1
+
+# 18 deletes the row that 17 wrote under a row id of its transaction
+statement ok
+INSERT INTO lake.t VALUES (170)
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 1000000000000000000 WHERE row_id_start = 13
+
+statement ok
+DELETE FROM lake.t WHERE i = 170
+
+# 21 deletes one of the rows of 19 and 20, both have the row id -5 that DuckDB 1.4.1 took from the first column
+loop row 0 2
+
+statement ok
+INSERT INTO lake.t VALUES (190)
+
+endloop
+
+statement ok
+COPY (SELECT 190::INTEGER AS i, (-5)::BIGINT AS _ducklake_internal_row_id) TO '{DATA_PATH}/{BASE_TEST_NAME}.parquet'
+    (FORMAT parquet, FIELD_IDS {i: 1, _ducklake_internal_row_id: 2147483540})
+
+statement ok
+SET VARIABLE file_size = (SELECT size FROM read_blob('{DATA_PATH}/{BASE_TEST_NAME}.parquet'))
+
+statement ok
+SET VARIABLE footer_size = (SELECT footer_size FROM parquet_file_metadata('{DATA_PATH}/{BASE_TEST_NAME}.parquet'))
+
+statement ok
+UPDATE meta.ducklake_data_file SET path = '{DATA_PATH}/{BASE_TEST_NAME}.parquet', path_is_relative = false,
+    file_size_bytes = getvariable('file_size'), footer_size = getvariable('footer_size')
+    WHERE row_id_start IN (14, 15)
+
+statement ok
+DELETE FROM lake.t WHERE snapshot_id = 19
+
+query III
+SELECT snapshot_id, rowid, i FROM lake.t ORDER BY ALL
+----
+2	2	2
+4	0	40
+4	1	41
+7	5	60
+10	8	91
+15	0	150
+20	-5	190
+
+# DuckDB 1.3.0 to 1.5.6 made the lake
+foreach created_by 71c5c07cdd 2063dda3e6 0b83e5d2f6 b8a06e4a22 b390a7c376 68d7555f68 d1dc88f950 6ddac802ff f31be57c18 3a3967aa81 7dbb2e646f 8a5851971f 14eca11bd9 08e34c447b d8cdaa33fd 069cc9f9b5
+
+statement ok
+UPDATE meta.ducklake_metadata SET value = 'DuckDB {created_by}' WHERE key = 'created_by'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+CALL ducklake_cherry_pick('old', 'main', 4, end_snapshot => 5)
+----
+Cannot cherry pick snapshot 4 of branch "main": several rows of table "t" have the row id 0
+
+statement ok
+DETACH old
+
+endloop
+
+# the other calls on the lake of DuckDB 1.5.6
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+CALL ducklake_cherry_pick('old', 'main', 6, end_snapshot => 8)
+----
+Cannot cherry pick snapshot 6 of branch "main": several rows of table "t" have the row id 5
+
+statement error
+CALL ducklake_cherry_pick('old', 'main', 10, end_snapshot => 11)
+----
+Cannot cherry pick snapshot 10 of branch "main": several rows of table "t" have the row id 7
+
+statement error
+CALL ducklake_cherry_pick('old', 'main', 19, end_snapshot => 21)
+----
+Cannot cherry pick snapshot 19 of branch "main": several rows of table "t" have the row id -5
+
+statement error
+CALL ducklake_cherry_pick('old', 'main', 21)
+----
+Cannot cherry pick snapshot 21 of branch "main": it deletes row -5 of table "t", which the attached branch does not hold
+
+statement error
+CALL ducklake_cherry_pick('old', 'main', 17, end_snapshot => 18)
+----
+Cannot cherry pick snapshot 18 of branch "main": row 1000000000000000000 of table "t" has a transaction local row id
+
+statement ok
+DETACH old
+
+# a range of reverts takes its net change by the same row ids
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+CALL ducklake_revert('lake', 4, end_snapshot => 5)
+----
+Cannot revert snapshot 4 of branch "main": several rows of table "t" have the row id 0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TTIII
+CALL ducklake_cherry_pick('dev', 'main', 12, end_snapshot => 16)
+----
+main	t	1	0	1
+
+query I
+SELECT i FROM dev.t ORDER BY i
+----
+0
+2
+150

@@ -34,6 +34,7 @@
 
 namespace duckdb {
 class ColumnList;
+class DuckLakeCatalog;
 class DuckLakeCatalogSet;
 class DuckLakeSchemaEntry;
 class DuckLakeTableEntry;
@@ -967,6 +968,8 @@ public:
 	//! The reverts and old compactions of a chain, fails where an old lake lost a change list behind the commit
 	map<idx_t, SnapshotChangeInformation> ReadRevertsAndCompactions(const DuckLakePickedCommit &commit,
 	                                                                idx_t last_snapshot_id);
+	//! Whether DuckDB 1.3.0 to 1.3.2 or, unless asked for these alone, 1.4.0 to 1.4.5 created the lake
+	static bool CreatedByOldRelease(const DuckLakeCatalog &catalog, bool only_1_3 = false);
 	//! Whether DuckDB 1.4 or older can have flushed inlined rows of a table that a commit changed, listed or not
 	bool CanPrecedeOldFlush(const DuckLakePickedCommit &commit, TableIndex table_id, bool listed);
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id

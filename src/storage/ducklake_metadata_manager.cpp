@@ -10279,8 +10279,7 @@ ORDER BY c.snapshot_id ASC;)",
 	return commits;
 }
 
-//! Whether DuckDB 1.3.0 to 1.3.2 or, unless asked for these alone, 1.4.0 to 1.4.5 created the lake
-static bool CreatedByOldRelease(const DuckLakeCatalog &catalog, bool only_1_3 = false) {
+bool DuckLakeMetadataManager::CreatedByOldRelease(const DuckLakeCatalog &catalog, bool only_1_3) {
 	static const unordered_set<string> SOURCES_1_3 {"DuckDB 71c5c07cdd", "DuckDB 2063dda3e6", "DuckDB 0b83e5d2f6"};
 	static const unordered_set<string> SOURCES_1_4 {"DuckDB b8a06e4a22", "DuckDB b390a7c376", "DuckDB 68d7555f68",
 	                                                "DuckDB d1dc88f950", "DuckDB 6ddac802ff", "DuckDB f31be57c18"};
