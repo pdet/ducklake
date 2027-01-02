@@ -1,0 +1,60 @@
+# name: test/sql/migration/v10_inlined_struct_backslash_sqlite.test
+# description: the STRUCT texts of DuckDB 1.5.6 whose only special characters are backslashes are read as written
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+foreach version 1.0 1.1
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/v10_inlined_struct_backslash_{version}.sqlite' AS lake (DATA_PATH '{TEST_DIR}/v10_inlined_struct_backslash_{version}_files/', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, s STRUCT(v VARCHAR, w VARCHAR, l VARCHAR[]), v VARCHAR, w VARCHAR, l VARCHAR[])
+
+statement ok
+INSERT INTO lake.t SELECT id, {'v': v, 'w': w, 'l': l}, v, w, l FROM (VALUES
+    (1, 'C:\dir', 'x', NULL), (2, '\\server\share', NULL, NULL), (3, 'x', '\d+', NULL), (4, 'C:\', 'D:\', NULL),
+    (5, 'C:\dir', NULL, ['it'']']), (6, 'a\b', '\', ['it'']', 'a\b'])) t(id, v, w, l)
+
+# the texts that DuckDB 1.5.6 writes for rows 1 to 5, whose lists are escaped, row 6 keeps the text of newer writers
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_inlined_data_1_1 SET s = CASE id
+    WHEN 1 THEN $${'v': 'C:\dir', 'w': 'x', 'l': NULL}$$
+    WHEN 2 THEN $${'v': '\\server\share', 'w': NULL, 'l': NULL}$$
+    WHEN 3 THEN $${'v': 'x', 'w': '\d+', 'l': NULL}$$
+    WHEN 4 THEN $${'v': 'C:\', 'w': 'D:\', 'l': NULL}$$
+    ELSE $${'v': 'C:\dir', 'w': NULL, 'l': ['it\']']}$$ END
+WHERE id < 6
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/v10_inlined_struct_backslash_{version}.sqlite' AS lake (DATA_PATH '{TEST_DIR}/v10_inlined_struct_backslash_{version}_files/', DUCKLAKE_VERSION '{version}', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
+
+loop flushed 0 2
+
+query I
+SELECT list(id ORDER BY id) FILTER (WHERE s IS NOT DISTINCT FROM {'v': v, 'w': w, 'l': l}) FROM lake.t
+----
+[1, 2, 3, 4, 5, 6]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t WHERE s.v = 'C:\dir'
+----
+[1, 5]
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+endloop
+
+statement ok
+DETACH lake
+
+endloop

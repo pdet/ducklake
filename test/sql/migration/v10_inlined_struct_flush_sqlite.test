@@ -98,35 +98,33 @@ SELECT s FROM __ducklake_metadata_lake.ducklake_inlined_data_6_8
 ----
 {'v': 'it''s a\b'}
 
-# the lists that DuckDB 1.4.4 writes into a Postgres catalog hold literals
+# DuckDB 1.4.4 writes all lists into a Postgres catalog as literals, also one that shows no older syntax itself
 statement ok
-CREATE TABLE lake.lists (id INTEGER, s STRUCT(d DATE, l VARCHAR[]))
+CREATE TABLE lake.lists (id INTEGER, s STRUCT(d DATE, l VARCHAR[], k VARCHAR[]))
 
 statement ok
-INSERT INTO lake.lists VALUES (1, {'d': NULL, 'l': NULL})
+INSERT INTO lake.lists SELECT unnest([1, 2]), {'d': NULL, 'l': NULL, 'k': NULL}
 
 statement ok
 UPDATE __ducklake_metadata_lake.ducklake_inlined_data_8_10
-SET s = $${'d': '2020-01-01'::DATE, 'l': ['it''s', 'a, b', '', NULL]}$$
+SET s = CASE id WHEN 1 THEN $${'d': '2020-01-01'::DATE, 'l': ['it''s', 'a, b', '', NULL], 'k': NULL}$$
+    ELSE $${'d': '2020-01-01'::DATE, 'l': ['a\b', 'C:\'], 'k': ['\\x']}$$ END
 
-query I
-SELECT s.l = ['it''s', 'a, b', '', NULL] FROM lake.lists
+query III
+SELECT id, s.l = [['it''s', 'a, b', '', NULL], ['a\b', 'C:\']][id], s.k = ['\\x'] FROM lake.lists ORDER BY id
 ----
-true
+1	true	NULL
+2	true	true
 
-# a list whose only older syntax is a single backslash or a NUL character is refused
-foreach element 'a\b' chr(0)
-
+# a list with a NUL character is refused
 statement ok
 UPDATE __ducklake_metadata_lake.ducklake_inlined_data_8_10
-SET s = $${'d': '2020-01-01'::DATE, 'l': [{element}]}$$
+SET s = $${'d': '2020-01-01'::DATE, 'l': [chr(0)], 'k': NULL}$$
 
 statement error
 FROM lake.lists
 ----
 invalid date field format
-
-endloop
 
 statement ok
 DROP TABLE lake.lists

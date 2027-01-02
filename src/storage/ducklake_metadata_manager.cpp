@@ -3784,10 +3784,21 @@ public:
 	}
 
 	bool Read(const LogicalType &type, Value &result) {
+		if (ReadStruct(type, result) && pos == text.size()) {
+			return true;
+		}
+		if (!TypeVisitor::Contains(type, LogicalTypeId::LIST)) {
+			return false;
+		}
+		// DuckLake 0.3 wrote all lists as literals too on Postgres
+		pos = 0;
+		read_old_syntax = false;
+		lost_text = false;
+		literal_lists = true;
 		return ReadStruct(type, result) && pos == text.size();
 	}
 
-	//! Whether the text holds a cast or a doubled quote, which newer writers never write
+	//! Whether the text holds a cast, a doubled quote or a single backslash, which newer writers never write
 	bool ReadOldSyntax() const {
 		return read_old_syntax;
 	}
@@ -3802,6 +3813,7 @@ private:
 	idx_t pos = 0;
 	bool read_old_syntax = false;
 	bool lost_text = false;
+	bool literal_lists = false;
 
 	bool Consume(const string &token) {
 		if (text.compare(pos, token.size(), token) != 0) {
@@ -3815,7 +3827,9 @@ private:
 		if (!StringUtil::TryParseQuotedString(text, pos, result, '\'')) {
 			return false;
 		}
-		read_old_syntax = read_old_syntax || StringUtil::Contains(result, "'");
+		// newer writers double a backslash in quotes
+		auto single = StringUtil::Replace(result, "\\\\", "");
+		read_old_syntax = read_old_syntax || StringUtil::Contains(result, "'") || StringUtil::Contains(single, "\\");
 		return true;
 	}
 
@@ -3835,6 +3849,10 @@ private:
 					}
 				} else if (c == '\'') {
 					quoted = false;
+					if (text[pos + 1] == '\'' || text.compare(pos + 1, 2, "::") == 0) {
+						// value text escapes each quote and names no type, a literal does not
+						return false;
+					}
 				}
 			} else if (c == '\'') {
 				quoted = true;
@@ -3911,22 +3929,17 @@ private:
 		return true;
 	}
 
-	//! Reads a list of literals, which DuckLake 0.3 wrote on Postgres, a list without older syntax is read as text
-	bool ReadList(const LogicalType &child_type, Value &result) {
-		auto start = pos;
-		auto read_before = read_old_syntax;
-		read_old_syntax = false;
-		vector<Value> children;
-		bool is_list = Consume("[");
-		while (is_list && !Consume("]")) {
-			Value child;
-			is_list = (children.empty() || Consume(", ")) && ReadValue(child_type, child);
-			children.push_back(std::move(child));
-		}
-		if (!is_list || !read_old_syntax) {
-			pos = start;
-			read_old_syntax = read_before;
+	bool ReadLiteralList(const LogicalType &child_type, Value &result) {
+		if (!Consume("[")) {
 			return false;
+		}
+		vector<Value> children;
+		while (!Consume("]")) {
+			Value child;
+			if ((!children.empty() && !Consume(", ")) || !ReadValue(child_type, child)) {
+				return false;
+			}
+			children.push_back(std::move(child));
 		}
 		result = Value::LIST(child_type, std::move(children));
 		return true;
@@ -3975,8 +3988,8 @@ private:
 		case LogicalTypeId::LIST:
 		case LogicalTypeId::ARRAY:
 		case LogicalTypeId::MAP:
-			if (type.id() == LogicalTypeId::LIST && ReadList(ListType::GetChildType(type), result)) {
-				return true;
+			if (literal_lists && type.id() == LogicalTypeId::LIST) {
+				return ReadLiteralList(ListType::GetChildType(type), result);
 			}
 			if (!ReadUntilField(content)) {
 				return false;
