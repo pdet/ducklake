@@ -186,3 +186,121 @@ query TTIII
 CALL ducklake_cherry_pick('lake', 'dev', 29, resolve_tables => MAP {2: 'prefer_commit'})
 ----
 main	later	1	0	0
+
+# kid holds the row of other that dev picked ahead of the fork of kid
+statement ok
+DELETE FROM other.parent WHERE id IN (2, 30)
+
+statement error
+CALL ducklake_cherry_pick('kid', 'other', 15, resolve_tables => MAP {8: 'prefer_commit'})
+----
+which the attached branch does not hold, a revert or a cherry pick can have given it another row id
+
+# what the transaction of a revert or of a picked deletion writes beside it gives no row another row id
+foreach table logged changed
+
+statement ok
+CREATE TABLE lake.{table} AS SELECT i AS id, 0 AS v FROM range(4) r(i)
+
+endloop
+
+statement ok
+DELETE FROM lake.elsewhere WHERE id = 3
+
+statement ok
+CALL ducklake_create_branch('lake', 'fresh')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fresh (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'fresh', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM fresh.changed WHERE id = 3
+
+foreach table logged changed
+
+statement ok
+DELETE FROM fresh.{table} WHERE id < 2
+
+statement ok
+DELETE FROM lake.{table} WHERE id = 0
+
+endloop
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_revert('lake', 33)
+
+statement ok
+INSERT INTO lake.logged VALUES (20, 0)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cherry_pick('lake', 'fresh', 34)
+
+statement ok
+UPDATE lake.changed SET v = 1 WHERE id = 2
+
+statement ok
+COMMIT
+
+query IT
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 0 AND snapshot_id IN (37, 38) ORDER BY snapshot_id
+----
+37	inserted_into_table:1,inserted_into_table:11,inserted_into_table:1:-0.33,reverted_snapshot:33
+38	inserted_into_table:12,deleted_from_table:12,deleted_from_table:12:5.34
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'fresh', 35, resolve_tables => MAP {11: 'prefer_commit'})
+----
+main	logged	0	0	1
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'fresh', 36, resolve_tables => MAP {12: 'prefer_commit'})
+----
+main	changed	0	0	1
+
+query TIII
+SELECT 'logged', rowid, id, v FROM lake.logged UNION ALL SELECT 'changed', rowid, id, v FROM lake.changed ORDER BY ALL
+----
+changed	2	2	1
+logged	2	2	0
+logged	3	3	0
+logged	4	20	0
+
+# a revert ahead of the names of picks can have written its row inlined
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS inlining (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+foreach attach lake fresh
+
+statement ok
+DELETE FROM {attach}.logged WHERE id = 2
+
+endloop
+
+statement ok
+CALL ducklake_revert('inlining', 41)
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = replace(changes_made, ',inlined_insert:11:-0.41', '')
+WHERE branch_id = 0 AND snapshot_id = 42
+
+query T
+SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id = 42
+----
+inlined_insert:11,reverted_snapshot:41
+
+statement error
+CALL ducklake_cherry_pick('lake', 'fresh', 37, resolve_tables => MAP {11: 'prefer_commit'})
+----
+which the attached branch does not hold, a revert or a cherry pick can have given it another row id
