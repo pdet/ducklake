@@ -1832,16 +1832,14 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 			                       answer.first.index));
 		}
 	}
-	if (!commit->answers.empty() && transaction.GetMetadataManager().CanHaveOtherRowIds(*commit)) {
-		DuckLakeTransaction::ThrowCannotCherryPick(
-		    *commit, "no table can take an answer, DuckDB 1.5 or older can have given its rows other row ids");
-	}
+	// an answer finds a row of the attached branch by its row id
+	bool has_other_row_ids = !commit->answers.empty() && transaction.GetMetadataManager().CanHaveOtherRowIds(*commit);
 	for (auto &answer : commit->answers) {
-		// an answer finds the row of the attached branch by its row id
-		if (SharesRowIds(context, transaction, *commit, answer.first)) {
+		if (has_other_row_ids || SharesRowIds(context, transaction, *commit, answer.first)) {
+			auto reason = has_other_row_ids ? "DuckDB 1.5 or older can have given its rows other row ids"
+			                                : "two rows of it shared a row id where the branches part";
 			DuckLakeTransaction::ThrowCannotCherryPick(
-			    *commit,
-			    StringUtil::Format("table %d can take no answer, rows of it share one row id", answer.first.index));
+			    *commit, StringUtil::Format("table %d can take no answer, %s", answer.first.index, reason));
 		}
 	}
 	set<TableIndex> copied_tables;
