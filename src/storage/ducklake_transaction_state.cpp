@@ -1,6 +1,7 @@
 #include "storage/ducklake_transaction_state.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/type_visitor.hpp"
+#include "duckdb/common/types/decimal.hpp"
 
 #include "common/ducklake_types.hpp"
 #include "common/ducklake_util.hpp"
@@ -3903,6 +3904,13 @@ static set<FieldIndex> ReadSkippedStatsFields(TableIndex table_id, const DuckLak
 	return result;
 }
 
+//! DuckDB 1.5 wrote no bounds of a HUGEINT, so nothing shows where its counts for a field of a list miss a value
+static bool CanHideValues(const LogicalType &type, bool is_root) {
+	// a HUGEINT can have become a decimal of the largest width
+	bool was_hugeint = type.id() == LogicalTypeId::DECIMAL && DecimalType::GetWidth(type) == Decimal::MAX_WIDTH_DECIMAL;
+	return !is_root && (was_hugeint || type.id() == LogicalTypeId::HUGEINT || type.id() == LogicalTypeId::UHUGEINT);
+}
+
 //! The stats of a column of a file in a row of the file column stats of a table
 static DuckLakeColumnStats ReadFileColumnStats(const QueryResultRow &row, const LogicalType &type, bool has_exactness) {
 	DuckLakeColumnStats col_stats(type);
@@ -3957,8 +3965,12 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 	// schema (roots + nested leaves), so per-file stats keyed by a nested-leaf FieldIndex resolve here too - without
 	// the leaves, an un-rewritten file's nested-leaf stats would be dropped and the global min/max corrupted.
 	map<FieldIndex, LogicalType> type_by_field;
+	set<FieldIndex> uncounted_fields;
 	for (auto &col : columns) {
 		type_by_field.insert(make_pair(col.field_index, col.column_type));
+		if (CanHideValues(col.column_type, col.is_root)) {
+			uncounted_fields.insert(col.field_index);
+		}
 	}
 
 	new_stats = DuckLakeTableStats();
@@ -3995,7 +4007,11 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 			continue; // column no longer exists or is nested
 		}
 		files_with_stats[field_idx]++;
-		new_stats.MergeStats(field_idx, ReadFileColumnStats(row, type_it->second, has_exactness));
+		auto column_stats = ReadFileColumnStats(row, type_it->second, has_exactness);
+		if (uncounted_fields.find(field_idx) != uncounted_fields.end()) {
+			column_stats.has_num_values = false;
+		}
+		new_stats.MergeStats(field_idx, column_stats);
 	}
 
 	// add the new (rewritten, delete-free) files - their stats are available in memory
@@ -4460,10 +4476,9 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 				// a file without bounds for a column that may hold values leaves the bounds of the table unknown
 				bool loses_bounds = keeps_columns && altered->second.find(field_idx) != altered->second.end();
 				bool has_bounds = !row.IsNull(6) && !row.IsNull(7) && !loses_bounds;
-				bool holds_no_value =
-				    !row.IsNull(4) && !row.IsNull(5) && row.GetValue<idx_t>(4) == 0 && row.GetValue<idx_t>(5) > 0;
-				clear_column_stats = clear_column_stats || (!has_bounds && !holds_no_value);
-				new_stats.MergeStats(field_idx, ReadFileColumnStats(row, type_it->second, has_exactness));
+				auto column_stats = ReadFileColumnStats(row, type_it->second, has_exactness);
+				clear_column_stats = clear_column_stats || (!has_bounds && column_stats.AnyValid());
+				new_stats.MergeStats(field_idx, column_stats);
 			}
 			for (auto &entry : new_stats.column_stats) {
 				// bounds that miss the rows of a file without stats for the column are no bounds
@@ -4766,6 +4781,12 @@ void DuckLakeTransactionState::RemoveColumnsWithValues(TableIndex table_id, set<
 		if (row.GetValue<bool>(3)) {
 			top_level_columns.insert(column_id);
 		}
+		if (CanHideValues(DuckLakeTypes::FromString(row.GetValue<string>(4)), row.GetValue<bool>(3))) {
+			columns.erase(column_id);
+		}
+	}
+	if (columns.empty()) {
+		return;
 	}
 	for (auto &column_id : value_defaults) {
 		null_default_columns.erase(column_id);

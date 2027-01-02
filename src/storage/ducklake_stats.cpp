@@ -305,7 +305,7 @@ static void MergeExtraStats(unique_ptr<DuckLakeColumnExtraStats> &extra_stats, c
 
 void DuckLakeColumnStats::MergeStats(const DuckLakeColumnStats &new_stats) {
 	// the null state has to be read before the counts of the source are added to it
-	bool adopt_bounds = !bounds_unknown && has_num_values && has_null_count && num_values == null_count;
+	bool adopt_bounds = !bounds_unknown && has_num_values && has_null_count && num_values == null_count && !AnyValid();
 	bool types_differ = type != new_stats.type;
 	bool bounds_survive = !types_differ || BoundsSurviveTypePromotion(type, new_stats.type);
 	if (types_differ) {
