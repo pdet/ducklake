@@ -1,0 +1,93 @@
+# name: test/sql/branches/branch_merge_across_rewrite_expired_on_branch.test
+# description: a merge follows a rewrite of main behind a deletion that a merged branch had expired
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table t u
+
+statement ok
+CREATE TABLE dl.{table} (i INTEGER)
+
+endloop
+
+foreach first 0 10
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range({first}, {first} + 10)
+
+endloop
+
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+foreach branch dev merged
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS merged (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'merged', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM merged.t WHERE i = 10
+
+statement ok
+INSERT INTO merged.u VALUES (1)
+
+statement ok
+CALL ducklake_expire_snapshots('merged', versions => [7])
+
+statement ok
+DETACH merged
+
+statement ok
+CALL ducklake_merge_branch('dl', 'merged')
+
+# the snapshot of the deletion has no row on main and no change list of main names its expiry
+query ITI
+SELECT snapshot_id, changes_made, snapshot_id IN (SELECT snapshot_id FROM meta.ducklake_snapshot WHERE branch_id = 0)
+FROM meta.ducklake_snapshot_changes WHERE branch_id = 0 AND snapshot_id > 5 ORDER BY snapshot_id
+----
+6	created_branch:"dev"	true
+7	created_branch:"merged"	true
+8	deleted_from_table:1	false
+9	inserted_into_table:2	true
+10	NULL	true
+11	merged_branch:"merged"	true
+
+query I
+SELECT files_processed FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.t WHERE i = 5
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19]

@@ -107,8 +107,8 @@ FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main',
 5	14	{inlined_insert=[1], inlined_delete=[1]}	2	{prefer_main=[1]}
 6	15	{inlined_delete=[1]}	0	{prefer_main=[1]}
 7	16	{inlined_insert=[1], inlined_delete=[1]}	1	{prefer_main=[1]}
-8	17	{tables_deleted_from=[2], inlined_insert=[2], inlined_delete=[2]}	2	{prefer_branch=[2]}
-9	18	{tables_deleted_from=[2], inlined_delete=[2]}	0	{prefer_branch=[2]}
+8	17	{tables_deleted_from=[2], inlined_insert=[2], inlined_delete=[2], tables_resolved_prefer_branch=[2]}	2	{prefer_branch=[2]}
+9	18	{tables_deleted_from=[2], inlined_delete=[2], tables_resolved_prefer_branch=[2]}	0	{prefer_branch=[2]}
 10	19	{inlined_insert=[2], inlined_delete=[2]}	1	{prefer_branch=[2]}
 11	20	{tables_deleted_from=[1, 2], flushed_inlined=[1, 2]}	0	{prefer_main=[1], prefer_branch=[2]}
 12	21	{inlined_insert=[1], inlined_delete=[1]}	1	{prefer_main=[1]}

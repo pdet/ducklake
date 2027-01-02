@@ -267,17 +267,17 @@ public:
 class DuckLakeCherryPickCheck : public PhysicalOperator {
 public:
 	DuckLakeCherryPickCheck(PhysicalPlan &physical_plan, const vector<LogicalType> &types,
-	                        shared_ptr<DuckLakePickedCommit> commit_p, string table_name_p, bool written_rows,
+	                        shared_ptr<DuckLakePickedCommit> commit_p, string table_name_p, string obstacle_p,
 	                        PhysicalOperator &child)
 	    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, types, 1), commit(std::move(commit_p)),
-	      table_name(std::move(table_name_p)), written_rows(written_rows) {
+	      table_name(std::move(table_name_p)), obstacle(std::move(obstacle_p)) {
 		children.push_back(child);
 	}
 
 	shared_ptr<DuckLakePickedCommit> commit;
 	string table_name;
-	//! Whether the rows are those the call writes back that the attached branch holds already
-	bool written_rows;
+	//! Why the call cannot write any row of the check, empty for a check of the rows it removes
+	string obstacle;
 
 public:
 	SourceResultType GetDataInternal(ExecutionContext &context, DataChunk &chunk,
@@ -305,7 +305,7 @@ public:
 		for (idx_t row_idx = 0; row_idx < chunk.size(); row_idx++) {
 			auto row_id = NumericCast<idx_t>(row_ids[row_idx].GetValue());
 			auto snapshot_id = NumericCast<idx_t>(snapshot_ids[row_idx].GetValue());
-			if (DuckLakeConstants::IsTransactionLocalRowId(row_ids[row_idx].GetValue())) {
+			if (obstacle.empty() && DuckLakeConstants::IsTransactionLocalRowId(row_ids[row_idx].GetValue())) {
 				if (DuckLakeCherryPickCheckState::IsFirst(snapshot_id, row_id, gstate.local_snapshot,
 				                                          gstate.local_row)) {
 					gstate.local_row = row_id;
@@ -331,18 +331,22 @@ public:
 	SinkFinalizeType Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
 	                          OperatorSinkFinalizeInput &input) const override {
 		auto &gstate = input.global_state.Cast<DuckLakeCherryPickCheckState>();
+		if (gstate.refused_row.IsValid() && !obstacle.empty()) {
+			// the net change of a range does not tell which of its commits changed the row
+			auto changed_by = commit->range.empty()
+			                      ? "it"
+			                      : StringUtil::Format("its range to snapshot %d", commit->Last().snapshot.snapshot_id);
+			DuckLakeTransaction::ThrowCannotCherryPick(
+			    *commit, StringUtil::Format("%s %s row %d of table \"%s\", which %s", changed_by,
+			                                commit->revert ? "deleted" : "inserts", gstate.refused_row.GetIndex(),
+			                                table_name, obstacle));
+		}
 		// a refusal names the commit of the call that found the row
 		if (gstate.local_row.IsValid()) {
 			DuckLakeTransaction::ThrowCannotCherryPick(
 			    commit->At(gstate.local_snapshot),
 			    StringUtil::Format("row %d of table \"%s\" has a transaction local row id", gstate.local_row.GetIndex(),
 			                       table_name));
-		}
-		if (gstate.refused_row.IsValid() && written_rows) {
-			DuckLakeTransaction::ThrowCannotCherryPick(
-			    commit->At(gstate.refused_snapshot),
-			    StringUtil::Format("it deleted row %d of table \"%s\", which the attached branch holds again",
-			                       gstate.refused_row.GetIndex(), table_name));
 		}
 		if (gstate.refused_row.IsValid()) {
 			// a pick names what the commit does to the row, a revert what the commit did to it
@@ -374,19 +378,19 @@ public:
 class DuckLakeLogicalCherryPickCheck : public DuckLakeLogicalPickOperator {
 public:
 	DuckLakeLogicalCherryPickCheck(TableIndex table_index, shared_ptr<DuckLakePickedCommit> commit_p,
-	                               string table_name_p, bool written_rows)
+	                               string table_name_p, string obstacle_p = string())
 	    : DuckLakeLogicalPickOperator(table_index, {LogicalType::BIGINT}), commit(std::move(commit_p)),
-	      table_name(std::move(table_name_p)), written_rows(written_rows) {
+	      table_name(std::move(table_name_p)), obstacle(std::move(obstacle_p)) {
 	}
 
 	shared_ptr<DuckLakePickedCommit> commit;
 	string table_name;
-	bool written_rows;
+	string obstacle;
 
 public:
 	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override {
 		auto &child = planner.CreatePlan(*children[0]);
-		return planner.Make<DuckLakeCherryPickCheck>(types, commit, table_name, written_rows, child);
+		return planner.Make<DuckLakeCherryPickCheck>(types, commit, table_name, obstacle, child);
 	}
 
 	string GetName() const override {
@@ -728,48 +732,47 @@ static unique_ptr<LogicalOperator> PlanPickedCheck(ClientContext &context, Binde
 	}
 	auto verdicts = make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(verdict));
 	verdicts->children.push_back(std::move(rows));
-	auto check = make_uniq<DuckLakeLogicalCherryPickCheck>(binder.GenerateTableIndex(), commit,
-	                                                       table.name.GetIdentifierName(), false);
+	auto check =
+	    make_uniq<DuckLakeLogicalCherryPickCheck>(binder.GenerateTableIndex(), commit, table.name.GetIdentifierName());
 	check->SetChild(std::move(verdicts));
 	return std::move(check);
 }
 
-//! The check that the attached branch holds no row the revert writes back, a merge can have kept it there
+//! The check that the call writes no row under a new row id, with held_rows none that the attached branch holds
 static unique_ptr<LogicalOperator> PlanWrittenCheck(ClientContext &context, Binder &binder,
                                                     DuckLakeTransaction &transaction,
                                                     const shared_ptr<DuckLakePickedCommit> &commit,
-                                                    DuckLakeTableEntry &table, bool removes_rows) {
+                                                    DuckLakeTableEntry &table, bool removes_rows, bool held_rows,
+                                                    const string &obstacle) {
 	bool range = !commit->range.empty();
 	auto rows = ScanPickedChanges(context, binder, transaction, *commit, table, WrittenScan(*commit), false, true,
-	                              range && removes_rows, range);
+	                              range && removes_rows);
 	auto written = ColumnRefs(*rows);
 	if (removes_rows) {
-		// a row the commit updated is held, the check of the removed rows compares its values
+		// a row the commit updated keeps its row id, the check of the removed rows looks for it
 		auto removed_rows =
 		    ScanPickedChanges(context, binder, transaction, *commit, table, RemovedScan(*commit), false, true, range);
 		auto removed = ColumnRefs(*removed_rows);
 		rows = JoinRowIds(context, binder, JoinType::ANTI, std::move(rows), *written[0], std::move(removed_rows),
 		                  *removed[0]);
 	}
-	auto attached_rows = ScanAttachedRows(context, binder, table, false, {COLUMN_IDENTIFIER_ROW_ID});
-	auto attached = ColumnRefs(*attached_rows);
-	rows = JoinRowIds(context, binder, JoinType::SEMI, std::move(rows), *written[0], std::move(attached_rows),
-	                  *attached[0]);
+	if (held_rows) {
+		auto attached_rows = ScanAttachedRows(context, binder, table, false, {COLUMN_IDENTIFIER_ROW_ID});
+		auto attached = ColumnRefs(*attached_rows);
+		rows = JoinRowIds(context, binder, JoinType::SEMI, std::move(rows), *written[0], std::move(attached_rows),
+		                  *attached[0]);
+	}
 	vector<unique_ptr<Expression>> verdict;
 	verdict.push_back(std::move(written[0]));
-	verdict.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
 	verdict.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
 	verdict.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
-	if (range) {
-		verdict.push_back(std::move(written[1]));
-	} else {
-		verdict.push_back(
-		    make_uniq<BoundConstantExpression>(Value::BIGINT(NumericCast<int64_t>(commit->snapshot.snapshot_id))));
-	}
+	verdict.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
+	verdict.push_back(
+	    make_uniq<BoundConstantExpression>(Value::BIGINT(NumericCast<int64_t>(commit->snapshot.snapshot_id))));
 	auto verdicts = make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(verdict));
 	verdicts->children.push_back(std::move(rows));
 	auto check = make_uniq<DuckLakeLogicalCherryPickCheck>(binder.GenerateTableIndex(), commit,
-	                                                       table.name.GetIdentifierName(), true);
+	                                                       table.name.GetIdentifierName(), obstacle);
 	check->SetChild(std::move(verdicts));
 	return std::move(check);
 }
@@ -837,11 +840,29 @@ static unique_ptr<LogicalOperator> PlanStepResult(Binder &binder, DuckLakeTableE
 //! The steps that write the changes of the picked commit to a table or undo them, in the order they run in
 static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTransaction &transaction,
                             const shared_ptr<DuckLakePickedCommit> &commit, DuckLakeTableEntry &table, bool writes_rows,
-                            bool removes_rows, vector<unique_ptr<LogicalOperator>> &steps) {
-	if (writes_rows && commit->preferred_tables.count(table.GetTableId()) > 0) {
-		steps.push_back(PlanStepResult(binder, table,
-		                               PlanWrittenCheck(context, binder, transaction, commit, table, removes_rows),
-		                               ROWS_CHECKED_COLUMN));
+                            bool removes_rows, const map<TableIndex, bool> &returned_tables,
+                            vector<unique_ptr<LogicalOperator>> &steps) {
+	auto preferred = commit->preferred_tables.find(table.GetTableId());
+	auto returned = returned_tables.find(table.GetTableId());
+	string obstacle;
+	bool held_rows = false;
+	if (writes_rows && preferred != commit->preferred_tables.end() &&
+	    commit->snapshot.snapshot_id < transaction.GetMetadataManager().FirstMovedSnapshot(preferred->second)) {
+		// the commits that the merge moved stand behind the deletes it took back
+		obstacle = StringUtil::Format("the merge in snapshot %d can have brought back", preferred->second);
+	} else if (writes_rows && returned != returned_tables.end() && commit->Last().snapshot.branch_id > 0) {
+		// nothing tells a later revert or merge that the pick wrote a row that main had deleted
+		obstacle = "a rebase can have brought back";
+	} else if (writes_rows && returned != returned_tables.end()) {
+		held_rows = !returned->second;
+		obstacle =
+		    held_rows ? "the attached branch holds already" : "a revert can have brought back under another row id";
+	}
+	if (!obstacle.empty()) {
+		steps.push_back(PlanStepResult(
+		    binder, table,
+		    PlanWrittenCheck(context, binder, transaction, commit, table, removes_rows, held_rows, obstacle),
+		    ROWS_CHECKED_COLUMN));
 	}
 	if (removes_rows) {
 		steps.push_back(PlanStepResult(binder, table,
@@ -919,6 +940,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 		auto later_changes = AddPickedTables(transaction, later, true, inserted_tables, deleted_tables);
 		changes.tables_inserted_inlined.merge(later_changes.tables_inserted_inlined);
 		changes.tables_deleted_inlined.merge(later_changes.tables_deleted_inlined);
+		changes.tables_resolved_prefer_branch.merge(later_changes.tables_resolved_prefer_branch);
 	}
 	// a revert removes the rows the commit inserted and writes the rows it deleted
 	auto &written_tables = commit->revert ? deleted_tables : inserted_tables;
@@ -932,6 +954,14 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 	vector<reference<DuckLakeTableEntry>> entries;
 	for (auto &table_id : tables) {
 		entries.push_back(GetPickedTable(transaction, *commit, table_id));
+	}
+	// a commit that a merge moved can write a deleted row back under its row id, a revert can have copied that row
+	map<TableIndex, bool> returned_tables;
+	if (!commit->revert && !changes.tables_resolved_prefer_branch.empty()) {
+		auto copied_tables = transaction.GetMetadataManager().ReadCopiedTables(*commit);
+		for (auto &table_id : changes.tables_resolved_prefer_branch) {
+			returned_tables[table_id] = copied_tables.find(table_id) != copied_tables.end();
+		}
 	}
 	// the steps of a table run one after the other, as the members of an ordered union
 	vector<unique_ptr<LogicalOperator>> steps;
@@ -953,7 +983,7 @@ static unique_ptr<LogicalOperator> PlanPickedCommit(ClientContext &context, Bind
 			}
 		}
 		PlanPickedTable(context, binder, transaction, commit, table, written_tables.count(table_id) > 0,
-		                removed_tables.count(table_id) > 0, steps);
+		                removed_tables.count(table_id) > 0, returned_tables, steps);
 	}
 	return binder.UnionOperators(std::move(steps), CherryPickStepTypes().size());
 }

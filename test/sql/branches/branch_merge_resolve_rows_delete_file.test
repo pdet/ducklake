@@ -82,7 +82,7 @@ FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main',
 ----
 5	9	{tables_inserted_into=[1], tables_deleted_from=[1]}	1	{prefer_main=[1]}
 6	10	{tables_deleted_from=[1]}	0	{prefer_main=[1]}
-7	11	{tables_inserted_into=[2], tables_deleted_from=[2]}	1	{prefer_branch=[2]}
+7	11	{tables_inserted_into=[2], tables_deleted_from=[2], tables_resolved_prefer_branch=[2]}	1	{prefer_branch=[2]}
 8	12	{tables_deleted_from=[2]}	0	{prefer_branch=[2]}
 
 query TT

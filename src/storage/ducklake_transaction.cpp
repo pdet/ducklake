@@ -3280,14 +3280,22 @@ void DuckLakeTransaction::CheckNotReverted(DuckLakePickedCommit &commit) {
 		commit.standing_reverts.insert(later.snapshot.snapshot_id);
 	}
 	map<idx_t, idx_t> reverted_by;
+	optional_idx merge_id;
 	for (auto entry = commits.rbegin(); entry != commits.rend(); ++entry) {
 		auto other_id = entry->first;
 		if (other_id > snapshot_id) {
 			for (auto &table_id : entry->second.tables_compacted) {
 				commit.compacted_tables[table_id] = other_id;
 			}
-			auto &preferred = entry->second.tables_resolved_prefer_branch;
-			commit.preferred_tables.insert(preferred.begin(), preferred.end());
+			if (!entry->second.merged_branches.empty()) {
+				merge_id = other_id;
+			}
+			for (auto &table_id : entry->second.tables_resolved_prefer_branch) {
+				// a moved snapshot can carry the answer of a rebase, the commit of the rebase brought no row back
+				if (!entry->second.AnswersRebase()) {
+					commit.preferred_tables.emplace(table_id, merge_id.IsValid() ? merge_id.GetIndex() : other_id);
+				}
+			}
 		}
 		if (commit.standing_reverts.find(other_id) != commit.standing_reverts.end()) {
 			// a revert stands until a newer one that stands undoes it, the one of this call undoes its own snapshots

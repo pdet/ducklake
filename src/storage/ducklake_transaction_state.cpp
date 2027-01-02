@@ -1859,25 +1859,62 @@ optional_ptr<MergeSideSnapshot> FindSideSnapshot(vector<MergeSideSnapshot> &side
 optional_ptr<const MergeSideSnapshot> FindReturningSnapshot(const vector<MergeSideSnapshot> &side, idx_t after_snapshot,
                                                             TableIndex table_id) {
 	for (auto &snapshot : side) {
-		auto &changes = snapshot.changes;
-		auto &resolved = changes.tables_resolved_prefer_branch;
-		if (snapshot.snapshot_id <= after_snapshot || resolved.find(table_id) == resolved.end()) {
-			continue;
-		}
-		// the commit of a rebase changes no row, the snapshots it replayed carry the answer
-		if (!changes.merged_branches.empty() || changes.created_branches.empty()) {
+		auto &resolved = snapshot.changes.tables_resolved_prefer_branch;
+		if (snapshot.snapshot_id > after_snapshot && resolved.find(table_id) != resolved.end() &&
+		    !snapshot.changes.AnswersRebase()) {
 			return &snapshot;
 		}
 	}
 	return nullptr;
 }
 
+//! Whether a snapshot inserted rows into a table
+bool InsertsInto(const MergeSideSnapshot &snapshot, TableIndex table_id) {
+	auto &changes = snapshot.changes;
+	return changes.inserted_tables.find(table_id) != changes.inserted_tables.end() ||
+	       changes.tables_inserted_inlined.find(table_id) != changes.tables_inserted_inlined.end();
+}
+
+//! The snapshot a later one reverted that can have brought back a row that a commit deleted, unset where none can
+optional_idx FindRevertedDeletion(const MergeSideSnapshot &later, const MergeSideSnapshot &deletion,
+                                  TableIndex table_id) {
+	auto &reverted = later.changes.reverted_snapshots;
+	if (reverted.find(deletion.snapshot_id) != reverted.end()) {
+		return deletion.snapshot_id;
+	}
+	// a deletion that undid a revert lets the commit which that one had undone be reverted once more
+	auto &undone = deletion.changes.reverted_snapshots;
+	bool again = later.snapshot_id > deletion.snapshot_id && InsertsInto(later, table_id) && !reverted.empty() &&
+	             !undone.empty() && *reverted.begin() < *undone.rbegin();
+	return again ? optional_idx(*reverted.begin()) : optional_idx();
+}
+
 //! Whether a snapshot can have written deleted rows of a table back under other row ids, as a revert does
 bool CanReturnRows(const MergeSideSnapshot &snapshot, TableIndex table_id) {
-	auto &changes = snapshot.changes;
-	bool inserted = changes.inserted_tables.find(table_id) != changes.inserted_tables.end() ||
-	                changes.tables_inserted_inlined.find(table_id) != changes.tables_inserted_inlined.end();
-	return inserted && !changes.reverted_snapshots.empty();
+	return InsertsInto(snapshot, table_id) && !snapshot.changes.reverted_snapshots.empty();
+}
+
+//! The revert of a side that can have written back a row of the fork which a commit deleted, unset where there is none
+optional_idx FindRevertOf(const vector<MergeSideSnapshot> &side, idx_t fork, const MergeSideSnapshot &deletion,
+                          TableIndex table_id) {
+	// a later commit can have deleted the version that an update or an answer wrote
+	bool deleted_later = InsertsInto(deletion, table_id) || FindReturningSnapshot(side, deletion.snapshot_id, table_id);
+	for (auto &later : side) {
+		if (later.snapshot_id < deletion.snapshot_id || !CanReturnRows(later, table_id)) {
+			continue;
+		}
+		// the first one to write the row back undid its deletion or that of a copy from ahead of the fork
+		auto &reverted = later.changes.reverted_snapshots;
+		if (deleted_later || reverted.count(deletion.snapshot_id) > 0 || *reverted.begin() <= fork) {
+			return later.snapshot_id;
+		}
+	}
+	return optional_idx();
+}
+
+string RevertDoubt(idx_t snapshot_id, const char *owner) {
+	return StringUtil::Format("the revert in snapshot %d of %s can have brought a row back under another row id",
+	                          snapshot_id, owner);
 }
 
 //! Why a commit of a side that deleted a row is not known to have only deleted it, empty when it only deleted
@@ -1889,16 +1926,15 @@ string SharedDeletionDoubt(const vector<MergeSideSnapshot> &side, idx_t snapshot
 		}
 		// an update deletes a row and inserts its new version in one commit
 		auto &changes = snapshot.changes;
-		if (changes.inserted_tables.find(table_id) != changes.inserted_tables.end() ||
-		    changes.tables_inserted_inlined.find(table_id) != changes.tables_inserted_inlined.end()) {
+		if (InsertsInto(snapshot, table_id)) {
 			return StringUtil::Format("snapshot %d of %s also inserted into the table", snapshot_id, owner);
 		}
 		// a revert brings a deleted row back under another row id
 		for (auto &later : side) {
-			auto &reverted = later.changes.reverted_snapshots;
-			if (reverted.find(snapshot_id) != reverted.end()) {
+			auto reverted = FindRevertedDeletion(later, snapshot, table_id);
+			if (reverted.IsValid()) {
 				return StringUtil::Format("snapshot %d of %s reverted snapshot %d", later.snapshot_id, owner,
-				                          snapshot_id);
+				                          reverted.GetIndex());
 			}
 		}
 		// a list that does not name the deletion does not tell what else its commit did
@@ -1928,13 +1964,6 @@ string SharedDeletionDoubt(const vector<MergeSideSnapshot> &side, idx_t snapshot
 string MovedRowsDoubt(const vector<MergeSideSnapshot> &side, idx_t snapshot_id, TableIndex table_id,
                       const char *owner) {
 	for (auto &snapshot : side) {
-		if (CanReturnRows(snapshot, table_id)) {
-			return StringUtil::Format(
-			    "the revert in snapshot %d of %s can have brought a row back under another row id",
-			    snapshot.snapshot_id, owner);
-		}
-	}
-	for (auto &snapshot : side) {
 		if (snapshot.snapshot_id != snapshot_id) {
 			continue;
 		}
@@ -1960,6 +1989,8 @@ struct SharedDeletionJudgment {
 	string doubt;
 	//! Why no answer can prefer a side of a row in doubt, empty when one can
 	string kept_out;
+	//! Why none can where main shows no newer version of the row under its row id
+	string moved;
 };
 
 //! What CheckChangeConflicts reads of a commit of the target, commits with equal keys get equal answers from it
@@ -4640,6 +4671,10 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				known_snapshots.insert(expired.begin(), expired.end());
 			}
 			for (const auto &other : others) {
+				if (!other.changes.created_branches.empty()) {
+					// no older release opens a catalog that holds a branch
+					break;
+				}
 				if (known_snapshots.find(other.snapshot_id) != known_snapshots.end()) {
 					continue;
 				}
@@ -6274,7 +6309,77 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			if (judgment.kept_out.empty() && repeats_row_id()) {
 				judgment.kept_out = "rows of the table can share one row id";
 			}
+			for (const auto &snapshot : own) {
+				if (judgment.kept_out.empty() && CanReturnRows(snapshot, table_id)) {
+					judgment.kept_out = RevertDoubt(snapshot.snapshot_id, "the branch");
+				}
+			}
+			if (judgment.kept_out.empty()) {
+				auto revert = FindRevertOf(others, fork, *FindSideSnapshot(others, other_commit.first), table_id);
+				if (revert.IsValid()) {
+					judgment.moved = RevertDoubt(revert.GetIndex(), "main");
+				}
+			}
 			return judgment;
+		};
+		// the row ids a data file of a rewrite stores, by position, each file read once
+		map<DataFileIndex, vector<idx_t>> stored_row_ids;
+		auto row_ids_of = [&](const DuckLakeRewriteFile &file, bool required) -> const vector<idx_t> & {
+			auto stored = stored_row_ids.find(file.data_file_id);
+			if (stored == stored_row_ids.end()) {
+				stored = stored_row_ids.emplace(file.data_file_id, read_rows(table_id, file, required).row_ids).first;
+			}
+			return stored->second;
+		};
+		// the data files of the table that the branch deleted from or ended, with what holds the row ids of their rows
+		set<DataFileIndex> file_ids;
+		map<DataFileIndex, DuckLakeRewriteSource> held_sources;
+		// the row ids under which main shows a row it wrote since the fork, in their order
+		optional<vector<idx_t>> shown_rows;
+		auto read_shown_rows = [&]() {
+			vector<idx_t> row_ids;
+			for (const auto &row : newer_inlined_rows(table_id, false, true)) {
+				row_ids.push_back(row.first);
+			}
+			auto found = side_files(table_id, file_ids, false, true);
+			held_sources = std::move(found.sources);
+			for (const auto &output : found.outputs) {
+				const auto stored = read_rows(table_id, output, false).row_ids;
+				auto deleted = stored.empty() ? set<idx_t>()
+				                              : other_deleted_positions(table_id, output.data_file_id, optional_idx());
+				for (idx_t position = 0; position < stored.size(); position++) {
+					if (deleted.find(position) == deleted.end()) {
+						row_ids.push_back(stored[position]);
+					}
+				}
+			}
+			std::sort(row_ids.begin(), row_ids.end());
+			shown_rows = std::move(row_ids);
+		};
+		// whether main shows a row of the fork under its row id, told by its place in a data file or inlined by row id
+		auto shows_row = [&](DataFileIndex file, idx_t position) {
+			if (!shown_rows || (file.IsValid() && held_sources.empty())) {
+				read_shown_rows();
+			}
+			optional_idx row_id;
+			auto source = held_sources.find(file);
+			if (!file.IsValid()) {
+				row_id = position;
+			} else if (source != held_sources.end()) {
+				vector<idx_t> counted;
+				const auto &row_ids = source->second.mapped ? counted : row_ids_of(source->second.file, false);
+				if (position < row_ids.size()) {
+					row_id = row_ids[position];
+				} else if (row_ids.empty() && source->second.row_id_start.IsValid()) {
+					row_id = source->second.row_id_start.GetIndex() + position;
+				}
+			}
+			return row_id.IsValid() && std::binary_search(shown_rows->begin(), shown_rows->end(), row_id.GetIndex());
+		};
+		// why no answer can prefer a side of a row in doubt, empty when one can and where nothing asks for it
+		auto row_kept_out = [&](const SharedDeletionJudgment &judgment, DataFileIndex file, optional_idx position) {
+			bool looks = (prefers_side || refused_files) && !judgment.moved.empty() && position.IsValid();
+			return looks && !shows_row(file, position.GetIndex()) ? judgment.moved : judgment.kept_out;
 		};
 		// notes a data file that holds a row in doubt, or none for an inlined row
 		auto refuse_row = [&](DataFileIndex file, bool contested) {
@@ -6295,8 +6400,12 @@ void DuckLakeTransactionState::PlanBranchMerge(
 		};
 		// a row that main deleted by the fork lives on in the branch alone, a revert of main writes it once more
 		if (auto kept = FindReturningSnapshot(own, fork, table_id)) {
+			// behind the fork main can have deleted such a row only once an answer had brought it back there as well
+			auto returned = FindReturningSnapshot(others, fork, table_id);
 			for (const auto &other : others) {
-				if (!CanReturnRows(other, table_id) || *other.changes.reverted_snapshots.begin() > fork) {
+				bool after_return = returned && returned->snapshot_id < other.snapshot_id;
+				if (!CanReturnRows(other, table_id) ||
+				    (*other.changes.reverted_snapshots.begin() > fork && !after_return)) {
 					continue;
 				}
 				obstacle.kind = MergeBothObstacle::Kind::RETURNED_ROW;
@@ -6316,7 +6425,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				if (judgment.doubt.empty()) {
 					continue;
 				}
-				bool contested = judgment.kept_out.empty();
+				const auto kept_out = row_kept_out(judgment, DataFileIndex(), end.row_id);
+				bool contested = kept_out.empty();
 				if (prefers_side && contested) {
 					contested_rows.emplace(end.row_id, end.source_snapshot);
 					continue;
@@ -6325,7 +6435,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				obstacle.position = end.row_id;
 				obstacle.source_snapshot = end.source_snapshot;
 				obstacle.main_snapshot = end.main_snapshot;
-				obstacle.doubt = prefers_side ? judgment.kept_out : judgment.doubt;
+				obstacle.doubt = prefers_side ? kept_out : judgment.doubt;
 				if (!refused_files) {
 					return obstacle;
 				}
@@ -6356,9 +6466,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			}
 		}
 		read_own_inlined_files(table_id);
-		// the data files of the table that the branch deleted from or ended, each with its first snapshot
+		// the same data files, each with the first snapshot of the branch that did it
 		map<DataFileIndex, idx_t> files;
-		set<DataFileIndex> file_ids;
 		for (const auto &snapshot : own) {
 			for (const auto &file : snapshot.files) {
 				if (file.second == table_id && file_ids.insert(file.first).second) {
@@ -6707,7 +6816,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				return false;
 			}
 			bool later_rows = ends_later_rows(file, own_snapshot);
-			bool contested = judgment.kept_out.empty() && !later_rows;
+			const auto kept_out = row_kept_out(judgment, file, position);
+			bool contested = kept_out.empty() && !later_rows;
 			if (prefers_side && contested) {
 				// main keeps its date here as well, the answer decides between the newer versions of the row
 				contested_files[file].contested_positions.emplace(position.GetIndex(), own_snapshot);
@@ -6720,7 +6830,7 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				obstacle.position = position;
 				obstacle.source_snapshot = own_snapshot;
 				obstacle.main_snapshot = other_snapshot;
-				obstacle.doubt = prefers_side ? judgment.kept_out : judgment.doubt;
+				obstacle.doubt = prefers_side ? kept_out : judgment.doubt;
 			}
 			refuse_row(file, contested);
 			return true;
@@ -6829,29 +6939,32 @@ void DuckLakeTransactionState::PlanBranchMerge(
 			}
 			return held;
 		};
-		// whether the two ends of a data file took a row
-		auto ends_share_row = [&](DataFileIndex file, idx_t held_rows) {
-			// a file without a count keeps both out
+		// the number of rows of a data file, a file without a count keeps both out
+		auto record_count_of = [&](DataFileIndex file) {
 			idx_t record_count = DConstants::INVALID_INDEX;
 			auto counts = read(DuckLakeMetadataManager::DataFileRecordCountQuery(file), "the rows of a data file");
 			for (auto &row : *counts) {
 				record_count = row.GetValue<idx_t>(0);
 			}
-			return held_rows < record_count;
+			return record_count;
 		};
 		for (const auto &own_end : own_ends) {
 			auto file = own_end.first;
 			if (is_refused(file)) {
 				continue;
 			}
-			// one row of each commit of main is tested, an answer that prefers a side takes each row
+			// one row of each commit of main is tested, an answer that prefers a side takes each row, as does the list
+			// where a revert can have moved some of them
 			map<pair<idx_t, bool>, idx_t> other_commits;
 			bool doubted = false;
 			auto shared_with_end = [&](idx_t position, idx_t other_snapshot, bool in_delete_file) {
 				if (own_positions.find(make_pair(file.index, position)) != own_positions.end()) {
 					return;
 				}
-				if (prefers_side) {
+				bool each_row =
+				    prefers_side ||
+				    (refused_files && !judge({own_end.second, true}, {other_snapshot, in_delete_file}).moved.empty());
+				if (each_row) {
 					doubted = in_doubt(file, position, own_end.second, true, other_snapshot, in_delete_file) || doubted;
 					return;
 				}
@@ -6884,29 +6997,30 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				const auto &judgment = judge({own_end.second, true}, {ended->second, true});
 				bool agree = judgment.doubt.empty();
 				auto held = agree ? set<idx_t>() : held_positions(file);
-				bool share_row = !agree && ends_share_row(file, held.size());
-				bool contested = judgment.kept_out.empty() && !ends_later_rows(file, own_end.second);
+				auto record_count = agree ? 0 : record_count_of(file);
+				bool share_row = held.size() < record_count;
+				// the first row both ends took that main shows no more under its row id
+				optional_idx moved_row;
+				bool looks = share_row && !judgment.moved.empty() && (prefers_side || refused_files);
+				for (idx_t position = 0; looks && !moved_row.IsValid() && position < record_count; position++) {
+					if (held.find(position) == held.end() && !shows_row(file, position)) {
+						moved_row = position;
+					}
+				}
+				bool contested =
+				    judgment.kept_out.empty() && !moved_row.IsValid() && !ends_later_rows(file, own_end.second);
 				if (share_row && prefers_side && contested) {
 					// each row that no store holds is in doubt
 					contested_files[file].end_snapshot = own_end.second;
 					contested_files[file].dead_positions = std::move(held);
 				} else if (share_row) {
-					doubted = in_doubt(file, optional_idx(), own_end.second, true, ended->second, true);
+					doubted = in_doubt(file, moved_row, own_end.second, true, ended->second, true);
 				}
 			}
 			if (doubted && !refused_files) {
 				return obstacle;
 			}
 		}
-		// the row ids a data file of a rewrite stores, by position, each file read once
-		map<DataFileIndex, vector<idx_t>> stored_row_ids;
-		auto row_ids_of = [&](const DuckLakeRewriteFile &file, bool required) -> const vector<idx_t> & {
-			auto stored = stored_row_ids.find(file.data_file_id);
-			if (stored == stored_row_ids.end()) {
-				stored = stored_row_ids.emplace(file.data_file_id, read_rows(table_id, file, required).row_ids).first;
-			}
-			return stored->second;
-		};
 		// a row both sides deleted across a rewrite is told by its row id, read only beside a commit in doubt
 		auto judged_files = written_files;
 		judged_files.insert(rewritten_again.begin(), rewritten_again.end());
@@ -7220,8 +7334,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				if (!followed.newer_inlined_rows.empty() && !changes.tables_deleted_inlined.count(table_id)) {
 					added_changes[snapshot_id].insert(StringUtil::Format("inlined_delete:%d", table_id.index));
 				}
-				// a row main deleted lives on in the branch alone, its merge needs no answer that would tell of it
-				if (merge.rebase && !changes.tables_resolved_prefer_branch.count(table_id)) {
+				// a pick of this snapshot looks for rows that main had deleted, behind a rebase a merge does so too
+				if (!changes.tables_resolved_prefer_branch.count(table_id)) {
 					added_changes[snapshot_id].insert(StringUtil::Format("resolved_prefer_branch:%d", table_id.index));
 				}
 			}
