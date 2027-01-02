@@ -97,8 +97,12 @@ void VerifyNoNullValues(ClientContext &context, DuckLakeTransaction &transaction
 
 constexpr column_t DuckLakeMultiFileReader::COLUMN_IDENTIFIER_SNAPSHOT_ID;
 
+DuckLakeVersion DuckLakeTableEntry::GetDuckLakeVersion() const {
+	return ParentCatalog().Cast<DuckLakeCatalog>().GetDuckLakeVersion();
+}
+
 void DuckLakeTableEntry::CheckSupportedType(const LogicalType &type) {
-	DuckLakeTypes::CheckSupportedType(type, ParentCatalog().Cast<DuckLakeCatalog>().GetDuckLakeVersion());
+	DuckLakeTypes::CheckSupportedType(type, GetDuckLakeVersion());
 }
 
 DuckLakeTableEntry::DuckLakeTableEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateTableInfo &info,
@@ -109,9 +113,9 @@ DuckLakeTableEntry::DuckLakeTableEntry(Catalog &catalog, SchemaCatalogEntry &sch
       table_uuid(std::move(table_uuid_p)), data_path(std::move(data_path_p)), field_data(std::move(field_data_p)),
       next_column_id(next_column_id_p), inlined_data_tables(std::move(inlined_data_tables_p)),
       local_change(local_change) {
-	// alters check the columns they change, and loaded tables keep the stored types
+	// alters check the columns they change, and loaded tables keep the stored columns
 	if (local_change.type == LocalChangeType::CREATED) {
-		DuckLakeTypes::CheckSupportedTypes(columns, ParentCatalog().Cast<DuckLakeCatalog>().GetDuckLakeVersion());
+		DuckLakeTypes::CheckNewColumns(columns, GetDuckLakeVersion());
 	}
 	for (auto &col : columns.Logical()) {
 		if (col.Generated()) {
@@ -762,6 +766,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	if (!table_info.columns.ColumnExists(info.old_name)) {
 		throw CatalogException("Failed to rename column - column %s does not exist", info.old_name);
 	}
+	DuckLakeTypes::CheckNewName(info.new_name, GetDuckLakeVersion());
 	auto &col = table_info.columns.GetColumn(info.old_name);
 	auto &field_id = GetFieldId(col.Physical());
 
@@ -822,7 +827,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	}
 
 	table_info.columns.AddColumn(info.new_column.Copy());
-	CheckSupportedType(info.new_column.Type());
+	DuckLakeTypes::CheckNewColumn(info.new_column.Name(), info.new_column.Type(), GetDuckLakeVersion());
 
 	auto next_col = GetNextColumnId(transaction);
 	auto initial_default = transaction.TakeInitialDefault();
@@ -1084,6 +1089,7 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::GetNestedEvolution(const DuckLak
 		auto entry = source_type_map.find(target_name);
 		if (entry == source_type_map.end()) {
 			// type not found - this is a new entry
+			DuckLakeTypes::CheckNewColumn(target_name, target_type, GetDuckLakeVersion());
 			// first construct a new field id for this entry
 			idx_t next_col = next_column_id_p.GetIndex();
 			auto field_id =
@@ -1306,7 +1312,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 
 	auto &col = table_info.columns.GetColumnMutable(info.column_path[0]);
 	auto new_root_id = GetFieldId(col.Physical()).AddField(info.column_path, std::move(child_field_id));
-	CheckSupportedType(info.new_field.Type());
+	DuckLakeTypes::CheckNewColumn(info.new_field.Name(), info.new_field.Type(), GetDuckLakeVersion());
 	return AlterColumnType(context, transaction, table_info, col, std::move(new_root_id), std::move(change_info),
 	                       next_field_id);
 }
@@ -1364,6 +1370,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 		throw CatalogException("Failed to rename field %s to %s - field with this name already exists in column \"%s\"",
 		                       info.column_path.back(), info.new_name, StringUtil::Join(parent_path, "."));
 	}
+	DuckLakeTypes::CheckNewName(info.new_name, GetDuckLakeVersion());
 
 	// drop the field and re-add it under its new name
 	auto change_info = make_uniq<ColumnChangeInfo>();

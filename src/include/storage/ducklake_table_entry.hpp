@@ -257,6 +257,7 @@ private:
 	                                          ColumnChangeInfo &result, optional_idx parent_idx,
 	                                          optional_idx &next_column_id);
 
+	DuckLakeVersion GetDuckLakeVersion() const;
 	void CheckSupportedType(const LogicalType &type);
 
 protected:

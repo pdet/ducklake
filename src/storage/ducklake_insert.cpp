@@ -1145,7 +1145,7 @@ PhysicalOperator &DuckLakeCatalog::PlanCreateTableAs(ClientContext &context, Phy
 	    context, planner, plan, op.schema, columns, create_info.GetTableName(), sort_data.get(), SortOnInsert(scope),
 	    GetInliningLimit(context, create_info.GetTableName(), scope, columns));
 
-	DuckLakeTypes::CheckSupportedTypes(columns, GetDuckLakeVersion());
+	DuckLakeTypes::CheckNewColumns(columns, GetDuckLakeVersion());
 	auto table_uuid = duck_transaction.GenerateUUID();
 	auto table_data_path =
 	    duck_schema.GenerateTableDataPath(table_uuid, create_info.GetTableName().GetIdentifierName());

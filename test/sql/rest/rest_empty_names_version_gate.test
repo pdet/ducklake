@@ -1,0 +1,35 @@
+# name: test/sql/rest/rest_empty_names_version_gate.test
+# description: A REST client changes the type of a struct that holds a field without a name in a catalog kept below 2.0
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS rest_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    DUCKLAKE_VERSION '1.1')
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (s STRUCT(a INTEGER, b INTEGER))
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_column SET column_name = '' WHERE column_name = 'a'
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS rest_lake
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+ALTER TABLE dl.t ALTER s TYPE STRUCT("" INTEGER, b BIGINT)
+
+statement error
+ALTER TABLE dl.t ALTER s TYPE STRUCT("" INTEGER, b BIGINT, c STRUCT("" INTEGER))
+----
+does not support columns or fields with an empty name

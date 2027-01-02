@@ -138,6 +138,14 @@
       ]
     },
     {
+      "reason": "An empty column or field name needs DuckLake 2.0 and is rejected when ducklake_default_version is pinned to 1.0",
+      "paths": [
+        "test/sql/add_files/add_files_hive_nested_field_name.test",
+        "test/sql/data_inlining/empty_column_name_inlining.test",
+        "test/sql/rest/rest_create_table_validation.test"
+      ]
+    },
+    {
       "reason": "Nested macro parameter types and defaults were added in 1.1 and are not available when ducklake_default_version is pinned to 1.0",
       "paths": [
         "test/sql/issues/issue_1116_nested_macro_parameters.test"

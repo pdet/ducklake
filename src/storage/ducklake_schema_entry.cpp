@@ -198,7 +198,7 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateFunction(CatalogTransactio
 			throw NotImplementedException("DuckLake does not support macros with a RETURNS type");
 		}
 		for (auto &type : macro->types) {
-			DuckLakeTypes::CheckSupportedType(type, version);
+			DuckLakeTypes::CheckNewType(type, version);
 			if (DuckLakeTypes::IsNested(type) && !ducklake_catalog.SupportsV1_1Metadata()) {
 				ThrowUnsupportedByVersion(version, "nested macro parameter types");
 			}

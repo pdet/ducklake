@@ -233,9 +233,29 @@ void DuckLakeTypes::CheckSupportedType(const LogicalType &type, DuckLakeVersion 
 	});
 }
 
-void DuckLakeTypes::CheckSupportedTypes(const ColumnList &columns, DuckLakeVersion version) {
+static void CheckEmptyName(bool is_empty, DuckLakeVersion version) {
+	if (is_empty && version < DuckLakeVersion::V2_0_DEV1) {
+		ThrowUnsupportedByVersion(version, "columns or fields with an empty name");
+	}
+}
+
+void DuckLakeTypes::CheckNewName(const Identifier &name, DuckLakeVersion version) {
+	CheckEmptyName(name.empty(), version);
+}
+
+void DuckLakeTypes::CheckNewType(const LogicalType &type, DuckLakeVersion version) {
+	CheckEmptyName(TypeExpression::HasEmptyMemberName(type), version);
+	CheckSupportedType(type, version);
+}
+
+void DuckLakeTypes::CheckNewColumn(const Identifier &name, const LogicalType &type, DuckLakeVersion version) {
+	CheckNewName(name, version);
+	CheckNewType(type, version);
+}
+
+void DuckLakeTypes::CheckNewColumns(const ColumnList &columns, DuckLakeVersion version) {
 	for (auto &col : columns.Logical()) {
-		CheckSupportedType(col.Type(), version);
+		CheckNewColumn(col.Name(), col.Type(), version);
 	}
 }
 

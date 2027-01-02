@@ -26,7 +26,13 @@ public:
 	static LogicalType FromDuckDBString(const string &type, ClientContext &context);
 	static string ToString(const LogicalType &str);
 	static void CheckSupportedType(const LogicalType &type, DuckLakeVersion version);
-	static void CheckSupportedTypes(const ColumnList &columns, DuckLakeVersion version);
+	//! A new name of a column or a field can be empty from version 2.0 on
+	static void CheckNewName(const Identifier &name, DuckLakeVersion version);
+	//! Checks a new type and the names of its fields
+	static void CheckNewType(const LogicalType &type, DuckLakeVersion version);
+	//! Checks a new column or a new field
+	static void CheckNewColumn(const Identifier &name, const LogicalType &type, DuckLakeVersion version);
+	static void CheckNewColumns(const ColumnList &columns, DuckLakeVersion version);
 
 	//! VARCHAR and BLOB, whose values can be the text NULL
 	static bool IsStringType(const LogicalType &type);

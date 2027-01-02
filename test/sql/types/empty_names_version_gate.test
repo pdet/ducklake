@@ -1,0 +1,118 @@
+# name: test/sql/types/empty_names_version_gate.test
+# description: A catalog kept below DuckLake 2.0 refuses a new column or struct field with an empty name
+# group: [types]
+
+require ducklake
+
+require parquet
+
+test-env DATA_PATH {TEST_DIR}
+
+foreach version 1.0 1.1
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_{version}',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '{version}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, s STRUCT(a INTEGER, b INTEGER))
+
+statement ok
+INSERT INTO lake.t VALUES (1, {'a': 2, 'b': 3})
+
+statement error
+CREATE TABLE lake.n ("" INTEGER)
+----
+does not support columns or fields with an empty name
+
+statement error
+CREATE TABLE lake.n (m MAP(INTEGER, STRUCT("" INTEGER, a INTEGER)[]))
+----
+does not support columns or fields with an empty name
+
+statement error
+CREATE TABLE lake.n AS SELECT 1 AS ""
+----
+does not support columns or fields with an empty name
+
+statement error
+ALTER TABLE lake.t ADD COLUMN "" INTEGER
+----
+does not support columns or fields with an empty name
+
+statement error
+ALTER TABLE lake.t ADD COLUMN s."" INTEGER
+----
+does not support columns or fields with an empty name
+
+statement error
+ALTER TABLE lake.t ALTER s TYPE STRUCT(a INTEGER, b INTEGER, "" INTEGER)
+----
+does not support columns or fields with an empty name
+
+statement error
+ALTER TABLE lake.t RENAME COLUMN i TO ""
+----
+does not support columns or fields with an empty name
+
+statement error
+ALTER TABLE lake.t RENAME COLUMN s.a TO ""
+----
+does not support columns or fields with an empty name
+
+statement error
+CREATE MACRO lake.m(x STRUCT("" INTEGER)) AS x
+----
+does not support columns or fields with an empty name
+
+# the names a client without the check stored
+statement ok
+UPDATE meta.ducklake_column SET column_name = '' WHERE column_name IN ('i', 'a')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO lake.t VALUES (4, {'': 5, 'b': 6})
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN IF NOT EXISTS "" INTEGER
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN c INTEGER
+
+statement ok
+ALTER TABLE lake.t ALTER "" TYPE BIGINT
+
+statement ok
+ALTER TABLE lake.t ALTER s TYPE STRUCT("" INTEGER, b BIGINT)
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN "" TO i
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN s."" TO a
+
+query IIII
+SELECT i, s.a, s.b, c FROM lake.t ORDER BY i
+----
+1	2	3	NULL
+4	5	6	NULL
+
+statement ok
+DETACH lake
+
+# a migrated catalog takes the names
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS lake (AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CREATE TABLE lake.n ("" INTEGER, s STRUCT("" INTEGER))
+
+statement ok
+DETACH lake
+
+endloop
