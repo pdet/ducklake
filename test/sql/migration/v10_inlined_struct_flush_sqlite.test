@@ -135,7 +135,7 @@ DROP TABLE lake.lists
 statement ok
 ALTER TABLE lake.many SET SORTED BY (s DESC)
 
-# a flush that fails behind its rewrite leaves the literals as DuckDB 1.5.6 wrote them
+# a flush that fails leaves the literals as DuckDB 1.5.6 wrote them
 statement ok
 UPDATE __ducklake_metadata_lake.ducklake_inlined_data_3_3 SET s = '{''d'': no date}' WHERE id = 0
 

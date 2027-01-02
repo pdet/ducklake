@@ -4037,7 +4037,7 @@ void DuckLakeMetadataManager::MigrateInlinedStructValues() {
 			}
 			struct_columns.emplace_back(column.name, DuckLakeTypes::FromColumnInfo(column));
 		}
-		RewriteV10StructLiterals(entry.first, struct_columns, row_filters[entry.first], "while migrating to v1.1");
+		RewriteV10StructLiterals(entry.first, struct_columns, row_filters[entry.first]);
 	}
 }
 
@@ -4049,7 +4049,7 @@ bool DuckLakeMetadataManager::HoldsV10StructLiterals(const LogicalType &type) {
 
 void DuckLakeMetadataManager::RewriteV10StructLiterals(const Identifier &inlined_table,
                                                        const vector<pair<Identifier, LogicalType>> &columns,
-                                                       const string &row_filter, const string &step) {
+                                                       const string &row_filter) {
 	static constexpr idx_t VALUES_PER_UPDATE = 1000;
 	auto table_name = SQLIdentifier::ToString(inlined_table);
 	string updates;
@@ -4058,7 +4058,8 @@ void DuckLakeMetadataManager::RewriteV10StructLiterals(const Identifier &inlined
 		auto column_name = SQLIdentifier::ToString(column.first);
 		auto values = Query(StringUtil::Format("SELECT DISTINCT %s FROM {METADATA_CATALOG}.%s WHERE %s IS NOT NULL%s",
 		                                       column_name, table_name, column_name, row_filter));
-		values->ThrowIfError(StringUtil::Format("Failed to read inlined-data table %s %s: ", inlined_table, step));
+		values->ThrowIfError(
+		    StringUtil::Format("Failed to read inlined-data table %s while migrating to v1.1: ", inlined_table));
 		vector<pair<string, string>> candidates;
 		unordered_set<string> new_texts;
 		for (auto &row : *values) {
@@ -4093,8 +4094,8 @@ void DuckLakeMetadataManager::RewriteV10StructLiterals(const Identifier &inlined
 		return;
 	}
 	auto result = Execute(updates);
-	result->ThrowIfError(
-	    StringUtil::Format("Failed to rewrite the struct values of inlined-data table %s %s: ", inlined_table, step));
+	result->ThrowIfError(StringUtil::Format(
+	    "Failed to rewrite the struct values of inlined-data table %s while migrating to v1.1: ", inlined_table));
 }
 
 vector<DuckLakeTag> DuckLakeMetadataManager::LoadTags(const Value &tag_map) {
@@ -7753,7 +7754,8 @@ string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_tab
 	bool has_casts = false;
 	for (auto &col : table.GetColumns().Physical()) {
 		auto name = SQLIdentifier::ToString(col.Name());
-		auto typed_column = CastColumnToTarget(name, col.Type());
+		// the literals of DuckLake 1.0 stay text
+		auto typed_column = HoldsV10StructLiterals(col.Type()) ? name : CastColumnToTarget(name, col.Type());
 		if (typed_column != name) {
 			has_casts = true;
 			typed_column += " AS " + name;
@@ -9258,16 +9260,6 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadAllInlinedDataForFlush(Duck
                                                                             const vector<string> &columns_to_read) {
 	auto projection = GetProjection(columns_to_read);
 	auto col_names = InlinedColNames();
-	vector<pair<Identifier, LogicalType>> literal_columns;
-	for (auto &col : table.GetColumns().Physical()) {
-		if (HoldsV10StructLiterals(col.Type())) {
-			literal_columns.emplace_back(col.Name(), col.Type());
-		}
-	}
-	// the source casts the text of v1.1, so the literals of DuckLake 1.0 up to the snapshot of the flush are rewritten
-	RewriteV10StructLiterals(inlined_table_name, literal_columns,
-	                         StringUtil::Format(" AND %s <= %d", col_names.begin_snapshot, snapshot.snapshot_id),
-	                         "ahead of its flush");
 	auto order = InlinedFlushOrder(sort_order_sql);
 	// a flush moves the rows of the attached branch
 	auto source = InlinedFlushSource(inlined_table_name, table, transaction.GetCatalog().AttachedBranchId());
@@ -9275,13 +9267,34 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadAllInlinedDataForFlush(Duck
 		// a window ORDER BY binds the source columns, never the projection aliases
 		order = "ROW_NUMBER() OVER (ORDER BY " + order + ") ASC";
 	}
-	auto result = Query(snapshot, StringUtil::Format(R"(
+	vector<Identifier> names {col_names.row_id, col_names.begin_snapshot, col_names.end_snapshot};
+	vector<LogicalType> types(names.size(), LogicalType::BIGINT);
+	bool holds_literals = false;
+	for (auto &col : table.GetColumns().Physical()) {
+		names.push_back(col.Name());
+		types.push_back(col.Type());
+		holds_literals = holds_literals || HoldsV10StructLiterals(col.Type());
+	}
+	if (!holds_literals) {
+		return Query(snapshot, StringUtil::Format(R"(
 SELECT %s
 FROM %s inlined_data
 WHERE {SNAPSHOT_ID} >= %s
 ORDER BY %s;)",
-	                                                 projection, source, col_names.begin_snapshot, order));
-	return result;
+		                                          projection, source, col_names.begin_snapshot, order));
+	}
+	// the sort order needs the values of the literals, so they are read ahead of it
+	auto rows = Query(snapshot, StringUtil::Format("SELECT * FROM %s inlined_data WHERE {SNAPSHOT_ID} >= %s", source,
+	                                               col_names.begin_snapshot));
+	auto values = TransformInlinedData(*rows, types, inlined_table_name);
+	auto select = Parser::GetBuiltinParser().ParseSelectNode(
+	    StringUtil::Format("SELECT %s FROM inlined_data ORDER BY %s", projection, order));
+	auto &from_table = select->Cast<SelectNode>().from_table;
+	from_table = make_uniq<ColumnDataRef>(std::move(values->data), std::move(names));
+	from_table->alias = "inlined_data";
+	auto statement = make_uniq<SelectStatement>();
+	statement->node = std::move(select);
+	return transaction.GetConnection().Query(std::move(statement));
 }
 
 DuckLakeDeletedRowVersions DuckLakeMetadataManager::GetDeletedInlinedRowVersions(DuckLakeTableEntry &table,

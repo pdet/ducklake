@@ -1,5 +1,5 @@
 # name: test/sql/migration/v10_inlined_struct_altered_sqlite.test
-# description: the migration to v1.1 keeps the stored STRUCT literals that DuckDB 1.5.6 inlined behind a column change
+# description: a migration to v1.1 and a flush at v1.0 keep the STRUCT literals of rows that were inlined behind a column change
 # group: [migration]
 
 require ducklake
@@ -10,6 +10,8 @@ require sqlite_scanner
 
 # row 1 was written in front of an ALTER of s.x from FLOAT to DOUBLE, row 2 behind it into the same inlined table
 unzip data/old_ducklake/inlined_struct_text_altered.sqlite.gz {TEST_DIR}/v10_inlined_struct_altered_1.1.sqlite
+
+unzip data/old_ducklake/inlined_struct_text_altered.sqlite.gz {TEST_DIR}/v10_inlined_struct_altered_1.0.sqlite
 
 statement ok
 ATTACH 'ducklake:sqlite:{TEST_DIR}/v10_inlined_struct_altered_1.1.sqlite' AS lake (DATA_PATH '{TEST_DIR}/v10_inlined_struct_altered_1.1_files/', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION TRUE)
@@ -22,6 +24,36 @@ SELECT id, s FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1 ORDER BY id
 
 query III
 SELECT id, s.x::FLOAT, s.v = 'it''s' FROM lake.t ORDER BY id
+----
+1	0.5	true
+2	0.12345679	true
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/v10_inlined_struct_altered_1.0.sqlite' AS lake (DATA_PATH '{TEST_DIR}/v10_inlined_struct_altered_1.0_files/', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.0')
+
+# a row that the transaction of a flush deletes stays inlined for the snapshots in front of the DELETE
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE id = 2
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+COMMIT
+
+query II
+SELECT id, s FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1
+----
+2	{'x': 0.1234567890123, 'v': 'it''s'}
+
+query III
+SELECT id, s.x::FLOAT, s.v = 'it''s' FROM lake.t AT (VERSION => 4) ORDER BY id
 ----
 1	0.5	true
 2	0.12345679	true
