@@ -1,0 +1,63 @@
+# name: test/sql/rest/rest_branch_merge_answers_served_again.test
+# description: Answers that a REST client took from a list of conflicts do not land on a copy that its prefix serves since
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_port = regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT unnest([1, 2, 3]) AS i
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.t WHERE i = 1
+
+# copied has the uuid and the data path of rest_lake, its dev gets another commit under the same id
+statement ok rest_db:rest_server_con
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_copied.db' AS __ducklake_metadata_copied
+
+statement ok rest_db:rest_server_con
+COPY FROM DATABASE __ducklake_metadata_rest_lake TO __ducklake_metadata_copied
+
+foreach lake,file,row rest_lake,rest_server,10 copied,copied,20
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{file}.db' AS {lake}_dev (
+    METADATA_CATALOG '__ducklake_metadata_{lake}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+INSERT INTO {lake}_dev.t VALUES ({row})
+
+endloop
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_copied.db' AS copied (METADATA_CATALOG '__ducklake_metadata_copied')
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS lake
+
+statement ok
+BEGIN
+
+statement ok
+SET VARIABLE answers = (SELECT MAP {table_id: answers[1]} FROM ducklake_merge_conflicts('lake', 'dev'))
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('copied', prefix := 'rest_lake', port := getvariable('rest_port'))
+
+statement ok
+CALL ducklake_merge_branch('lake', 'dev', resolve_tables => getvariable('answers'))
+
+statement error
+COMMIT
+----
+Transaction conflict - attempting to merge branch with name dev - but another transaction has replaced its newest snapshot 2 since the call: call it again
+
+include test/template/rest_teardown.test_template

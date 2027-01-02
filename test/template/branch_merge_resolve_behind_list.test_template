@@ -1,0 +1,44 @@
+# A merge whose answers come from a list that its branch moved past, needs dl, {DUCKLAKE_CONNECTION}, {branch_meta}
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+statement ok
+CREATE TABLE dl.listed AS SELECT range AS i FROM range(3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'listed')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS listed (METADATA_CATALOG '{branch_meta}', BRANCH 'listed')
+
+statement ok
+INSERT INTO listed.listed VALUES (10)
+
+statement ok
+DELETE FROM dl.listed WHERE i = 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+SET VARIABLE answers = (SELECT MAP {table_id: answers[1]} FROM ducklake_merge_conflicts('dl', 'listed'))
+
+statement ok con2
+INSERT INTO listed.listed VALUES (11)
+
+statement ok con1
+CALL ducklake_merge_branch('dl', 'listed', resolve_tables => getvariable('answers'))
+
+statement error con1
+COMMIT
+----
+attempting to merge branch "listed" with answers - but the branch has committed since the call
+
+query TT
+SELECT list(i ORDER BY i), (SELECT list(i ORDER BY i) FROM listed.listed) FROM dl.listed
+----
+[0, 2]	[0, 1, 2, 10, 11]
+
+statement ok
+DETACH listed

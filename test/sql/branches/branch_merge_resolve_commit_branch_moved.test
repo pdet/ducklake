@@ -123,6 +123,11 @@ SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
 ----
 2
 
+# the same for a commit between the list of conflicts that gave the answers and the call
+set variable branch_meta meta
+
+include test/template/branch_merge_resolve_behind_list.test_template
+
 statement ok
 DETACH dev
 

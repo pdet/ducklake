@@ -305,6 +305,24 @@ FROM merge('[{"table_id": 1, "answer": "main"}]', members := getvariable('side')
 ----
 409	Cannot merge branch "side", resolve_tables names table 1, which has no conflict in this merge
 
+# a commit of the branch behind the first call that read it holds changes that no answer saw
+statement ok
+BEGIN
+
+statement ok
+FROM ducklake_merge_conflicts('client', 'dev')
+
+statement ok other_client
+INSERT INTO dev.t VALUES (22)
+
+statement ok
+CALL ducklake_merge_branch('client', 'dev', resolve_tables => MAP {1: 'main', 2: 'main'})
+
+statement error
+COMMIT
+----
+the branch has committed since the call, its newest snapshot was 16 and is 17. Run the dry run again, in a new transaction
+
 # the conflicts of a merge into a branch other than main have no list and no answers
 statement ok
 CALL ducklake_create_branch('lake', 'kid', from_branch => 'dev')

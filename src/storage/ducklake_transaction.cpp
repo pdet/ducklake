@@ -2991,6 +2991,7 @@ DuckLakeBranchMerge DuckLakeTransaction::PlanReplay(const vector<DuckLakeBranchI
                                                     bool queue, bool changes_made) {
 	auto verb = merge.Verb();
 	auto &committed = merge.branch;
+	auto &first_read = branch_heads.emplace(committed.name, make_pair(merge.head, merge.head_time)).first->second;
 	auto newest_snapshot_id = GetNewestVisibleSnapshotId();
 	if (target_head.snapshot_id != newest_snapshot_id) {
 		// the file reads of the plan have no bound at an older snapshot
@@ -3044,7 +3045,9 @@ DuckLakeBranchMerge DuckLakeTransaction::PlanReplay(const vector<DuckLakeBranchI
 		// every commit attempt plans the merge again with the answers that passed the checks of the call
 		auto &call = state->merge_calls[committed.branch_id];
 		call.answers = merge.answers;
-		// a commit of the branch behind the call holds changes that no answer of the call saw
+		// a commit of the branch behind the first call that read it holds changes that no answer saw
+		merge.head = first_read.first;
+		merge.head_time = first_read.second;
 		call.head = merge.head;
 	}
 	if (planned_by_server) {

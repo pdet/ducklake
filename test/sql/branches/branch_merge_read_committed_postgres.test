@@ -78,5 +78,10 @@ SELECT count(*) FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 ----
 0
 
+# a commit of the branch between the list of its conflicts and the call, no answer saw it
+set variable branch_meta branch_meta
+
+include test/template/branch_merge_resolve_behind_list.test_template
+
 statement ok
 DETACH dl

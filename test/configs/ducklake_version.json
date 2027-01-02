@@ -1052,6 +1052,7 @@
         "test/sql/rest/rest_branch_listing.test",
         "test/sql/rest/rest_branch_merge.test",
         "test/sql/rest/rest_branch_merge_answers.test",
+        "test/sql/rest/rest_branch_merge_answers_served_again.test",
         "test/sql/rest/rest_branch_merge_files.test",
         "test/sql/rest/rest_branch_merge_into_branch.test",
         "test/sql/rest/rest_branch_merge_into_parent.test",
