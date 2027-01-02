@@ -685,15 +685,6 @@ static unique_ptr<LogicalOperator> ScanPickedChanges(ClientContext &context, Bin
 	return std::move(result);
 }
 
-//! Whether DuckDB 1.3, 1.4 or 1.5 created the DuckLake, those releases could give one row id to several rows of a table
-static bool RowIdsCanRepeat(const DuckLakeCatalog &catalog) {
-	static const unordered_set<string> SOURCES_1_5 {"DuckDB 3a3967aa81", "DuckDB 7dbb2e646f", "DuckDB 8a5851971f",
-	                                                "DuckDB 14eca11bd9", "DuckDB 08e34c447b", "DuckDB d8cdaa33fd",
-	                                                "DuckDB 069cc9f9b5"};
-	return DuckLakeMetadataManager::CreatedByOldRelease(catalog) ||
-	       SOURCES_1_5.count(catalog.GetConfigOption<string>("created_by", {}, "")) > 0;
-}
-
 //! Adds a verdict for each row of a range that cancels out in one scan more often than in the other one
 static void AddCancelledRows(ClientContext &context, Binder &binder, DuckLakeTransaction &transaction,
                              const DuckLakePickedCommit &commit, DuckLakeTableEntry &table,
@@ -774,7 +765,7 @@ static unique_ptr<LogicalOperator> PlanPickedCheck(ClientContext &context, Binde
 	vector<unique_ptr<LogicalOperator>> verdicts;
 	verdicts.push_back(make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(verdict)));
 	verdicts.back()->children.push_back(std::move(rows));
-	if (range && writes_rows && RowIdsCanRepeat(transaction.GetCatalog())) {
+	if (range && writes_rows && transaction.GetMetadataManager().CanHoldOldWrites()) {
 		// the net change of a range tells rows by their row ids, so two rows that share one can cancel each other out
 		AddCancelledRows(context, binder, transaction, *commit, table, verdicts);
 	}
@@ -918,7 +909,7 @@ static SnapshotChangeInformation AddPickedTables(DuckLakeTransaction &transactio
 	tables_inserted_inlined.insert(changes.tables_inserted_inlined.begin(), changes.tables_inserted_inlined.end());
 	deleted_tables.insert(changes.tables_deleted_from.begin(), changes.tables_deleted_from.end());
 	deleted_tables.insert(changes.tables_deleted_inlined.begin(), changes.tables_deleted_inlined.end());
-	if (range && RowIdsCanRepeat(transaction.GetCatalog())) {
+	if (range && !changes.tables_flushed_inlined.empty() && transaction.GetMetadataManager().CanHoldOldWrites()) {
 		// DuckDB 1.5 lists no row that a transaction deletes beside a flush
 		deleted_tables.insert(changes.tables_flushed_inlined.begin(), changes.tables_flushed_inlined.end());
 	}

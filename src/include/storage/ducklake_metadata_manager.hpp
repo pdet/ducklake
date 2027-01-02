@@ -976,6 +976,8 @@ public:
 	static bool CreatedByOldRelease(const DuckLakeCatalog &catalog, bool only_1_3 = false);
 	//! Whether the lake shows that it stood at version 1.0, where DuckDB 1.5.2 to 1.5.6 can have written to it
 	bool StoodAtVersion10();
+	//! Whether DuckDB 1.5 or older can have written to the lake, which could drop an inlined row or repeat a row id
+	bool CanHoldOldWrites();
 	//! Whether DuckDB 1.5 or older can have flushed inlined rows that a commit changed, no list has to name them
 	bool CanPrecedeOldFlush(const DuckLakePickedCommit &commit);
 	//! The columns and nested fields a table has at a snapshot of a chain, by their column id

@@ -107,7 +107,7 @@ CREATE MACRO rounds(n) AS ([{'held': 'ducklake_data_file', 'read': 1, 'rebased':
     {'held': 'ducklake_id_counter', 'read': 1, 'rebased': 'r3'},
     {'held': 'ducklake_snapshot', 'read': 32, 'rebased': 'dev4'},
     {'held': 'ducklake_id_counter', 'read': 1, 'rebased': 'dev5'},
-    {'held': 'ducklake_data_file', 'read': 16, 'rebased': 'dev6'},
+    {'held': 'ducklake_data_file', 'read': 17, 'rebased': 'dev6'},
     {'held': 'ducklake_snapshot_changes', 'read': 1, 'rebased': 'r7'},
     {'held': 'ducklake_id_counter', 'read': 1, 'rebased': 'sib8'},
     {'held': 'ducklake_data_file', 'read': 1, 'rebased': 'r9'}])[n]
@@ -153,7 +153,7 @@ CREATE MACRO beside_rebase(caller) AS TABLE WITH
 statement ok
 SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
 
-# a range that nothing disturbs returns the net change of its two commits and reads the data files twenty two times
+# a range that nothing disturbs returns the net change of its two commits and reads the data files twenty three times
 statement ok
 FROM on_server(hold_reads('ducklake_data_file'))
 
@@ -180,7 +180,7 @@ CALL disable_logging()
 query I
 SELECT reads_begun() - getvariable('reads_before')
 ----
-22
+23
 
 # a scan of a net change lists the files it filters by first, a deletion listing ends with its earlier delete files
 query T

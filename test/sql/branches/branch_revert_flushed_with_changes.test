@@ -55,6 +55,12 @@ CALL ducklake_revert('lake', {snapshot})
 
 endloop
 
+# a range that passes over the flush of 7 would leave out the row that 7 deleted, 4 and 5 alone could be undone
+statement error
+CALL ducklake_revert('lake', 4, end_snapshot => 7)
+----
+<REGEX>:.*snapshot 6 of branch "main": a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed\n
+
 # an inlined deletion of a row in a file is a trace of this version, one table that still holds it is enough
 statement ok
 BEGIN

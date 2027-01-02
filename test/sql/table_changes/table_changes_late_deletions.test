@@ -231,12 +231,12 @@ SELECT snapshot_id, change_type, list(id ORDER BY id) FROM lake.table_changes('s
 statement error
 CALL ducklake_revert('lake', 30)
 ----
-several rows of table "same" have the row id 4
+a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed
 
 statement error
 CALL ducklake_revert('lake', 30, end_snapshot => 31)
 ----
-several rows of table "same" have the row id 3
+a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed
 
 query TT
 SELECT 'whole', list(id ORDER BY id) FROM lake.whole UNION ALL

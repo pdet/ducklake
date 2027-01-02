@@ -577,7 +577,7 @@ ROLLBACK
 
 endloop
 
-# the row is taken beside each other kind too, listed by hand
+# the row is taken beside five other kinds too, listed by hand
 foreach beside created_tag:"x" dropped_tag:"x" created_branch:"x" dropped_branch:"x" inline_flush:1
 
 statement ok

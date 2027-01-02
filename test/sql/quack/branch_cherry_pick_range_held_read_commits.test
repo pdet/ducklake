@@ -164,7 +164,7 @@ statement ok
 SET VARIABLE head = (SELECT id FROM tgt.current_snapshot())
 
 # the first listing of each scan of a net change of the range 19 to 23 of main onto tgt waits while that expiry lands
-foreach read,before,behind 1,0,12 5,3,9 8,5,7 11,7,5 14,9,3 17,11,1
+foreach read,before,behind 1,0,12 6,3,9 9,5,7 12,7,5 15,9,3 18,11,1
 
 foreach form call transaction
 
@@ -366,7 +366,7 @@ statement ok
 FROM on_server(hold_reads('ducklake_data_file'))
 
 statement ok
-FROM on_server(arm_read(6))
+FROM on_server(arm_read(7))
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -473,7 +473,7 @@ FROM on_server(hold_reads('ducklake_data_file'))
 
 onlyif place=behind
 statement ok
-FROM on_server(arm_read(10))
+FROM on_server(arm_read(11))
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -607,7 +607,7 @@ statement ok
 FROM on_server(hold_reads('ducklake_data_file'))
 
 statement ok
-FROM on_server(arm_read(18))
+FROM on_server(arm_read(19))
 
 statement ok
 CALL truncate_duckdb_logs()

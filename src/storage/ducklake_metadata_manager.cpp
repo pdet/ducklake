@@ -10372,11 +10372,15 @@ SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file WHERE row_gro
 	return *stood_at_version_10;
 }
 
+bool DuckLakeMetadataManager::CanHoldOldWrites() {
+	auto &catalog = transaction.GetCatalog();
+	return CreatedByOldRelease(catalog) || CreatedByRelease15(catalog) || StoodAtVersion10();
+}
+
 bool DuckLakeMetadataManager::CanPrecedeOldFlush(const DuckLakePickedCommit &commit) {
 	auto &catalog = transaction.GetCatalog();
 	// no release before 2.0 commits to a branch
-	if (commit.snapshot.branch_id != 0 ||
-	    (!CreatedByOldRelease(catalog) && !CreatedByRelease15(catalog) && !StoodAtVersion10())) {
+	if (commit.snapshot.branch_id != 0 || !CanHoldOldWrites()) {
 		return false;
 	}
 	auto lists = "\nUNION ALL SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE " +

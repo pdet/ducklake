@@ -48,6 +48,7 @@ CREATE MACRO statement_kind(statement) AS CASE
     WHEN statement LIKE '%SELECT table_id, column_id, record_count, next_row_id,%' THEN 'statistics'
     WHEN statement LIKE '%SELECT table_id, next_row_id%' THEN 'row counters'
     WHEN statement LIKE 'INSERT INTO %ducklake_snapshot (%' THEN 'batch'
+    WHEN statement LIKE '%WHERE row_group_count IS NULL)%' THEN 'version 1.0'
     ELSE 'other' END
 
 # the statements of a step, each with its text where the test meets that text first and with that place afterwards
@@ -787,13 +788,13 @@ INSERT INTO logged FROM logged_as('commit of a folded range')
 statement ok
 CALL truncate_duckdb_logs()
 
-# the call issues 47 statements through the attach of main, seventeen more than the pick of one commit
+# the call issues 48 statements through the attach of main, eighteen more than the pick of one commit
 query TIT
 SELECT step, count(*), list(DISTINCT attach) FROM logged WHERE step = 'call of a folded range' GROUP BY step
 ----
-call of a folded range	47	[lake]
+call of a folded range	48	[lake]
 
-# the head, the branch rows, the commits of the range, the columns, thirteen listings of dev, the reads of main
+# the head, the branch rows, the commits, the columns, thirteen listings of dev, a look for version 1.0, main
 query ITT
 FROM step_statements('call of a folded range')
 ----
@@ -810,40 +811,41 @@ FROM step_statements('call of a folded range')
 11	insertions	as 5
 12	rewrites	as 6
 13	registrations	as 8 of the call of a delete
-14	insertions	as 5
-15	rewrites	as 6
-16	registrations	as 8 of the call of a delete
-17	rewrites	as 6
-18	deletions	as 9
-19	registrations	as 8 of the call of a delete
-20	rewrites	as 6
-21	deletions	as 9
-22	registrations	as 8 of the call of a delete
-23	insertions	as 5
-24	rewrites	as 6
-25	registrations	as 8 of the call of a delete
-26	insertions	as 5
-27	rewrites	as 6
-28	registrations	as 8 of the call of a delete
-29	rewrites	as 6
-30	deletions	as 9
-31	registrations	as 8 of the call of a delete
-32	rewrites	as 6
-33	deletions	as 9
-34	registrations	as 8 of the call of a delete
-35	insertions	as 5
-36	rewrites	as 6
-37	registrations	as 8 of the call of a delete
-38	insertions	as 5
-39	rewrites	as 6
-40	registrations	as 8 of the call of a delete
-41	rewrites	as 6
-42	deletions	as 9
-43	registrations	as 8 of the call of a delete
-44	statistics	as 27 of the call on main
-45	files of the delete	as 28 of the call on main
-46	files of a scan	as 29 of the call on main
+14	version 1.0	\nSELECT EXISTS (SELECT 1 FROM "meta"."main".ducklake_data_file WHERE row_group_count IS NULL)\n\tOR EXISTS (SELECT 1 FROM "meta"."main".ducklake_table_column_stats\n\t\tWHERE min_value IS NOT NULL AND min_is_exact IS NULL);
+15	insertions	as 5
+16	rewrites	as 6
+17	registrations	as 8 of the call of a delete
+18	rewrites	as 6
+19	deletions	as 9
+20	registrations	as 8 of the call of a delete
+21	rewrites	as 6
+22	deletions	as 9
+23	registrations	as 8 of the call of a delete
+24	insertions	as 5
+25	rewrites	as 6
+26	registrations	as 8 of the call of a delete
+27	insertions	as 5
+28	rewrites	as 6
+29	registrations	as 8 of the call of a delete
+30	rewrites	as 6
+31	deletions	as 9
+32	registrations	as 8 of the call of a delete
+33	rewrites	as 6
+34	deletions	as 9
+35	registrations	as 8 of the call of a delete
+36	insertions	as 5
+37	rewrites	as 6
+38	registrations	as 8 of the call of a delete
+39	insertions	as 5
+40	rewrites	as 6
+41	registrations	as 8 of the call of a delete
+42	rewrites	as 6
+43	deletions	as 9
+44	registrations	as 8 of the call of a delete
+45	statistics	as 27 of the call on main
+46	files of the delete	as 28 of the call on main
 47	files of a scan	as 29 of the call on main
+48	files of a scan	as 29 of the call on main
 
 # the thirteen listings in their order, a scan of the net change lists the feed it filters by ahead of its own
 query IT
@@ -901,14 +903,14 @@ query II
 SELECT count(*), count(*) FILTER (WHERE kind IN ('insertions', 'deletions'))
 FROM step_statements('range that changed no rows')
 ----
-49	13
+50	13
 
 # ahead of its reason it reads its stretch again as its commit would and then the branch rows
 query ITT
-FROM step_statements('range that changed no rows') WHERE position > 47
+FROM step_statements('range that changed no rows') WHERE position > 48
 ----
-48	snapshot rows	SELECT snapshot_id, branch_id FROM "meta"."main".ducklake_snapshot WHERE (snapshot_id >= 6 AND snapshot_id <= 8 AND ((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1))
-49	branch rows	as 2 of the call on main
+49	snapshot rows	SELECT snapshot_id, branch_id FROM "meta"."main".ducklake_snapshot WHERE (snapshot_id >= 6 AND snapshot_id <= 8 AND ((branch_id = 0 AND snapshot_id <= 2) OR branch_id = 1))
+50	branch rows	as 2 of the call on main
 
 statement ok
 DETACH lake
@@ -971,12 +973,12 @@ INSERT INTO logged FROM logged_as('range with a later delete file')
 statement ok
 CALL truncate_duckdb_logs()
 
-# the delete file began behind the first commit of the range, so the call issues 53 statements for its thirteen listings
+# the delete file began behind the first commit of the range, so the call issues 54 statements for its thirteen listings
 query II
 SELECT count(*), count(*) FILTER (WHERE kind IN ('insertions', 'deletions'))
 FROM step_statements('range with a later delete file')
 ----
-53	13
+54	13
 
 # a deletion listing is four statements there, behind its file list it reads the delete files that began before
 query ITT
@@ -996,21 +998,21 @@ WHERE kind IN ('insertions', 'deletions', 'earlier delete files') ORDER BY posit
 9	deletions
 10	earlier delete files
 12	insertions
-15	insertions
-19	deletions
-20	earlier delete files
-23	deletions
-24	earlier delete files
-26	insertions
-29	insertions
-33	deletions
-34	earlier delete files
-37	deletions
-38	earlier delete files
-40	insertions
-43	insertions
-47	deletions
-48	earlier delete files
+16	insertions
+20	deletions
+21	earlier delete files
+24	deletions
+25	earlier delete files
+27	insertions
+30	insertions
+34	deletions
+35	earlier delete files
+38	deletions
+39	earlier delete files
+41	insertions
+44	insertions
+48	deletions
+49	earlier delete files
 
 statement ok
 DETACH lake

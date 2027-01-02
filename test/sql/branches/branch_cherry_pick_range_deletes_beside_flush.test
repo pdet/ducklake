@@ -36,16 +36,16 @@ CALL ducklake_cherry_pick('dev', 'main', 4, end_snapshot => 7)
 main	t	1	0	1
 main	u	1	1	0
 
-query TTIII rowsort
+# a revert has to bring back every row, and such a flush can have dropped one
+statement error
 CALL ducklake_revert('lake', 4, end_snapshot => 7)
 ----
-main	t	1	0	1
-main	u	0	1	1
+Cannot revert snapshot 4 of branch "main": a flush by DuckDB 1.5 or older can have dropped inlined rows that it changed
 
-# dev reads as main read at 7, and main as it read at 3
+# dev reads as main reads
 query TTT
 SELECT 'dev', (SELECT list(i || v ORDER BY i) FROM dev.t), (SELECT list(i || v ORDER BY i) FROM dev.u) UNION ALL
 SELECT 'main', (SELECT list(i || v ORDER BY i) FROM lake.t), (SELECT list(i || v ORDER BY i) FROM lake.u) ORDER BY 1
 ----
 dev	[1a, 3c, 4d]	[1a, 2b, 3x, 5e]
-main	[1a, 2b, 3c]	[1a, 2b, 3c]
+main	[1a, 3c, 4d]	[1a, 2b, 3x, 5e]
