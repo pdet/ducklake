@@ -1797,6 +1797,7 @@
         "test/sql/branches/branch_merge_resolve_dropped_not_null.test",
         "test/sql/branches/branch_merge_resolve_both_altered_refused.test",
         "test/sql/branches/branch_merge_resolve_both_altered_reset.test",
+        "test/sql/branches/branch_merge_resolve_both_altered_shared_partition_id.test",
         "test/sql/branches/branch_merge_resolve_table_changes_history.test",
         "test/sql/branches/branch_merge_resolve_table_group.test",
         "test/sql/branches/branch_merge_resolve_table_names.test",
