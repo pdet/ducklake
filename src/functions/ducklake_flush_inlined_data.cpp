@@ -343,6 +343,17 @@ static unique_ptr<LogicalOperator> GenerateFlushCommand(ClientContext &context, 
 // Flush Inlined File Deletions
 //===--------------------------------------------------------------------===//
 
+//! The folder for the flushed deletions of a table
+static string FlushedDeletesPath(DuckLakeCatalog &catalog, DuckLakeTableEntry &table) {
+	if (!table.DataPath().empty()) {
+		return table.DataPath();
+	}
+	// the migration to 2.0 gives a table of iceberg_to_ducklake this folder, once its deletions are flushed
+	auto separator = catalog.PathSeparator(catalog.DataPath());
+	auto &schema = table.schema.Cast<DuckLakeSchemaEntry>();
+	return catalog.DataPath() + schema.GetSchemaUUID() + separator + table.GetTableUUID() + separator;
+}
+
 struct FileDeleteInfo {
 	string file_path;
 	//! Set when the file first shows up, the deletes need a context
@@ -396,7 +407,7 @@ static void FlushBranchInlinedFileDeletions(ClientContext &context, DuckLakeCata
 		WriteDeleteFileWithSnapshotsInput file_input {context,
 		                                              transaction,
 		                                              fs,
-		                                              table.DataPath(),
+		                                              FlushedDeletesPath(catalog, table),
 		                                              encryption_key,
 		                                              file_entry.file.path,
 		                                              deletions,
@@ -517,7 +528,7 @@ static DuckLakeDeleteFile FlushFileDeletions(ClientContext &context, DuckLakeTra
 	WriteDeleteFileWithSnapshotsInput file_input {context,
 	                                              transaction,
 	                                              FileSystem::GetFileSystem(context),
-	                                              table.DataPath(),
+	                                              FlushedDeletesPath(transaction.GetCatalog(), table),
 	                                              table_info.encryption_key,
 	                                              file_info.file_path,
 	                                              deletions,
@@ -669,6 +680,10 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 		// the listing of a branch leaves out the local changes, a flush beside others is refused where it is planned
 		auto inlined_tables = table_entry.GetInlinedDataTables(transaction, transaction.GetSnapshot(), !on_branch);
 		for (auto &inlined_table : inlined_tables) {
+			if (table_entry.DataPath().empty()) {
+				// a table of iceberg_to_ducklake takes no rows before the migration to 2.0
+				continue;
+			}
 			if (on_branch && inlined_table.branch_id != ducklake_catalog.AttachedBranchId()) {
 				// the rows of a table another branch registered leave by a flush of that branch
 				continue;

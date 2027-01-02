@@ -187,6 +187,8 @@ public:
 	}
 
 	const string &DataPath() const;
+	//! The folder for new files, a table of iceberg_to_ducklake has none before the migration to 2.0
+	const string &WritePath() const;
 	virtual_column_map_t GetVirtualColumns() const override;
 	vector<column_t> GetRowIdColumns() const override;
 

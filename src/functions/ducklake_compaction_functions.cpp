@@ -700,7 +700,7 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 
 	string data_path;
 	if (partition_id.IsValid() && catalog.UseHiveFilePattern(!catalog.IsEncrypted(), latest_table)) {
-		auto &table_path = table.DataPath();
+		auto &table_path = table.WritePath();
 		auto separator = catalog.PathSeparator(table_path);
 		auto partition_table = ResolvePartitionSpecTable(table, source_files[0], partition_id.GetIndex());
 		if (partition_table) {

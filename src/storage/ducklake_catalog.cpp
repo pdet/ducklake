@@ -1187,6 +1187,14 @@ unique_ptr<DuckLakeStats> DuckLakeCatalog::ConstructStatsMap(vector<DuckLakeGlob
 			continue;
 		}
 		auto &table = table_entry->Cast<DuckLakeTableEntry>();
+		if (table.DataPath().empty()) {
+			// iceberg_to_ducklake stores no path for a table and only the bounds of its files behind the last ALTER
+			for (auto &column_stats : stats.column_stats) {
+				DuckLakeGlobalColumnStatsInfo unknown_stats;
+				unknown_stats.column_id = column_stats.column_id;
+				column_stats = std::move(unknown_stats);
+			}
+		}
 		auto table_stats =
 		    DuckLakeTableStats::FromGlobalStats(stats, [&](FieldIndex field_index) -> optional_ptr<const LogicalType> {
 			    auto field = table.GetFieldId(field_index);

@@ -509,7 +509,7 @@ static DuckLakeDeleteFile WriteTableDeleteFile(const DuckLakeDelete &op, ClientC
                                                const string &filename, const POSITIONS &positions,
                                                const DuckLakeDeleteFile &delete_file) {
 	WriteDeleteFileInputBase<POSITIONS> input {
-	    context,  transaction, FileSystem::GetFileSystem(context), op.table.DataPath(), op.encryption_key,
+	    context,  transaction, FileSystem::GetFileSystem(context), op.table.WritePath(), op.encryption_key,
 	    filename, positions,   DeleteFileSource::REGULAR};
 	input.on_create = [&](const string &path) {
 		tasks.AddFile(path);

@@ -414,6 +414,14 @@ const string &DuckLakeTableEntry::DataPath() const {
 	return data_path;
 }
 
+const string &DuckLakeTableEntry::WritePath() const {
+	if (data_path.empty()) {
+		ThrowUnsupportedByVersion(catalog.Cast<DuckLakeCatalog>().GetDuckLakeVersion(),
+		                          StringUtil::Format("writing to table %s, which iceberg_to_ducklake converted", name));
+	}
+	return data_path;
+}
+
 shared_ptr<DuckLakeTableStats> DuckLakeTableEntry::GetTableStats(ClientContext &context) {
 	auto &transaction = DuckLakeTransaction::Get(context, ParentCatalog());
 	return GetTableStats(transaction);

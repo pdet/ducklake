@@ -1,0 +1,85 @@
+# name: test/sql/branches/branch_flush_converted_table.test
+# description: flushed deletions of a table of iceberg_to_ducklake that has no path go below the data path
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 2)
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE TABLE lake.s.t (id INTEGER)
+
+# an earlier build of 2.0-dev1 migrated the table without a path, an ALTER gives it an empty inlined table
+statement ok
+UPDATE meta.ducklake_table SET path = '', path_is_relative = false
+
+statement ok
+UPDATE meta.ducklake_schema SET path = '', path_is_relative = false WHERE schema_name = 's'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 2)
+
+statement ok
+ALTER TABLE lake.s.t ADD COLUMN amount INTEGER
+
+statement ok
+COPY (SELECT range::INTEGER AS id, 1 AS amount FROM range(5)) TO '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet', schema => 's')
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+DELETE FROM lake.s.t WHERE id = 1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 2)
+
+statement ok
+DELETE FROM dev.s.t WHERE id = 2
+
+foreach name lake dev
+
+statement ok
+CALL ducklake_flush_inlined_data('{name}')
+
+endloop
+
+query I
+SELECT list(id ORDER BY id) FROM lake.s.t
+----
+[0, 2, 3, 4]
+
+query I
+SELECT list(id ORDER BY id) FROM dev.s.t
+----
+[0, 1, 3, 4]
+
+query I
+SELECT count(*) FROM meta.ducklake_delete_file f JOIN meta.ducklake_table t USING (table_id)
+JOIN meta.ducklake_schema s USING (schema_id)
+WHERE contains(f.path, '{BASE_TEST_NAME}_files/' || s.schema_uuid || '/' || t.table_uuid || '/')
+----
+2
+
+statement error
+INSERT INTO dev.s.t VALUES (5, 1)
+----
+does not support writing to table "t", which iceberg_to_ducklake converted

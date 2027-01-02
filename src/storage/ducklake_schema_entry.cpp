@@ -161,6 +161,11 @@ DuckLakeSchemaEntry::CreateTableExtended(CatalogTransaction transaction, BoundCr
 
 string DuckLakeSchemaEntry::GenerateTableDataPath(const string &table_uuid, const string &table_name) const {
 	auto &duck_catalog = catalog.Cast<DuckLakeCatalog>();
+	if (DataPath().empty()) {
+		ThrowUnsupportedByVersion(
+		    duck_catalog.GetDuckLakeVersion(),
+		    StringUtil::Format("creating tables in schema %s, which iceberg_to_ducklake converted", name));
+	}
 	return duck_catalog.GeneratePathFromName(DataPath(), table_uuid, table_name);
 }
 

@@ -1,0 +1,118 @@
+# name: test/sql/stats/converted_table_stats.test
+# description: a table that iceberg_to_ducklake converted is read without its stored statistics and takes no new files
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE TABLE lake.s.t (id INTEGER, amount INTEGER)
+
+statement ok
+INSERT INTO lake.s.t VALUES (1, 100000), (2, 200000), (3, NULL)
+
+statement ok
+ALTER TABLE lake.s.t ADD COLUMN note VARCHAR
+
+statement ok
+INSERT INTO lake.s.t VALUES (4, 5, 'x')
+
+statement ok
+INSERT INTO lake.s.t VALUES (5, 7, 'y')
+
+# iceberg_to_ducklake stores whole file paths, no path for a schema or table, no row ids, a partition without columns and
+# the table statistics of the files behind the last ALTER
+statement ok
+UPDATE meta.ducklake_data_file SET path_is_relative = false, row_id_start = NULL, partition_id = 0,
+    path = '{DATA_PATH}/{BASE_TEST_NAME}_files/s/t/' || path
+
+statement ok
+INSERT INTO meta.ducklake_partition_info SELECT 0, table_id, begin_snapshot, NULL FROM meta.ducklake_table
+
+statement ok
+UPDATE meta.ducklake_schema SET path = '', path_is_relative = false WHERE schema_name = 's'
+
+statement ok
+UPDATE meta.ducklake_table SET path = '', path_is_relative = false
+
+statement ok
+UPDATE meta.ducklake_table_column_stats SET contains_null = false, min_value = column_id + 3, max_value = 2 * column_id + 3
+WHERE column_id < 3
+
+statement ok
+UPDATE meta.ducklake_table_column_stats SET contains_null = false WHERE column_id = 3
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0')
+
+query IIIIII
+SELECT min(id), max(id), min(amount), max(amount), count(amount), count(note) FROM lake.s.t
+----
+1	5	5	200000	4	2
+
+query II
+SELECT (SELECT count(*) FROM lake.s.t WHERE amount > 10), (SELECT count(*) FROM lake.s.t WHERE note IS NULL)
+----
+2	3
+
+query II
+SELECT id, amount FROM lake.s.t ORDER BY amount, id
+----
+4	5
+5	7
+1	100000
+2	200000
+3	NULL
+
+# without row ids a DELETE fails until the migration to 2.0
+statement error
+DELETE FROM lake.s.t WHERE id = 1
+----
+does not have row_id_start defined
+
+# new files would have no folder that every client finds
+statement error
+INSERT INTO lake.s.t VALUES (6, 300000, NULL)
+----
+DuckLake 1.0 does not support writing to table "t", which iceberg_to_ducklake converted
+
+statement error
+UPDATE lake.s.t SET amount = 1
+----
+writing to table "t", which iceberg_to_ducklake converted
+
+statement error
+CALL ducklake_merge_adjacent_files('lake', 't', schema => 's')
+----
+writing to table "t", which iceberg_to_ducklake converted
+
+statement error
+CREATE TABLE lake.s.mine (id INTEGER)
+----
+DuckLake 1.0 does not support creating tables in schema "s", which iceberg_to_ducklake converted
+
+statement error
+CREATE TABLE lake.s.mine AS SELECT 7 AS id
+----
+creating tables in schema "s", which iceberg_to_ducklake converted
+
+query I
+SELECT count(*) FROM lake.s.t
+----
+5

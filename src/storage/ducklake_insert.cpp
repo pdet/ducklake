@@ -424,7 +424,7 @@ static Value WrittenFieldIds(DuckLakeFieldData &field_data, InsertVirtualColumns
 
 DuckLakeCopyInput::DuckLakeCopyInput(ClientContext &context, DuckLakeTableEntry &table, const string &hive_partition)
     : catalog(table.ParentCatalog().Cast<DuckLakeCatalog>()), columns(table.GetColumns()),
-      data_path(table.DataPath() + hive_partition) {
+      data_path(table.WritePath() + hive_partition) {
 	partition_data = table.GetPartitionData();
 	field_data = table.GetFieldData();
 	schema_id = table.GetSchemaId();
