@@ -1,0 +1,72 @@
+# name: test/sql/branches/branch_merge_resolve_repeated_row_id_inlined.test
+# description: both is refused where inlined deletions of the branch lie on two rows with one row id
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(10)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(10, 13)
+
+# the rows of the second file have the row ids 0 to 2 too, by hand
+statement ok
+UPDATE meta.ducklake_data_file SET row_id_start = 0 WHERE row_id_start = 10
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.t WHERE i IN (1, 11)
+
+statement ok
+DETACH dev
+
+# main joins both files and leaves the two rows out of its second rewrite
+foreach row,second,files 5,12,2 1,11,1
+
+statement ok
+DELETE FROM dl.t WHERE i = {row} OR i = {second}
+
+query I
+SELECT files_processed = {files} FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+true
+
+endloop
+
+query II
+SELECT data_file_id, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+0	[main, both]
+1	[main, both]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both'})
+----
+these files hold two rows with the row id 1
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main'})
+----
+1
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[0, 2, 3, 4, 6, 7, 8, 9, 10]

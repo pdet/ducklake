@@ -166,4 +166,42 @@ Transaction conflict - attempting to insert into table with index "1" - but anot
 statement error
 CALL ducklake_revert('dl', 22)
 ----
-Cannot revert snapshot 22 of branch "main": it deleted row 4 of table "m", which the attached branch holds again
+Cannot revert snapshot 22 of branch "main": it deleted row 4 of table "m", which the merge in snapshot 25 can have brought back
+
+# a revert of main behind the call of a merge keeps the answer from the row that it brought back
+statement ok
+CALL ducklake_create_branch('dl', 'dev3')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev3 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev3', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE dev3.m SET v = 'third branch' WHERE id = 6
+
+statement ok
+DELETE FROM dl.m WHERE id = 6
+
+statement ok con1
+BEGIN
+
+query IIT con1
+SELECT source_snapshot, snapshot, resolved
+FROM ducklake_merge_branch('dl', 'dev3', resolve_tables => MAP {1: 'prefer_branch'})
+----
+26	28	{prefer_branch=[1]}
+
+query TTIII con2
+CALL ducklake_revert('dl', 27)
+----
+main	m	1	0	0
+
+statement error con1
+COMMIT
+----
+the revert in snapshot 28 of main can have brought a row back under another row id
+
+query II
+SELECT id, v FROM dl.m WHERE id = 6
+----
+6	fork

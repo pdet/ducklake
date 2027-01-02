@@ -1,0 +1,118 @@
+# name: test/sql/branches/branch_merge_resolve_rows_reverted_update_inlined.test
+# description: prefer_main and prefer_branch beside reverts of main that changed inlined rows both sides changed
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+foreach table updated mixed mixed_rows later
+
+statement ok
+CREATE TABLE dl.{table} AS SELECT range AS i, 0 AS v FROM range(5)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+UPDATE dl.updated SET v = 1 WHERE i = 1
+
+foreach table mixed mixed_rows
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dl.{table} SET v = 1 WHERE i = 1
+
+statement ok
+DELETE FROM dl.{table} WHERE i = 2
+
+statement ok
+COMMIT
+
+endloop
+
+# the revert of a later delete leaves the newer version of the row 1, which a flush moves into a data file
+statement ok
+UPDATE dl.later SET v = 1 WHERE i = 1
+
+statement ok
+DELETE FROM dl.later WHERE i = 2
+
+foreach snapshot 6 7 8 10
+
+statement ok
+CALL ducklake_revert('dl', {snapshot})
+
+endloop
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'later')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+foreach table updated mixed later
+
+statement ok
+UPDATE dev.{table} SET v = 5 WHERE i = 1
+
+endloop
+
+statement ok
+UPDATE dev.mixed_rows SET v = 5 WHERE i IN (1, 2)
+
+statement ok
+DETACH dev
+
+query TT
+SELECT DISTINCT table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+later	[main, prefer_main, prefer_branch]
+mixed	[main, prefer_main, prefer_branch]
+mixed_rows	[main]
+updated	[main, prefer_main, prefer_branch]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_branch',
+    3: 'prefer_branch', 4: 'prefer_branch'})
+----
+Cannot merge branch "dev", table 3 cannot take prefer_branch: snapshot 8 of the branch and snapshot 8 of main both deleted the inlined row with the id 2, and the revert in snapshot 13 of main can have brought a row back under another row id
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_main', 3: 'main',
+    4: 'prefer_branch'})
+
+query TIII
+SELECT 'later', rowid, i, v FROM dl.later WHERE i IN (1, 2)
+UNION ALL
+SELECT 'mixed', rowid, i, v FROM dl.mixed WHERE i IN (1, 2)
+UNION ALL
+SELECT 'mixed_rows', rowid, i, v FROM dl.mixed_rows WHERE i IN (1, 2)
+UNION ALL
+SELECT 'updated', rowid, i, v FROM dl.updated WHERE i IN (1, 2)
+ORDER BY ALL
+----
+later	1	1	5
+later	5	2	0
+mixed	1	1	0
+mixed	5	2	0
+mixed_rows	1	1	0
+mixed_rows	5	2	0
+updated	1	1	5
+updated	2	2	0
+
+statement ok
+DETACH dl

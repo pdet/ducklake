@@ -1265,8 +1265,8 @@ struct DuckLakePickedCommit {
 	set<idx_t> standing_reverts;
 	//! The tables that DuckDB 1.4 or older compacted behind a reverted commit, each with the first snapshot of these
 	map<TableIndex, idx_t> compacted_tables;
-	//! The tables in which a merge behind a reverted commit preferred its branch, it can have kept deleted rows
-	set<TableIndex> preferred_tables;
+	//! The tables in which a merge behind a reverted commit preferred its branch, each with the last such merge
+	map<TableIndex, idx_t> preferred_tables;
 
 	//! The last commit of the call
 	const DuckLakePickedCommit &Last() const {

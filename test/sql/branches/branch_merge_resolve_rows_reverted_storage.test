@@ -1,0 +1,79 @@
+# name: test/sql/branches/branch_merge_resolve_rows_reverted_storage.test
+# description: a row main updated, deleted and brought back by a revert takes main alone however its versions are stored
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 3)
+
+foreach name inlined inlined_delete stored added
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, v INTEGER)
+
+endloop
+
+# the rows 0 and 1 are inlined, 0 to 5 stand in a data file, 0, 1, 8 and 9 in one that stores the row ids
+foreach name,first,last inlined,0,2 inlined_delete,0,6 stored,0,2 stored,2,8 stored,8,10
+
+statement ok
+INSERT INTO dl.{name} SELECT range, 0 FROM range({first}, {last})
+
+endloop
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'stored')
+
+# an added file is read by its names, its column with the field id of the row ids is none
+statement ok
+COPY (SELECT range::INTEGER AS i, 0 AS v, 7 - range AS row_id FROM range(8))
+TO '{DATA_PATH}/{BASE_TEST_NAME}.parquet' (FORMAT parquet, FIELD_IDS {i: 1, v: 2, row_id: 2147483540})
+
+statement ok
+CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/{BASE_TEST_NAME}.parquet', ignore_extra_columns => true)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 3)
+
+# main shows the updated row under its row id, in stored and added it is another one than the branch changes
+foreach name,first,last,i,snapshot inlined,0,0,0,14 inlined_delete,0,3,0,17 stored,3,3,9,20 added,7,7,0,23
+
+statement ok
+UPDATE dl.{name} SET v = 1 WHERE i BETWEEN {first} AND {last}
+
+statement ok
+DELETE FROM dl.{name} WHERE i = {i}
+
+statement ok
+CALL ducklake_revert('dl', {snapshot})
+
+statement ok
+UPDATE dev.{name} SET v = 5 WHERE i = {i}
+
+endloop
+
+statement ok
+DETACH dev
+
+query TT
+SELECT DISTINCT table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+added	[main]
+inlined	[main]
+inlined_delete	[main]
+stored	[main]
+
+statement ok
+DETACH dl
