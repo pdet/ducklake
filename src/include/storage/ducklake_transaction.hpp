@@ -771,7 +771,7 @@ private:
 	//! Per-transaction mutable change state (new/dropped/renamed entries, local file changes, flushed
 	//! inlined tables) and the Commit loop. Owns the data formerly held directly on the transaction.
 	unique_ptr<DuckLakeTransactionState> state;
-	//! The newest snapshot with its time that the first call to read a branch found, by the name of the branch
+	//! The newest snapshot of a branch and its time as the first call found them, by the name of the branch
 	case_insensitive_map_t<pair<idx_t, timestamp_tz_t>> branch_heads;
 	//! Snapshot cache for the AT (...) conditions that are referenced in the transaction
 	value_map_t<DuckLakeSnapshot> snapshot_cache;

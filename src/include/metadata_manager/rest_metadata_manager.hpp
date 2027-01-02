@@ -178,7 +178,7 @@ private:
 	map<TableIndex, vector<RESTDroppedFile>> dropped_files;
 	//! The branch that the transaction first found under each name
 	case_insensitive_map_t<DuckLakeBranchInfo> listed_branches;
-	//! The plans the server returned to the transaction, a call with the answers of a dry run lands what it showed
+	//! The plans the server returned to the transaction, reused by a call with the same answers
 	case_insensitive_map_t<DuckLakeBranchMerge> merge_plans;
 	case_insensitive_map_t<DuckLakeBranchMerge> rebase_plans;
 };
