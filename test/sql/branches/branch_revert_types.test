@@ -261,5 +261,27 @@ SELECT rowid, i, v FROM lake.c ORDER BY rowid
 ----
 0	1	old
 
+# snapshot 26 fills a table, snapshot 27 sets its order, snapshot 28 deletes two rows
+statement ok
+CREATE TABLE lake.o AS SELECT * FROM (VALUES (3), (2), (1)) r(i)
+
+statement ok
+ALTER TABLE lake.o SET SORTED BY (i)
+
+statement ok
+DELETE FROM lake.o WHERE i <> 2
+
+query TTIII
+CALL ducklake_revert('lake', 28)
+----
+main	o	2	0	0
+
+# the file of the revert holds the rows in that order, each with the row id it had
+query III
+SELECT file_row_number, rowid, i FROM lake.o WHERE i <> 2 ORDER BY file_row_number
+----
+0	2	1
+1	0	3
+
 statement ok
 DETACH lake
