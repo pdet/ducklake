@@ -1,0 +1,53 @@
+# name: test/sql/rest/rest_arrow_settings.test
+# description: The Arrow settings of a client and of a server do not change the rows that they send each other
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t(j JSON, v VARIANT, l JSON[], s STRUCT(v VARIANT))
+
+statement ok
+CREATE TABLE dl.flushed(j JSON, v VARIANT)
+
+statement ok
+INSERT INTO dl.flushed VALUES ('{"a": 1}', 42)
+
+# the answer to a scan still holds the inlined table, which is empty now
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'flushed')
+
+foreach setting arrow_large_buffer_size=true arrow_output_version='1.4' produce_arrow_string_view=true
+
+# the client writes the rows of an INSERT
+statement ok
+SET GLOBAL {setting}
+
+statement ok
+INSERT INTO dl.t VALUES ('{"a": 1}', 42, ['[2]', NULL], {'v': 'text'})
+
+# the server writes the rows of a scan
+statement ok rest_db:rest_server_con
+SET GLOBAL {setting}
+
+query IIII
+SELECT DISTINCT j, v::VARCHAR, l, s::VARCHAR FROM dl.t
+----
+{"a": 1}	42	[[2], NULL]	{'v': text}
+
+query II
+SELECT j, v::VARCHAR FROM dl.flushed
+----
+{"a": 1}	42
+
+endloop
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

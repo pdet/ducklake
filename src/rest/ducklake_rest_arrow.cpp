@@ -10,12 +10,26 @@
 
 namespace duckdb {
 
+//! The schema of an extension type follows the Arrow settings of the connection, the rows are written with the options
+static void SetRegularLayout(ArrowSchema &schema) {
+	string format = schema.format;
+	if (format == "U" || format == "vu") {
+		schema.format = "u";
+	} else if (format == "Z" || format == "vz") {
+		schema.format = "z";
+	}
+	for (idx_t child_idx = 0; child_idx < NumericCast<idx_t>(schema.n_children); child_idx++) {
+		SetRegularLayout(*schema.children[child_idx]);
+	}
+}
+
 string RESTArrow::Write(ClientContext &context, const vector<string> &names, const ColumnDataCollection &rows) {
 	auto &arrow_types = rows.Types();
 	// types that Arrow does not have are sent as extension types
 	ClientProperties options("UTC", ArrowOffsetSize::REGULAR, false, false, true, ArrowFormatVersion::V1_0, &context);
 	ArrowSchemaWrapper schema;
 	ArrowConverter::ToArrowSchema(&schema.arrow_schema, arrow_types, names, options);
+	SetRegularLayout(schema.arrow_schema);
 	vector<ArrowArrayWrapper> wrappers;
 	vector<ArrowArray> batches;
 	auto extensions = ArrowTypeExtensionData::GetExtensionTypes(context, arrow_types);
