@@ -187,6 +187,8 @@ public:
 	virtual_column_map_t GetVirtualColumns() const override;
 	vector<column_t> GetRowIdColumns() const override;
 
+	//! The columns that sort expressions reference and the column list does not have
+	static vector<Identifier> MissingSortColumns(const ColumnList &columns, const vector<OrderByNode> &orders);
 	//! Validate that every sort-expression column reference exists in the column list.
 	static void ValidateSortExpressionColumns(const ColumnList &columns, const vector<OrderByNode> &orders);
 	//! Resolves skip_stats_columns names to the stored field ids

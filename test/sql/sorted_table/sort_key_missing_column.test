@@ -1,0 +1,108 @@
+# name: test/sql/sorted_table/sort_key_missing_column.test
+# description: a stored sort key whose column the table does not have sorts no rows and refuses no write
+# group: [sorted_table]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 2)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, v VARCHAR, w INTEGER)
+
+statement ok
+CREATE TABLE dl.sorted (id INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (id DESC, lower(v))
+
+statement ok
+ALTER TABLE dl.sorted SET SORTED BY (id DESC)
+
+# DuckDB 1.5.2 and earlier kept the sort key of a column that they dropped
+statement ok
+UPDATE meta.ducklake_sort_expression SET expression = 'lower(gone)' WHERE expression LIKE 'lower%'
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 2)
+
+statement ok
+CALL enable_logging(level => 'warning')
+
+# three rows are written to a file, one row is inlined
+statement ok
+INSERT INTO dl.t VALUES (1, 'a', 10), (3, 'c', 30), (2, 'b', 20)
+
+query II
+SELECT count(*), min(message) FROM duckdb_logs WHERE message LIKE 'DuckLake does not sort the rows%'
+----
+1	DuckLake does not sort the rows of table "t", because columns of its sort key were not found: gone. Use ALTER TABLE ... SET SORTED BY to change the sort key
+
+statement ok
+MERGE INTO dl.t USING (SELECT 5 AS id) s ON t.id = s.id WHEN NOT MATCHED THEN INSERT VALUES (5, 'e', 50)
+
+statement ok
+INSERT INTO dl.sorted VALUES (1), (3), (2)
+
+statement ok
+INSERT INTO dl.sorted VALUES (4)
+
+# an ALTER of another column keeps the sort key
+statement ok
+ALTER TABLE dl.t RENAME COLUMN w TO x
+
+query II
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('dl') ORDER BY table_name
+----
+sorted	1
+t	1
+
+statement ok
+CHECKPOINT dl
+
+# the table t keeps the order of its files, the other table is sorted
+query II
+SELECT id, x FROM dl.t ORDER BY file_row_number
+----
+1	10
+3	30
+2	20
+5	50
+
+query I
+SELECT id FROM dl.sorted ORDER BY file_row_number
+----
+4
+3
+2
+1
+
+# a new sort key is used, and it cannot name a missing column
+statement error
+ALTER TABLE dl.t SET SORTED BY (gone)
+----
+Unmatched columns were: gone
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (id DESC)
+
+statement ok
+INSERT INTO dl.t VALUES (6, 'f', 60), (8, 'h', 80), (7, 'g', 70)
+
+query I
+SELECT id FROM dl.t WHERE id > 5 ORDER BY rowid
+----
+8
+7
+6

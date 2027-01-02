@@ -2,6 +2,7 @@
 #include "functions/ducklake_table_functions.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/logging/logger.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_schema_entry.hpp"
@@ -72,6 +73,21 @@ vector<BoundOrderByNode> DuckLakeCompactor::BindSortOrders(Binder &binder, Schem
 	}
 	return BindOrderByNodes(*sort_binder, table_index, table_name, StringsToIdentifiers(columns.GetColumnNames()),
 	                        columns.GetColumnTypes(), orders);
+}
+
+vector<OrderByNode> DuckLakeCompactor::GetWriteSortOrders(ClientContext &context, const DuckLakeSort &sort_data,
+                                                          const ColumnList &columns, const Identifier &table_name) {
+	auto orders = ParseSortOrders(sort_data);
+	auto missing_columns = DuckLakeTableEntry::MissingSortColumns(columns, orders);
+	if (!missing_columns.empty()) {
+		// earlier releases kept the sort key of a column that they renamed or dropped
+		DUCKDB_LOG_WARNING(context,
+		                   "DuckLake does not sort the rows of table %s, because columns of its sort key were not "
+		                   "found: %s. Use ALTER TABLE ... SET SORTED BY to change the sort key",
+		                   table_name, StringUtil::Join(missing_columns, ", "));
+		orders.clear();
+	}
+	return orders;
 }
 
 PhysicalOperator &DuckLakeLogicalCompaction::CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) {
@@ -508,12 +524,12 @@ unique_ptr<LogicalOperator> DuckLakeCompactor::InsertSort(Binder &binder, unique
 	auto bindings = plan->GetColumnBindings();
 	D_ASSERT(!bindings.empty());
 	auto scan_index = bindings[0].table_index;
-	auto sort_orders = ParseSortOrders(*sort_data);
+	auto sort_orders = GetWriteSortOrders(binder.context, *sort_data, latest_table.GetColumns(), latest_table.name);
 	// the sort refers to the latest table, an invalid one reports the same error as an insert
 	auto orders = BindSortOrders(binder, latest_table.schema, latest_table.GetColumns(), latest_table.name, scan_index,
 	                             sort_orders);
 	if (orders.empty()) {
-		// Then the sorts were not in the DuckDB dialect and we return the original plan
+		// Then the sorts were not in the DuckDB dialect or lack a column and we return the original plan
 		return std::move(plan);
 	}
 	if (!ScanHasSortColumns(latest_table, table, orders, scan_index)) {
@@ -737,7 +753,7 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 	if (sort_data) {
 		auto unsorted_root = root.get();
 		root = DuckLakeCompactor::InsertSort(binder, root, table, latest_table, sort_data);
-		// InsertSort returns root if the sort isn't in DuckDB dialect.
+		// InsertSort returns root if the sort isn't in DuckDB dialect or lacks a column.
 		sort_applied = root.get() != unsorted_root;
 	}
 

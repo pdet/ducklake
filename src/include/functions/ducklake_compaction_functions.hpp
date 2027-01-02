@@ -98,6 +98,9 @@ public:
 	                                              DuckLakeTableEntry &table, const DuckLakeTableEntry &latest_table,
 	                                              optional_ptr<DuckLakeSort> sort_data);
 	static vector<OrderByNode> ParseSortOrders(const DuckLakeSort &sort_data);
+	//! The sort key that a write uses, which is empty if the table does not have all of its columns
+	static vector<OrderByNode> GetWriteSortOrders(ClientContext &context, const DuckLakeSort &sort_data,
+	                                              const ColumnList &columns, const Identifier &table_name);
 	//! Bind ORDER BY expressions against a column list + table name (works before a table entry exists).
 	static vector<BoundOrderByNode> BindSortOrders(Binder &binder, SchemaCatalogEntry &schema,
 	                                               const ColumnList &columns, const Identifier &table_name,

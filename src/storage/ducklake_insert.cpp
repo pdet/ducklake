@@ -974,8 +974,9 @@ static void PlanInsertSort(ClientContext &context, PhysicalPlanGenerator &planne
 	auto &plan = pipeline.root.get();
 	auto binder = Binder::CreateBinder(context);
 	TableIndex table_index(0);
-	auto orders = DuckLakeCompactor::BindSortOrders(*binder, schema, columns, table_name, table_index,
-	                                                DuckLakeCompactor::ParseSortOrders(sort_data));
+	auto orders = DuckLakeCompactor::BindSortOrders(
+	    *binder, schema, columns, table_name, table_index,
+	    DuckLakeCompactor::GetWriteSortOrders(context, sort_data, columns, table_name));
 	// the sort keys are bound after the statement, which can neither register their writes nor rebind for them
 	auto &properties = binder->GetStatementProperties();
 	auto &catalog_name = schema.ParentCatalog().GetName();

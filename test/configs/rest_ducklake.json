@@ -629,6 +629,7 @@
         "test/sql/sorted_table/insert_sorted_foreign_dialect.test",
         "test/sql/sorted_table/merge_adjacent_sorted_foreign_dialect.test",
         "test/sql/sorted_table/set_sorted_by_idempotent.test",
+        "test/sql/sorted_table/sort_key_missing_column.test",
         "test/sql/stats/column_stats_update_one_statement.test",
         "test/sql/stats/nan_column_stats_missing_max.test",
         "test/sql/stats/rewrite_stats_file_without_column_stats.test",

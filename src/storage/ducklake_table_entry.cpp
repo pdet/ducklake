@@ -494,7 +494,8 @@ static const Identifier &GetUnqualifiedColumnName(const ColumnRefExpression &col
 	return colref.GetColumnName();
 }
 
-void DuckLakeTableEntry::ValidateSortExpressionColumns(const ColumnList &columns, const vector<OrderByNode> &orders) {
+vector<Identifier> DuckLakeTableEntry::MissingSortColumns(const ColumnList &columns,
+                                                          const vector<OrderByNode> &orders) {
 	vector<Identifier> missing_columns;
 	for (auto &order : orders) {
 		ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
@@ -508,6 +509,11 @@ void DuckLakeTableEntry::ValidateSortExpressionColumns(const ColumnList &columns
 			    }
 		    });
 	}
+	return missing_columns;
+}
+
+void DuckLakeTableEntry::ValidateSortExpressionColumns(const ColumnList &columns, const vector<OrderByNode> &orders) {
+	auto missing_columns = MissingSortColumns(columns, orders);
 	if (!missing_columns.empty()) {
 		throw BinderException("Columns in the SET SORTED BY statement were not found in the DuckLake table. "
 		                      "Unmatched columns were: %s",
