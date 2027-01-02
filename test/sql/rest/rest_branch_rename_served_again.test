@@ -20,10 +20,6 @@ CALL ducklake_create_branch('{name}', 'dev')
 
 endloop
 
-# other holds dev under the same id, and no longer the table that takes the row
-statement ok
-DROP TABLE other.t
-
 statement ok
 SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
 
@@ -83,10 +79,10 @@ endloop
 statement ok holder
 ROLLBACK
 
-query I
-SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('lake')
+query II
+SELECT list(branch_name ORDER BY branch_id), (SELECT list(i) FROM lake.t) FROM ducklake_branches('lake')
 ----
-[main, dev]
+[main, dev]	[1]
 
 statement ok
 DETACH lake
