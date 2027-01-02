@@ -290,6 +290,7 @@ public:
 	}
 
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override {
+		annotated_lock_guard<annotated_mutex> guard(input.global_state.lock);
 		auto &gstate = input.global_state.Cast<DuckLakeCherryPickCheckState>();
 		gstate.row_count += chunk.size();
 		// a removed row by its row id, whether the attached branch holds it and its values, whether it was updated
@@ -353,6 +354,10 @@ public:
 	}
 
 	bool IsSink() const override {
+		return true;
+	}
+
+	bool ParallelSink() const override {
 		return true;
 	}
 
