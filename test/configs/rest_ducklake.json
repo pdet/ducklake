@@ -325,6 +325,7 @@
         "test/sql/deletion_inlining/inlined_deletion_table_branch.test",
         "test/sql/add_files/add_file_epoch_partitioned.test",
         "test/sql/add_files/add_file_partitioned.test",
+        "test/sql/migration/nested_hive_fields_of_older_versions.test",
         "test/sql/add_files/add_file_repeated_bucket.test",
         "test/sql/add_files/add_files.test",
         "test/sql/add_files/add_files_absolute_remote_path_local_data_path.test",

@@ -1,0 +1,177 @@
+# name: test/sql/migration/nested_hive_fields_of_older_versions.test
+# description: a nested field that an older version mapped to a folder of an added file reads the values of the file
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+COPY (
+	SELECT range::INTEGER AS id, MAP {'color': 'red'} AS labels, [{'country': 'IT'}] AS stops,
+		{'name': 'c' || range, 'country': CASE WHEN range < 5 THEN 'FR' WHEN range >= 8 THEN 'DE' END,
+			'region': 'EU'} AS customer,
+		'DE' AS country, 'P' AS key, NULL::VARCHAR AS region, 7 AS zip
+	FROM range(20)
+) TO '{DATA_PATH}/{BASE_TEST_NAME}_src' (FORMAT parquet, PARTITION_BY (country, key, region, zip))
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta',
+	DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.orders (id INTEGER, labels MAP(VARCHAR, VARCHAR), stops STRUCT(country VARCHAR)[],
+	customer STRUCT(name VARCHAR, country VARCHAR, region VARCHAR, zip INTEGER), country VARCHAR)
+
+statement ok
+CREATE TABLE dl.twice (customer STRUCT(name VARCHAR, country VARCHAR, region VARCHAR))
+
+statement ok
+CALL ducklake_add_data_files('dl', 'orders', '{DATA_PATH}/{BASE_TEST_NAME}_src/**/*.parquet', allow_missing => true)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'twice', '{DATA_PATH}/{BASE_TEST_NAME}_src/**/*.parquet', ignore_extra_columns => true)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'twice', '{DATA_PATH}/{BASE_TEST_NAME}_src/**/*.parquet', ignore_extra_columns => true)
+
+# DuckDB 1.5 mapped each field with the name of a folder to it, also one the file lacks, and stored its value as bounds
+statement ok
+INSERT INTO meta.ducklake_name_mapping
+SELECT mapping_id, 50, 'zip', (SELECT column_id FROM meta.ducklake_column WHERE column_name = 'zip'), column_id, FALSE
+FROM meta.ducklake_name_mapping
+WHERE source_name = 'customer' AND mapping_id = (SELECT min(mapping_id) FROM meta.ducklake_column_mapping)
+
+foreach folder,bound,values,nulls country,'DE',20,0 key,'P',20,0 region,NULL,0,20 zip,'7',20,0
+
+statement ok
+UPDATE meta.ducklake_name_mapping SET is_partition = TRUE WHERE source_name = '{folder}'
+
+statement ok
+UPDATE meta.ducklake_file_column_stats
+SET min_value = {bound}, max_value = {bound}, value_count = {values}, null_count = {nulls}
+WHERE (table_id, column_id) IN (SELECT table_id, column_id FROM meta.ducklake_column WHERE column_name = '{folder}')
+
+statement ok
+UPDATE meta.ducklake_table_column_stats
+SET min_value = {bound}, max_value = {bound}, contains_null = {nulls} > 0
+WHERE (table_id, column_id) IN (SELECT table_id, column_id FROM meta.ducklake_column WHERE column_name = '{folder}')
+
+endloop
+
+statement ok
+DETACH dl
+
+foreach version,files 1.0,0 1.1,2 2.0-dev1,2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta',
+	DUCKLAKE_VERSION '{version}', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+# the files that are written below keep their bounds
+query I
+SELECT count(*) = {files} FROM meta.ducklake_file_column_stats
+WHERE table_id = (SELECT max(table_id) FROM meta.ducklake_table) AND column_id = 3 AND max_value = 'FR'
+----
+true
+
+query IIIIIII
+SELECT labels, stops, customer.country, customer.region, customer.zip, country, count(*)
+FROM dl.orders GROUP BY ALL ORDER BY ALL
+----
+{color=red}	[{'country': IT}]	DE	EU	NULL	DE	12
+{color=red}	[{'country': IT}]	FR	EU	NULL	DE	5
+{color=red}	[{'country': IT}]	NULL	EU	NULL	DE	3
+
+query IIIIII
+SELECT (SELECT count(*) FROM dl.orders WHERE customer.country = 'FR'),
+	(SELECT count(*) FROM dl.orders WHERE customer.country IS NULL),
+	(SELECT count(*) FROM dl.orders WHERE customer.region = 'EU'),
+	(SELECT count(*) FROM dl.orders WHERE customer.zip IS NULL), (SELECT count(*) FROM dl.orders WHERE country = 'DE'),
+	(SELECT count(*) FROM dl.twice WHERE customer.country = 'FR') * 4 = (SELECT count(*) FROM dl.twice)
+----
+5	3	20	20	20	true
+
+# the merged file holds the values of its sources, and older versions do not skip it by the bounds of the table
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'twice')
+
+query II
+SELECT min_value, contains_null FROM meta.ducklake_table_column_stats
+WHERE table_id = (SELECT max(table_id) FROM meta.ducklake_table) AND column_id = 3
+----
+NULL	NULL
+
+# below 2.0 a new file gets a map of its own
+statement ok
+CALL ducklake_add_data_files('dl', 'twice', '{DATA_PATH}/{BASE_TEST_NAME}_src/**/*.parquet', ignore_extra_columns => true)
+
+# and does not give its bounds to the table
+query II
+SELECT min_value, contains_null FROM meta.ducklake_table_column_stats
+WHERE table_id = (SELECT max(table_id) FROM meta.ducklake_table) AND column_id = 3
+----
+NULL	NULL
+
+query I
+SELECT (SELECT count(*) FROM dl.twice WHERE customer.country = 'FR') * 4 = (SELECT count(*) FROM dl.twice)
+----
+true
+
+query I
+SELECT count(*) FROM meta.ducklake_column_mapping
+----
+3
+
+statement ok
+DETACH dl
+
+endloop
+
+# the migration to 2.0 keeps the map of a table column and the bounds of every other field
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta')
+
+query II
+SELECT source_name, parent_column FROM meta.ducklake_name_mapping WHERE is_partition::BOOLEAN
+----
+country	NULL
+
+foreach stats file table
+
+query IIII
+SELECT column_name, min_value, max_value, COLUMNS('contains_null|null_count') IS NULL
+FROM meta.ducklake_{stats}_column_stats JOIN meta.ducklake_column USING (table_id, column_id)
+WHERE table_id = (SELECT min(table_id) FROM meta.ducklake_table)
+ORDER BY column_id
+----
+id	0	19	false
+key	NULL	NULL	true
+value	red	red	false
+country	NULL	NULL	true
+name	c0	c9	false
+country	NULL	NULL	true
+region	NULL	NULL	true
+zip	NULL	NULL	true
+country	DE	DE	false
+
+endloop
+
+# at 2.0 a field that is still marked is read from the folder
+statement ok
+UPDATE meta.ducklake_name_mapping SET is_partition = TRUE WHERE source_name = 'country'
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta')
+
+query I
+SELECT count(*) FROM dl.orders WHERE customer.country = 'DE'
+----
+20

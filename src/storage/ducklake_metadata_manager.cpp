@@ -2549,6 +2549,40 @@ WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIM
 	return result;
 }
 
+//! The nested fields that older versions mapped to a folder, they stored the value of the folder as its bounds
+static string NestedFolderFieldsSql(const string &metadata_table_prefix = "{METADATA_CATALOG}") {
+	return StringUtil::Format(R"(SELECT mapping.table_id, mapped.target_field_id AS column_id, mapping.mapping_id
+	FROM %s.ducklake_column_mapping mapping
+	JOIN %s.ducklake_name_mapping mapped ON mapped.mapping_id = mapping.mapping_id
+	WHERE mapped.is_partition AND mapped.parent_column IS NOT NULL)",
+	                          metadata_table_prefix, metadata_table_prefix);
+}
+
+string DuckLakeMetadataManager::ClearFolderTableStatsSql(const set<TableIndex> &table_ids) {
+	string table_filter = table_ids.empty() ? "" : " AND table_id IN (" + GenerateIDList(table_ids) + ")";
+	return StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_table_column_stats
+SET contains_null = NULL, contains_nan = NULL, min_value = NULL, max_value = NULL, extra_stats = NULL
+WHERE (table_id, column_id) IN (SELECT table_id, column_id FROM (%s) field)%s;)",
+	                          NestedFolderFieldsSql(), table_filter);
+}
+
+//! Reads nested fields from their files alone and clears the statistics that hold the value of a folder
+static string V2_0NestedFolderFieldsSql() {
+	// the flags go last, they show what is left to do
+	return StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_file_column_stats
+SET value_count = NULL, null_count = NULL, contains_nan = NULL, min_value = NULL, max_value = NULL, extra_stats = NULL
+WHERE (data_file_id, column_id) IN (
+	SELECT added.data_file_id, field.column_id
+	FROM {METADATA_CATALOG}.ducklake_data_file added
+	JOIN (%s) field ON field.mapping_id = added.mapping_id);%s
+UPDATE {METADATA_CATALOG}.ducklake_name_mapping SET is_partition = FALSE
+WHERE is_partition AND parent_column IS NOT NULL;
+)",
+	                          NestedFolderFieldsSql(), DuckLakeMetadataManager::ClearFolderTableStatsSql());
+}
+
 void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	// the renames of the first batch commit before the copies, so the copies see every commit a rename waited for
 	string from_version = from_dev1 ? "2.0-dev1" : "1.1";
@@ -2576,6 +2610,7 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	auto migrate_query = V2_0SnapshotAdditionsSql(layout.additions) + V2_0ColumnMappingRebuildSql(layout.mapping) +
 	                     V2_0FileEventsSql(layout.ranges) + V2_0RowCompanionsSql(layout.rows) +
 	                     V2_0InlinedCompanionSql(layout.inlined);
+	migrate_query += V2_0NestedFolderFieldsSql();
 	migrate_query += V2_0SnapshotRemapSql(layout.remap);
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
 	migrate_query += V2_0IdCounterSql(layout.id_counter);
@@ -4699,12 +4734,17 @@ string DuckLakeMetadataManager::ReadRowCountersSql(const vector<TableIndex> &tab
 	return TableStatsQuery("table_id, next_row_id", false, table_ids);
 }
 
-string DuckLakeMetadataManager::GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids) {
+string DuckLakeMetadataManager::GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids,
+                                                      bool check_folder_values) {
 	string select_list =
 	    "table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, "
 	    "max_value, extra_stats";
 	if (include_exactness) {
 		select_list += ", min_is_exact, max_is_exact";
+	}
+	if (check_folder_values) {
+		select_list += ", (table_id, column_id) IN (SELECT table_id, column_id FROM (" + NestedFolderFieldsSql() +
+		               ") field) AS has_folder_value";
 	}
 	return TableStatsQuery(select_list, true, table_ids);
 }
@@ -4713,8 +4753,16 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::ParseGlobalTableStats(Q
 	result.ThrowIfError("Failed to get global stats information from DuckLake: ");
 	vector<DuckLakeGlobalStatsInfo> global_stats;
 	bool has_exactness = ResultHasColumn(result, "min_is_exact");
+	bool has_folder_values = ResultHasColumn(result, "has_folder_value");
 	for (auto &row : result) {
 		TransformGlobalStatsRow(row, global_stats, 0, has_exactness);
+		if (has_folder_values && OptBoolFalse(row, has_exactness ? 12 : 10)) {
+			// unknown until the migration to 2.0 clears them
+			auto &column_stats = global_stats.back().column_stats.back();
+			auto column_id = column_stats.column_id;
+			column_stats = DuckLakeGlobalColumnStatsInfo();
+			column_stats.column_id = column_id;
+		}
 	}
 	return global_stats;
 }
@@ -4752,7 +4800,9 @@ GROUP BY table_id;)",
 
 vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetGlobalTableStats(DuckLakeSnapshot snapshot,
                                                                              const vector<TableIndex> &table_ids) {
-	auto result = Query(snapshot, GlobalTableStatsQuery(transaction.GetCatalog().SupportsV1_1Metadata(), table_ids));
+	auto &catalog = transaction.GetCatalog();
+	auto result =
+	    Query(snapshot, GlobalTableStatsQuery(catalog.SupportsV1_1Metadata(), table_ids, !catalog.SupportsBranching()));
 	auto global_stats = ParseGlobalTableStats(*result);
 	FillMissingTableSizes(
 	    global_stats, [&](string query) { return Query(snapshot, query); }, DataFiles());
@@ -5406,11 +5456,20 @@ string DuckLakeMetadataManager::GenerateFileColumnStatsCTEBody(const CTERequirem
 	if (!lookups.lists.empty()) {
 		select_list += ", " + CastStatsToTarget("max_value", lookups.type, StatsCastType::MAX) + " AS bound";
 	}
+	string folder_filter;
+	if (req.check_folder_values) {
+		folder_filter = StringUtil::Format(R"( AND NOT EXISTS (
+	SELECT 1 FROM %s.ducklake_data_file added
+	JOIN (%s) field ON field.mapping_id = added.mapping_id
+	WHERE added.data_file_id = ducklake_file_column_stats.data_file_id AND field.column_id = %d))",
+		                                   metadata_table_prefix, NestedFolderFieldsSql(metadata_table_prefix),
+		                                   req.column_field_index);
+	}
 	auto stats = StringUtil::Format("  SELECT %s\n"
 	                                "  FROM %s.ducklake_file_column_stats\n"
 	                                "  WHERE column_id = %d AND table_id = %d%s\n",
 	                                select_list, metadata_table_prefix, req.column_field_index, table_id.index,
-	                                FileIdFilter("data_file_id", file_ids));
+	                                FileIdFilter("data_file_id", file_ids) + folder_filter);
 	return lookups.lists.empty() ? stats : AddListLookups(stats, lookups);
 }
 
@@ -5955,6 +6014,13 @@ static void RestoreFileIdOrder(vector<DuckLakeFileListEntry> &files) {
 	files = std::move(ordered);
 }
 
+static bool IsNestedField(const DuckLakeTableEntry &table, idx_t field_index) {
+	auto &columns = table.GetFieldData().GetFieldIds();
+	return std::none_of(columns.begin(), columns.end(), [&](const unique_ptr<DuckLakeFieldId> &column) {
+		return column->GetFieldIndex().index == field_index;
+	});
+}
+
 string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                                       const FilterPushdownInfo *filter_info,
                                                       const vector<DuckLakeFileListOrder> &file_order,
@@ -6043,6 +6109,12 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	if (has_lookups) {
 		live_files = StringUtil::Format("  SELECT *\n  FROM %s\n  WHERE %s\n", data_files, live_condition);
 		data_files = "live_files";
+	}
+	if (!catalog.SupportsBranching()) {
+		// the migration to 2.0 clears these statistics
+		for (auto &entry : filter_result.required_ctes) {
+			entry.second.check_folder_values = IsNestedField(table, entry.first);
+		}
 	}
 	string query = GenerateCTESectionFromRequirements(filter_result.required_ctes, table_id, metadata_table_prefix,
 	                                                  partition_files, live_files);

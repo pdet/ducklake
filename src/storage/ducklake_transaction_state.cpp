@@ -5922,6 +5922,10 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			// compacted files differ in size from their sources
 			auto compacted_tables = local_changes.GetCompactedTables();
 			refreshed_table_sizes.insert(compacted_tables.begin(), compacted_tables.end());
+			if (!compacted_tables.empty() && !context.SupportsBranching()) {
+				// older versions would skip the new files by the values of folders
+				batch_queries += DuckLakeMetadataManager::ClearFolderTableStatsSql(compacted_tables);
+			}
 		}
 	}
 	// runs after this commit writes its files and table stats, so it clears those too

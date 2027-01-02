@@ -10,9 +10,11 @@ statement ok
 CREATE TEMP TABLE logged(version VARCHAR, logged_at TIMESTAMPTZ, query VARCHAR)
 
 # the statements of a commit that name a stats table of main, in the order they ran, with the file sizes masked
+# and without the last column of a read below 2.0, which tells the stats that hold the value of a folder
 statement ok
 CREATE MACRO stats_statements(version_name) AS TABLE
-SELECT regexp_replace(statement, 'file_size_bytes=\d+', 'file_size_bytes=N') AS statement
+SELECT regexp_replace(regexp_replace(statement, ', \(table_id, column_id\) IN .* AS has_folder_value', ''),
+    'file_size_bytes=\d+', 'file_size_bytes=N') AS statement
 FROM (SELECT logged_at, trim(regexp_replace(unnest(string_split(query, ';')), '\s+', ' ', 'g')) AS statement,
         generate_subscripts(string_split(query, ';'), 1) AS position
     FROM logged WHERE version = version_name)

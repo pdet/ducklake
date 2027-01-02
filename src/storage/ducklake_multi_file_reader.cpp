@@ -616,7 +616,8 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &
 static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, MultiFileReaderData &reader_data,
                                                     const vector<MultiFileColumnDefinition> &global_map,
                                                     const vector<unique_ptr<DuckLakeNameMapEntry>> &column_maps,
-                                                    bool parent_is_list = false) {
+                                                    bool nested_folders = false, bool parent_is_list = false,
+                                                    bool nested = false) {
 	// create a map of field id -> column map index for the mapping at this level
 	unordered_map<idx_t, idx_t> field_id_map;
 	for (idx_t column_map_idx = 0; column_map_idx < column_maps.size(); column_map_idx++) {
@@ -640,7 +641,8 @@ static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, Mult
 		}
 		// field-id found - add the name-based mapping at this level
 		auto &column_map = column_maps[entry->second];
-		if (column_map->hive_partition) {
+		// older versions also marked a nested field with the name of a folder, the file holds its values
+		if (column_map->hive_partition && (!nested || nested_folders)) {
 			// this column is read from a hive partition - replace the identifier with a stub name
 			result_col.identifier = Value("__ducklake_unknown_identifier");
 			// replace the default value with the actual partition value
@@ -669,8 +671,8 @@ static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, Mult
 		// recursively process any child nodes
 		if (!column_map->child_entries.empty()) {
 			bool is_list = result_col.type.id() == LogicalTypeId::LIST;
-			result_col.children =
-			    MapColumns(context, reader_data, result_col.children, column_map->child_entries, is_list);
+			result_col.children = MapColumns(context, reader_data, result_col.children, column_map->child_entries,
+			                                 nested_folders, is_list, true);
 		}
 	}
 	return result;
@@ -707,8 +709,10 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
 	if (extended_info && extended_info->TryGetOption("mapping_id", mapping_id)) {
 		auto transaction = read_info.GetTransaction();
 		auto mapping = transaction->GetMappingById(MappingIndex(mapping_id));
+		// the migration to 2.0 clears these marks, a mark that is left still has the folder as its statistics
+		bool nested_folders = transaction->GetCatalog().SupportsBranching();
 		// use the mapping to generate a new set of global columns for this file
-		auto mapped_columns = MapColumns(context, reader_data, global_columns, mapping->column_maps);
+		auto mapped_columns = MapColumns(context, reader_data, global_columns, mapping->column_maps, nested_folders);
 		return MultiFileReader::CreateMapping(context, reader_data, mapped_columns, column_ids_to_use, filters,
 		                                      multi_file_list, bind_data, virtual_columns,
 		                                      MultiFileColumnMappingMode::BY_NAME);

@@ -111,6 +111,8 @@ struct CTERequirement {
 	idx_t column_field_index;
 	unordered_set<string> referenced_stats;
 	StatsListLookups lookups;
+	//! Whether the statistics of a file can hold the value of a folder in place of those of the nested field
+	bool check_folder_values = false;
 
 	CTERequirement(idx_t col_idx, unordered_set<string> stats)
 	    : column_field_index(col_idx), referenced_stats(std::move(stats)) {
@@ -572,7 +574,8 @@ public:
 	//! SQL on a fresh Connection without going through the metadata-manager wrapper.
 	static string LatestSnapshotQuery();
 	//! With table ids only those tables' stats are read
-	static string GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids = {});
+	static string GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids = {},
+	                                    bool check_folder_values = false);
 	//! The filter that selects the head of the snapshots the predicate matches
 	static string HeadSnapshotFilter(const string &head_predicate);
 	//! The head of the snapshots the predicate selects with the catalog version and its branch
@@ -921,6 +924,8 @@ public:
 	//! to the rows of the live data files
 	static string RefreshTableSizesSql(const set<TableIndex> &table_ids, const set<TableIndex> &record_count_tables,
 	                                   bool file_events);
+	//! Clear the table statistics of nested fields that older versions took from a folder, of all tables by default
+	static string ClearFolderTableStatsSql(const set<TableIndex> &table_ids = {});
 	//! Add the rows stored in the inlined data tables to a known record count
 	static string AddInlinedRowCountsSql(TableIndex table_id, const vector<Identifier> &inlined_table_names);
 	static SnapshotChangeInfo
