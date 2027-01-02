@@ -774,6 +774,23 @@ static bool HasColumns(const ColumnList &table_columns, const child_list_t<Logic
 	return true;
 }
 
+void PostgresMetadataManager::UseStoredNames(const string &remote_table, child_list_t<LogicalType> &columns) {
+	auto result = DuckLakeMetadataManager::Query(PostgresQuery(StringUtil::Format(
+	    "SELECT attname FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass(%s) AND attnum > 0",
+	    SQLString(remote_table))));
+	result->ThrowIfError("Failed to read the column names of an inlined data table from DuckLake: ");
+	unordered_set<string> stored_names;
+	for (auto &row : *result) {
+		stored_names.insert(row.GetValue<string>(0));
+	}
+	for (auto &column : columns) {
+		auto folded_name = StringUtil::Lower(column.first.GetIdentifierName());
+		if (stored_names.count(folded_name)) {
+			column.first = Identifier(folded_name);
+		}
+	}
+}
+
 void PostgresMetadataManager::RefreshInlinedColumns(const Identifier &table_name,
                                                     const child_list_t<LogicalType> &columns, bool all_columns) {
 	auto &catalog = transaction.GetCatalog();
@@ -788,8 +805,8 @@ void PostgresMetadataManager::RefreshInlinedColumns(const Identifier &table_name
 		return has_columns;
 	};
 	child_list_t<LogicalType> stored_columns;
-	string column_names;
 	unordered_map<string, LogicalType> stored_types;
+	bool has_capitals = false;
 	for (auto &column : columns) {
 		auto type_name = GetInlinedColumnType(column.second);
 		auto stored_type = stored_types.find(type_name);
@@ -797,16 +814,28 @@ void PostgresMetadataManager::RefreshInlinedColumns(const Identifier &table_name
 			stored_type = stored_types.emplace(type_name, UnboundType::TryParseAndDefaultBind(type_name)).first;
 		}
 		stored_columns.emplace_back(column.first, stored_type->second);
-		column_names += (column_names.empty() ? "" : ", ") + SQLQuotedIdentifier::ToString(column.first);
+		auto &name = column.first.GetIdentifierName();
+		has_capitals = has_capitals || name != StringUtil::Lower(name);
 	}
 	if (cache_has(stored_columns)) {
 		return;
 	}
+	auto remote_table =
+	    SQLQuotedIdentifier::ToString(catalog.MetadataSchemaName()) + "." + SQLQuotedIdentifier::ToString(table_name);
+	if (has_capitals) {
+		// releases up to 2.0.0 created these tables without quotes, so the server folded most names to lower case
+		UseStoredNames(remote_table, stored_columns);
+		if (cache_has(stored_columns)) {
+			return;
+		}
+	}
+	string column_names;
+	for (auto &column : stored_columns) {
+		column_names += (column_names.empty() ? "" : ", ") + SQLQuotedIdentifier::ToString(column.first);
+	}
 	// DuckLake 0.3 created tables with other types, so a difference alone does not tell a stale cache. A read names its
 	// columns, the role may have no right on the others.
-	auto remote_query = StringUtil::Format("SELECT %s FROM %s.%s LIMIT 0", all_columns ? "*" : column_names,
-	                                       SQLQuotedIdentifier::ToString(catalog.MetadataSchemaName()),
-	                                       SQLQuotedIdentifier::ToString(table_name));
+	auto remote_query = StringUtil::Format("SELECT %s FROM %s LIMIT 0", all_columns ? "*" : column_names, remote_table);
 	auto current = DuckLakeMetadataManager::Query(PostgresQuery(remote_query));
 	CheckInlinedDataReadError(*current, table_name);
 	child_list_t<LogicalType> current_columns;

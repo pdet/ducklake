@@ -1,0 +1,123 @@
+# name: test/sql/data_inlining/postgres_inlined_lower_case_columns.test
+# description: An inlined data table that a release created without quotes has the column names in lower case on PostgreSQL
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+CREATE TABLE dl.t ("Id" INTEGER, b INTEGER, "C d" INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 2, 3), (4, 5, 6)
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE ducklake_inlined_data_1_1 RENAME COLUMN "Id" TO id')
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_clear_cache()
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query III
+FROM dl.t ORDER BY ALL
+----
+1	2	3
+4	5	6
+
+# the Postgres scanner knows the columns already
+query II
+SELECT count(*) FILTER (query LIKE '%pg\_attribute%' ESCAPE '\'), count(*) FILTER (query LIKE '%LIMIT 0%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+statement ok
+UPDATE dl.t SET b = 7 WHERE "Id" = 1
+
+statement ok
+DELETE FROM dl.t WHERE "Id" = 4
+
+statement ok
+INSERT INTO dl.t VALUES (8, 9, 10)
+
+query III
+FROM dl.t ORDER BY ALL
+----
+1	7	3
+8	9	10
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query III
+FROM dl.t ORDER BY ALL
+----
+1	7	3
+8	9	10
+
+# DuckLake 0.3 stored a date with its own type too, the server tells the types then
+foreach id,day,queries 2,Day,1 3,day,0
+
+statement ok
+CREATE TABLE dl.t{id} AS SELECT DATE '2020-01-01' AS "{day}", 1 AS id
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE ducklake_inlined_data_{id}_{id} RENAME COLUMN "{day}" TO stored;
+    ALTER TABLE ducklake_inlined_data_{id}_{id} RENAME COLUMN stored TO day;
+    ALTER TABLE ducklake_inlined_data_{id}_{id} ALTER COLUMN day TYPE DATE USING day::DATE', prepare=FALSE)
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_clear_cache()
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+FROM dl.t{id}
+----
+2020-01-01	1
+
+query II
+SELECT count(*) FILTER (query LIKE '%pg\_attribute%' ESCAPE '\') = {queries}, count(*) FILTER (query LIKE '%LIMIT 0%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	1
+
+statement ok
+DELETE FROM dl.t{id} WHERE "{day}" = DATE '2020-01-01'
+
+query I
+SELECT count(*) FROM dl.t{id}
+----
+0
+
+endloop
