@@ -139,6 +139,27 @@ SELECT count(*) FROM duckdb_logs WHERE message LIKE '%.parquet%' OR message LIKE
 ----
 0
 
+# a range over the end and the late deletion behind it opens the data file alone
+statement ok
+CALL enable_logging('FileSystem', storage => 'memory')
+
+query I
+SELECT count(*) FROM lake.table_deletions('whole', 6, 7)
+----
+3
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) > 0, count(*) FILTER (message LIKE '%-delete.%') FROM duckdb_logs
+WHERE message LIKE '%.parquet%' OR message LIKE '%.puffin%'
+----
+true	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
 endloop
 
 # lake is main again
