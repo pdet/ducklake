@@ -4006,8 +4006,14 @@ void DuckLakeMetadataManager::MigrateInlinedStructValues() {
 	columns->ThrowIfError("Failed to read the columns of inlined-data tables while migrating to v1.1: ");
 	map<Identifier, vector<DuckLakeColumnInfo>> table_columns;
 	map<Identifier, unordered_map<idx_t, vector<idx_t>>> column_paths;
+	map<Identifier, string> row_filters;
+	auto begin_snapshot = DuckLakeInlinedColNames(true).begin_snapshot;
 	for (auto &row : *columns) {
 		auto table_name = row.GetValue<Identifier>(0);
+		if (!row.IsNull(5)) {
+			// rows behind a later column change can hold other types, so their literals stay for the readers
+			row_filters[table_name] = StringUtil::Format(" AND %s < %d", begin_snapshot, row.GetValue<idx_t>(5));
+		}
 		DuckLakeColumnInfo column_info;
 		column_info.name = row.GetValue<Identifier>(1);
 		column_info.type = row.GetValue<string>(2);
@@ -4031,7 +4037,7 @@ void DuckLakeMetadataManager::MigrateInlinedStructValues() {
 			}
 			struct_columns.emplace_back(column.name, DuckLakeTypes::FromColumnInfo(column));
 		}
-		RewriteV10StructLiterals(entry.first, struct_columns, string(), "while migrating to v1.1");
+		RewriteV10StructLiterals(entry.first, struct_columns, row_filters[entry.first], "while migrating to v1.1");
 	}
 }
 
@@ -4512,7 +4518,19 @@ string DuckLakeMetadataManager::GetInlinedTableColumnsSql(optional_idx table_id,
 	if (row_visibility && lineage_columns) {
 		table_filter += (table_id.IsValid() ? " AND " : "\n\tWHERE ") + ChainConjunct(chain, "idt", "begin_snapshot");
 	}
-	auto parent_select = with_fields ? ", col.parent_column" : "";
+	string field_select;
+	if (with_fields) {
+		string next_change = "NULL";
+		if (!row_visibility) {
+			next_change = R"((
+	SELECT MIN(CASE WHEN c.begin_snapshot > inlined.snapshot_id THEN c.begin_snapshot ELSE c.end_snapshot END)
+	FROM {METADATA_CATALOG}.ducklake_column c
+	WHERE c.table_id = inlined.table_id
+		AND (c.begin_snapshot > inlined.snapshot_id OR c.end_snapshot > inlined.snapshot_id)
+))";
+		}
+		field_select = ", col.parent_column, " + next_change;
+	}
 	auto parent_filter = with_fields ? "" : " AND col.parent_column IS NULL";
 	auto order =
 	    with_fields ? "ORDER BY inlined.table_name ASC, col.parent_column ASC NULLS FIRST, col.column_order ASC" : "";
@@ -4533,7 +4551,7 @@ JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = inlined.table_id%s
 WHERE %s
 %s)",
 	    BirthChainFilter(row_visibility, chain, "t"), BirthChainFilter(row_visibility && lineage_columns, chain, "sv"),
-	    table_filter, parent_select, parent_filter, column_filter,
+	    table_filter, field_select, parent_filter, column_filter,
 	    LiveRowFilter(row_visibility, chain, "col", "column", "inlined.snapshot_id"), order);
 }
 

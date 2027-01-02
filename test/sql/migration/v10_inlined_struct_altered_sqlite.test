@@ -1,0 +1,27 @@
+# name: test/sql/migration/v10_inlined_struct_altered_sqlite.test
+# description: the migration to v1.1 keeps the stored STRUCT literals that DuckDB 1.5.6 inlined behind a column change
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# row 1 was written in front of an ALTER of s.x from FLOAT to DOUBLE, row 2 behind it into the same inlined table
+unzip data/old_ducklake/inlined_struct_text_altered.sqlite.gz {TEST_DIR}/v10_inlined_struct_altered_1.1.sqlite
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/v10_inlined_struct_altered_1.1.sqlite' AS lake (DATA_PATH '{TEST_DIR}/v10_inlined_struct_altered_1.1_files/', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION TRUE)
+
+query II
+SELECT id, s FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1 ORDER BY id
+----
+1	{'x': 0.5, 'v': 'it\'s'}
+2	{'x': 0.1234567890123, 'v': 'it''s'}
+
+query III
+SELECT id, s.x::FLOAT, s.v = 'it''s' FROM lake.t ORDER BY id
+----
+1	0.5	true
+2	0.12345679	true
