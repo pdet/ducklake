@@ -122,7 +122,7 @@ The end_snapshot option must not be less than snapshot_id.
 statement error
 CALL ducklake_revert('dl', 1)
 ----
-Cannot revert snapshot 1 of branch "main": it holds the change created_table:"main"."t", only inserts, updates and deletes of rows are reverted
+Cannot revert snapshot 1 of branch "main": it holds the change created_table:"main"."t"
 
 query II
 SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_revert('dl', 1))
