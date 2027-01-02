@@ -1407,7 +1407,7 @@ public:
 		bool Incomplete() const;
 	};
 	V2_0InlinedCompanion ProbeV2_0InlinedCompanion();
-	//! The step: the empty payloads and deletion tables of the previous shape go, the companion comes last
+	//! Drops the payloads and deletion tables of the previous shape that no snapshot reads, the companion comes last
 	string V2_0InlinedCompanionSql(const V2_0InlinedCompanion &inlined) const;
 	//! The lineage columns of the schema versions, the tagged snapshots and the inlined data tables, probed to resume
 	struct V2_0LineageColumns {

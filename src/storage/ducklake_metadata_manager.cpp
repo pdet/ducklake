@@ -2993,9 +2993,10 @@ DuckLakeMetadataManager::V2_0InlinedCompanion DuckLakeMetadataManager::ProbeV2_0
 	DuckLakeInlinedColNames col_names(true);
 	// a branch registers its payloads in the shape of 2.0
 	bool has_branch = HasMetadataColumn("ducklake_inlined_data_tables", "branch_id");
+	// a catalog of DuckDB 1.4 can register a table twice
 	auto payloads = Query(StringUtil::Format(
-	    "SELECT idt.table_id, idt.table_name, EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_table tbl WHERE "
-	    "tbl.table_id = idt.table_id) FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt%s ORDER BY "
+	    "SELECT DISTINCT idt.table_id, idt.table_name, EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_table tbl "
+	    "WHERE tbl.table_id = idt.table_id) FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt%s ORDER BY "
 	    "idt.table_name ASC",
 	    has_branch ? " WHERE idt.branch_id = 0" : ""));
 	payloads->ThrowIfError("Failed to list the inlined data tables of DuckLake while probing the layout: ");
