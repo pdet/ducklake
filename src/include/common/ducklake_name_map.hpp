@@ -26,6 +26,8 @@ struct DuckLakeNameMapEntry {
 	string source_name;
 	FieldIndex target_field_id;
 	bool hive_partition = false;
+	//! Whether the catalog has no value for the flag of a top-level column, a nested one is never in the folder
+	bool hive_partition_unknown = false;
 	vector<unique_ptr<DuckLakeNameMapEntry>> child_entries;
 
 	hash_t GetHash() const;

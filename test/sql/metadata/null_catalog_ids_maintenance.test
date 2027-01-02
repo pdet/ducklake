@@ -166,14 +166,20 @@ INSERT INTO meta.ducklake_files_scheduled_for_deletion FROM kept;
 
 endloop
 
-# a file without a time is removed when all are
+# a file without a time is removed when all are, also beside a data file without a path
 statement ok
-UPDATE meta.ducklake_files_scheduled_for_deletion SET schedule_start = NULL
+UPDATE meta.ducklake_files_scheduled_for_deletion SET schedule_start = NULL;
+CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_data_file;
+UPDATE meta.ducklake_data_file SET path = NULL;
 
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
 ----
 1
+
+statement ok
+DELETE FROM meta.ducklake_data_file;
+INSERT INTO meta.ducklake_data_file FROM kept;
 
 statement ok
 CHECKPOINT dl
@@ -182,6 +188,35 @@ query II
 SELECT (SELECT sum(i) FROM dl.t), (SELECT sum(k) FROM dl.added)
 ----
 1224	2196
+
+# a compaction looks up the schema version at the end of an older partition spec
+statement ok
+CREATE TABLE dl.parted (i INTEGER, p INTEGER);
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'parted');
+ALTER TABLE dl.parted SET PARTITIONED BY (p);
+INSERT INTO dl.parted VALUES (1, 0);
+INSERT INTO dl.parted VALUES (2, 0);
+ALTER TABLE dl.parted ADD COLUMN c INTEGER;
+ALTER TABLE dl.parted SET PARTITIONED BY (i);
+
+statement ok
+CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_schema_versions;
+UPDATE meta.ducklake_schema_versions SET schema_version = NULL
+WHERE schema_version = (SELECT max(schema_version) - 1 FROM meta.ducklake_schema_versions);
+
+statement error
+CALL ducklake_merge_adjacent_files('dl', 'parted')
+----
+Corrupt DuckLake - ducklake_schema_versions.schema_version is NULL
+
+statement ok
+DELETE FROM meta.ducklake_schema_versions;
+INSERT INTO meta.ducklake_schema_versions FROM kept;
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'parted')
+----
+1
 
 # an expiry drops the name maps without a file
 statement ok

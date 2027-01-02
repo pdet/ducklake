@@ -177,3 +177,15 @@ query II
 SELECT (SELECT sum(i) FROM dl.other), (SELECT sum(i) FROM side.other)
 ----
 4	1
+
+# an expiry of main keeps the snapshot of a tag that a branch alone still sees
+statement ok
+CALL ducklake_create_tag('dl', 'seen');
+CALL ducklake_create_branch('dl', 'late');
+CALL ducklake_drop_tag('dl', 'seen');
+UPDATE meta.ducklake_snapshot_tag SET snapshot_id = NULL;
+
+statement error
+CALL ducklake_expire_snapshots('dl', older_than => now(), dry_run => true)
+----
+Corrupt DuckLake - ducklake_snapshot_tag.snapshot_id is NULL

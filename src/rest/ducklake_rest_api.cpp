@@ -1185,7 +1185,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLak
 	result.Add("source_name", RESTWriteValue<RESTStringCodec>(writer, value.source_name));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "target_field_id", value.target_field_id,
 	                                   !RESTIsNull(value.target_field_id));
-	result.Add("hive_partition", RESTWriteValue<RESTBoolCodec>(writer, value.hive_partition));
+	RESTWriteOptional<RESTBoolCodec>(writer, result, "hive_partition", value.hive_partition,
+	                                 !value.hive_partition_unknown);
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "parent_column", value.parent_column,
 	                                   !RESTIsNull(value.parent_column));
 	return result;
@@ -1198,7 +1199,7 @@ DuckLakeNameMapColumnInfo DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadValue<RESTUInt64Codec>(in.Get("column_id"), result.column_id);
 	RESTReadValue<RESTStringCodec>(in.Get("source_name"), result.source_name);
 	RESTReadOptional<RESTUInt64Codec>(in, "target_field_id", result.target_field_id);
-	RESTReadOptional<RESTBoolCodec>(in, "hive_partition", result.hive_partition, false);
+	result.hive_partition_unknown = !RESTReadOptional<RESTBoolCodec>(in, "hive_partition", result.hive_partition);
 	RESTReadOptional<RESTUInt64Codec>(in, "parent_column", result.parent_column);
 	return result;
 }

@@ -79,6 +79,31 @@ SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/column-map
 ----
 404
 
+# a flag that the catalog lacks is absent, a column that only the folder holds is then read from there
+statement ok
+COPY (SELECT 3 AS a, 'three' AS b) TO '{TEST_DIR}/{BASE_TEST_NAME}_folders' (FORMAT parquet, PARTITION_BY (b))
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_folders/*/*.parquet', hive_partitioning => true)
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_name_mapping SET is_partition = NULL
+
+query I
+SELECT list(DISTINCT c.hive_partition) FROM (
+    SELECT unnest(from_json(response->'$.column_mappings[*].columns[*]', '["JSON"]')) AS c
+    FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{}')
+)
+----
+[NULL]
+
+query II
+SELECT a, b FROM dl.t ORDER BY a
+----
+1	one
+2	two
+3	three
+
 statement ok
 DETACH dl
 

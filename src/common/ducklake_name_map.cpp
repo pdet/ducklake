@@ -122,6 +122,7 @@ unique_ptr<DuckLakeNameMap> DuckLakeNameMap::FromColumnMapping(DuckLakeColumnMap
 		map_entry->source_name = std::move(col.source_name);
 		map_entry->target_field_id = col.target_field_id;
 		map_entry->hive_partition = col.hive_partition;
+		map_entry->hive_partition_unknown = col.hive_partition_unknown && !col.parent_column.IsValid();
 		column_id_map.emplace(col.column_id, *map_entry);
 		if (!col.parent_column.IsValid()) {
 			result->column_maps.push_back(std::move(map_entry));

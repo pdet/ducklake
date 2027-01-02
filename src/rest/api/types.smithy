@@ -908,8 +908,9 @@ structure NameMapColumn {
     /// The field of the table.
     target_field_id: UInt64
 
-    /// Whether the column is a hive partition of the file path.
-    hive_partition: Boolean = false
+    /// Whether the column is a hive partition of the file path, absent if unknown.
+    @nullMember("hive_partition_unknown")
+    hive_partition: Boolean
 
     /// The entry of the parent column, for nested columns.
     parent_column: UInt64

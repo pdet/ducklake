@@ -2546,7 +2546,7 @@ WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIM
 	auto tags = Query(StringUtil::Join(tagged, "\nUNION ALL\n") + ";");
 	tags->ThrowIfError("Failed to get the tagged snapshots of a branch from DuckLake: ");
 	for (auto &row : *tags) {
-		result.insert(row.GetValue<idx_t>(0));
+		result.insert(RequiredIdx(row, 0, "ducklake_snapshot_tag.snapshot_id"));
 	}
 	return result;
 }
@@ -6843,6 +6843,7 @@ WHERE data.data_file_id IN (%s)
 	for (auto &row : *result) {
 		auto entry = file_indexes.find(row.GetValue<idx_t>(0));
 		if (entry != file_indexes.end()) {
+			RequireValue(row.IsNull(1), "ducklake_schema_versions.schema_version");
 			files[entry->second].partition_schema_version = row.GetValue<idx_t>(1);
 		}
 	}
@@ -8933,7 +8934,8 @@ DuckLakeDeletedRowVersions DuckLakeMetadataManager::GetDeletedInlinedRowVersions
 	}
 	auto result = Query(snapshot, query);
 	CheckInlinedDataReadError(*result, inlined_table_name);
-	auto row_id_name = inlined_table_name + ".row_id";
+	auto row_id_name =
+	    row_visibility ? "ducklake_inlined_data_visibility.row_id" : inlined_table_name + "." + col_names.row_id;
 	DuckLakeDeletedRowVersions deleted_rows;
 	for (auto &row : *result) {
 		RequireValue(row.IsNull(0), row_id_name.c_str());
@@ -9963,6 +9965,7 @@ ORDER BY mapping_id ASC, parent_column ASC NULLS FIRST
 		name_map_column.target_field_id = FieldIndex(RequiredIdx(row, 5, "ducklake_name_mapping.target_field_id"));
 		name_map_column.parent_column = OptIdx(row, 6);
 		name_map_column.hive_partition = OptBoolFalse(row, 7);
+		name_map_column.hive_partition_unknown = row.IsNull(7);
 		mapping_info.map_columns.push_back(std::move(name_map_column));
 	}
 	return column_maps;
@@ -11125,7 +11128,7 @@ timestamp_tz_t DuckLakeMetadataManager::GetSnapshotTime(idx_t branch_id, idx_t s
 vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOldFilesForCleanup(ClientContext &,
                                                                               const string &older_than) {
 	string query = R"(
-SELECT data_file_id, path, path_is_relative, schedule_start
+SELECT data_file_id, path, path_is_relative
 FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
 )";
 	if (!older_than.empty()) {
@@ -11156,6 +11159,7 @@ FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
 }
 
 string DuckLakeMetadataManager::GetKnownFilesForCleanupQuery(CleanupType type, const string &older_than) const {
+	// a path without its flag can be absolute, the last columns name the files that it then leads to
 	string query = R"(SELECT REPLACE(
            CASE
                WHEN NOT file_relative THEN file_path
@@ -11169,7 +11173,10 @@ string DuckLakeMetadataManager::GetKnownFilesForCleanupQuery(CleanupType type, c
            END,
            '\',
            '/'
-       ) AS full_path
+       ) AS full_path,
+       CASE WHEN file_relative IS NULL THEN file_path END AS absolute_file,
+       CASE WHEN table_relative IS NULL THEN table_path || file_path END AS absolute_table,
+       CASE WHEN schema_relative IS NULL THEN schema_path || table_path || file_path END AS absolute_schema
 FROM
   (SELECT COALESCE(s.path, '') AS schema_path, COALESCE(t.path, '') AS table_path, file_path,
           (s.path IS NULL OR s.path_is_relative) AS schema_relative,
@@ -11195,7 +11202,7 @@ SELECT REPLACE(
     END ,
            '\',
            '/'
-) AS full_path
+) AS full_path, CASE WHEN f.path_is_relative IS NULL THEN f.path END, NULL, NULL
 FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion f
 )";
 	if (type == CleanupType::OLD_FILES) {
@@ -11252,7 +11259,11 @@ vector<string> DuckLakeMetadataManager::GetKnownFilePaths(CleanupType type, cons
 		for (auto &row : *known_files_res) {
 			// the file of a row without a path would count as an orphan
 			RequireValue(type == CleanupType::ORPHANED_FILES && row.IsNull(0), "the path of a file");
-			result.push_back(row.GetValue<string>(0));
+			for (idx_t col = 0; col < 4; col++) {
+				if (!row.IsNull(col)) {
+					result.push_back(row.GetValue<string>(col));
+				}
+			}
 		}
 	};
 	// the view of the transaction names what it wrote itself

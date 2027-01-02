@@ -88,15 +88,17 @@ endloop
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta')
 
-# these are read with the rows of a table
+# these are read with the rows of a table, each round begins with an empty cache
 foreach table,column column_mapping,table_id name_mapping,column_id name_mapping,target_field_id data_file,path inlined_delete_1,file_id inlined_delete_1,row_id schema_versions,begin_snapshot
 
 statement ok
 CREATE OR REPLACE TEMPORARY TABLE kept AS FROM meta.ducklake_{table};
 UPDATE meta.ducklake_{table} SET {column} = NULL;
+DETACH dl;
 
 statement error
-SELECT sum(k) FROM dl.added
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta');
+SELECT sum(k) FROM dl.added;
 ----
 <REGEX>:.*Corrupt DuckLake - ducklake_[a-z_]*[0-9]?.[a-z_]* is NULL.*
 

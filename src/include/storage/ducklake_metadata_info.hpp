@@ -1053,6 +1053,8 @@ struct DuckLakeNameMapColumnInfo {
 	string source_name;
 	FieldIndex target_field_id;
 	bool hive_partition = false;
+	//! Whether the catalog has no value for the flag
+	bool hive_partition_unknown = false;
 	optional_idx parent_column;
 };
 

@@ -613,26 +613,26 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &
 }
 // LCOV_EXCL_STOP
 
-static bool HasColumn(const vector<MultiFileColumnDefinition> &columns, const string &name) {
-	for (auto &column : columns) {
+static bool OnlyInFolder(const BaseFileReader &reader, const string &name) {
+	for (auto &column : reader.columns) {
 		if (StringUtil::CIEquals(column.name.GetIdentifierName(), name)) {
-			return true;
+			return false;
 		}
 	}
-	return false;
+	return HivePartitioning::Parse(reader.file.path).count(name) > 0;
 }
 
 static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, MultiFileReaderData &reader_data,
                                                     const vector<MultiFileColumnDefinition> &global_map,
                                                     const vector<unique_ptr<DuckLakeNameMapEntry>> &column_maps,
-                                                    bool parent_is_list = false, bool is_root = true) {
+                                                    bool parent_is_list = false) {
 	// create a map of field id -> column map index for the mapping at this level
 	unordered_map<idx_t, idx_t> field_id_map;
 	for (idx_t column_map_idx = 0; column_map_idx < column_maps.size(); column_map_idx++) {
 		auto &column_map = *column_maps[column_map_idx];
 		field_id_map.emplace(column_map.target_field_id.index, column_map_idx);
 	}
-	auto partitions = HivePartitioning::Parse(reader_data.reader->file.path);
+	map<string, string> partitions;
 
 	// make a copy of the global column map
 	auto result = global_map;
@@ -649,13 +649,15 @@ static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, Mult
 		}
 		// field-id found - add the name-based mapping at this level
 		auto &column_map = column_maps[entry->second];
-		// a column that only the folder holds is read from there, also when the name map lacks its flag
-		auto only_in_folder = is_root && partitions.count(column_map->source_name) &&
-		                      !HasColumn(reader_data.reader->columns, column_map->source_name);
-		if (column_map->hive_partition || only_in_folder) {
+		// without a flag in the catalog a column is read from the folder if the file does not hold it
+		if (column_map->hive_partition ||
+		    (column_map->hive_partition_unknown && OnlyInFolder(*reader_data.reader, column_map->source_name))) {
 			// this column is read from a hive partition - replace the identifier with a stub name
 			result_col.identifier = Value("__ducklake_unknown_identifier");
 			// replace the default value with the actual partition value
+			if (partitions.empty()) {
+				partitions = HivePartitioning::Parse(reader_data.reader->file.path);
+			}
 			auto entry = partitions.find(column_map->source_name);
 			if (entry == partitions.end()) {
 				throw InvalidInputException("Column \"%s\" should have been read from hive partitions - but it was not "
@@ -679,7 +681,7 @@ static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, Mult
 		if (!column_map->child_entries.empty()) {
 			bool is_list = result_col.type.id() == LogicalTypeId::LIST;
 			result_col.children =
-			    MapColumns(context, reader_data, result_col.children, column_map->child_entries, is_list, false);
+			    MapColumns(context, reader_data, result_col.children, column_map->child_entries, is_list);
 		}
 	}
 	return result;

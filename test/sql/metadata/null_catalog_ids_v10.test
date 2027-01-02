@@ -28,6 +28,10 @@ DROP TABLE dl.dropped
 
 foreach table table data_file delete_file
 
+# a Quack catalog has removed the snapshots when the error comes, this one is left for the next expiry
+statement ok
+COMMENT ON TABLE dl.keep IS '{table}'
+
 statement ok
 UPDATE meta.ducklake_{table} SET table_id = NULL WHERE table_id = 2
 
@@ -42,7 +46,8 @@ UPDATE meta.ducklake_{table} SET table_id = 2 WHERE table_id IS NULL
 endloop
 
 statement ok
-CALL ducklake_expire_snapshots('dl', older_than => now())
+COMMENT ON TABLE dl.keep IS NULL;
+CALL ducklake_expire_snapshots('dl', older_than => now());
 
 query I
 SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
@@ -68,6 +73,17 @@ query I
 SELECT sum(i) FROM dl.keep
 ----
 2
+
+# the columns of these tables have a prefix in a 1.1 catalog
+statement ok
+DETACH dl;
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION true);
+UPDATE meta.ducklake_inlined_data_1_1 SET _ducklake_row_id = NULL WHERE i = 1;
+
+statement error
+CALL ducklake_flush_inlined_data('dl')
+----
+Corrupt DuckLake - ducklake_inlined_data_1_1._ducklake_row_id is NULL
 
 statement ok
 UPDATE meta.ducklake_inlined_data_tables SET table_id = NULL
