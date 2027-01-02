@@ -94,6 +94,10 @@ protected:
 	                           const string &stats_alias) override;
 
 private:
+	//! Gives these columns of an inlined data table the lower case names where the server stored those
+	void UseStoredNames(const string &remote_table, child_list_t<LogicalType> &columns);
+
+private:
 	//! The raw error of the last query of Execute, empty where it succeeded
 	string executed_error;
 };
