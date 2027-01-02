@@ -42,10 +42,15 @@ attempting to merge branch "listed" with answers - but the branch has committed 
 
 endloop
 
-query TT
-SELECT list(i ORDER BY i), (SELECT list(i ORDER BY i) FROM listed.listed) FROM dl.listed
+query T
+SELECT list(i ORDER BY i) FROM dl.listed
 ----
-[0, 2]	[0, 1, 2, 10, 11, 11]
+[0, 2]
+
+query T
+SELECT list(i ORDER BY i) FROM listed.listed
+----
+[0, 1, 2, 10, 11, 11]
 
 statement ok
 DETACH listed
