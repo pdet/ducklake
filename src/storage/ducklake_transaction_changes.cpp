@@ -273,6 +273,10 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 			if (separator != string::npos) {
 				// a pick names the branch and the id of its snapshot behind the table, a revert with a minus ahead
 				result.picked_snapshots[entry.change_value.substr(separator + 1)].insert(table_id);
+				if (entry.change_type == ChangeType::INSERTED_INTO_TABLE ||
+				    entry.change_type == ChangeType::INSERTED_INTO_TABLE_INLINED) {
+					result.tables_copied_into.insert(table_id);
+				}
 			}
 		}
 		}
