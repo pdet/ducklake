@@ -247,6 +247,8 @@ tables is a `multipart/mixed` message, in a response or in a request:
   `extended_files`, `insertions`, `deletions`, and `inlined_data` for the inlined rows. The rows of an `insert_rows`
   request of a commit are the part `rows.<n>`, where `<n>` is the position of the request in `requests`.
 
+A message without its closing delimiter was cut short, and the client and the server refuse it.
+
 Responses without tables (e.g. only `aggregate_results` or `page_tokens`) are JSON. A request that only accepts JSON
 (`Accept: application/json`) gets the lists of files in JSON, and no inlined rows, which is meant for exploring the API.
 `ducklake_rest_rows(listen_uri, method, path, body, part := 'inlined_data')` sends a request and returns the rows of one

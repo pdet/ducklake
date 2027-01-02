@@ -1,0 +1,37 @@
+# name: test/sql/rest/rest_multipart_cut_short.test
+# description: A multipart message that ends ahead of its closing delimiter is refused
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+SET VARIABLE message = E'--part\r\nContent-Disposition: form-data; name="request"\r\n\r\n{}\r\n--part--\r\n'
+
+# without the last line break the message is whole
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', left(getvariable('message'), -2), content_type := 'multipart/mixed; boundary=part')
+----
+200
+
+# the message ends ahead of the end of its closing delimiter
+foreach missing_bytes 3 4 5
+
+query II
+SELECT status, response->'error'->>'message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', left(getvariable('message'), -{missing_bytes}), content_type := 'multipart/mixed; boundary=part')
+----
+400	The multipart message is malformed
+
+endloop
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template
