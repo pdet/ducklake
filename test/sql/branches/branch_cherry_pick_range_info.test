@@ -410,11 +410,35 @@ Cannot merge branch "dev", a branch is merged in a transaction of its own
 statement ok
 ROLLBACK
 
-# main holds the rows of its eighteen snapshots and nothing of the three transactions
+# a commit that deletes alone names its author too
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('dev', 'zoe', 'a cleanup')
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok
+COMMIT
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 12)
+----
+main	t	0	0	1
+
+query ITTTT
+SELECT snapshot_id, changes, author, commit_message, commit_extra_info FROM ducklake_snapshots('lake')
+WHERE snapshot_id > 18
+----
+19	{tables_deleted_from=[1]}	zoe	a cleanup	NULL
+
+# main holds the rows of its nineteen snapshots and nothing of the three transactions
 query II
 SELECT (SELECT id FROM lake.current_snapshot()), (SELECT count(*) FROM lake.t)
 ----
-18	42
+19	41
 
 include test/template/branch_named_files.test_template
 

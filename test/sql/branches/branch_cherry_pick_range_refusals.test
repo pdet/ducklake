@@ -179,6 +179,9 @@ statement ok
 INSERT INTO lake.u VALUES (11, NULL)
 
 statement ok
+CALL ducklake_create_tag('lake', 'v2')
+
+statement ok
 COMMIT
 
 statement ok
@@ -251,7 +254,7 @@ ORDER BY snapshot_id
 8	created_tag:"v1"
 9	inserted_into_table:2
 10	created_branch:"side"
-11	inserted_into_table:2,altered_table:2
+11	inserted_into_table:2,altered_table:2,created_tag:"v2"
 12	dropped_table:3
 13	expired_snapshot:2
 14	inlined_insert:2
@@ -533,8 +536,30 @@ CALL ducklake_cherry_pick('lake', 'dev', 11, end_snapshot => 13)
 ----
 <REGEX>:.*snapshot 12 of branch "dev".*altered_table:1, only inserts, updates and deletes of rows are picked\n
 
+# so does each other kind, listed by hand
+foreach how created dropped altered compacted flushed
+
+foreach what schema table view scalar_macro table_macro inlined
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = '{how}_{what}:1'
+WHERE branch_id = 1 AND snapshot_id = 12
+
+statement error
+CALL ducklake_cherry_pick('lake', 'dev', 12, end_snapshot => 13)
+----
+Cannot cherry pick snapshot 12 of branch "dev": it holds the change
+
+endloop
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'altered_table:1'
+WHERE branch_id = 1 AND snapshot_id = 12
+
 # an expiry and a rewrite are passed over, of the commit that holds a row and an expiry the row is taken
-foreach first,last,rows 22,24,23-24 26,27,27
+foreach first,last,rows 22,23,23 26,27,27
 
 statement ok
 BEGIN
@@ -551,6 +576,30 @@ statement ok
 ROLLBACK
 
 endloop
+
+# the row is taken beside each other kind too, listed by hand
+foreach beside created_tag:"x" dropped_tag:"x" created_branch:"x" dropped_branch:"x" inline_flush:1
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,{beside}'
+WHERE branch_id = 1 AND snapshot_id = 23
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('lake', 'dev', 22, end_snapshot => 23)
+----
+main	t	1	0	0
+
+statement ok
+ROLLBACK
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = 'inserted_into_table:1,expired_snapshot:20'
+WHERE branch_id = 1 AND snapshot_id = 23
 
 # a rewrite at the end of a range is passed over too, 24 to 26 is refused for the row that 5 inserted and 25 deletes
 statement error
