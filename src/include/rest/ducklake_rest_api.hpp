@@ -1195,7 +1195,7 @@ struct RESTGetBranchSnapshotRequest {
 	idx_t branch_id = 0;
 	//! The unit of the value of the `AT` clause, absent for the newest snapshot of the branch.
 	string unit;
-	//! The snapshot id (for `version`), or the timestamp (for `timestamp`).
+	//! The snapshot id (for `version`), or the timestamp (for `timestamp`), given together with `unit`.
 	string value;
 	//! The `catalog_token` that `config` returned, absent for `main`.
 	string catalog_token;

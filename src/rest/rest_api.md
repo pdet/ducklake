@@ -400,7 +400,7 @@ Parameters in the URL (the other fields of the request are the JSON body):
 |-----------|----|------|-------------|
 | `branch_id` | path | `uint64` | The id of the branch, as `branches` returns it. |
 | `unit` | query | [`AtUnit`](#atunit) | The unit of the value of the `AT` clause, absent for the newest snapshot of the branch. |
-| `value` | query | `string` | The snapshot id (for `version`), or the timestamp (for `timestamp`). |
+| `value` | query | `string` | The snapshot id (for `version`), or the timestamp (for `timestamp`), given together with `unit`. |
 | `catalog_token` | query | `string` | The `catalog_token` that `config` returned, absent for `main`. The request fails with a `400` if another DuckLake or branch is served under the prefix by now. |
 
 Request: no body.

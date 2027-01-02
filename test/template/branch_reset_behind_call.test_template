@@ -89,7 +89,7 @@ CALL ducklake_reset_branch('{caller}', 'dev', version => 4)
 statement ok con_reset
 COMMIT
 
-# another branch takes the name behind the creation that read it
+# another branch takes the name behind the creation that read it, a call that finds it is refused ahead of the commit
 statement ok con_reset
 BEGIN
 
@@ -102,13 +102,20 @@ CALL ducklake_drop_branch('lake', 'dev')
 statement ok
 CALL ducklake_create_branch('lake', 'dev', version => 2)
 
-statement ok con_reset
+statement maybe con_reset
 CALL ducklake_reset_branch('{caller}', 'dev', version => 1)
+----
+attempting to use branch with name dev - but another transaction has dropped
 
-statement error con_reset
+statement maybe con_reset
 COMMIT
 ----
 attempting to reset branch with name dev - but another transaction has dropped it already
+
+query I
+SELECT parent_branch_snapshot FROM ducklake_branches('lake') WHERE branch_name = 'dev'
+----
+2
 
 statement ok
 CALL ducklake_drop_branch('lake', 'dev')

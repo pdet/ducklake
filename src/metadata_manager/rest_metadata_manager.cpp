@@ -753,6 +753,15 @@ vector<DuckLakeBranchInfo> RESTMetadataManager::LoadBranches() {
 DuckLakeBranchSnapshot RESTMetadataManager::GetBranchSnapshot(const DuckLakeBranchInfo &branch,
                                                               optional_ptr<const BoundAtClause> at_clause,
                                                               DuckLakeBranchSnapshot &head) {
+	if (!branch.name.empty()) {
+		lock_guard<mutex> guard(cache_lock);
+		auto listed = listed_branches.find(branch.name);
+		if (listed != listed_branches.end() && listed->second.branch_id != branch.branch_id) {
+			// another branch took the name since the transaction first found it
+			DuckLakeTransactionState::ThrowNameConflict(branch.name, "use branch",
+			                                            "dropped, merged, rebased or reset it already");
+		}
+	}
 	RESTGetBranchSnapshotRequest request;
 	request.catalog_token = GetClient().CatalogToken();
 	request.branch_id = branch.branch_id;
@@ -794,11 +803,9 @@ DuckLakeBranchMerge RESTMetadataManager::LoadReplayPlan(const string &name, bool
 	request.rebase = rebase;
 	auto response = GetClient().PlanBranchMerge(request);
 	lock_guard<mutex> guard(cache_lock);
-	auto listed = listed_branches.find(name);
-	if (listed != listed_branches.end()) {
-		// another branch can have taken the name since the transaction listed it
-		DuckLakeTransactionState::CheckMergedBranchRow({response.branch}, listed->second, rebase, false);
-	}
+	// another branch can have taken the name since the transaction first found it
+	auto &first = listed_branches.emplace(name, response.branch).first->second;
+	DuckLakeTransactionState::CheckMergedBranchRow({response.branch}, first, rebase, false);
 	DuckLakeBranchMerge merge;
 	merge.branch = std::move(response.branch);
 	merge.rebase = rebase;
