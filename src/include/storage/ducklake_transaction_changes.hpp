@@ -126,7 +126,7 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t created_branches;
 	case_insensitive_set_t dropped_branches;
 	case_insensitive_set_t merged_branches;
-	//! The tables with an answer in a merge or a rebase, by answer, a later merge alone reads them
+	//! The tables with an answer in a merge or a rebase, by answer
 	set<TableIndex> tables_resolved_main;
 	set<TableIndex> tables_resolved_both;
 	set<TableIndex> tables_resolved_prefer_main;

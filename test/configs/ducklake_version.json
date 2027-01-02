@@ -1170,6 +1170,8 @@
         "test/sql/branches/branch_merge_resolve_rows_reverted_storage.test",
         "test/sql/branches/branch_merge_resolve_rows_reverted_update.test",
         "test/sql/branches/branch_merge_resolve_rows_reverted_update_inlined.test",
+        "test/sql/branches/branch_merge_resolve_rows_picked.test",
+        "test/sql/branches/branch_merge_resolve_rows_reverted_local_row_id.test",
         "test/sql/branches/branch_merge_resolve_rows_rewritten_twice_newer_version.test",
         "test/sql/branches/branch_merge_resolve_rows_rewritten_twice_older_version.test",
         "test/sql/branches/branch_merge_resolve_rows_rewrites.test",

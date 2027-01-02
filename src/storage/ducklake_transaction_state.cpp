@@ -4915,8 +4915,8 @@ void DuckLakeTransactionState::PlanBranchMerge(
 				if (!followed.newer_inlined_rows.empty() && !changes.tables_deleted_inlined.count(table_id)) {
 					added_changes[snapshot_id].insert(StringUtil::Format("inlined_delete:%d", table_id.index));
 				}
-				// a row main deleted lives on in the branch alone, its merge needs no answer that would tell of it
-				if (merge.rebase && !changes.tables_resolved_prefer_branch.count(table_id)) {
+				// a pick of this snapshot looks for rows that main had deleted, behind a rebase a merge does so too
+				if (!changes.tables_resolved_prefer_branch.count(table_id)) {
 					added_changes[snapshot_id].insert(StringUtil::Format("resolved_prefer_branch:%d", table_id.index));
 				}
 			}

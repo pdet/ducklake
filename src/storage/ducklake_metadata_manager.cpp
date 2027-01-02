@@ -10815,6 +10815,31 @@ WHERE (snapshot_id > %llu AND previous_id < snapshot_id - 1) OR changes_made LIK
 	return changes;
 }
 
+set<TableIndex> DuckLakeMetadataManager::ReadCopiedTables(const DuckLakePickedCommit &commit) {
+	auto &attached_chain = transaction.GetCatalog().AttachedChain();
+	// up to the snapshot where they part both histories hold the same rows
+	optional_idx shared_snapshot;
+	DuckLakeBranchChain::SharedSnapshot(commit.chain, attached_chain, shared_snapshot);
+	auto result = Query(StringUtil::Format(R"(
+SELECT changes_made FROM {METADATA_CATALOG}.ducklake_snapshot_changes
+WHERE changes_made LIKE '%%reverted_snapshot:%%' AND snapshot_id > %llu
+	AND ((snapshot_id <= %llu%s) OR (snapshot_id < %llu%s));)",
+	                                       shared_snapshot.IsValid() ? shared_snapshot.GetIndex() : 0,
+	                                       transaction.GetSnapshot().snapshot_id, BranchLineageFilter(attached_chain),
+	                                       commit.snapshot.snapshot_id, BranchLineageFilter(commit.chain)));
+	result->ThrowIfError("Failed to read the reverts from DuckLake: ");
+	set<TableIndex> tables;
+	for (auto &row : *result) {
+		// the quoted names of the changes are parsed, so a table name cannot spoof a kind
+		auto changes = SnapshotChangeInformation::ParseChangesMade(row.GetValue<string>(0));
+		if (!changes.reverted_snapshots.empty()) {
+			tables.insert(changes.inserted_tables.begin(), changes.inserted_tables.end());
+			tables.insert(changes.tables_inserted_inlined.begin(), changes.tables_inserted_inlined.end());
+		}
+	}
+	return tables;
+}
+
 idx_t DuckLakeMetadataManager::FirstMovedSnapshot(idx_t merge_snapshot_id) {
 	auto result = Query(StringUtil::Format(R"(
 SELECT COALESCE(MIN(new_snapshot_id), %llu) FROM {METADATA_CATALOG}.ducklake_snapshot_remap
