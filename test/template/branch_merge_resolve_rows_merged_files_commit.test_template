@@ -1,0 +1,95 @@
+# What a merge that gives rows to one side does at its commit when main merged and changed their files behind its call
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a commit behind a commit of main is tried again, the default number of retries is set here
+statement ok
+SET ducklake_max_retry_count = 10
+
+# the tables m and b have the ids 1 and 2, main wins the rows of m and the branch those of b
+foreach name m b
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, v VARCHAR)
+
+endloop
+
+foreach name m b
+
+statement ok
+INSERT INTO dl.{name} SELECT i, 'fork' FROM range(1, 4) r(i)
+
+statement ok
+INSERT INTO dl.{name} SELECT i, 'fork' FROM range(4, 7) r(i)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name m b
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE id = 1
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE id IN (1, 2, 5)
+
+statement ok
+DELETE FROM dev.{name} WHERE id = 6
+
+endloop
+
+# the row 1 of each table is in doubt at the call
+statement ok con1
+BEGIN
+
+query IIIT con1
+SELECT source_snapshot, snapshot, rewritten_files, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch'})
+----
+7	10	2	{prefer_main=[1]}
+8	11	0	{prefer_main=[1]}
+9	12	2	{prefer_branch=[2]}
+10	13	0	{prefer_branch=[2]}
+
+# behind the call main writes the rows of both data files to a new one, and changes three of them there
+foreach name m b
+
+statement ok con2
+CALL ducklake_rewrite_data_files('dl', '{name}', delete_threshold => 0)
+
+endloop
+
+query II con2
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl')
+----
+6	2
+
+foreach name m b
+
+statement ok con2
+UPDATE dl.{name} SET v = 'main later' WHERE id IN (4, 5, 6)
+
+endloop
+
+statement ok con1
+COMMIT
+
+# the commit takes the answer of the table for each row that is in doubt by then
+query TT
+SELECT (SELECT list(id || ' ' || v ORDER BY id) FROM dl.m), (SELECT list(id || ' ' || v ORDER BY id) FROM dl.b)
+----
+[1 main, 2 branch, 3 fork, 4 main later, 5 main later, 6 main later]	[1 branch, 2 branch, 3 fork, 4 main later, 5 branch]
+
+# the catalog names every file
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0

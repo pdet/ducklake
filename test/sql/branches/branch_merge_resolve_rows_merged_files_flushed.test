@@ -1,0 +1,104 @@
+# name: test/sql/branches/branch_merge_resolve_rows_merged_files_flushed.test
+# description: a merge of files of main moves inlined rows of the fork, they do not count as brought back
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, v VARCHAR)
+
+# the rows are inlined when both branches are created
+statement ok
+INSERT INTO dl.t SELECT i, 'fork' FROM range(6) r(i)
+
+# both branches update the row 0, which main then deletes, and take their side: each brings the row back
+foreach branch first second
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+UPDATE dev.t SET v = '{branch}' WHERE i = 0
+
+statement ok
+DETACH dev
+
+endloop
+
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'second', resolve_tables => MAP {1: 'prefer_branch'})
+
+statement ok
+CALL ducklake_merge_branch('dl', 'first', resolve_tables => MAP {1: 'prefer_branch'})
+
+# a change of the second branch that main does not meet
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'second', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+UPDATE dev.t SET v = 'second' WHERE i = 5
+
+statement ok
+DETACH dev
+
+# main writes the rows to a file, deletes one, rewrites the file and merges it with a later one
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+1	1
+
+statement ok
+INSERT INTO dl.t SELECT i, 'later' FROM range(20, 40) r(i)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl')
+----
+2	1
+
+query TT
+SELECT DISTINCT branch_change, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'second') ORDER BY ALL
+----
+inlined_delete	[main, prefer_main, prefer_branch]
+inlined_insert	[main, prefer_main, prefer_branch]
+NULL	[main, both]
+
+# main wins the row 0 alone
+query T
+SELECT resolved FROM ducklake_merge_branch('dl', 'second', resolve_tables => MAP {1: 'prefer_main'})
+----
+{prefer_main=[1]}
+{prefer_main=[1]}
+
+query IIT
+SELECT rowid, i, v FROM dl.t WHERE i < 21 ORDER BY i
+----
+0	0	first
+2	2	fork
+3	3	fork
+4	4	fork
+5	5	second
+6	20	later

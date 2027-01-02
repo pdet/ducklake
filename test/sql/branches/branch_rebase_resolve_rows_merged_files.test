@@ -1,0 +1,150 @@
+# name: test/sql/branches/branch_rebase_resolve_rows_merged_files.test
+# description: a rebase with prefer_main and prefer_branch where main merged files and changed or emptied them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main wins the rows of the tables m and mx, the branch those of b and bx, their ids are 1 to 4
+foreach name m b mx bx
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, v VARCHAR)
+
+endloop
+
+foreach name m b mx bx
+
+statement ok
+INSERT INTO dl.{name} SELECT range, 'fork' FROM range(5)
+
+statement ok
+INSERT INTO dl.{name} SELECT range, 'fork' FROM range(5, 10)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl')
+----
+8	4
+
+# main changes two rows of the merged files of m and b and empties those of mx and bx
+foreach name m b
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE i = 1
+
+statement ok
+DELETE FROM dl.{name} WHERE i = 6
+
+endloop
+
+foreach name mx bx
+
+statement ok
+UPDATE dl.{name} SET v = 'main'
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name m b mx bx
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE i IN (1, 2, 6)
+
+statement ok
+DELETE FROM dev.{name} WHERE i IN (3, 7)
+
+endloop
+
+statement ok
+DETACH dev
+
+query IT
+SELECT DISTINCT table_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[main, prefer_main, prefer_branch]
+2	[main, prefer_main, prefer_branch]
+3	[main, prefer_main, prefer_branch]
+4	[main, prefer_main, prefer_branch]
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, resolved FROM ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch', 3: 'prefer_main', 4: 'prefer_branch'})
+----
+13	21	2	{prefer_main=[1]}
+14	22	0	{prefer_main=[1]}
+15	23	2	{prefer_branch=[2]}
+16	24	0	{prefer_branch=[2]}
+17	25	2	{prefer_main=[3]}
+18	26	0	{prefer_main=[3]}
+19	27	2	{prefer_branch=[4]}
+20	28	0	{prefer_branch=[4]}
+
+# main keeps every version of its own
+query TII
+SELECT 'm', count(*), count(*) FILTER (v = 'main') FROM dl.m UNION ALL
+SELECT 'b', count(*), count(*) FILTER (v = 'main') FROM dl.b UNION ALL
+SELECT 'mx', count(*), count(*) FILTER (v = 'main') FROM dl.mx UNION ALL
+SELECT 'bx', count(*), count(*) FILTER (v = 'main') FROM dl.bx ORDER BY ALL
+----
+b	9	1
+bx	10	10
+m	9	1
+mx	10	10
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT 'm', list(rowid || ' ' || i || ' ' || v ORDER BY i)::VARCHAR FROM dev.m UNION ALL
+SELECT 'b', list(rowid || ' ' || i || ' ' || v ORDER BY i)::VARCHAR FROM dev.b UNION ALL
+SELECT 'mx', list(rowid || ' ' || i || ' ' || v ORDER BY i)::VARCHAR FROM dev.mx UNION ALL
+SELECT 'bx', list(rowid || ' ' || i || ' ' || v ORDER BY i)::VARCHAR FROM dev.bx ORDER BY ALL
+----
+b	[0 0 fork, 1 1 branch, 2 2 branch, 4 4 fork, 5 5 fork, 6 6 branch, 8 8 fork, 9 9 fork]
+bx	[0 0 main, 1 1 branch, 2 2 branch, 4 4 main, 5 5 main, 6 6 branch, 8 8 main, 9 9 main]
+m	[0 0 fork, 1 1 main, 2 2 branch, 4 4 fork, 5 5 fork, 8 8 fork, 9 9 fork]
+mx	[0 0 main, 1 1 main, 2 2 main, 3 3 main, 4 4 main, 5 5 main, 6 6 main, 7 7 main, 8 8 main, 9 9 main]
+
+# the rebased branch merges without a conflict
+statement ok
+DETACH dev
+
+query II
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('dl', 'dev')
+----
+8	0
+
+query TT
+SELECT 'm', list(rowid || ' ' || i || ' ' || v ORDER BY i)::VARCHAR FROM dl.m UNION ALL
+SELECT 'b', list(rowid || ' ' || i || ' ' || v ORDER BY i)::VARCHAR FROM dl.b UNION ALL
+SELECT 'mx', list(rowid || ' ' || i || ' ' || v ORDER BY i)::VARCHAR FROM dl.mx UNION ALL
+SELECT 'bx', list(rowid || ' ' || i || ' ' || v ORDER BY i)::VARCHAR FROM dl.bx ORDER BY ALL
+----
+b	[0 0 fork, 1 1 branch, 2 2 branch, 4 4 fork, 5 5 fork, 6 6 branch, 8 8 fork, 9 9 fork]
+bx	[0 0 main, 1 1 branch, 2 2 branch, 4 4 main, 5 5 main, 6 6 branch, 8 8 main, 9 9 main]
+m	[0 0 fork, 1 1 main, 2 2 branch, 4 4 fork, 5 5 fork, 8 8 fork, 9 9 fork]
+mx	[0 0 main, 1 1 main, 2 2 main, 3 3 main, 4 4 main, 5 5 main, 6 6 main, 7 7 main, 8 8 main, 9 9 main]
+
+# the catalog names every file
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0

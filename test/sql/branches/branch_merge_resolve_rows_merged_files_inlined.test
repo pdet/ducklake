@@ -1,0 +1,172 @@
+# name: test/sql/branches/branch_merge_resolve_rows_merged_files_inlined.test
+# description: prefer_main and prefer_branch for inlined changes of both sides to the rows of files that main merged
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+# main wins the rows of the table m and the branch those of b, their ids are 1 and 2
+foreach name m b
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, v VARCHAR)
+
+endloop
+
+foreach name m b
+
+statement ok
+INSERT INTO dl.{name} SELECT range, 'fork' FROM range(20)
+
+statement ok
+INSERT INTO dl.{name} SELECT range, 'fork' FROM range(20, 40)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# every change is inlined, the row 7 goes on both sides
+foreach name m b
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE i IN (3, 25)
+
+statement ok
+DELETE FROM dl.{name} WHERE i IN (4, 7)
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE i IN (3, 4, 5)
+
+statement ok
+DELETE FROM dev.{name} WHERE i IN (7, 25, 26)
+
+endloop
+
+statement ok
+DETACH dev
+
+query IT
+SELECT DISTINCT table_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+1	[main, prefer_main, prefer_branch]
+2	[main, prefer_main, prefer_branch]
+
+query IITIT
+SELECT source_snapshot, snapshot, changes, rewritten_files, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch'})
+----
+7	13	{inlined_insert=[1], inlined_delete=[1]}	0	{prefer_main=[1]}
+8	14	{inlined_delete=[1]}	0	{prefer_main=[1]}
+9	15	{tables_deleted_from=[2], inlined_insert=[2], inlined_delete=[2], tables_resolved_prefer_branch=[2]}	0	{prefer_branch=[2]}
+10	16	{tables_deleted_from=[2], inlined_delete=[2], tables_resolved_prefer_branch=[2]}	0	{prefer_branch=[2]}
+
+query IIT
+SELECT rowid, i, v FROM dl.m WHERE i IN (3, 4, 5, 6, 7, 25, 26, 27) ORDER BY i
+----
+3	3	main
+5	5	branch
+6	6	fork
+25	25	main
+27	27	fork
+
+query IIT
+SELECT rowid, i, v FROM dl.b WHERE i IN (3, 4, 5, 6, 7, 25, 26, 27) ORDER BY i
+----
+3	3	branch
+4	4	branch
+5	5	branch
+6	6	fork
+27	27	fork
+
+# the rows 20 and 21 are inlined at the fork, main writes their newer versions to files that it merges and rewrites
+foreach name late_m late_b
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.{name} SELECT range, 'fork' FROM range(20)
+
+statement ok
+INSERT INTO dl.{name} VALUES (20, 'fork'), (21, 'fork')
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 10)
+
+foreach name late_m late_b
+
+statement ok
+DELETE FROM late.{name} WHERE i = 3
+
+statement ok
+UPDATE late.{name} SET v = 'branch' WHERE i = 20
+
+endloop
+
+statement ok
+DETACH late
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+foreach name late_m late_b
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE i IN (20, 21)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', '{name}')
+
+statement ok
+UPDATE dl.{name} SET v = 'main again' WHERE i IN (20, 21)
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', '{name}', delete_threshold => 0)
+
+endloop
+
+query IT
+SELECT DISTINCT table_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'late') WHERE unit = 'table' ORDER BY ALL
+----
+3	[main, prefer_main, prefer_branch]
+4	[main, prefer_main, prefer_branch]
+
+statement ok
+CALL ducklake_merge_branch('dl', 'late', resolve_tables => MAP {3: 'prefer_main', 4: 'prefer_branch'})
+
+query IIT
+SELECT rowid, i, v FROM dl.late_m WHERE i IN (2, 3, 20, 21) ORDER BY i
+----
+2	2	fork
+20	20	main again
+21	21	main again
+
+query IIT
+SELECT rowid, i, v FROM dl.late_b WHERE i IN (2, 3, 20, 21) ORDER BY i
+----
+2	2	fork
+20	20	branch
+21	21	main again

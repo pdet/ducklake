@@ -1,0 +1,13 @@
+# name: test/sql/branches/branch_merge_resolve_rows_merged_files_commit.test
+# description: a merge with prefer_main and prefer_branch whose files main merges between its call and its commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/branch_merge_resolve_rows_merged_files_commit.test_template

@@ -1,0 +1,131 @@
+# name: test/sql/branches/branch_merge_resolve_across_merged_files_listed.test
+# description: what the change list of main says of the commits that merged and ended the files of a table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables kept, changed, ended and whole have the ids 1, 2, 3 and 4
+foreach name kept changed ended whole
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER)
+
+endloop
+
+foreach name kept changed ended whole
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.{name} SELECT range FROM range(100, 200)
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main merges the files of every table at 14, deletes rows of two of them at 15 and 16 and the rest of ended at 17
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl')
+----
+8	4
+
+statement ok
+DELETE FROM dl.changed WHERE i BETWEEN 40 AND 59
+
+statement ok
+DELETE FROM dl.ended WHERE i BETWEEN 40 AND 59
+
+statement ok
+DELETE FROM dl.ended
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name kept changed ended
+
+statement ok
+DELETE FROM dev.{name} WHERE i = 30
+
+endloop
+
+statement ok
+DELETE FROM dev.whole WHERE i < 100
+
+statement ok
+DETACH dev
+
+query IIIT
+SELECT table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id ASC
+----
+2	2	15	[main, both]
+3	4	16	[main, both]
+
+# by hand: the merge of the files lists deletions as well, they meet the branch where main deleted from its rows later
+statement ok
+UPDATE meta.ducklake_snapshot_changes
+SET changes_made = changes_made || ',deleted_from_table:1,deleted_from_table:2' WHERE branch_id = 0 AND snapshot_id = 14
+
+query IIIT
+SELECT table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id ASC
+----
+2	2	14	[main]
+3	4	16	[main, both]
+
+# by hand: the commit that ended the written file of ended lists nothing
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = NULL WHERE branch_id = 0 AND snapshot_id = 17
+
+query IIIT
+SELECT table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id ASC
+----
+2	2	14	[main]
+3	4	14	[main]
+
+# by hand: a rewrite takes no file without a deletion
+statement ok
+UPDATE meta.ducklake_snapshot_changes SET changes_made = replace(changes_made, 'merge_adjacent:4', 'rewrite_delete:4')
+WHERE branch_id = 0 AND snapshot_id = 14
+
+query IIIT
+SELECT table_id, data_file_id, main_snapshot, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev')
+ORDER BY table_id ASC
+----
+2	2	14	[main]
+3	4	14	[main]
+4	6	14	[main]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {2: 'main', 3: 'both', 4: 'main'})
+----
+table 3 cannot take both: main holds the end of data file 4 since snapshot 12, which snapshot 15 of the branch
+
+query IIT
+SELECT source_snapshot, snapshot, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP {2: 'main', 3: 'main', 4: 'main'})
+----
+13	18	{}
+14	19	{main=[2]}
+15	20	{main=[3]}
+16	21	{main=[4]}
+
+query IIII
+SELECT (SELECT count(*) FROM dl.kept), (SELECT count(*) FROM dl.changed), (SELECT count(*) FROM dl.ended),
+    (SELECT count(*) FROM dl.whole)
+----
+199	180	0	200

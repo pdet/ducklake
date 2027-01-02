@@ -1,0 +1,140 @@
+# name: test/sql/branches/branch_merge_resolve_rows_merged_and_rewritten.test
+# description: prefer_main and prefer_branch where one commit of main merged data files and rewrote another one
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main wins the rows of the table m and the branch those of b, their ids are 1 and 2
+foreach name m b
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, v VARCHAR)
+
+endloop
+
+# the first data file has deleted rows, the second and the third have none
+foreach name m b
+
+statement ok
+INSERT INTO dl.{name} SELECT range, 'fork' FROM range(10)
+
+statement ok
+INSERT INTO dl.{name} SELECT range, 'fork' FROM range(10, 20)
+
+statement ok
+INSERT INTO dl.{name} SELECT range, 'fork' FROM range(20, 30)
+
+statement ok
+DELETE FROM dl.{name} WHERE i < 5
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+BEGIN
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl')
+----
+4	2
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_rewrite_data_files('dl', delete_threshold => 0)
+----
+2	2
+
+statement ok
+COMMIT
+
+foreach name m b
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE i IN (7, 15)
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the branch ends the second data file
+foreach name m b
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE i IN (7, 8)
+
+statement ok
+DELETE FROM dev.{name} WHERE i BETWEEN 10 AND 19
+
+endloop
+
+statement ok
+DETACH dev
+
+query TIIT
+SELECT DISTINCT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+data file	1	0	[main, prefer_main, prefer_branch]
+data file	1	1	[main, prefer_main, prefer_branch]
+data file	2	4	[main, prefer_main, prefer_branch]
+data file	2	5	[main, prefer_main, prefer_branch]
+table	1	NULL	[main, prefer_main, prefer_branch]
+table	2	NULL	[main, prefer_main, prefer_branch]
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch'})
+----
+11	15	1	{prefer_main=[1]}
+12	16	0	{prefer_main=[1]}
+13	17	1	{prefer_branch=[2]}
+14	18	0	{prefer_branch=[2]}
+
+query TIIT
+SELECT 'm', rowid, i, v FROM dl.m WHERE i < 20 UNION ALL SELECT 'b', rowid, i, v FROM dl.b WHERE i < 20 ORDER BY ALL
+----
+b	5	5	fork
+b	6	6	fork
+b	7	7	branch
+b	8	8	branch
+b	9	9	fork
+m	5	5	fork
+m	6	6	fork
+m	7	7	main
+m	8	8	branch
+m	9	9	fork
+m	15	15	main
+
+query TIITIT
+SELECT 'm', * FROM ducklake_table_changes('dl', 'main', 'm', 15, 19) WHERE i IN (7, 8, 15, 16)
+UNION ALL
+SELECT 'b', * FROM ducklake_table_changes('dl', 'main', 'b', 15, 19) WHERE i IN (7, 8, 15, 16)
+ORDER BY ALL
+----
+b	17	7	update_postimage	7	branch
+b	17	7	update_preimage	7	main
+b	17	8	update_postimage	8	branch
+b	17	8	update_preimage	8	fork
+b	18	15	delete	15	main
+b	18	16	delete	16	fork
+m	15	8	update_postimage	8	branch
+m	15	8	update_preimage	8	fork
+m	16	16	delete	16	fork
+
+# the catalog names every file
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0

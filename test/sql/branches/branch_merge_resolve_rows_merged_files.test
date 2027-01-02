@@ -1,0 +1,128 @@
+# name: test/sql/branches/branch_merge_resolve_rows_merged_files.test
+# description: prefer_main and prefer_branch for the rows of a data file that main merged and then changed
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables m and b have the ids 1 and 2, main wins the rows of m and the branch those of b
+foreach name m b
+
+statement ok
+CREATE TABLE dl.{name} (i INTEGER, v VARCHAR)
+
+endloop
+
+foreach name m b
+
+statement ok
+INSERT INTO dl.{name} SELECT range, 'fork' FROM range(10)
+
+statement ok
+INSERT INTO dl.{name} SELECT range, 'fork' FROM range(10, 20)
+
+endloop
+
+# the branch continues from snapshot 6, main merges the two data files of each table at 8
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl')
+----
+4	2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# both sides change the rows 3, 4 and 15, main in the merged file and the branch in the old ones
+foreach name m b
+
+statement ok
+UPDATE dl.{name} SET v = 'main' WHERE i IN (3, 15)
+
+statement ok
+DELETE FROM dl.{name} WHERE i = 4
+
+statement ok
+UPDATE dev.{name} SET v = 'branch' WHERE i IN (3, 4, 5)
+
+statement ok
+DELETE FROM dev.{name} WHERE i IN (15, 16)
+
+endloop
+
+statement ok
+DETACH dev
+
+query TIIT
+SELECT DISTINCT unit, table_id, data_file_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+data file	1	0	[main, prefer_main, prefer_branch]
+data file	1	1	[main, prefer_main, prefer_branch]
+data file	2	2	[main, prefer_main, prefer_branch]
+data file	2	3	[main, prefer_main, prefer_branch]
+table	1	NULL	[main, prefer_main, prefer_branch]
+table	2	NULL	[main, prefer_main, prefer_branch]
+
+query IITIT
+SELECT source_snapshot, snapshot, changes, rewritten_files, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch'})
+----
+7	13	{tables_inserted_into=[1], tables_deleted_from=[1]}	1	{prefer_main=[1]}
+8	14	{tables_deleted_from=[1]}	1	{prefer_main=[1]}
+9	15	{tables_inserted_into=[2], tables_deleted_from=[2], tables_resolved_prefer_branch=[2]}	1	{prefer_branch=[2]}
+10	16	{tables_deleted_from=[2], tables_resolved_prefer_branch=[2]}	1	{prefer_branch=[2]}
+
+query IIT
+SELECT rowid, i, v FROM dl.m WHERE i IN (3, 4, 5, 6, 15, 16, 17) ORDER BY i
+----
+3	3	main
+5	5	branch
+6	6	fork
+15	15	main
+17	17	fork
+
+query IIT
+SELECT rowid, i, v FROM dl.b WHERE i IN (3, 4, 5, 6, 15, 16, 17) ORDER BY i
+----
+3	3	branch
+4	4	branch
+5	5	branch
+6	6	fork
+17	17	fork
+
+# no version of the branch of a row that main wins shows in a snapshot of main
+query IITIT
+SELECT snapshot_id, rowid, change_type, i, v FROM ducklake_table_changes('dl', 'main', 'm', 13, 17) ORDER BY ALL
+----
+13	5	update_postimage	5	branch
+13	5	update_preimage	5	fork
+14	16	delete	16	fork
+
+query IITIT
+SELECT snapshot_id, rowid, change_type, i, v FROM ducklake_table_changes('dl', 'main', 'b', 13, 17) ORDER BY ALL
+----
+15	3	update_postimage	3	branch
+15	3	update_preimage	3	main
+15	4	insert	4	branch
+15	5	update_postimage	5	branch
+15	5	update_preimage	5	fork
+16	15	delete	15	main
+16	16	delete	16	fork
+
+# the catalog names every file
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+0

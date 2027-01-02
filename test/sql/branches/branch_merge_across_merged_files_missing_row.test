@@ -42,13 +42,16 @@ DELETE FROM dev.t WHERE i = 30 OR i = 130
 statement ok
 DETACH dev
 
-# a second branch from snapshot 3 deletes every row of each file by a commit of its own, its creation is snapshot 6
+# a second branch from snapshot 3 deletes the row 30 and then all that is left of each file, its creation is snapshot 6
 statement ok
 CALL ducklake_create_branch('dl', 'whole', version => 3)
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS whole (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'whole', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM whole.t WHERE i = 30
 
 statement ok
 DELETE FROM whole.t WHERE i < 100
@@ -75,7 +78,7 @@ UPDATE meta.ducklake_data_file SET row_id_start = CASE data_file_id WHEN 0 THEN 
 statement error
 CALL ducklake_merge_branch('dl', 'whole')
 ----
-<REGEX>:.*Cannot merge the deletion of all rows of a data file of table 1 that main rewrote or merged, the 1 files it wrote hold 50 of its 100 rows.*
+<REGEX>:.*Cannot merge the deletion of all rows of a data file of table 1 that main rewrote or merged, the 1 files it wrote hold 49 of its 99 rows.*
 
 # from this one both files claim the same rows
 statement ok

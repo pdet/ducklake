@@ -1,0 +1,112 @@
+# name: test/sql/branches/branch_rebase_resolve_rows_merged_files_returned.test
+# description: a row that both sides brought back is in doubt also where main merged the data file of its newer version
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# main wins the rows of the table m and the branch those of b, their ids are 1 and 2
+foreach name m b
+
+statement ok
+CREATE TABLE dl.{name} (id INTEGER, v VARCHAR)
+
+endloop
+
+foreach name m b
+
+statement ok
+INSERT INTO dl.{name} SELECT i, 'fork' FROM range(0, 12) r(i)
+
+endloop
+
+# both branches update the row 1, which main then deletes, and take their side: each brings the row back
+foreach branch first second
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name m b
+
+statement ok
+UPDATE dev.{name} SET v = '{branch}' WHERE id = 1
+
+endloop
+
+statement ok
+DETACH dev
+
+endloop
+
+foreach name m b
+
+statement ok
+DELETE FROM dl.{name} WHERE id = 1
+
+endloop
+
+statement ok
+CALL ducklake_rebase_branch('dl', 'second', resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_branch'})
+
+statement ok
+CALL ducklake_merge_branch('dl', 'first', resolve_tables => MAP {1: 'prefer_branch', 2: 'prefer_branch'})
+
+# main merges the files of its newer versions with files of rows that the branch does not know
+foreach name m b
+
+statement ok
+INSERT INTO dl.{name} SELECT i, 'later' FROM range(20, 23) r(i)
+
+endloop
+
+query II
+SELECT sum(files_processed), sum(files_created) FROM ducklake_merge_adjacent_files('dl')
+----
+4	2
+
+query IT
+SELECT DISTINCT table_id, answers::VARCHAR FROM ducklake_merge_conflicts('dl', 'second') ORDER BY ALL
+----
+1	[main, prefer_main, prefer_branch]
+2	[main, prefer_main, prefer_branch]
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, resolved
+FROM ducklake_merge_branch('dl', 'second', resolve_tables => MAP {1: 'prefer_main', 2: 'prefer_branch'})
+----
+9	16	0	{prefer_main=[1]}
+10	17	0	{prefer_branch=[2]}
+
+query IIT
+SELECT rowid, id, v FROM dl.m WHERE id IN (0, 1, 2, 20) ORDER BY id
+----
+0	0	fork
+1	1	first
+2	2	fork
+14	20	later
+
+query IIT
+SELECT rowid, id, v FROM dl.b WHERE id IN (0, 1, 2, 20) ORDER BY id
+----
+0	0	fork
+1	1	second
+2	2	fork
+14	20	later
+
+query II
+SELECT (SELECT count(*) FROM dl.m), (SELECT count(*) FROM dl.b)
+----
+15	15
