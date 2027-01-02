@@ -29,6 +29,8 @@ struct DuckLakeColumnGeoStats final : public DuckLakeColumnExtraStats {
 	//! Cover every finite coordinate, which older clients read too, unlike an infinite extent
 	void SetUnknownExtent();
 	void SetUnknownTypes();
+	//! A box across the antimeridian has its minimum above its maximum, which is no range
+	void SetInvalidRangesUnknown();
 
 public:
 	GeometryExtent extent = GeometryExtent::Empty();

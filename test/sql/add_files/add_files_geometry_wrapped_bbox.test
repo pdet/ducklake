@@ -1,0 +1,62 @@
+# name: test/sql/add_files/add_files_geometry_wrapped_bbox.test
+# description: A box that crosses the antimeridian is added with an unknown range in x
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}')
+
+# the points have x -175 and 175, the box of the file goes from 175 to -175
+query II
+SELECT geo_bbox.xmin, geo_bbox.xmax FROM parquet_metadata('data/parquet/geometry_antimeridian_bbox.parquet')
+----
+175.0	-175.0
+
+statement ok
+CREATE TABLE dl.wrapped (g GEOMETRY)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'wrapped', 'data/parquet/geometry_antimeridian_bbox.parquet')
+
+loop i 0 2
+
+query I
+FROM dl.wrapped WHERE g && 'POINT (175 0)'::GEOMETRY
+----
+POINT (175 0)
+
+# y keeps its range
+query II
+EXPLAIN FROM dl.wrapped WHERE g && 'POINT (175 1)'::GEOMETRY
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}')
+
+endloop
+
+# the range of another file does not stand for this one
+statement ok
+CREATE TABLE dl.two_files AS SELECT 'POINT (10 0)'::GEOMETRY AS g
+
+statement ok
+CALL ducklake_add_data_files('dl', 'two_files', 'data/parquet/geometry_antimeridian_bbox.parquet')
+
+statement ok
+DELETE FROM dl.two_files WHERE vertex_extract(g, 'x') >= 0
+
+query I
+FROM dl.two_files
+----
+POINT (-175 0)

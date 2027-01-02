@@ -81,6 +81,7 @@ void DuckLakeColumnGeoStats::Deserialize(const string &stats) {
 		}
 	}
 
+	SetInvalidRangesUnknown();
 	root.GetMember("types").IterateArray([&](JSONValue type_val) {
 		if (type_val.IsString()) {
 			geo_types.insert(type_val.GetString());
@@ -116,6 +117,21 @@ void DuckLakeColumnGeoStats::SetUnknownTypes() {
 	for (auto &type : GeometryTypeSet::Unknown().ToString(true)) {
 		geo_types.insert(type);
 	}
+}
+
+static void SetUnknownUnlessRange(double &min, double &max) {
+	bool is_empty = min == GeometryExtent::EMPTY_MIN && max == GeometryExtent::EMPTY_MAX;
+	if (!is_empty && !(min <= max)) {
+		max = std::numeric_limits<double>::max();
+		min = -max;
+	}
+}
+
+void DuckLakeColumnGeoStats::SetInvalidRangesUnknown() {
+	SetUnknownUnlessRange(extent.x_min, extent.x_max);
+	SetUnknownUnlessRange(extent.y_min, extent.y_max);
+	SetUnknownUnlessRange(extent.z_min, extent.z_max);
+	SetUnknownUnlessRange(extent.m_min, extent.m_max);
 }
 
 unique_ptr<BaseStatistics> DuckLakeColumnGeoStats::ToStats() const {

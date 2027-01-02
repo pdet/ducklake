@@ -472,6 +472,7 @@
         "test/sql/geo/ducklake_geometry_add_files.test",
         "test/sql/geo/ducklake_geometry_bbox_precision.test",
         "test/sql/geo/ducklake_geometry_integer_bbox.test",
+        "test/sql/geo/ducklake_geometry_invalid_range.test",
         "test/sql/geo/ducklake_geometry_nested_list.test",
         "test/sql/geo/ducklake_geometry_nested_map.test",
         "test/sql/geo/ducklake_geometry_nested_struct.test",

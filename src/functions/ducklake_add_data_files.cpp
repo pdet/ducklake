@@ -498,6 +498,7 @@ void DuckLakeFileProcessor::AddFilesFromMetadata(const DataChunk &chunk, vector<
 				} else {
 					geo_stats.SetUnknownExtent();
 				}
+				geo_stats.SetInvalidRangesUnknown();
 				auto geo_types = stats_entry.GetChildValue<7>();
 				if (geo_types.IsValid()) {
 					for (auto geo_type : geo_types.GetChildValues()) {
