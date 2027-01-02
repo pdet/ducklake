@@ -1,0 +1,315 @@
+# name: test/sql/branches/postgres_branch_end_many_inlined_tables.test
+# description: on Postgres the end of a branch drops more than 100 inlined data tables behind its commit
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_end_many CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_end_many', DATA_INLINING_ROW_LIMIT 10)
+
+# the inlined data tables that branches registered
+statement ok
+CREATE MACRO branch_tables() AS TABLE FROM postgres_query('pg',
+    'SELECT tablename FROM pg_tables WHERE schemaname = ''branch_end_many''
+     AND tablename ~ ''^ducklake_inlined_data_[0-9]+_[0-9]+_[0-9]+$''')
+
+# the statements that drop tables, those of them that commit the end of a branch, and the most tables of one
+statement ok
+CREATE MACRO drop_statements() AS TABLE
+SELECT count(*), count(*) FILTER (contains(query, 'dropped_branch')),
+    max((len(query) - len(replace(query, 'DROP TABLE IF EXISTS', ''))) // len('DROP TABLE IF EXISTS'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'DROP TABLE IF EXISTS')
+
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+BEGIN
+
+loop i 0 101
+
+statement ok
+CREATE TABLE dl.s.t{i} (i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+# the inlined deletions of a table have a table without a registration
+statement ok
+CREATE TABLE dl.s.deleted AS SELECT i::INTEGER AS i FROM range(20) r(i)
+
+statement ok
+DELETE FROM dl.s.deleted WHERE i = 3
+
+# a branch that goes on keeps its inlined data table
+statement ok
+CALL ducklake_create_branch('dl', 'live')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS live (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_end_many', BRANCH 'live', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO live.s.t0 VALUES (7)
+
+# a branch of 100 tables drops them in its commit, one of 101 tables behind it
+foreach tables 100 101
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_end_many', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+BEGIN
+
+loop i 0 100
+
+statement ok
+INSERT INTO dev.s.t{i} VALUES ({i})
+
+endloop
+
+onlyif tables=101
+statement ok
+INSERT INTO dev.s.t100 VALUES (100)
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+query I
+SELECT count(*) = {tables} + 1 FROM branch_tables()
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL disable_logging()
+
+onlyif tables=100
+query III
+SELECT * FROM drop_statements()
+----
+1	1	100
+
+onlyif tables=101
+query III
+SELECT * FROM drop_statements()
+----
+2	0	100
+
+query I
+SELECT tablename LIKE '%\_1' ESCAPE '\' FROM branch_tables()
+----
+1
+
+endloop
+
+# the commits that a reset leaves for another branch end with that branch, together they have 101 tables
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE fork = (SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_end_many', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+BEGIN
+
+loop i 0 51
+
+statement ok
+INSERT INTO dev.s.t{i} VALUES ({i})
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_create_branch('dl', 'kid', from_branch => 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kid (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_end_many', BRANCH 'kid', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+BEGIN
+
+loop i 51 101
+
+statement ok
+INSERT INTO kid.s.t{i} VALUES ({i})
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+DETACH kid
+
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => getvariable('fork'))
+
+query I
+SELECT count(*) FROM branch_tables()
+----
+102
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'kid')
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT * FROM drop_statements()
+----
+2	0	100
+
+query I
+SELECT tablename LIKE '%\_1' ESCAPE '\' FROM branch_tables()
+----
+1
+
+# a reset and a merge end a branch of 101 tables in the same way
+foreach way reset merge
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'branch_end_many', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+BEGIN
+
+loop i 0 101
+
+statement ok
+INSERT INTO dev.s.t{i} VALUES ({i})
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+# a transaction that reads a table of the branch does not hold up the reset, its table stays
+onlyif way=reset
+statement ok reader
+SET VARIABLE held_table = (SELECT max(tablename) FROM branch_tables())
+
+onlyif way=reset
+statement ok reader
+BEGIN
+
+onlyif way=reset
+query I reader
+SELECT * FROM postgres_query('pg', 'SELECT count(*) FROM branch_end_many.' || getvariable('held_table'))
+----
+1
+
+statement ok
+CALL enable_logging(level = 'warning', storage = 'memory')
+
+onlyif way=reset
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => getvariable('fork'))
+
+onlyif way=merge
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+statement ok
+CALL disable_logging()
+
+onlyif way=reset
+statement ok reader
+COMMIT
+
+# the merge drops the table that the reset left
+query I
+SELECT count(*) = CASE '{way}' WHEN 'reset' THEN 2 ELSE 1 END FROM branch_tables()
+----
+1
+
+endloop
+
+query I
+SELECT count(*) FROM duckdb_logs
+WHERE contains(message, 'Failed to drop 1 inlined-data table(s) of expired tables or ended branches')
+    AND contains(message, 'canceling statement due to lock timeout')
+----
+1
+
+query I
+SELECT i FROM dl.s.t0 UNION ALL SELECT i FROM dl.s.t50 UNION ALL SELECT i FROM dl.s.t100 ORDER BY i ASC
+----
+0
+50
+100
+
+query I
+SELECT i FROM live.s.t0
+----
+7
+
+query II
+SELECT count(*), count(*) FILTER (i = 3) FROM dl.s.deleted
+----
+19	0
+
+statement ok
+DETACH live
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA branch_end_many CASCADE')

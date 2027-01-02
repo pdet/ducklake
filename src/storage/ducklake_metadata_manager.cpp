@@ -1704,7 +1704,9 @@ string DuckLakeMetadataManager::WriteBranchChanges(const vector<DuckLakeBranchIn
 				for (auto &table : registered->second) {
 					drops += StringUtil::Format("DROP TABLE IF EXISTS {METADATA_CATALOG}.%s;\n", table);
 				}
-				result += bounded_lock_wait_sql(drops);
+				if (!drops.empty()) {
+					result += bounded_lock_wait_sql(drops);
+				}
 			}
 			for (auto &table : inlined_tables.payloads) {
 				result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s WHERE %s = %llu;\n", table,
@@ -12483,12 +12485,21 @@ vector<Identifier> DuckLakeMetadataManager::ListOrphanedInlinedTables() {
 	return vector<Identifier>();
 }
 
+bool DuckLakeMetadataManager::DefersTableDrops(idx_t table_count) {
+	auto limit = MaxDropsPerTransaction();
+	if (limit == 0 || table_count <= limit) {
+		return false;
+	}
+	orphaned_inlined_tables = true;
+	return true;
+}
+
 void DuckLakeMetadataManager::DropOrphanedInlinedTables() {
 	if (!orphaned_inlined_tables) {
 		return;
 	}
 	orphaned_inlined_tables = false;
-	// the listing also names what an earlier expiry could not drop or was stopped before
+	// the listing also names what an earlier commit could not drop or was stopped before
 	auto tables = ListOrphanedInlinedTables();
 	auto drop_tables = [&](idx_t start, idx_t end) {
 		string drops;
@@ -12523,8 +12534,8 @@ void DuckLakeMetadataManager::DropOrphanedInlinedTables() {
 		auto kept_count = kept_tables.size();
 		kept_tables.resize(MinValue<idx_t>(kept_count, 10));
 		failed_drop->ThrowIfError(StringUtil::Format(
-		    "Failed to drop %d inlined-data table(s) of expired tables in DuckLake, the next expiry that removes a "
-		    "table tries again (%s%s): ",
+		    "Failed to drop %d inlined-data table(s) of expired tables or ended branches in DuckLake, the next expiry "
+		    "that removes a table tries again (%s%s): ",
 		    kept_count, StringUtil::Join(kept_tables, ", "), kept_count > kept_tables.size() ? ", ..." : ""));
 	}
 }

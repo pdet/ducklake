@@ -1232,6 +1232,8 @@
         "test/sql/branches/branch_drop_writer_inlined.test",
         "test/sql/branches/branch_inlined_pinned_versions.test",
         "test/sql/branches/branch_inlined_shared_begin_changed.test",
+        "test/sql/branches/postgres_branch_end_many_inlined_tables.test",
+        "test/sql/branches/postgres_branch_end_many_inlined_tables_expiry.test",
         "test/sql/branches/branch_inlined_tables_binding.test",
         "test/sql/branches/branch_inlined_tables_read.test",
         "test/sql/branches/branch_inlined_tables_second_attach.test",

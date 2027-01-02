@@ -545,6 +545,8 @@ public:
 	virtual idx_t MaxDropsPerTransaction() const {
 		return 0;
 	}
+	//! Whether the commit leaves the drops of so many inlined data tables of its ended branches to its cleanup
+	bool DefersTableDrops(idx_t table_count);
 
 	virtual unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &query);
 	virtual unique_ptr<QueryResult> Query(string &query);
@@ -1066,9 +1068,9 @@ public:
 	virtual void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
 	//! Deletes the metadata that only the deleted snapshots referenced, once the caller checked the catalog version
 	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
-	//! Drops the inlined tables an expiry left without a table, called once the expiry is committed
+	//! Drops the inlined tables that the commit left without a table or a branch, called once it is published
 	void DropOrphanedInlinedTables();
-	//! The inlined tables in the metadata schema whose table the catalog no longer has
+	//! The inlined tables in the metadata schema whose table or branch the catalog no longer has
 	virtual vector<Identifier> ListOrphanedInlinedTables();
 	//! Deletes the versions of inlined rows that no snapshot reads any more, and their ends
 	void DeleteUnreachableInlinedRows();
@@ -1723,7 +1725,7 @@ protected:
 	mutex paths_lock;
 	map<TableIndex, string> table_paths;
 	bool pending_cache_clear = false;
-	//! Whether an expiry of this transaction left inlined tables to drop after the commit
+	//! Whether an expiry or the end of a branch in this transaction left inlined tables to drop after the commit
 	bool orphaned_inlined_tables = false;
 	//! The columns of the metadata tables probed in the current pass, a missing table has none
 	unordered_map<string, vector<Identifier>> probed_columns;

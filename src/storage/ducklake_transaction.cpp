@@ -1986,6 +1986,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		drops_inlined_tables = true;
 		return metadata_manager->BoundedLockWaitSql(statements);
 	};
+	context.defers_table_drops = [&](idx_t table_count) {
+		return metadata_manager->DefersTableDrops(table_count);
+	};
 	auto config_option_lock = ConfigOptionLockSql();
 	context.locks_config_options = !config_option_lock.empty();
 	bool option_lock_failed = false;

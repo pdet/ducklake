@@ -5668,6 +5668,16 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		// a merge takes the id to move the key of cached stats, every move to read the id counter its snapshots record
 		commit_state.TakeFileId();
 	}
+	idx_t branch_table_count = 0;
+	for (auto &entry : inlined_tables.branch_payloads) {
+		branch_table_count += entry.second.size();
+	}
+	if (context.defers_table_drops(branch_table_count)) {
+		// the batch deletes the registrations, the tables are dropped behind it
+		for (auto &entry : inlined_tables.branch_payloads) {
+			entry.second.clear();
+		}
+	}
 	batch_queries +=
 	    DuckLakeMetadataManager::WriteBranchChanges(created_branches, next_branch_id, ended_branches, retired_branches,
 	                                                inlined_tables, context.bounded_lock_wait_sql);

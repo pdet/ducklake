@@ -665,18 +665,28 @@ vector<Identifier> PostgresMetadataManager::ListOrphanedInlinedTables() {
 	// one statement of the server compares its tables with the catalog, a table of a later commit has its row in it
 	auto &schema_name = transaction.GetCatalog().MetadataSchemaName();
 	auto schema = SQLQuotedIdentifier::ToString(schema_name);
-	auto remote_query = StringUtil::Format(R"(
+	string branch_filter;
+	if (transaction.GetCatalog().SupportsRowVisibility()) {
+		// a table that a branch registered ends its name with the id of the branch, which no later branch takes
+		branch_filter = StringUtil::Format(R"(
+                  AND (split_part(c.relname, '_', 6) = '' OR EXISTS (
+                      SELECT 1 FROM %s.ducklake_branch b
+                      WHERE b.branch_id = NULLIF(split_part(c.relname, '_', 6), '')::NUMERIC)))",
+		                                   schema);
+	}
+	auto remote_query =
+	    StringUtil::Format(R"(
 SELECT c.relname
 FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = %s AND c.relkind = 'r'
   AND c.relname ~ '^ducklake_inlined_(data_[0-9]+_[0-9]+(_[0-9]+)?|delete_[0-9]+)$'
-  AND NOT EXISTS (SELECT 1 FROM %s.ducklake_table t WHERE t.table_id = split_part(c.relname, '_', 4)::NUMERIC)
+  AND NOT EXISTS (SELECT 1 FROM %s.ducklake_table t WHERE t.table_id = split_part(c.relname, '_', 4)::NUMERIC%s)
   AND NOT EXISTS (SELECT 1 FROM %s.ducklake_inlined_data_tables r WHERE r.table_name = c.relname)
 ORDER BY c.relname)",
-	                                       SQLString::ToString(schema_name.GetIdentifierName()), schema, schema);
+	                       SQLString::ToString(schema_name.GetIdentifierName()), schema, branch_filter, schema);
 	auto result = DuckLakeMetadataManager::Query(PostgresQuery(remote_query));
-	result->ThrowIfError("Failed to list the inlined-data tables of expired tables in DuckLake: ");
+	result->ThrowIfError("Failed to list the inlined-data tables of expired tables and ended branches in DuckLake: ");
 	vector<Identifier> tables;
 	for (auto &row : *result) {
 		tables.push_back(row.GetValue<Identifier>(0));
