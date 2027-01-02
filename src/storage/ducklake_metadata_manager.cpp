@@ -4836,6 +4836,11 @@ static string HoldsOnlyDefaultSql(const string &stats, const string &default_bou
 	    stats, stats, bound, stats, bound);
 }
 
+//! Whether the stats of a file name another value of a column than this default
+static string HoldsOtherValuesSql(const string &default_bound) {
+	return "(" + HoldsOnlyDefaultSql("stats", default_bound) + ") IS NOT TRUE OR stats.contains_nan";
+}
+
 //! Selects the snapshot that added each column of these tables, and its default as a bound
 static string AddedColumnsSql(const string &table_ids) {
 	return StringUtil::Format(R"(
@@ -4849,7 +4854,7 @@ static string AddedColumnsSql(const string &table_ids) {
 //! Whether a file from before a column has the stats of a dropped one that had the same id
 static string HoldsDroppedColumnSql() {
 	return "COALESCE(data.partial_max, data.begin_snapshot) < added.added_snapshot AND (" +
-	       HoldsOnlyDefaultSql("stats", "added.default_bound") + ") IS NOT TRUE";
+	       HoldsOtherValuesSql("added.default_bound") + ")";
 }
 
 //! Counts a row too many where one of these files has the stats of a dropped column, the table bounds stay inexact
@@ -4880,7 +4885,10 @@ string DuckLakeMetadataManager::IncompleteColumnStatsSql(const string &data_file
 	static constexpr const char *TEXT_TYPES = "'varchar', 'json', 'blob', 'uuid', 'time'";
 	auto file_outside = IsOutsideSql("stats.min_value", "known.min_value", "<=", TEXT_TYPES) + " OR " +
 	                    IsOutsideSql("stats.max_value", "known.max_value", ">=", TEXT_TYPES);
+	static constexpr const char *LACKS_DEFAULT =
+	    "CASE WHEN initial_default IS NULL THEN NOT contains_null ELSE default_outside END";
 	// a file lacks a column that its name map leaves out, or that its commit added behind the write of the file
+	// a rewrite keeps the columns of its source, a file without a first row id can lack one that is older than it
 	// where an older release merged or rewrote such a file, the stats of the new one show what the table stats lack
 	// they can only lack a bound where the default lies outside, extra stats do not tell whether they hold the default
 	// DuckDB 1.5 left a file out of the bounds of a field of a list where the count of its values was not above zero
@@ -4889,7 +4897,7 @@ string DuckLakeMetadataManager::IncompleteColumnStatsSql(const string &data_file
 	// no read uses the bounds of a BLOB or of JSON
 	return StringUtil::Format(R"(WITH files AS (
 	SELECT data_file_id, table_id, begin_snapshot, COALESCE(partial_max, begin_snapshot) AS last_insert, mapping_id,
-		%s AS is_live
+		row_id_start, %s AS is_live
 	FROM %s file
 	WHERE data_file_id >= %llu
 ), known AS (
@@ -4926,6 +4934,13 @@ string DuckLakeMetadataManager::IncompleteColumnStatsSql(const string &data_file
 	FROM live_files file
 	JOIN known ON known.table_id = file.table_id AND known.first_snapshot = file.begin_snapshot
 	WHERE file.mapping_id IS NULL
+	UNION ALL
+	SELECT file.data_file_id, known.table_id, known.column_id
+	FROM live_files file
+	JOIN known ON known.table_id = file.table_id AND known.first_snapshot < file.begin_snapshot
+	WHERE file.row_id_start IS NULL AND %s AND EXISTS (
+		SELECT 1 FROM {METADATA_CATALOG}.ducklake_table older
+		WHERE older.table_id = known.table_id AND older.begin_snapshot < known.first_snapshot)
 )
 SELECT table_id, column_id
 FROM candidates
@@ -4949,16 +4964,17 @@ WHERE (known.default_outside OR known.parent_column IS NOT NULL OR known.has_old
 	AND ((file.is_live AND CASE WHEN stats.value_count > 0 THEN known.default_outside
 			ELSE known.parent_column IS NOT NULL AND (known.column_type IN ('int128', 'uint128')
 				OR COALESCE(stats.min_value, stats.max_value) IS NOT NULL) END AND (%s))
-		OR (known.has_older_file AND file.last_insert < known.first_snapshot AND (%s) IS NOT TRUE))
+		OR (known.has_older_file AND file.last_insert < known.first_snapshot AND (%s)))
 UNION
 SELECT table_id, column_id
 FROM known
 WHERE first_snapshot IS NULL OR (initial_default IS NOT NULL AND extra_stats IS NOT NULL)
-	OR (has_older_live_file AND CASE WHEN initial_default IS NULL THEN NOT contains_null ELSE default_outside END)
+	OR (has_older_live_file AND %s)
 UNION
 %s)",
-	                          is_live, data_files, first_file_id, default_outside, DEFAULT_BOUND_SQL, file_outside,
-	                          HoldsOnlyDefaultSql("stats", "known.initial_default"), INLINED_FIELDS_WITHOUT_STATS);
+	                          is_live, data_files, first_file_id, default_outside, DEFAULT_BOUND_SQL, LACKS_DEFAULT,
+	                          file_outside, HoldsOtherValuesSql("known.initial_default"), LACKS_DEFAULT,
+	                          INLINED_FIELDS_WITHOUT_STATS);
 }
 
 string DuckLakeMetadataManager::ClearIncompleteColumnStatsSql(const string &data_files) {

@@ -1,0 +1,80 @@
+# name: test/sql/alter/reused_column_id_nan.test
+# description: The NaN of a dropped column is no value of a later one with its id
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_meta', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table kept merged
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.{table}(id INTEGER)
+
+statement ok
+ALTER TABLE ducklake.{table} ADD COLUMN mark DOUBLE
+
+statement ok
+INSERT INTO ducklake.{table} VALUES (0, 2), (1, 'nan')
+
+statement ok
+ALTER TABLE ducklake.{table} DROP COLUMN mark
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO ducklake.{table} VALUES (2)
+
+statement ok
+ALTER TABLE ducklake.{table} ADD COLUMN status DOUBLE DEFAULT 2
+
+endloop
+
+# DuckDB 1.5.3 to 1.5.6 kept no row of the dropped column and gave its id to the next one
+statement ok
+DELETE FROM ducklake_meta.ducklake_column WHERE column_name = 'mark'
+
+statement ok
+UPDATE ducklake_meta.ducklake_column SET column_id = 2 WHERE column_name = 'status'
+
+statement ok
+DELETE FROM ducklake_meta.ducklake_table_column_stats WHERE column_id = 3
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta')
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 'merged')
+----
+2	1
+
+foreach migrates false true
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', AUTOMATIC_MIGRATION {migrates})
+
+foreach table kept merged
+
+query II
+SELECT max(status) = 2, count(*) FROM ducklake.{table}
+----
+true	3
+
+endloop
+
+endloop

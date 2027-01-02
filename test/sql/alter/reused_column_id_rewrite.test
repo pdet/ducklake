@@ -1,0 +1,125 @@
+# name: test/sql/alter/reused_column_id_rewrite.test
+# description: A rewrite takes the file with the values of a dropped column away and writes none of a later column with its id
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'ducklake_meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table,default filled,2 filled_merged,2 unset,NULL unset_merged,NULL
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.{table}(id INTEGER)
+
+statement ok
+ALTER TABLE ducklake.{table} ADD COLUMN mark INTEGER
+
+statement ok
+INSERT INTO ducklake.{table} SELECT i, i % 4 + 3 FROM range(20) t(i)
+
+statement ok
+ALTER TABLE ducklake.{table} DROP COLUMN mark
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO ducklake.{table} SELECT range FROM range(20, 30)
+
+statement ok
+ALTER TABLE ducklake.{table} ADD COLUMN status INTEGER DEFAULT {default}
+
+endloop
+
+# DuckDB 1.5.3 to 1.5.6 kept no row of the dropped column and gave its id to the next one
+statement ok
+DELETE FROM ducklake_meta.ducklake_column WHERE column_name = 'mark'
+
+statement ok
+UPDATE ducklake_meta.ducklake_column SET column_id = 2 WHERE column_name = 'status'
+
+statement ok
+DELETE FROM ducklake_meta.ducklake_table_column_stats WHERE column_id = 3
+
+statement ok
+CREATE TABLE ducklake.ordinary AS SELECT range AS id FROM range(10)
+
+statement ok
+ALTER TABLE ducklake.ordinary ADD COLUMN status INTEGER DEFAULT 2
+
+statement ok
+INSERT INTO ducklake.ordinary SELECT range, range FROM range(5)
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table filled filled_merged unset unset_merged
+
+statement ok
+INSERT INTO ducklake.{table} SELECT range, 5 FROM range(30, 40)
+
+endloop
+
+foreach table filled_merged unset_merged
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', '{table}')
+----
+2	1
+
+endloop
+
+foreach table filled filled_merged unset unset_merged ordinary
+
+statement ok
+DELETE FROM ducklake.{table} WHERE id IN (0, 10, 20)
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', '{table}', delete_threshold => 0)
+
+endloop
+
+# the second round removes the files from before the rewrite
+foreach older_than,migrates 2000-01-01,false 2100-01-01,false 2100-01-01,true
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => TIMESTAMP '{older_than}')
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (METADATA_CATALOG 'ducklake_meta', AUTOMATIC_MIGRATION {migrates})
+
+foreach with_default,without_default filled,unset filled_merged,unset_merged
+
+query I
+SELECT count(*) FROM ducklake.{with_default} WHERE status = 2
+----
+27
+
+query I
+SELECT count(*) FROM ducklake.{without_default} WHERE status IS NULL
+----
+27
+
+endloop
+
+# the table statistics of this column hold its default
+query II
+EXPLAIN SELECT id FROM ducklake.ordinary WHERE status > 4
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+endloop
