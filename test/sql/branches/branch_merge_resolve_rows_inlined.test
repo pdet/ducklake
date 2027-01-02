@@ -109,12 +109,12 @@ SELECT * FROM ducklake_merge_branch('dl', 'dev',
 12	21	{tables_inserted_into=[1], tables_deleted_from=[1], inlined_delete=[1]}	NULL	1	{prefer_main=[1]}
 13	22	{inlined_delete=[1]}	NULL	0	{prefer_main=[1]}
 14	23	{inlined_insert=[1], inlined_delete=[1]}	NULL	0	{prefer_main=[1]}
-15	24	{tables_deleted_from=[2], inlined_insert=[2], inlined_delete=[2]}	NULL	0	{prefer_branch=[2]}
-16	25	{tables_inserted_into=[2], tables_deleted_from=[2], inlined_delete=[2]}	NULL	1	{prefer_branch=[2]}
-17	26	{tables_deleted_from=[2], inlined_delete=[2]}	NULL	0	{prefer_branch=[2]}
+15	24	{tables_deleted_from=[2], inlined_insert=[2], inlined_delete=[2], tables_resolved_prefer_branch=[2]}	NULL	0	{prefer_branch=[2]}
+16	25	{tables_inserted_into=[2], tables_deleted_from=[2], inlined_delete=[2], tables_resolved_prefer_branch=[2]}	NULL	1	{prefer_branch=[2]}
+17	26	{tables_deleted_from=[2], inlined_delete=[2], tables_resolved_prefer_branch=[2]}	NULL	0	{prefer_branch=[2]}
 18	27	{inlined_insert=[2], inlined_delete=[2]}	NULL	0	{prefer_branch=[2]}
 19	28	{inlined_insert=[3], inlined_delete=[3]}	NULL	0	{prefer_main=[3]}
-20	29	{inlined_insert=[4], inlined_delete=[4]}	NULL	0	{prefer_branch=[4]}
+20	29	{inlined_insert=[4], inlined_delete=[4], tables_resolved_prefer_branch=[4]}	NULL	0	{prefer_branch=[4]}
 
 query IIT
 SELECT rowid, id, v FROM dl.m ORDER BY id

@@ -1,0 +1,119 @@
+# name: test/sql/branches/branch_merge_resolve_rows_reverted_again.test
+# description: a revert that main undid and made again behind the fork keeps the answers from a row
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name again answered
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT range AS i, 0 AS v FROM range(1, 7)
+
+endloop
+
+statement ok
+DELETE FROM dl.again WHERE i = 1
+
+statement ok
+CALL ducklake_revert('dl', 3)
+
+foreach branch first dev
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+endloop
+
+# main undoes the revert of snapshot 3 and makes it again
+foreach snapshot 4 3
+
+statement ok
+CALL ducklake_revert('dl', {snapshot})
+
+endloop
+
+# an answer behind a revert gives it no row to bring back
+statement ok
+DELETE FROM dl.answered WHERE i = 5
+
+statement ok
+CALL ducklake_revert('dl', 9)
+
+statement ok
+DELETE FROM dl.answered WHERE i = 4
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'first', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE dev.answered SET v = 1 WHERE i = 4
+
+statement ok
+DETACH dev
+
+query II
+SELECT source_snapshot, snapshot
+FROM ducklake_merge_branch('dl', 'first', resolve_tables => MAP {2: 'prefer_branch'})
+----
+5	12
+
+statement ok
+DELETE FROM dl.answered WHERE i = 1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name again answered
+
+statement ok
+UPDATE dev.{name} SET v = 2 WHERE i = 1
+
+endloop
+
+statement ok
+DETACH dev
+
+query TT
+SELECT DISTINCT table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+again	[main]
+answered	[main, prefer_main, prefer_branch]
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'prefer_branch', 2: 'main'})
+----
+the revert in snapshot 8 of main can have brought a row back under another row id
+
+query III
+SELECT source_snapshot, snapshot, resolved
+FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'main', 2: 'prefer_branch'})
+ORDER BY source_snapshot
+----
+6	15	{main=[1]}
+7	16	{prefer_branch=[2]}
+
+query TII
+SELECT 'again', i, v FROM dl.again WHERE i = 1
+UNION ALL
+SELECT 'answered', i, v FROM dl.answered WHERE i IN (1, 4, 5)
+ORDER BY ALL
+----
+again	1	0
+answered	1	2
+answered	4	1
+answered	5	0
+
+statement ok
+DETACH dl

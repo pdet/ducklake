@@ -1,0 +1,95 @@
+# name: test/sql/branches/branch_merge_resolve_both_altered_shared_partition_id.test
+# description: a merge takes the partition keys of an altered table from that table alone where another one has the same partition id
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.other (i INTEGER, j INTEGER)
+
+statement ok
+ALTER TABLE dl.other SET PARTITIONED BY (i)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE dev.t SET PARTITIONED BY (j)
+
+statement ok
+DETACH dev
+
+statement ok
+ALTER TABLE dl.t DROP COLUMN i
+
+query II
+SELECT table_id, partition_id FROM meta.ducklake_partition_info ORDER BY table_id
+----
+1	2
+3	4
+
+# iceberg_to_ducklake numbers the partitionings of a DuckLake on its own, so two tables can have one with the same id
+foreach name info column
+
+statement ok
+UPDATE meta.ducklake_partition_{name} SET partition_id = 4 WHERE table_id = 1
+
+endloop
+
+query III
+SELECT table_id, branch_change, answers FROM ducklake_merge_conflicts('dl', 'dev')
+----
+3	altered_table	[main, both]
+
+query II
+SELECT snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {3: 'both'})
+----
+7	NULL
+
+foreach name info column
+
+statement ok
+UPDATE meta.ducklake_partition_{name} SET partition_id = 2 WHERE table_id = 1
+
+endloop
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dl.t VALUES (20)
+
+query I
+FROM dl.t ORDER BY j
+----
+10
+20
+
+query II
+SELECT table_id, partition_value FROM meta.ducklake_file_partition_value
+----
+3	20

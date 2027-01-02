@@ -1,0 +1,168 @@
+# name: test/sql/branches/branch_rebase_resolve_rows_kept_returned.test
+# description: a row that a rebase and an answer on main both kept takes the answer main alone once main deleted it again and reverted that
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables have the ids 1 to 4
+foreach table again inside ahead apart
+
+statement ok
+CREATE TABLE dl.{table} (id INTEGER, v VARCHAR)
+
+endloop
+
+foreach table again inside ahead apart
+
+statement ok
+INSERT INTO dl.{table} SELECT i, 'fork' FROM range(1, 5) r(i)
+
+endloop
+
+foreach branch dev other
+
+statement ok
+CALL ducklake_create_branch('dl', '{branch}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+foreach branch,table dev,again dev,inside dev,ahead dev,apart other,again other,inside other,ahead
+
+statement ok
+UPDATE {branch}.{table} SET v = '{branch}' WHERE id = 1
+
+endloop
+
+statement ok
+DELETE FROM other.inside WHERE id = 1
+
+foreach branch dev other
+
+statement ok
+DETACH {branch}
+
+endloop
+
+# snapshots 11 to 14, the rebase is snapshot 15
+foreach table again inside ahead apart
+
+statement ok
+DELETE FROM dl.{table} WHERE id = 1
+
+endloop
+
+query IIT
+SELECT source_snapshot, snapshot, resolved FROM ducklake_rebase_branch('dl', 'dev',
+    resolve_tables => MAP([1, 2, 3, 4], ['prefer_branch', 'prefer_branch', 'prefer_branch', 'prefer_branch']))
+----
+9	15	{prefer_branch=[1]}
+10	16	{prefer_branch=[2]}
+11	17	{prefer_branch=[3]}
+12	18	{prefer_branch=[4]}
+
+# main reverts a deletion of another row ahead of the answer that brings the first one back on main
+statement ok
+DELETE FROM dl.ahead WHERE id = 2
+
+statement ok
+CALL ducklake_revert('dl', 16)
+
+# a merge that keeps its branch lists a created branch as a rebase does, and brings the rows back all the same
+query IIT
+SELECT source_snapshot, snapshot, resolved FROM ducklake_merge_branch('dl', 'other', keep_branch => true,
+    resolve_tables => MAP([1, 2, 3], ['prefer_branch', 'prefer_branch', 'prefer_branch']))
+----
+10	18	{prefer_branch=[1]}
+11	19	{prefer_branch=[2]}
+12	20	{prefer_branch=[3]}
+13	21	{prefer_branch=[2]}
+
+# snapshots 23 and 24
+statement ok
+DELETE FROM dl.again WHERE id = 1
+
+statement ok
+DELETE FROM dl.apart WHERE id = 2
+
+# snapshot 21 is the deletion that the merge moved
+foreach snapshot 23 21 24
+
+statement ok
+CALL ducklake_revert('dl', {snapshot})
+
+endloop
+
+query TIT
+SELECT 'again', count(*), list(id || ' ' || v ORDER BY id, v) FROM dl.again
+UNION ALL
+SELECT 'inside', count(*), list(id || ' ' || v ORDER BY id, v) FROM dl.inside
+UNION ALL
+SELECT 'ahead', count(*), list(id || ' ' || v ORDER BY id, v) FROM dl.ahead
+UNION ALL
+SELECT 'apart', count(*), list(id || ' ' || v ORDER BY id, v) FROM dl.apart
+ORDER BY ALL
+----
+again	4	[1 other, 2 fork, 3 fork, 4 fork]
+ahead	4	[1 other, 2 fork, 3 fork, 4 fork]
+apart	3	[2 fork, 3 fork, 4 fork]
+inside	4	[1 other, 2 fork, 3 fork, 4 fork]
+
+query TT
+SELECT DISTINCT table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY ALL
+----
+again	[main]
+ahead	[main, prefer_main, prefer_branch]
+apart	[main, both]
+inside	[main]
+
+foreach answer both prefer_main prefer_branch
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP([1, 2, 3, 4], ['{answer}', 'main', 'main', 'both']))
+----
+: snapshot 15 of the branch kept rows by an earlier answer, and the revert in snapshot 25 of main can have brought them back under other row ids
+
+endloop
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', resolve_tables => MAP([1, 2, 3, 4], ['main', 'both', 'main', 'both']))
+----
+: snapshot 16 of the branch kept rows by an earlier answer, and the revert in snapshot 26 of main can have brought them back under other row ids
+
+query IIT
+SELECT source_snapshot, snapshot, resolved FROM ducklake_merge_branch('dl', 'dev',
+    resolve_tables => MAP([1, 2, 3, 4], ['main', 'main', 'prefer_branch', 'both']))
+----
+15	28	{main=[1]}
+16	29	{main=[2]}
+17	30	{prefer_branch=[3]}
+18	31	{both=[4]}
+
+query TT
+SELECT 'again', list(id || ' ' || v ORDER BY id, v) FROM dl.again
+UNION ALL
+SELECT 'inside', list(id || ' ' || v ORDER BY id, v) FROM dl.inside
+UNION ALL
+SELECT 'ahead', list(id || ' ' || v ORDER BY id, v) FROM dl.ahead
+UNION ALL
+SELECT 'apart', list(id || ' ' || v ORDER BY id, v) FROM dl.apart
+ORDER BY ALL
+----
+again	[1 other, 2 fork, 3 fork, 4 fork]
+ahead	[1 dev, 2 fork, 3 fork, 4 fork]
+apart	[1 dev, 2 fork, 3 fork, 4 fork]
+inside	[1 other, 2 fork, 3 fork, 4 fork]
