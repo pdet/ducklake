@@ -251,6 +251,16 @@ SELECT (SELECT list(i ORDER BY i) FROM rest_lake_dev.t),
 ----
 [2, 3, 6]	[3, 4]
 
+# a table or schema can be one that main does not have
+foreach scope table_name=>'t' schema=>'main'
+
+statement error
+CALL dev.set_option('parquet_compression', 'zstd', {scope})
+----
+options are shared by every branch, change them on a direct attach of the branch that created the table or schema
+
+endloop
+
 # two transactions read the inlined row of main ahead of its flush, one in a scan of dev, one in its changes
 statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS dl

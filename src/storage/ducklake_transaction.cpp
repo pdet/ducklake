@@ -2282,8 +2282,12 @@ void DuckLakeTransaction::VerifyCanChangeOption(const DuckLakeConfigOption &opti
 		return;
 	}
 	if (ducklake_catalog.IsREST() || FilesOwnedByClient()) {
-		ducklake_catalog.ThrowUnsupportedOnBranch(
-		    "changing options", "options are shared by every branch, change them on an attach of main");
+		// main does not have a table or schema that a branch created
+		string way = option.table_id.IsValid() || option.schema_id.IsValid()
+		                 ? "a direct attach of the branch that created the table or schema"
+		                 : "an attach of main";
+		ducklake_catalog.ThrowUnsupportedOnBranch("changing options",
+		                                          "options are shared by every branch, change them on " + way);
 	}
 	auto creator = metadata_manager->GetCreatingBranch(option);
 	auto branches = metadata_manager->LoadBranches();
