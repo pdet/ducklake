@@ -845,6 +845,9 @@ static void PlanPickedTable(ClientContext &context, Binder &binder, DuckLakeTran
 	    commit->snapshot.snapshot_id < transaction.GetMetadataManager().FirstMovedSnapshot(preferred->second)) {
 		// the commits that the merge moved stand behind the deletes it took back
 		obstacle = StringUtil::Format("the merge in snapshot %d can have brought back", preferred->second);
+	} else if (writes_rows && returned != returned_tables.end() && commit->Last().snapshot.branch_id > 0) {
+		// nothing tells a later revert or merge that the pick wrote a row that main had deleted
+		obstacle = "a rebase can have brought back";
 	} else if (writes_rows && returned != returned_tables.end()) {
 		held_rows = !returned->second;
 		obstacle =
