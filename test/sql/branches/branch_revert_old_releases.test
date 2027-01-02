@@ -478,8 +478,8 @@ SELECT rowid, i FROM lake.k ORDER BY rowid
 3	4
 5	2
 
-# DuckDB 2.0.0 and 2.0.1 could store a row id that counts in one transaction alone, a row takes a new one there too
-foreach id,snapshot d54cbbe3df,20 8d78114e90,22
+# an older release could repeat a row id or store one of a single transaction, a row takes a new one there too
+foreach id,snapshot 3a3967aa81,20 d54cbbe3df,23 8d78114e90,26
 
 statement ok
 UPDATE row_ids.ducklake_metadata SET value = 'DuckDB {id}' WHERE key = 'created_by'
@@ -492,12 +492,15 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_row_ids.db' AS lake (OVERRIDE_DATA_
     DATA_PATH 'data/old_ducklake/compacted_behind_deletes', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
+UPDATE lake.k SET i = 10 WHERE i = 1
+
+statement ok
 DELETE FROM lake.k WHERE i = 2
 
 query TTIII
-CALL ducklake_revert('lake', {snapshot})
+CALL ducklake_revert('lake', {snapshot}, end_snapshot => {snapshot} + 1)
 ----
-main	k	1	0	0
+main	k	1	1	0
 
 endloop
 
@@ -507,4 +510,4 @@ SELECT rowid, i FROM lake.k ORDER BY rowid
 0	1
 2	3
 3	4
-7	2
+8	2
