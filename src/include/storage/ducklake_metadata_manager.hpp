@@ -1242,7 +1242,7 @@ public:
 	//! The statement that reads the tables in which the branch set a column that allowed NULL to NOT NULL
 	static string MergedNotNullColumnsQuery(const DuckLakeBranchChain &rows);
 	//! The statement that reads the columns whose values the branch can show finer than the files main compacted
-	static string MergedRefinedColumnsQuery(const DuckLakeBranchChain &rows, const DuckLakeBranchChain &target_rows,
+	static string MergedRefinedColumnsQuery(const DuckLakeBranchChain &rows, const DuckLakeBranchChain &target_chain,
 	                                        idx_t fork, const set<TableIndex> &tables);
 	//! The columns of a table the target set NOT NULL since the fork, with their type, the first data file the branch
 	//! added to the table and the first of these that counts a NULL or has no count

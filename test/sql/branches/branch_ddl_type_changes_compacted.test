@@ -249,3 +249,46 @@ query IT
 SELECT id, ts::VARCHAR FROM dl.ended
 ----
 9	2026-01-01 10:00:00
+
+# a branch of a branch inherits the column from main and the file from the branch below it, which rewrites the file
+statement ok
+CREATE TABLE dl.nested (id INTEGER, ts TIMESTAMP_S)
+
+statement ok
+CALL ducklake_create_branch('dl', 'lower')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lower (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'lower', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_add_data_files('lower', 'nested', '{DATA_PATH}/{BASE_TEST_NAME}.parquet', ignore_extra_columns => true)
+
+statement ok
+DELETE FROM lower.nested WHERE id = 2
+
+statement ok
+SET VARIABLE ahead = (SELECT max(snapshot_id) FROM ducklake_snapshots('lower'))
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('lower', 'nested', delete_threshold => 0)
+----
+1	1
+
+statement ok
+CALL ducklake_create_branch('dl', 'upper', from_branch => 'lower', version => getvariable('ahead'))
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS upper (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'upper', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE upper.nested ALTER COLUMN ts TYPE TIMESTAMP
+
+statement ok
+DETACH upper
+
+statement error
+CALL ducklake_merge_branch('dl', 'upper', into_branch => 'lower')
+----
+but another transaction has compacted it

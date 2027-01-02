@@ -2691,9 +2691,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 	bool altered_compacted = false;
 	GetOtherFileChanges(own_altered_tables, all_others, altered_deleted, altered_compacted);
 	if (altered_compacted) {
-		auto refined_columns =
-		    read(DuckLakeMetadataManager::MergedRefinedColumnsQuery(source, target_rows, fork, own_altered_tables),
-		         "the column types of the branch");
+		auto refined_columns = read(
+		    DuckLakeMetadataManager::MergedRefinedColumnsQuery(source, merge.target_chain, fork, own_altered_tables),
+		    "the column types of the branch");
 		for (auto &row : *refined_columns) {
 			TableIndex table_id(row.GetValue<idx_t>(0));
 			auto &other = side_snapshot(target, row.GetValue<idx_t>(2));

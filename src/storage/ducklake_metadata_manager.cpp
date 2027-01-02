@@ -2227,7 +2227,7 @@ WHERE %s AND fresh.parent_column IS NULL
 }
 
 string DuckLakeMetadataManager::MergedRefinedColumnsQuery(const DuckLakeBranchChain &rows,
-                                                          const DuckLakeBranchChain &target_rows, idx_t fork,
+                                                          const DuckLakeBranchChain &target_chain, idx_t fork,
                                                           const set<TableIndex> &tables) {
 	// an added file holds timestamps, and its path any value, as fine as it was written
 	return StringUtil::Format(R"(
@@ -2245,9 +2245,9 @@ WHERE %s AND %s AND %s AND event.snapshot_id > %llu AND event.is_delete = TRUE
     WHERE name.mapping_id = file.mapping_id AND name.target_field_id = fresh.column_id
       AND (forked.column_type LIKE 'timestamp%%' OR name.is_partition));)",
 	                          ChainConjunct(rows, "fresh", "begin_snapshot"),
-	                          RowVisibility(target_rows, "forked", RowKind("column"), to_string(fork)),
-	                          ChainConjunct(target_rows, "event", "snapshot_id"), fork,
-	                          ChainConjunct(target_rows, "added", "snapshot_id"), fork, GenerateIDList(tables));
+	                          RowVisibility(target_chain, "forked", RowKind("column"), to_string(fork)),
+	                          ChainConjunct(target_chain, "event", "snapshot_id"), fork,
+	                          ChainConjunct(target_chain, "added", "snapshot_id"), fork, GenerateIDList(tables));
 }
 
 string DuckLakeMetadataManager::TargetNotNullColumnsQuery(TableIndex table_id, const DuckLakeBranchChain &source,
