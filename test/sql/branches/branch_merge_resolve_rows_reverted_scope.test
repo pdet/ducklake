@@ -1,0 +1,287 @@
+# name: test/sql/branches/branch_merge_resolve_rows_reverted_scope.test
+# description: which rows a revert of main behind the fork keeps from the answers of a merge
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+foreach name answer_before other_undone mixed deleted_again update_deleted falling stored second_file whole both_whole
+
+statement ok
+CREATE TABLE dl.{name} AS SELECT range AS i, 0 AS v FROM range(1, 7)
+
+endloop
+
+# a file that stores its row ids, one whose rows do not start at 0 and one with a deleted row
+statement ok
+UPDATE dl.stored SET v = 1 WHERE i = 5
+
+statement ok
+INSERT INTO dl.second_file SELECT range, 0 FROM range(11, 14)
+
+statement ok
+DELETE FROM dl.both_whole WHERE i = 3
+
+statement ok
+CALL ducklake_create_branch('dl', 'first')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'first', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE dev.answer_before SET v = 1 WHERE i = 6
+
+statement ok
+UPDATE dev.deleted_again SET v = 1 WHERE i = 1
+
+statement ok
+DETACH dev
+
+statement ok
+DELETE FROM dl.answer_before WHERE i = 6
+
+statement ok
+DELETE FROM dl.deleted_again WHERE i = 1
+
+query II
+SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'first', resolve_tables => MAP {1: 'prefer_branch',
+    4: 'prefer_branch'})
+----
+14	18
+15	19
+
+# what main did to the rows that the branch changes
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.answer_before WHERE i = 1
+
+statement ok
+DELETE FROM dl.other_undone WHERE i = 1
+
+statement ok
+DELETE FROM dl.mixed WHERE i = 1
+
+statement ok
+INSERT INTO dl.mixed VALUES (10, 0)
+
+statement ok
+UPDATE dl.update_deleted SET v = 2 WHERE i = 1
+
+statement ok
+COMMIT
+
+# 22, undone as a whole
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.other_undone WHERE i = 2
+
+statement ok
+INSERT INTO dl.mixed VALUES (11, 0)
+
+statement ok
+DELETE FROM dl.deleted_again WHERE i = 1
+
+statement ok
+DELETE FROM dl.update_deleted WHERE i = 1
+
+statement ok
+UPDATE dl.falling SET v = 2 WHERE i = 5
+
+statement ok
+UPDATE dl.stored SET v = 2 WHERE i = 5
+
+statement ok
+UPDATE dl.second_file SET v = 2 WHERE i = 12
+
+statement ok
+UPDATE dl.whole SET v = 2 WHERE i IN (1, 2)
+
+statement ok
+UPDATE dl.both_whole SET v = 2
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE dl.falling SET v = 2 WHERE i = 2
+
+statement ok
+CALL ducklake_revert('dl', 22)
+
+statement ok
+CALL ducklake_revert('dl', 23)
+
+# the revert of a deletion writes the row back under another row id, the one of an update keeps the row id
+statement ok
+DELETE FROM dl.whole WHERE i = 2
+
+statement ok
+CALL ducklake_revert('dl', 26)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.answer_before WHERE i = 1
+
+foreach name other_undone mixed deleted_again update_deleted
+
+statement ok
+UPDATE dev.{name} SET v = 3 WHERE i = 1
+
+endloop
+
+statement ok
+UPDATE dev.falling SET v = 3 WHERE i IN (2, 5)
+
+statement ok
+UPDATE dev.stored SET v = 3 WHERE i = 5
+
+statement ok
+UPDATE dev.second_file SET v = 3 WHERE i = 12
+
+statement ok
+DELETE FROM dev.whole
+
+statement ok
+UPDATE dev.both_whole SET v = 3
+
+statement ok
+DETACH dev
+
+query III
+SELECT DISTINCT table_id, table_name, answers FROM ducklake_merge_conflicts('dl', 'dev') ORDER BY table_id
+----
+1	answer_before	[main, both]
+2	other_undone	[main, prefer_main, prefer_branch]
+3	mixed	[main, prefer_main, prefer_branch]
+4	deleted_again	[main]
+5	update_deleted	[main]
+6	falling	[main, prefer_main, prefer_branch]
+7	stored	[main, prefer_main, prefer_branch]
+8	second_file	[main, prefer_main, prefer_branch]
+9	whole	[main]
+10	both_whole	[main, prefer_main, prefer_branch]
+
+query I
+SELECT count(*) FROM ducklake_merge_branch('dl', 'dev', resolve_tables => MAP {1: 'both', 2: 'prefer_branch',
+    3: 'prefer_main', 4: 'main', 5: 'main', 6: 'prefer_branch', 7: 'prefer_main', 8: 'prefer_branch', 9: 'main',
+    10: 'prefer_main'})
+----
+10
+
+query II
+SELECT i, v FROM dl.answer_before ORDER BY i
+----
+2	0
+3	0
+4	0
+5	0
+6	1
+
+query II
+SELECT i, v FROM dl.other_undone ORDER BY i
+----
+1	3
+2	0
+3	0
+4	0
+5	0
+6	0
+
+query II
+SELECT i, v FROM dl.mixed ORDER BY i
+----
+2	0
+3	0
+4	0
+5	0
+6	0
+10	0
+
+query II
+SELECT i, v FROM dl.deleted_again ORDER BY i
+----
+1	1
+2	0
+3	0
+4	0
+5	0
+6	0
+
+query II
+SELECT i, v FROM dl.update_deleted ORDER BY i
+----
+1	2
+2	0
+3	0
+4	0
+5	0
+6	0
+
+query II
+SELECT i, v FROM dl.falling ORDER BY i
+----
+1	0
+2	3
+3	0
+4	0
+5	3
+6	0
+
+query II
+SELECT i, v FROM dl.stored ORDER BY i
+----
+1	0
+2	0
+3	0
+4	0
+5	1
+6	0
+
+query II
+SELECT i, v FROM dl.second_file WHERE i > 10 ORDER BY i
+----
+11	0
+12	3
+13	0
+
+query II
+SELECT i, v FROM dl.whole ORDER BY i
+----
+1	0
+2	0
+3	0
+4	0
+5	0
+6	0
+
+query II
+SELECT i, v FROM dl.both_whole ORDER BY i
+----
+1	0
+2	0
+4	0
+5	0
+6	0
+
+statement ok
+DETACH dl
