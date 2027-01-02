@@ -518,6 +518,8 @@ static string ListenAddress(const string &host) {
 idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 	server = make_uniq<duckdb_httplib::Server>();
 	server->set_tcp_nodelay(true);
+	// the answers change with every commit, so HTTP caches must not keep them
+	server->set_default_headers({{"Cache-Control", "no-store"}});
 #ifdef _WIN32
 	// parking can delay requests here as its wake-up socket lacks TCP_NODELAY, so up to 1024 connections hold a thread
 	server->new_task_queue = []() {

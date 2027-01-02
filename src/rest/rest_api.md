@@ -208,6 +208,8 @@ the published object and the ordinary data and delete files of the scan are reta
   requests with a JSON object as body (reads that take a snapshot, filters or projections, and `POST
   /v1/transactions/commit`). Responses are JSON objects. The parameters of the URL are not part of the body.
 * Each request runs in a transaction of its own on the server.
+* A response holds for its request alone. The server marks every response with `Cache-Control: no-store`, so that HTTP
+  caches between it and a client keep none.
 * Lists that grow with the data are returned in pages: `snapshots` takes a `page_size` and a `page_token`, and returns a
   `next_page_token` if there are more entries. The first page has no token, a page token is only valid for the request that returned it, and the server
   picks the number of entries (and can return fewer than the `page_size`, and at most 10000). A response without

@@ -1,0 +1,30 @@
+# name: test/sql/rest/rest_answers_not_cached.test
+# description: The answers of a REST server tell HTTP caches to keep none of them
+# group: [rest]
+
+require httpfs
+
+include test/template/rest_setup.test_template
+
+statement ok
+SET VARIABLE address = regexp_extract('{rest_server}', '^(.*://[^/]+)', 1)
+
+statement ok
+CALL enable_logging('HTTP', storage => 'memory')
+
+statement ok
+SELECT content FROM read_text(getvariable('address') || '/v1/snapshots/latest')
+
+# an unknown endpoint, whose 404 a cache can keep as well
+statement error
+SELECT content FROM read_text(getvariable('address') || '/v1/unknown')
+----
+404
+
+query II
+SELECT DISTINCT response.status, response.headers['Cache-Control'] FROM duckdb_logs_parsed('HTTP') ORDER BY ALL
+----
+NotFound_404	no-store
+OK_200	no-store
+
+include test/template/rest_teardown.test_template
