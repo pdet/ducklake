@@ -316,6 +316,15 @@ INSERT INTO held_{held}.t VALUES (10)
 statement ok
 CALL ducklake_create_tag('held_{held}', 'own_{held}')
 
+# the branch whose tag moves to a time commits a file as its snapshot 6 and expires its snapshot 5
+onlyif held=again
+statement ok
+INSERT INTO held_again.t VALUES (11)
+
+onlyif held=again
+statement ok
+CALL ducklake_expire_snapshots('held_again', versions => [5])
+
 statement ok
 DETACH held_{held}
 
@@ -498,7 +507,7 @@ SELECT b.branch_name, (SELECT count(*) FROM meta.ducklake_snapshot s WHERE s.bra
     (SELECT count(*) FROM meta.ducklake_snapshot_tag_visibility v WHERE v.branch_id = b.branch_id)
 FROM meta.ducklake_branch b WHERE b.branch_name SIMILAR TO 'held_(create|replace|again|expiry|drop)' ORDER BY ALL
 ----
-held_again	2	[own_again]	0
+held_again	3	[own_again]	0
 held_create	2	[own_create]	0
 held_drop	2	[own_drop]	0
 held_expiry	2	[own_expiry]	0
