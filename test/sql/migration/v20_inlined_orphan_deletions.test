@@ -1,5 +1,5 @@
 # name: test/sql/migration/v20_inlined_orphan_deletions.test
-# description: the migration to 2.0-dev1 ignores the inlined deletions of a data file that an expiry removed from the catalog
+# description: the migration to 2.0-dev1 ignores the inlined deletions of a data file and the inlined rows of a table that an expiry removed from the catalog
 # group: [migration]
 
 require ducklake
@@ -48,6 +48,14 @@ SELECT COUNT(*) FROM meta.ducklake_inlined_delete_1
 statement ok
 INSERT INTO meta.ducklake_inlined_delete_1 VALUES (0, 5, 2)
 
+# an earlier release left the inlined rows of a removed table behind, it also allowed the last column name
+statement ok
+CREATE TABLE meta.ducklake_inlined_data_9_2 AS SELECT 0 AS _ducklake_row_id, 2 AS _ducklake_begin_snapshot,
+    NULL::BIGINT AS _ducklake_end_snapshot, 7 AS i, 8 AS _ducklake_branch_id
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (9, 'ducklake_inlined_data_9_2', 2)
+
 statement ok
 DETACH dl
 
@@ -59,6 +67,11 @@ query I
 SELECT value FROM dl.options() WHERE option_name = 'version'
 ----
 2.0-dev1
+
+query I
+SELECT COUNT(*) FROM meta.ducklake_inlined_data_tables
+----
+0
 
 query I
 SELECT count(*) FROM dl.t

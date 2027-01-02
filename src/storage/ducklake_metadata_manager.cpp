@@ -2993,14 +2993,17 @@ DuckLakeMetadataManager::V2_0InlinedCompanion DuckLakeMetadataManager::ProbeV2_0
 	DuckLakeInlinedColNames col_names(true);
 	// a branch registers its payloads in the shape of 2.0
 	bool has_branch = HasMetadataColumn("ducklake_inlined_data_tables", "branch_id");
-	auto payloads = Query(StringUtil::Format("SELECT table_id, table_name FROM {METADATA_CATALOG}."
-	                                         "ducklake_inlined_data_tables%s ORDER BY table_name ASC",
-	                                         has_branch ? " WHERE branch_id = 0" : ""));
+	auto payloads = Query(StringUtil::Format(
+	    "SELECT idt.table_id, idt.table_name, EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_table tbl WHERE "
+	    "tbl.table_id = idt.table_id) FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt%s ORDER BY "
+	    "idt.table_name ASC",
+	    has_branch ? " WHERE idt.branch_id = 0" : ""));
 	payloads->ThrowIfError("Failed to list the inlined data tables of DuckLake while probing the layout: ");
 	for (auto &row : *payloads) {
 		V2_0InlinedPayload payload;
 		payload.table_id = row.GetValue<idx_t>(0);
 		payload.table = row.GetValue<Identifier>(1);
+		payload.has_table_row = row.GetValue<bool>(2);
 		auto &name = payload.table.GetIdentifierName();
 		payload.present = HasMetadataColumn(name, col_names.begin_snapshot.GetIdentifierName());
 		payload.has_branch_column = HasMetadataColumn(name, col_names.branch_id.GetIdentifierName());
@@ -3103,6 +3106,10 @@ void DuckLakeMetadataManager::VerifyV2_0InlinedCompanion(const V2_0Layout &layou
 			                            name, payload.table_id);
 		}
 		if (!payload.present) {
+			continue;
+		}
+		if (!payload.has_table_row) {
+			// an expiry of an earlier release left the rows of a table it removed, the step drops them
 			continue;
 		}
 		if (payload.Incomplete() && TableHasRows(name)) {

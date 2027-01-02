@@ -1385,6 +1385,8 @@ public:
 	struct V2_0InlinedPayload {
 		Identifier table;
 		idx_t table_id = 0;
+		//! Whether the catalog has a row of the table, without one no snapshot reads the payload
+		bool has_table_row = false;
 		bool present = false;
 		bool has_branch_column = false;
 		bool has_end_column = false;
