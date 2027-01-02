@@ -330,8 +330,9 @@ public:
 
 	DuckLakeCatalogSet &GetOrCreateTransactionLocalEntries(CatalogEntry &entry);
 	optional_ptr<DuckLakeCatalogSet> GetTransactionLocalSchemas();
-	optional_ptr<CatalogEntry> GetTransactionLocalSchema(optional_ptr<const DuckLakeSchemaEntry> parent,
-	                                                     const Identifier &name);
+	//! The newest macro for a call, else the entry of exactly this name or the only one that fits, throws if several do
+	optional_ptr<CatalogEntry> PickEntry(optional_ptr<const DuckLakeSchemaEntry> parent, const EntryLookupInfo &lookup,
+	                                     const std::function<vector<reference<CatalogEntry>>()> &find_committed);
 	vector<reference<DuckLakeSchemaEntry>> GetTransactionLocalChildSchemas(const DuckLakeSchemaEntry &parent);
 	optional_ptr<DuckLakeCatalogSet> GetTransactionLocalEntries(CatalogType type, SchemaIndex schema_id);
 	optional_ptr<CatalogEntry> GetTransactionLocalEntry(CatalogType catalog_type, SchemaIndex schema_id,
@@ -698,6 +699,10 @@ private:
 	void AlterEntryInternal(DuckLakeViewEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
 	map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>> &GetNewMacroMap(CatalogType type) const;
 	optional_ptr<map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>>> GetLocalEntryMap(CatalogType type) const;
+	//! The entries that the transaction made in the parent, or at the top level, with the name in any letter case
+	vector<reference<CatalogEntry>> FindTransactionLocalEntries(CatalogType catalog_type,
+	                                                            optional_ptr<const DuckLakeSchemaEntry> parent,
+	                                                            const Identifier &name);
 
 	// Invoked at transaction completion, invalidates all schema cache entries referenced by this transaction.
 	void ClearSchemaCachePins();

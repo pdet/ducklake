@@ -303,12 +303,23 @@ SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}/**/*.parquet') WHERE fil
 statement ok
 DROP SCHEMA lake.s CASCADE
 
-# another client can write names that differ only in case, of which the last table and after it the view count
 statement ok
-UPDATE __ducklake_metadata_lake.ducklake_table SET table_name = 'T5' WHERE table_name = 'items'
+CREATE MACRO lake.newer() AS 1
+
+# another client can write names that are equal or differ only in letter case
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_table SET table_name = CASE table_name
+    WHEN 'items' THEN 'T5' WHEN 't7' THEN 'T6' WHEN 't9' THEN 't8'
+    WHEN 't11' THEN (SELECT 'newer_' || min(macro_id) FROM __ducklake_metadata_lake.ducklake_macro) ELSE (
+        SELECT 'T8_' || min(table_id) FROM __ducklake_metadata_lake.ducklake_table WHERE table_name IN ('t8', 't9')
+    ) END
+WHERE table_name IN ('items', 't7', 't9', 't10', 't11')
 
 statement ok
 UPDATE __ducklake_metadata_lake.ducklake_view SET view_name = 'T6' WHERE view_name = 'item_names'
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_macro SET macro_name = 'newer' WHERE macro_name = 'twice'
 
 statement ok
 DETACH lake
@@ -317,16 +328,36 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
 
 query II
-SELECT table_name, column_count FROM duckdb_tables() WHERE database_name = 'lake' AND lower(table_name) IN ('t5', 't6')
+SELECT regexp_replace(table_name, '_[0-9]+', '_<id>', 'g'), column_count FROM duckdb_tables()
+WHERE database_name = 'lake' AND regexp_matches(table_name, '^[tT][5-9](_[0-9]+)*$') ORDER BY ALL
 ----
 T5	2
+T6_<id>	1
+T8_<id>	1
+t5	1
+t6	1
+t8	1
+t8_<id>_<id>	1
+
+# the older macro is named after its id, also beside a table of that name
+query I
+SELECT regexp_replace(function_name, '_[0-9]+', '_<id>', 'g') FROM duckdb_functions()
+WHERE database_name = 'lake' AND function_type = 'macro' ORDER BY ALL
+----
+newer
+newer_<id>
 
 query II
 SELECT table_name, column_count FROM duckdb_tables() WHERE database_name = 'lake' AND table_name = 'T5'
 ----
 T5	2
 
+query II
+SELECT (SELECT count(i) FROM lake.t5), (SELECT count(name) FROM lake."T5")
+----
+0	0
+
 query I
 SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake'
 ----
-1599
+1601

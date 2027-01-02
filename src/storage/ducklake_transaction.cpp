@@ -4473,7 +4473,7 @@ static void HandleRenameOldEntry(DuckLakeCatalogSet &entries, const Identifier &
 	}
 	// changes made earlier in this transaction must still commit under the new name, but when the
 	// name does not change they are already chained under it and the drop would take them with it
-	if (old_name != new_name) {
+	if (old_name.GetIdentifierName() != new_name.GetIdentifierName()) {
 		auto dropped = entries.DropEntry(old_name);
 		auto new_entry_ptr = entries.GetEntry(new_name);
 		if (new_entry_ptr && dropped) {
@@ -4581,12 +4581,96 @@ optional_ptr<DuckLakeCatalogSet> DuckLakeTransaction::GetTransactionLocalSchemas
 	return state->new_schemas;
 }
 
-optional_ptr<CatalogEntry>
-DuckLakeTransaction::GetTransactionLocalSchema(optional_ptr<const DuckLakeSchemaEntry> parent, const Identifier &name) {
-	if (!state->new_schemas) {
-		return nullptr;
+vector<reference<CatalogEntry>> DuckLakeTransaction::FindTransactionLocalEntries(
+    CatalogType catalog_type, optional_ptr<const DuckLakeSchemaEntry> parent, const Identifier &name) {
+	vector<reference<CatalogEntry>> result;
+	if (catalog_type != CatalogType::SCHEMA_ENTRY) {
+		auto set = GetTransactionLocalEntries(catalog_type, parent->GetSchemaId());
+		return set ? set->FindEntries(name.GetIdentifierName()) : result;
 	}
-	return state->new_schemas->GetEntry(DuckLakeSchemaEntry::ChildPathKey(parent, name));
+	if (!state->new_schemas) {
+		return result;
+	}
+	for (auto &entry : state->new_schemas->FindEntries(DuckLakeSchemaEntry::ChildPathKey(parent, name))) {
+		auto &schema = entry.get().Cast<DuckLakeSchemaEntry>();
+		// the path of another parent can differ only in letter case
+		if (schema.PathKey() == DuckLakeSchemaEntry::ChildPathKey(parent, schema.name)) {
+			result.push_back(schema);
+		}
+	}
+	return result;
+}
+
+static optional_ptr<CatalogEntry> FindSpelling(const vector<reference<CatalogEntry>> &entries, const string &name) {
+	for (auto &entry : entries) {
+		if (entry.get().name.GetIdentifierName() == name) {
+			return entry.get();
+		}
+	}
+	return nullptr;
+}
+
+static MacroIndex GetMacroIndex(const CatalogEntry &entry) {
+	return entry.type == CatalogType::MACRO_ENTRY ? entry.Cast<DuckLakeScalarMacroEntry>().GetIndex()
+	                                              : entry.Cast<DuckLakeTableMacroEntry>().GetIndex();
+}
+
+optional_ptr<CatalogEntry>
+DuckLakeTransaction::PickEntry(optional_ptr<const DuckLakeSchemaEntry> parent, const EntryLookupInfo &lookup,
+                               const std::function<vector<reference<CatalogEntry>>()> &find_committed) {
+	auto type = lookup.GetCatalogType();
+	auto &name = lookup.GetEntryName();
+	vector<reference<CatalogEntry>> own_entries;
+	if (!lookup.GetAtClause()) {
+		own_entries = FindTransactionLocalEntries(type, parent, lookup.GetEntryIdentifier());
+	}
+	bool is_call = type == CatalogType::SCALAR_FUNCTION_ENTRY || type == CatalogType::TABLE_FUNCTION_ENTRY;
+	auto own_entry = FindSpelling(own_entries, name);
+	if (own_entry && !is_call) {
+		return own_entry;
+	}
+	auto committed_entries = find_committed();
+	vector<reference<CatalogEntry>> matches;
+	for (auto &entry : committed_entries) {
+		if (lookup.GetAtClause() || !(IsDeleted(entry) || IsRenamed(entry) ||
+		                              FindSpelling(own_entries, entry.get().name.GetIdentifierName()))) {
+			matches.push_back(entry);
+		}
+	}
+	if (is_call) {
+		// the parser writes the name of a call in lower case, so a call means the newest macro
+		auto &macros = own_entries.empty() ? matches : own_entries;
+		auto newest = std::max_element(macros.begin(), macros.end(), [&](const CatalogEntry &a, const CatalogEntry &b) {
+			// a macro gets its id in the commit
+			return own_entries.empty() ? GetMacroIndex(a) < GetMacroIndex(b) : a.oid < b.oid;
+		});
+		return newest == macros.end() ? nullptr : &newest->get();
+	}
+	auto committed_entry = FindSpelling(matches, name);
+	if (committed_entry) {
+		return committed_entry;
+	}
+	// a name that the transaction dropped or renamed away reaches no entry that stood beside it
+	bool is_vacated = FindSpelling(committed_entries, name);
+	if (is_vacated) {
+		matches.clear();
+	}
+	for (auto &entry : own_entries) {
+		if (!is_vacated || !FindSpelling(committed_entries, entry.get().name.GetIdentifierName())) {
+			matches.push_back(entry);
+		}
+	}
+	if (matches.size() > 1) {
+		set<string> spellings;
+		for (auto &entry : matches) {
+			auto &match = entry.get();
+			spellings.insert(
+			    StringUtil::Format("%s %s", StringUtil::Lower(CatalogTypeToString(match.type)), match.name));
+		}
+		throw CatalogException("Ambiguous reference to %s - use the exact name of %s", lookup.GetEntryIdentifier(),
+		                       StringUtil::Join(spellings, " or "));
+	}
+	return matches.empty() ? nullptr : &matches[0].get();
 }
 
 vector<reference<DuckLakeSchemaEntry>>

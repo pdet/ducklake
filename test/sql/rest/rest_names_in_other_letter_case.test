@@ -1,0 +1,39 @@
+# name: test/sql/rest/rest_names_in_other_letter_case.test
+# description: A REST client and its server reach the table that has exactly the spelling of a name
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.tt AS SELECT 'of tt' AS v
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.other AS SELECT 'of TT' AS v
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_table SET table_name = 'TT' WHERE table_name = 'other'
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query II
+SELECT (SELECT v FROM dl.tt), (SELECT v FROM dl."TT")
+----
+of tt	of TT
+
+statement ok
+ALTER TABLE dl.tt ADD COLUMN i INTEGER
+
+statement ok
+DROP TABLE dl.tt
+
+query I
+FROM dl."TT"
+----
+of TT

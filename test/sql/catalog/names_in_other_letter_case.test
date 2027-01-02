@@ -1,0 +1,282 @@
+# name: test/sql/catalog/names_in_other_letter_case.test
+# description: Entries of another client whose names are equal or differ only in letter case are told apart
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0,
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE lake.tt AS SELECT 'of tt' AS v
+
+statement ok
+CREATE TABLE lake.other AS SELECT 'of TT' AS v
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE MACRO lake.m() AS 'of m'
+
+statement ok
+CREATE MACRO lake.n() AS 'of M'
+
+statement ok
+CREATE TABLE lake.s.x AS SELECT 'x of s' AS v
+
+statement ok
+CREATE TABLE lake.s.y AS SELECT 'X of s' AS v
+
+statement ok
+UPDATE meta.ducklake_table SET table_name = 'TT' WHERE table_name = 'other'
+
+statement ok
+UPDATE meta.ducklake_table SET table_name = 'X' WHERE table_name = 'y'
+
+statement ok
+UPDATE meta.ducklake_macro SET macro_name = 'M' WHERE macro_name = 'n'
+
+# with this number of threads the row of the newer macro is read first
+statement ok
+SET threads = 4
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0,
+    METADATA_CATALOG 'meta')
+
+query II
+SELECT (SELECT v FROM lake.tt), (SELECT v FROM lake."TT")
+----
+of tt	of TT
+
+# a name with the spelling of neither table
+statement error
+DELETE FROM lake."Tt"
+----
+Ambiguous reference to "Tt" - use the exact name of table "TT" or table "tt"
+
+statement error
+CREATE TABLE IF NOT EXISTS lake."Tt" (i INTEGER)
+----
+Ambiguous reference to "Tt"
+
+statement error
+ALTER TABLE lake."TT" RENAME TO tt
+----
+another entry with this name already exists
+
+# tt means no other table once the transaction has renamed it, so the two can change names
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.tt RENAME TO aside
+
+statement ok
+ALTER TABLE lake."TT" RENAME TO tt
+
+statement ok
+ALTER TABLE lake.aside RENAME TO "TT"
+
+query II
+SELECT (SELECT v FROM lake.tt), (SELECT v FROM lake.tt AT (VERSION => 7))
+----
+of TT	of tt
+
+statement ok
+COMMIT
+
+# a table that the transaction has changed stays one table in every letter case
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.u ADD COLUMN j INTEGER
+
+statement ok
+ALTER TABLE lake."U" RENAME TO "U"
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'lake' AND lower(table_name) = 'u'
+----
+U
+
+query I
+SELECT count(*) FROM lake.u
+----
+0
+
+statement ok
+COMMIT
+
+# the name of a call loses its letter case, so it runs the newest macro
+query I
+SELECT lake.m()
+----
+of M
+
+statement ok
+DROP SCHEMA lake.s CASCADE
+
+# the same with schemas
+statement ok
+CREATE SCHEMA lake.p
+
+statement ok
+CREATE SCHEMA lake.q
+
+statement ok
+CREATE TABLE lake.p.x AS SELECT 'x of p' AS v
+
+statement ok
+CREATE TABLE lake.q.x AS SELECT 'x of P' AS v
+
+statement ok
+UPDATE meta.ducklake_schema SET schema_name = 'P' WHERE schema_name = 'q'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0,
+    METADATA_CATALOG 'meta')
+
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA lake.p.k
+
+statement ok
+CREATE SCHEMA lake."P".k
+
+statement ok
+COMMIT
+
+# of equal names the newest table, a view before a table, the newest macro and the oldest schema keep theirs
+statement ok
+CREATE TABLE lake.e AS SELECT 'first e' AS v
+
+statement ok
+CREATE TABLE lake.e2 AS SELECT 'second e' AS v
+
+statement ok
+CREATE TABLE lake.e3 AS SELECT 'of E_15' AS v
+
+statement ok
+CREATE VIEW lake.w AS SELECT 'second w' AS v
+
+statement ok
+CREATE VIEW lake.w2 AS SELECT 'first w' AS v
+
+statement ok
+CREATE TABLE lake.w3 AS SELECT 'table w' AS v
+
+statement ok
+CREATE MACRO lake.a() AS 'first a'
+
+statement ok
+CREATE MACRO lake.a2() AS 'second a'
+
+statement ok
+CREATE SCHEMA lake.r
+
+statement ok
+CREATE SCHEMA lake.r2
+
+statement ok
+CREATE SCHEMA lake.r3
+
+statement ok
+CREATE TABLE lake.r.x AS SELECT 'x of the first r' AS v
+
+statement ok
+CREATE TABLE lake.r2.x AS SELECT 'x of the second r' AS v
+
+statement ok
+UPDATE meta.ducklake_table SET table_name = CASE table_name WHEN 'e2' THEN 'e' WHEN 'e3' THEN 'E_15' ELSE 'w' END
+WHERE table_name IN ('e2', 'e3', 'w3')
+
+# the row of the newer view comes first, as does that of the newer schema
+statement ok
+UPDATE meta.ducklake_view SET view_id = 37 - view_id, view_name = 'w'
+
+statement ok
+UPDATE meta.ducklake_macro SET macro_name = 'a' WHERE macro_name = 'a2'
+
+statement ok
+CREATE TEMP TABLE older_schema AS FROM meta.ducklake_schema WHERE schema_name = 'r'
+
+statement ok
+DELETE FROM meta.ducklake_schema WHERE schema_name = 'r'
+
+statement ok
+INSERT INTO meta.ducklake_schema FROM older_schema
+
+statement ok
+UPDATE meta.ducklake_schema SET schema_name = CASE schema_name WHEN 'r2' THEN 'r' ELSE 'R_24' END
+WHERE schema_name IN ('r2', 'r3')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0,
+    METADATA_CATALOG 'meta')
+
+query III
+SELECT (SELECT v FROM lake.e), (SELECT v FROM lake.e_15_15), (SELECT v FROM lake.e_15)
+----
+second e	first e	of E_15
+
+query III
+SELECT (SELECT v FROM lake.w), (SELECT v FROM lake.w_18), (SELECT v FROM lake.w_20)
+----
+second w	first w	table w
+
+query II
+SELECT lake.a(), lake.a_21()
+----
+second a	first a
+
+query II
+SELECT (SELECT v FROM lake.r.x), (SELECT v FROM lake.r_24_24.x)
+----
+x of the first r	x of the second r
+
+# a call runs the newest macro of the transaction, and behind the commit the one with the highest id
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE MACRO lake.m() AS 'm'
+
+statement ok
+CREATE OR REPLACE MACRO lake."M"() AS 'M'
+
+query I
+SELECT lake.m()
+----
+M
+
+statement ok
+COMMIT
+
+query I
+SELECT lake.m() = (SELECT macro_name FROM meta.ducklake_macro ORDER BY macro_id DESC LIMIT 1)
+----
+true

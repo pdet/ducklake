@@ -381,17 +381,17 @@ void ConflictCheck(const case_insensitive_map_t<reference_set_t<CatalogEntry>> &
                    const set<SchemaIndex> &dropped_schemas,
                    const case_insensitive_map_t<identifier_map_t<string>> &other_created_changes) {
 	for (auto &entry : created_changes) {
-		auto &schema_name = entry.first;
 		auto &created_entry = entry.second;
 		for (auto &catalog_ref : created_entry) {
 			auto &catalog_entry = catalog_ref.get();
 			auto &schema = catalog_entry.ParentSchema().Cast<DuckLakeSchemaEntry>();
+			auto &schema_name = schema.PathKey();
 			auto entry_type = GetCatalogType(catalog_entry.type);
 			string action =
 			    StringUtil::Format("create %s %s in schema %s", entry_type, catalog_entry.name, schema_name);
 			ConflictCheck(schema.GetSchemaId(), dropped_schemas, action.c_str(), "dropped this schema");
 
-			auto tbl_entry = other_created_changes.find(schema_name);
+			auto tbl_entry = other_created_changes.find(schema.StoredPathKey());
 			if (tbl_entry != other_created_changes.end()) {
 				auto &other_created_tables = tbl_entry->second;
 				auto sub_entry = other_created_tables.find(catalog_entry.name);
@@ -437,7 +437,7 @@ void DuckLakeTransactionState::CheckSchemaConflicts(const TransactionChangeInfor
 	case_insensitive_set_t dropped_keys;
 	for (auto &entry : changes.dropped_schemas) {
 		ConflictCheck(entry.first, other_changes.dropped_schemas, "drop schema", "dropped it already");
-		dropped_keys.insert(entry.second.get().PathKey());
+		dropped_keys.insert(entry.second.get().StoredPathKey());
 	}
 	if (!dropped_keys.empty()) {
 		for (auto &schema_key : other_changes.created_schemas) {
@@ -450,7 +450,7 @@ void DuckLakeTransactionState::CheckSchemaConflicts(const TransactionChangeInfor
 	}
 	// check if we are creating the same schema as another transaction
 	for (auto &created_schema : changes.created_schemas) {
-		NameConflictCheck(created_schema.first, other_changes.created_schemas, "create schema",
+		NameConflictCheck(created_schema.second.get().StoredPathKey(), other_changes.created_schemas, "create schema",
 		                  "created a schema with this name already");
 		for (auto parent = created_schema.second.get().ParentDuckLakeSchema(); parent;
 		     parent = parent->ParentDuckLakeSchema()) {
@@ -3071,7 +3071,8 @@ void AddCreatedChangeInfo(vector<string> &changes_made,
 		for (auto &created_entry : entry.second) {
 			auto &catalog_entry = created_entry.get();
 			auto entry_type = catalog_entry.type == CatalogType::VIEW_ENTRY ? "created_view" : change_type;
-			changes_made.push_back(entry_type + ":" + entry.first + "." +
+			auto &schema = catalog_entry.ParentSchema().Cast<DuckLakeSchemaEntry>();
+			changes_made.push_back(entry_type + ":" + schema.StoredPathKey() + "." +
 			                       SQLQuotedIdentifier::ToString(catalog_entry.name));
 		}
 	}
@@ -3091,7 +3092,7 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	AddChangeInfo(commit_state, changes_made, changes.dropped_tables, "dropped_table");
 	AddChangeInfo(commit_state, changes_made, changes.dropped_views, "dropped_view");
 	for (auto &created_schema : changes.created_schemas) {
-		changes_made.push_back("created_schema:" + created_schema.first);
+		changes_made.push_back("created_schema:" + created_schema.second.get().StoredPathKey());
 	}
 	AddCreatedChangeInfo(changes_made, changes.created_tables, "created_table");
 	AddCreatedChangeInfo(changes_made, changes.created_scalar_macros, "created_scalar_macro");

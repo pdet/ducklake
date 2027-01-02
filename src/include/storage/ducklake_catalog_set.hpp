@@ -20,9 +20,29 @@ class DuckLakeTransaction;
 class DuckLakeSchemaEntry;
 class DuckLakeTableEntry;
 
-using ducklake_entries_map_t = case_insensitive_map_t<unique_ptr<CatalogEntry>>;
+//! Keeps each spelling of a name, as another client can write names that differ only in letter case
+template <class T>
+using ducklake_name_map_t = unordered_map<string, T, CaseInsensitiveStringHashFunction>;
+using ducklake_entries_map_t = ducklake_name_map_t<unique_ptr<CatalogEntry>>;
 //! The oid of an entry by its type and id
 using ducklake_entry_oids_t = map<pair<CatalogType, idx_t>, idx_t>;
+
+//! The values of a name in every letter case
+template <class MAP>
+vector<reference<const typename MAP::mapped_type>> FindSpellings(const MAP &values, const string &name) {
+	vector<reference<const typename MAP::mapped_type>> result;
+	if (values.empty()) {
+		return result;
+	}
+	// the hash ignores the letter case, so all spellings share a bucket
+	auto bucket = values.bucket(name);
+	for (auto value = values.begin(bucket); value != values.end(bucket); ++value) {
+		if (StringUtil::CIEquals(value->first, name)) {
+			result.push_back(value->second);
+		}
+	}
+	return result;
+}
 
 //! The DuckLakeCatalogSet contains a set of catalog entries for a given schema version of the DuckLake
 //! Note that we don't need any locks to access this - the catalog set is constant for a given snapshot, except for the
@@ -40,6 +60,8 @@ public:
 	optional_ptr<CatalogEntry> GetEntry(const Identifier &name) {
 		return GetEntry(name.GetIdentifierName());
 	}
+	//! The entries of the key in every letter case
+	vector<reference<CatalogEntry>> FindEntries(const string &key) const;
 	unique_ptr<CatalogEntry> DropEntry(const string &key);
 	unique_ptr<CatalogEntry> DropEntry(const Identifier &name) {
 		return DropEntry(name.GetIdentifierName());
@@ -52,6 +74,8 @@ public:
 	optional_ptr<CatalogEntry> GetEntryById(MacroIndex index);
 	void AddEntry(DuckLakeSchemaEntry &schema, TableIndex id, unique_ptr<CatalogEntry> entry);
 	void AddEntry(DuckLakeSchemaEntry &schema, MacroIndex id, unique_ptr<CatalogEntry> entry);
+	//! Names each loaded entry after its id if a later one has the same name, which another client can write
+	void NameReplacedEntries();
 	void MoveEntriesTo(vector<unique_ptr<CatalogEntry>> &result);
 
 	const ducklake_entries_map_t &GetEntries() const {

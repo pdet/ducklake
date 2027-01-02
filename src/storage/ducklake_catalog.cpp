@@ -28,6 +28,7 @@
 #include "storage/ducklake_transaction_manager.hpp"
 #include "storage/ducklake_transaction_state.hpp"
 #include "storage/ducklake_view_entry.hpp"
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/main/database_path_and_type.hpp"
 #include "duckdb/main/extension_helper.hpp"
@@ -960,6 +961,27 @@ static set<SchemaIndex> FindUnreachableSchemas(const vector<DuckLakeSchemaInfo> 
 	return unreachable;
 }
 
+//! Names a schema after its id if its parent has an older one of the same name, which another client can write
+static void NameEqualSchemas(vector<DuckLakeSchemaInfo> &schemas) {
+	map<SchemaIndex, ducklake_name_map_t<SchemaIndex>> oldest_ids;
+	for (auto &schema : schemas) {
+		auto name = schema.name.GetIdentifierName();
+		auto &oldest_id = oldest_ids[schema.parent_id].emplace(std::move(name), schema.id).first->second;
+		oldest_id = MinValue(oldest_id, schema.id);
+	}
+	for (auto &schema : schemas) {
+		auto name = schema.name.GetIdentifierName();
+		auto &siblings = oldest_ids[schema.parent_id];
+		if (siblings[name] == schema.id) {
+			continue;
+		}
+		do {
+			name += "_" + to_string(schema.id.index);
+		} while (!FindSpellings(siblings, name).empty());
+		schema.name = Identifier(name);
+	}
+}
+
 void DuckLakeCatalog::AssignStableOid(CatalogEntry &entry, idx_t id) {
 	lock_guard<mutex> guard(entry_oids_lock);
 	auto oid = entry_oids.emplace(make_pair(entry.type, id), entry.oid).first->second;
@@ -1069,12 +1091,14 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 		loaded_schema_refs.emplace(schema.id, *schema_entry);
 		loaded_schemas.emplace(schema.id, std::move(schema_entry));
 	}
+	NameEqualSchemas(catalog.schemas);
 	ducklake_entries_map_t schema_map;
 	for (auto &schema : catalog.schemas) {
 		if (skipped_schemas.find(schema.id) != skipped_schemas.end()) {
 			continue;
 		}
 		auto &schema_entry = loaded_schemas[schema.id];
+		schema_entry->SetGivenName(schema.name);
 		if (!schema.parent_id.IsValid()) {
 			schema_map.insert(make_pair(schema.name.GetIdentifierName(), std::move(schema_entry)));
 			continue;
@@ -1125,7 +1149,9 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 		schema_set->SetTableBlocks(std::move(table_blocks));
 	}
 
-	// load the view entries
+	// load the view entries, the last one of a name keeps it
+	std::sort(catalog.views.begin(), catalog.views.end(),
+	          [](const DuckLakeViewInfo &a, const DuckLakeViewInfo &b) { return a.id < b.id; });
 	for (auto &view : catalog.views) {
 		auto schema = find_schema(view.schema_id, "view", view.name);
 		if (!schema) {
@@ -1150,7 +1176,9 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 		schema_set->AddEntry(schema_entry, view.id, std::move(view_entry));
 	}
 
-	// load the macros
+	// load the macros, the last one of a name keeps it
+	std::sort(catalog.macros.begin(), catalog.macros.end(),
+	          [](const DuckLakeMacroInfo &a, const DuckLakeMacroInfo &b) { return a.macro_id < b.macro_id; });
 	for (auto &macro : catalog.macros) {
 		auto schema = find_schema(macro.schema_id, "macro", macro.macro_name);
 		if (!schema) {
@@ -1171,6 +1199,7 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 		AssignStableOid(*macro_catalog_entry, macro.macro_id.index);
 		schema_set->AddEntry(schema_entry, macro.macro_id, std::move(macro_catalog_entry));
 	}
+	schema_set->NameReplacedEntries();
 
 	auto find_table = [&](TableIndex table_id, const char *entry_kind) -> optional_ptr<DuckLakeTableEntry> {
 		auto table = schema_set->GetEntryOutsideBlocks(table_id);
@@ -1239,6 +1268,10 @@ void DuckLakeCatalog::LoadTableBlocks(DuckLakeTransaction &transaction, DuckLake
 		auto &entry = loaded_tables[table.id].entry;
 		auto position = blocks.FindTable(table.id);
 		if (position.IsValid()) {
+			auto given_name = blocks.GetGivenNames().find(position.GetIndex());
+			if (given_name != blocks.GetGivenNames().end()) {
+				table.name = given_name->second;
+			}
 			entry = CreateTableEntry(blocks.GetSchema(position.GetIndex()), table);
 		}
 	}
@@ -1519,19 +1552,10 @@ optional_ptr<SchemaCatalogEntry> DuckLakeCatalog::LookupSchema(CatalogTransactio
 	auto at_clause = schema_lookup.GetAtClause();
 	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
 	return LookupSchemaPath(transaction, schema_lookup, if_not_found, [&](const EntryLookupInfo &lookup) {
-		optional_ptr<CatalogEntry> entry;
-		if (!at_clause) {
-			entry = duck_transaction.GetTransactionLocalSchema(nullptr, lookup.GetEntryIdentifier());
-		}
-		if (!entry) {
+		return duck_transaction.PickEntry(nullptr, lookup, [&]() {
 			auto snapshot = duck_transaction.GetSnapshot(at_clause, SnapshotBound::TIME_TRAVEL, transaction.context);
-			auto &schemas = GetSchemaForSnapshot(duck_transaction, snapshot);
-			entry = schemas.GetEntry(lookup.GetEntryName());
-			if (entry && !at_clause && duck_transaction.IsDeleted(*entry)) {
-				entry = nullptr;
-			}
-		}
-		return entry;
+			return GetSchemaForSnapshot(duck_transaction, snapshot).FindEntries(lookup.GetEntryName());
+		});
 	});
 }
 

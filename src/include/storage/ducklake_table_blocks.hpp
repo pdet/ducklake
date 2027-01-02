@@ -90,6 +90,10 @@ public:
 	DuckLakeSchemaEntry &GetSchema(idx_t position) const {
 		return tables[position].schema;
 	}
+	//! The names of tables whose stored name another entry has, by their positions
+	map<idx_t, Identifier> &GetGivenNames() {
+		return given_names;
+	}
 	//! The ids of the first and the last table of the blocks
 	DuckLakeTableRange GetTableRange(const BlockRange &blocks) const;
 	vector<TableIndex> GetTableIds(const BlockRange &blocks) const;
@@ -144,6 +148,7 @@ private:
 	const DuckLakeSnapshot snapshot;
 	const DuckLakeTableRowKinds row_kinds;
 	vector<Table> tables;
+	map<idx_t, Identifier> given_names;
 	//! Guards the members below, not held while blocks load
 	mutable mutex lock;
 	//! The loads of each block, more than one if a transaction could not use what another one loaded

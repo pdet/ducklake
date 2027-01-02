@@ -1,0 +1,133 @@
+# name: test/sql/catalog/names_in_other_letter_case_conflicts.test
+# description: Commits that change schemas whose names are equal or differ only in letter case find each conflict
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '1.1')
+
+foreach schema p q r r2
+
+statement ok
+CREATE SCHEMA lake.{schema}
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_schema SET schema_name = CASE schema_name WHEN 'q' THEN 'P' ELSE 'r' END
+WHERE schema_name IN ('q', 'r2')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta')
+
+# the conflict names the schema of each new table
+statement ok con1
+BEGIN
+
+foreach schema p P
+
+statement ok con1
+CREATE TABLE lake."{schema}".t (i INTEGER)
+
+endloop
+
+statement ok
+CREATE TABLE lake."P".t (i INTEGER)
+
+statement error con1
+COMMIT
+----
+attempting to create table "t" in schema "P"
+
+# the parents of both new schemas are checked
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE SCHEMA lake.p.k
+
+statement ok con1
+CREATE SCHEMA lake."P".k
+
+statement ok
+DROP SCHEMA lake.p
+
+statement error con1
+COMMIT
+----
+another transaction has dropped one of its parent schemas "p"
+
+# the newer r is shown as r_4, but a commit writes its stored name
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA lake.r.k
+
+statement ok
+CREATE SCHEMA lake.r_4.k
+
+statement ok
+CREATE TABLE lake.r_4.k.t (i INTEGER)
+
+statement ok
+COMMIT
+
+query I
+SELECT changes_made FROM meta.ducklake_snapshot_changes ORDER BY snapshot_id DESC LIMIT 1
+----
+created_schema:"r"."k",created_schema:"r"."k",created_table:"r"."k"."t"
+
+# changes of r_4 conflict with those of a transaction that has it under its stored name
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP SCHEMA lake.r_4 CASCADE
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE SCHEMA lake.r_4.l
+
+statement ok con3
+BEGIN
+
+statement ok con3
+CREATE TABLE lake.r_4.z (i INTEGER)
+
+statement ok
+DROP SCHEMA lake.r CASCADE
+
+statement ok
+CREATE SCHEMA lake.r.l
+
+statement ok
+CREATE TABLE lake.r.z (i INTEGER)
+
+statement error con1
+COMMIT
+----
+created a schema inside this schema
+
+statement error con2
+COMMIT
+----
+created a schema with this name already
+
+statement error con3
+COMMIT
+----
+this table has been created by another transaction already

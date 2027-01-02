@@ -38,7 +38,7 @@ DuckLakeSchemaEntry::DuckLakeSchemaEntry(Catalog &catalog, CreateSchemaInfo &inf
                                          optional_ptr<DuckLakeSchemaEntry> parent_schema_p)
     : SchemaCatalogEntry(catalog, info, parent_schema_p.get()), schema_id(schema_id),
       schema_uuid(std::move(schema_uuid)), data_path(std::move(data_path_p)),
-      path_key(ChildPathKey(parent_schema_p.get(), name)) {
+      path_key(ChildPathKey(parent_schema_p.get(), name)), stored_name(name) {
 }
 
 DuckLakeSchemaEntry::~DuckLakeSchemaEntry() {
@@ -61,6 +61,11 @@ void DuckLakeSchemaEntry::SetParentSchema(DuckLakeSchemaEntry &parent) {
 	path_key = ChildPathKey(parent, name);
 }
 
+void DuckLakeSchemaEntry::SetGivenName(const Identifier &given_name) {
+	name = given_name;
+	path_key = ChildPathKey(nullptr, name);
+}
+
 const string &DuckLakeSchemaEntry::PathKey() const {
 	return path_key;
 }
@@ -71,6 +76,14 @@ string DuckLakeSchemaEntry::ChildPathKey(optional_ptr<const DuckLakeSchemaEntry>
 		return key;
 	}
 	return parent->PathKey() + "." + key;
+}
+
+string DuckLakeSchemaEntry::StoredPathKey() const {
+	auto key = SQLQuotedIdentifier::ToString(stored_name);
+	for (auto parent = ParentDuckLakeSchema(); parent; parent = parent->ParentDuckLakeSchema()) {
+		key = SQLQuotedIdentifier::ToString(parent->stored_name) + "." + key;
+	}
+	return key;
 }
 
 unique_ptr<CreateInfo> DuckLakeSchemaEntry::GetInfo() const {
@@ -392,7 +405,9 @@ bool TryAlterAs(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transact
 	// recorded before the alter is applied, applying it can move expressions out of the info
 	transaction.GetMetadataManager().OnAlterEntry(context, *entry, info);
 	auto new_entry = entry->Cast<T>().Alter(context, transaction, info);
-	if (new_entry && old_name != new_entry->name && schema.GetEntry(catalog_transaction, T::Type, new_entry->name)) {
+	auto existing_entry = new_entry ? schema.GetEntry(catalog_transaction, T::Type, new_entry->name) : nullptr;
+	// a rename can change the letter case of the name alone
+	if (existing_entry && existing_entry->name.GetIdentifierName() != entry->name.GetIdentifierName()) {
 		throw CatalogException("Could not rename %s%s to %s: another entry with this name already exists!",
 		                       T::Type == CatalogType::VIEW_ENTRY ? "view " : "", old_name, new_entry->name);
 	}
@@ -674,40 +689,29 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::LookupEntry(CatalogTransaction t
 		return nullptr;
 	}
 	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
-	auto at_clause = lookup_info.GetAtClause();
-	if (!at_clause) {
-		auto transaction_entry = catalog_type == CatalogType::SCHEMA_ENTRY
-		                             ? duck_transaction.GetTransactionLocalSchema(*this, entry_name)
-		                             : duck_transaction.GetTransactionLocalEntry(catalog_type, schema_id, entry_name);
-		if (transaction_entry) {
-			return transaction_entry;
-		}
-	}
-	auto &catalog_set = GetCatalogSet(catalog_type);
-	auto entry = catalog_set.GetEntry(entry_name);
-	if (!entry && LoadsInBlocks(catalog_type)) {
-		auto table = table_positions.find(entry_name.GetIdentifierName());
-		if (table != table_positions.end()) {
+	auto entry = duck_transaction.PickEntry(*this, lookup_info, [&]() {
+		auto &name = entry_name.GetIdentifierName();
+		auto committed_entries = GetCatalogSet(catalog_type).FindEntries(name);
+		if (LoadsInBlocks(catalog_type)) {
 			auto &ducklake_catalog = ParentCatalog().Cast<DuckLakeCatalog>();
-			entry = ducklake_catalog.LoadTable(duck_transaction, *table_blocks, table->second);
+			for (auto &position : FindSpellings(table_positions, name)) {
+				auto table = ducklake_catalog.LoadTable(duck_transaction, *table_blocks, position);
+				if (table) {
+					committed_entries.push_back(*table);
+				}
+			}
 		}
-	}
-	if (!entry) {
-		return nullptr;
-	}
-	if (!at_clause && (duck_transaction.IsDeleted(*entry) || duck_transaction.IsRenamed(*entry))) {
-		return nullptr;
-	}
-	if (!at_clause && entry->type == CatalogType::VIEW_ENTRY) {
+		return committed_entries;
+	});
+	if (entry && !lookup_info.GetAtClause() && entry->type == CatalogType::VIEW_ENTRY) {
 		return duck_transaction.GetTransactionView(entry->Cast<DuckLakeViewEntry>());
 	}
-	return *entry;
+	return entry;
 }
 
 void DuckLakeSchemaEntry::AddEntry(CatalogType type, unique_ptr<CatalogEntry> entry) {
 	if (LoadsInBlocks(type)) {
-		// a view that another client wrote can have the name of a table, which it hides
-		table_positions.erase(entry->name.GetIdentifierName());
+		ReplaceTable(entry->name);
 	}
 	auto &catalog_set = GetCatalogSet(type);
 	catalog_set.CreateEntry(std::move(entry));
@@ -715,10 +719,30 @@ void DuckLakeSchemaEntry::AddEntry(CatalogType type, unique_ptr<CatalogEntry> en
 
 void DuckLakeSchemaEntry::AddTable(DuckLakeTableBlocks &blocks, TableIndex table_id, const Identifier &table_name) {
 	table_blocks = blocks;
-	auto &name = table_name.GetIdentifierName();
-	// another client can write names that differ only in case, of which the last one counts
-	table_positions.erase(name);
-	table_positions[name] = blocks.AddTable(table_id, *this);
+	ReplaceTable(table_name);
+	table_positions[table_name.GetIdentifierName()] = blocks.AddTable(table_id, *this);
+}
+
+void DuckLakeSchemaEntry::ReplaceTable(const Identifier &name) {
+	auto table = table_positions.find(name.GetIdentifierName());
+	if (table != table_positions.end()) {
+		table_blocks->GetGivenNames()[table->second] = name;
+		table_positions.erase(table);
+	}
+}
+
+void DuckLakeSchemaEntry::NameReplacedTable(idx_t position, Identifier &name) {
+	name = NameAfterId(CatalogType::TABLE_ENTRY, name, table_blocks->GetTableId(position).index);
+	table_positions[name.GetIdentifierName()] = position;
+}
+
+Identifier DuckLakeSchemaEntry::NameAfterId(CatalogType type, const Identifier &name, idx_t id) {
+	auto result = name.GetIdentifierName();
+	do {
+		result += "_" + to_string(id);
+	} while (!GetCatalogSet(type).FindEntries(result).empty() ||
+	         (LoadsInBlocks(type) && !FindSpellings(table_positions, result).empty()));
+	return Identifier(result);
 }
 
 void DuckLakeSchemaEntry::TryDropSchema(CatalogTransaction transaction, bool cascade) {

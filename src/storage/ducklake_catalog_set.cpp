@@ -70,6 +70,14 @@ optional_ptr<CatalogEntry> DuckLakeCatalogSet::GetEntry(const string &key) {
 	return entry->second.get();
 }
 
+vector<reference<CatalogEntry>> DuckLakeCatalogSet::FindEntries(const string &key) const {
+	vector<reference<CatalogEntry>> result;
+	for (auto &entry : FindSpellings(catalog_entries, key)) {
+		result.push_back(*entry.get());
+	}
+	return result;
+}
+
 optional_ptr<CatalogEntry> DuckLakeCatalogSet::GetEntryById(SchemaIndex index) {
 	auto entry = schema_entry_map.find(index);
 	if (entry == schema_entry_map.end()) {
@@ -124,6 +132,30 @@ void DuckLakeCatalogSet::AddEntry(DuckLakeSchemaEntry &schema, MacroIndex id, un
 	auto catalog_type = entry->type;
 	macro_entry_map.insert(make_pair(id, reference<CatalogEntry>(*entry)));
 	schema.AddEntry(catalog_type, std::move(entry));
+}
+
+static void NameIfReplaced(CatalogEntry &entry, idx_t id) {
+	if (!entry.HasParent()) {
+		return;
+	}
+	auto replaced_entry = entry.Parent().TakeChild();
+	auto &schema = entry.ParentSchema().Cast<DuckLakeSchemaEntry>();
+	entry.name = schema.NameAfterId(entry.type, entry.name, id);
+	schema.GetCatalogSet(entry.type).CreateEntry(std::move(replaced_entry));
+}
+
+void DuckLakeCatalogSet::NameReplacedEntries() {
+	for (auto &entry : table_entry_map) {
+		NameIfReplaced(entry.second, entry.first.index);
+	}
+	for (auto &entry : macro_entry_map) {
+		NameIfReplaced(entry.second, entry.first.index);
+	}
+	if (table_blocks) {
+		for (auto &table : table_blocks->GetGivenNames()) {
+			table_blocks->GetSchema(table.first).NameReplacedTable(table.first, table.second);
+		}
+	}
 }
 
 } // namespace duckdb

@@ -35,8 +35,12 @@ public:
 		return parent ? &parent->Cast<DuckLakeSchemaEntry>() : nullptr;
 	}
 	void SetParentSchema(DuckLakeSchemaEntry &parent);
+	//! Sets the name that the schema is shown under, which can differ from the stored one
+	void SetGivenName(const Identifier &given_name);
 	const string &PathKey() const;
 	static string ChildPathKey(optional_ptr<const DuckLakeSchemaEntry> parent, const Identifier &name);
+	//! The path of the stored names, which commits write and compare
+	string StoredPathKey() const;
 	const string &GetSchemaUUID() const {
 		return schema_uuid;
 	}
@@ -83,9 +87,13 @@ public:
 	//! Adds a table that loads with its block
 	void AddTable(DuckLakeTableBlocks &blocks, TableIndex table_id, const Identifier &table_name);
 	//! The position in the blocks of each table that loads in blocks
-	const case_insensitive_map_t<idx_t> &GetTablePositions() const {
+	const ducklake_name_map_t<idx_t> &GetTablePositions() const {
 		return table_positions;
 	}
+	//! Appends the id until no loaded entry of the type has the name
+	Identifier NameAfterId(CatalogType type, const Identifier &name, idx_t id);
+	//! Gives the table at the position, whose name another entry has, a name after its id
+	void NameReplacedTable(idx_t position, Identifier &name);
 	void TryDropSchema(CatalogTransaction transaction, bool cascade);
 
 	static bool CatalogTypeIsSupported(CatalogType type);
@@ -101,6 +109,8 @@ private:
 	bool LoadsInBlocks(CatalogType type) const {
 		return table_blocks && (type == CatalogType::TABLE_ENTRY || type == CatalogType::VIEW_ENTRY);
 	}
+	//! Takes the name from the table that loads in blocks, for a later entry of the same name
+	void ReplaceTable(const Identifier &name);
 	bool HandleCreateConflict(CatalogTransaction transaction, CatalogType type, const Identifier &name,
 	                          CreateInfo &info);
 
@@ -112,11 +122,12 @@ private:
 	string schema_uuid;
 	string data_path;
 	string path_key;
+	Identifier stored_name;
 	DuckLakeCatalogSet child_schemas;
 	//! The tables and views, without tables that load in blocks
 	DuckLakeCatalogSet tables;
 	optional_ptr<DuckLakeTableBlocks> table_blocks;
-	case_insensitive_map_t<idx_t> table_positions;
+	ducklake_name_map_t<idx_t> table_positions;
 	DuckLakeCatalogSet scalar_macros;
 	DuckLakeCatalogSet table_macros;
 	mutex default_function_lock;

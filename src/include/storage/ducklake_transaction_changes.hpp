@@ -13,6 +13,7 @@
 #include "duckdb/common/reference_map.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "common/index.hpp"
+#include "storage/ducklake_catalog_set.hpp"
 #include "duckdb/common/types/value_map.hpp"
 
 namespace duckdb {
@@ -20,7 +21,7 @@ class CatalogEntry;
 class DuckLakeSchemaEntry;
 
 struct TransactionChangeInformation {
-	case_insensitive_map_t<reference<DuckLakeSchemaEntry>> created_schemas;
+	ducklake_name_map_t<reference<DuckLakeSchemaEntry>> created_schemas;
 	map<SchemaIndex, reference<DuckLakeSchemaEntry>> dropped_schemas;
 	case_insensitive_map_t<reference_set_t<CatalogEntry>> created_tables;
 	case_insensitive_map_t<reference_set_t<CatalogEntry>> created_scalar_macros;
