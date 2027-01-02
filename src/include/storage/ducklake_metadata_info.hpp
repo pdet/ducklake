@@ -801,7 +801,7 @@ struct DuckLakeDeleteScanEntry {
 	bool file_deleted = false;
 	//! The start of the snapshot range for filtering
 	optional_idx start_snapshot;
-	//! The end of the snapshot range for filtering
+	//! The last snapshot whose deletions count, the end of the range or an earlier end of the data file
 	optional_idx end_snapshot;
 	//! The last date of the previous delete file that counts, unset on main and for a file of the attached branch
 	optional_idx previous_delete_snapshot_max;
