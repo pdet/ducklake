@@ -1,0 +1,22 @@
+# A commit that retries gives its new tables other ids, needs the lake dl with inlining 0 and its metadata as meta
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE dl.a AS SELECT 1 AS i
+
+statement ok con1
+CREATE TABLE dl.b AS SELECT 2 AS i
+
+# this commit takes a table id that the first attempt of the commit below gives out as well
+statement ok con2
+CREATE TABLE dl.other (i INTEGER)
+
+statement ok con1
+COMMIT
+
+query II
+SELECT count(*), count(*) FILTER (WHERE path_is_relative) FROM meta.ducklake_data_file
+----
+2	2
